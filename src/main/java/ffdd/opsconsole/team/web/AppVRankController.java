@@ -25,6 +25,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
 import org.springframework.dao.DataAccessException;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -109,6 +110,12 @@ public class AppVRankController {
                 "genesis", TeamCommissionCapabilities.GENESIS_DISPATCHED));
         response.put("ranks", rankRows(configuredRankTitles()));
         return ApiResult.ok(response);
+    }
+
+    @GetMapping("/api/admin/teams/public-v-ranks")
+    @PreAuthorize("hasAuthority('network_f2_read')")
+    public ApiResult<Map<String, Object>> f2RankRates() {
+        return ranks();
     }
 
     @GetMapping("/api/team/rank")

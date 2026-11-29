@@ -1,5 +1,8 @@
 package ffdd.opsconsole.growth.application;
 
+import static ffdd.opsconsole.growth.application.HomeDisplayService.HOME_ONLINE_INTERVAL;
+import static ffdd.opsconsole.growth.application.HomeDisplayService.HOME_PAID_INTERVAL;
+
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.growth.dto.GrowthPublicStatsUpdateRequest;
@@ -574,6 +577,14 @@ public class GrowthPublicStatsService {
             values.put(key, next);
             changed |= decimalValue(next).compareTo(decimalValue(before.get(key))) != 0;
         }
+        int onlineInterval = request.homeOnlineIntervalSec() == null ? intValue(before.get(HOME_ONLINE_INTERVAL))
+                : request.homeOnlineIntervalSec().intValueExact();
+        int paidInterval = request.homePaidIntervalSec() == null ? intValue(before.get(HOME_PAID_INTERVAL))
+                : request.homePaidIntervalSec().intValueExact();
+        values.put(HOME_ONLINE_INTERVAL, onlineInterval);
+        values.put(HOME_PAID_INTERVAL, paidInterval);
+        changed |= onlineInterval != intValue(before.get(HOME_ONLINE_INTERVAL))
+                || paidInterval != intValue(before.get(HOME_PAID_INTERVAL));
         values.put("homeDisplayEnabled", request.homeDisplayEnabled() == null ? before.get("homeDisplayEnabled") : request.homeDisplayEnabled());
         values.put("homeDisplayAnchorAt", changed ? effectiveAt : before.get("homeDisplayAnchorAt"));
         GlobeDisplayConfig savedGlobe = (GlobeDisplayConfig) before.get("globeDisplay");
@@ -602,6 +613,8 @@ public class GrowthPublicStatsService {
                 band("700", "97.6"), band("2700", "98.7"), band("5400", "99.3"),
                 band("11000", "99.6"), band("27000", "99.8"), band("53000", "100")));
         HOME_FIELDS.forEach(key -> defaults.put(key, 0));
+        defaults.put(HOME_ONLINE_INTERVAL, 1);
+        defaults.put(HOME_PAID_INTERVAL, 1);
         defaults.put("homeDisplayAnchorAt", anchor);
         defaults.put("homeDisplayEnabled", false);
         defaults.put("globeDisplay", GlobeDisplayConfig.defaults());
@@ -633,6 +646,10 @@ public class GrowthPublicStatsService {
                 request.homePaidCurrent(), request.homePaidStepMin(), request.homePaidStepMax() };
         long supplied = java.util.Arrays.stream(home).filter(java.util.Objects::nonNull).count();
         if (supplied != 0 && (supplied != HOME_FIELDS.size() || !validHomeDisplay(home))) return "H9_HOME_DISPLAY_INVALID";
+        if (request.homeOnlineIntervalSec() != null && !validHomeInterval(request.homeOnlineIntervalSec())
+                || request.homePaidIntervalSec() != null && !validHomeInterval(request.homePaidIntervalSec())) {
+            return "H9_HOME_DISPLAY_INVALID";
+        }
         long tickSupplied = java.util.stream.Stream.of(request.registeredUsersTickIntervalSec(),
                 request.registeredUsersTickStepMin(), request.registeredUsersTickStepMax()).filter(java.util.Objects::nonNull).count();
         if (tickSupplied != 0 && (tickSupplied != TICK_FIELDS.size() || !validMemberTick(request.registeredUsersTickIntervalSec(),
@@ -668,6 +685,8 @@ public class GrowthPublicStatsService {
                 return "invalid";
             }
             if (!validHomeDisplay(HOME_FIELDS.stream().map(values::get).toArray())
+                    || !validHomeInterval(decimalValue(values.get(HOME_ONLINE_INTERVAL)))
+                    || !validHomeInterval(decimalValue(values.get(HOME_PAID_INTERVAL)))
                     || longValue(values.get("homeDisplayAnchorAt")) <= 0) return "invalid";
             Object rawBands = values.get("hashratePercentileTable");
             if (!(rawBands instanceof List<?> rows) || rows.size() < 2) {
@@ -741,6 +760,8 @@ public class GrowthPublicStatsService {
             stored.putIfAbsent("homeOnlineCurrent", Math.round(decimalValue(stored.get("fleetDevices")).doubleValue()
                     * decimalValue(stored.get("onlineRatePct")).doubleValue() / 100));
             HOME_FIELDS.forEach(key -> stored.putIfAbsent(key, 0));
+            stored.putIfAbsent(HOME_ONLINE_INTERVAL, 1);
+            stored.putIfAbsent(HOME_PAID_INTERVAL, 1);
             stored.putIfAbsent("homeDisplayAnchorAt", stored.get("effectiveAt"));
             stored.putIfAbsent("homeDisplayEnabled", false);
             stored.putIfAbsent("activeJobsBase", null);
@@ -769,6 +790,10 @@ public class GrowthPublicStatsService {
         } catch (RuntimeException ex) {
             return false;
         }
+    }
+
+    private boolean validHomeInterval(BigDecimal interval) {
+        return between(interval, "1", "86400") && interval.stripTrailingZeros().scale() <= 0;
     }
 
     /** Same legal domain as the App's publicStatsHealth: 1 s – 1 day per tick, 0 ≤ min ≤ max ≤ 100,000,000 members per tick. */

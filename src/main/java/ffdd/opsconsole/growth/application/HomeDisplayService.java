@@ -24,9 +24,11 @@ public class HomeDisplayService {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(HomeDisplayService.class);
     static final String STATE_KEY = "growth.home_display.batch";
     static final String CACHE_KEY = "uvel:home-display:batch:v3";
+    static final String HOME_ONLINE_INTERVAL = "homeOnlineIntervalSec";
+    static final String HOME_PAID_INTERVAL = "homePaidIntervalSec";
     private static final long CACHE_TTL_MILLIS = 60_000;
     private static final List<String> FIELDS = List.of("homeOnlineCurrent", "homeOnlineStepMin", "homeOnlineStepMax",
-            "homePaidCurrent", "homePaidStepMin", "homePaidStepMax", "homeDisplayEnabled");
+            "homePaidCurrent", "homePaidStepMin", "homePaidStepMax", HOME_ONLINE_INTERVAL, HOME_PAID_INTERVAL, "homeDisplayEnabled");
     private static final DefaultRedisScript<Long> CACHE_WRITE = new DefaultRedisScript<>("""
             local old = redis.call('GET', KEYS[1])
             if not old or cjson.decode(old).batch.sequence <= tonumber(ARGV[2]) then
@@ -147,9 +149,13 @@ public class HomeDisplayService {
     }
 
     private HomeDisplayBatch extend(HomeDisplayBatch batch, Map<String, Object> values, long now) {
-        return batch.extend(now, number(values, "homeOnlineStepMin").longValueExact(),
-                number(values, "homeOnlineStepMax").longValueExact(), cents(values, "homePaidStepMin"),
-                cents(values, "homePaidStepMax"), (min, max) -> ThreadLocalRandom.current().nextLong(min, max));
+        long anchorAt = values.get("homeDisplayAnchorAt") == null ? batch.startAt() : number(values, "homeDisplayAnchorAt").longValueExact();
+        return batch.extend(now, anchorAt,
+                interval(values, HOME_ONLINE_INTERVAL),
+                number(values, "homeOnlineStepMin").longValueExact(), number(values, "homeOnlineStepMax").longValueExact(),
+                interval(values, HOME_PAID_INTERVAL),
+                cents(values, "homePaidStepMin"), cents(values, "homePaidStepMax"),
+                (min, max) -> ThreadLocalRandom.current().nextLong(min, max));
     }
 
     private HomeDisplayBatch stored() { return config.activeValue(STATE_KEY).map(this::read).orElse(null); }
@@ -162,6 +168,9 @@ public class HomeDisplayService {
         catch (Exception ex) { throw new IllegalStateException("HOME_DISPLAY_CONFIG_UNAVAILABLE", ex); }
     }
     private static BigDecimal number(Map<String, Object> values, String key) { return new BigDecimal(String.valueOf(values.getOrDefault(key, 0))); }
+    private static int interval(Map<String, Object> values, String key) {
+        return values.get(key) == null ? 1 : number(values, key).intValueExact();
+    }
     static Long activeJobsBase(Map<?, ?> values) {
         return values.get("activeJobsBase") instanceof Number base ? base.longValue() : null;
     }

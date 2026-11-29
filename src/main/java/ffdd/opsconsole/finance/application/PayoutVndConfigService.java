@@ -197,7 +197,7 @@ public class PayoutVndConfigService {
             if (raw == null) return null;
             BigDecimal base = decimal(raw.get("baseRateVndPerUsdt"));
             BigDecimal buySpread = decimal(raw.get("buySpreadPct"));
-            if (!between(base, "20000", "35000") || !between(buySpread, "0", "3")) return null;
+            if (!between(base, "20000", "35000") || !between(buySpread, "0", "50")) return null;
             return new FxSource(base, buySpread);
         } catch (RuntimeException ex) {
             return null;
@@ -306,7 +306,7 @@ public class PayoutVndConfigService {
             BigDecimal feeMax,
             BigDecimal minAmount,
             BigDecimal maxAmount) {
-        return between(sellSpread, "0", "3") && ttl != null && ttl >= 1 && ttl <= 60
+        return between(sellSpread, "0", "50") && ttl != null && ttl >= 1 && ttl <= 60
                 && between(tolerance, "0", "10") && between(feeRate, "0", "5")
                 && between(feeMin, "0", "1000") && between(feeMax, "0", "1000")
                 && between(minAmount, "0", "10000") && between(maxAmount, "1", "100000")

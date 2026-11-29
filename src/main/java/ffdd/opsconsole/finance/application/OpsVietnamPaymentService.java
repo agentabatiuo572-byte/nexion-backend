@@ -287,7 +287,7 @@ public class OpsVietnamPaymentService {
         }
         requireIntegerRange(request.baseRateVndPerUsdt(), BigDecimal.valueOf(20_000),
                 BigDecimal.valueOf(35_000), "FX_BASE_RATE_OUT_OF_RANGE");
-        requireRange(request.buySpreadPct(), BigDecimal.ZERO, BigDecimal.valueOf(3),
+        requireRange(request.buySpreadPct(), BigDecimal.ZERO, BigDecimal.valueOf(50),
                 "FX_SPREAD_OUT_OF_RANGE");
         if (request.buySpreadPct().stripTrailingZeros().scale() > 2) validation("FX_SPREAD_OUT_OF_RANGE");
         requireIntRange(request.lockWindowMinutes(), 5, 120, "FX_LOCK_WINDOW_OUT_OF_RANGE");
