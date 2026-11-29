@@ -32,6 +32,13 @@ class AppProductCatalogServiceTest {
             new ObjectMapper(), releasePolicy, storageService, skuImageService, mock(ffdd.opsconsole.device.application.SimulatedTaskPolicyService.class));
 
     AppProductCatalogServiceTest() {
+        var db = mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        when(db.query(any(String.class), org.mockito.ArgumentMatchers.<org.springframework.jdbc.core.ResultSetExtractor<Map<String, String>>>any()))
+                .thenReturn(Map.of());
+        var catalogSeries = new ffdd.opsconsole.device.application.CatalogProductSeriesService(
+                mock(ffdd.opsconsole.platform.facade.PlatformConfigFacade.class), new ObjectMapper(), db,
+                mock(ffdd.opsconsole.shared.audit.AuditLogService.class));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "catalogSeries", catalogSeries);
         when(releasePolicy.evaluate(any(), any()))
                 .thenReturn(StorefrontProductReleasePolicy.Decision.open(null));
         when(sandboxGuard.isStrictProductionRuntime()).thenReturn(true);

@@ -2,6 +2,7 @@ package ffdd.opsconsole.platform.application;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import ffdd.opsconsole.device.application.HostingCenterService;
+import ffdd.opsconsole.device.application.CatalogProductSeriesService;
 import ffdd.opsconsole.emergency.application.OpsKillSwitchService;
 
 import ffdd.opsconsole.device.application.E2TaskPricingApproval;
@@ -363,7 +364,7 @@ public class AuditReplayBusinessPermissionGuard {
         if (required == null || !grants.contains(required)) return false;
         if (isE4Refund(command)) return hasRefundMakerRole(actorId);
         if (isVRankOverride(command)) return grants.contains("network_f1_read");
-        if ("E".equals(domain) && Set.of(HostingCenterService.OPERATION, "e6_onboarding_yield_sku").contains(operation)) {
+        if ("E".equals(domain) && Set.of(HostingCenterService.OPERATION, CatalogProductSeriesService.OPERATION, "e6_onboarding_yield_sku").contains(operation)) {
             return grants.contains("device_e1_read");
         }
         if ("E".equals(domain) && "e6_compute_config_batch".equals(operation)) {
@@ -1536,6 +1537,18 @@ public class AuditReplayBusinessPermissionGuard {
             return ApiResult.ok(null); // Keep the existing super-admin proposal path.
         }
 
+        if (command != null && "E".equals(command.domain()) && CatalogProductSeriesService.OPERATION.equals(command.op())) {
+            if (!hasAuthority("device_e1_read")) return ApiResult.fail(403, "A2_BUSINESS_PERMISSION_DENIED:device_e1_read");
+            var review = devices.reviewCatalogSeries(command.params());
+            var target = new AuditLockTarget("E", CatalogProductSeriesService.TARGET_TYPE, review.after().code());
+            if (!"E1".equals(text(request.sourceDomain())) || !target.id().equals(text(request.obj()))
+                    || !target.equals(request.target()) || (request.targets() != null && !request.targets().isEmpty())) {
+                return ApiResult.fail(403, "A2_BUSINESS_CONTEXT_MISMATCH");
+            }
+            return ApiResult.ok(new DelegatedProposalDescriptor("调整商品系列 · " + review.after().name(), target.id(),
+                    review.before() == null ? "未创建" : review.before().name(),
+                    review.after().name(), "E1", "param", false, target));
+        }
         if (command != null && "E".equals(command.domain()) && HostingCenterService.OPERATION.equals(command.op())) {
             if (!hasAuthority("device_e1_read")) return ApiResult.fail(403, "A2_BUSINESS_PERMISSION_DENIED:device_e1_read");
             var target = new AuditLockTarget("E", "hosting_centers", "default");
@@ -2753,7 +2766,7 @@ public class AuditReplayBusinessPermissionGuard {
                 default -> null;
             };
             case "E" -> switch (operation) {
-                case HostingCenterService.OPERATION, "e1_sku_create", "e1_sku_update", "e1_sku_status", "e1_sku_delete", "e1_phone_task_policy" -> E1_WRITE_AUTHORITY;
+                case HostingCenterService.OPERATION, CatalogProductSeriesService.OPERATION, "e1_sku_create", "e1_sku_update", "e1_sku_status", "e1_sku_delete", "e1_phone_task_policy" -> E1_WRITE_AUTHORITY;
                 case "e2_task_create", "e2_task_update", "e2_task_price", "e2_task_status", "e2_task_delete" -> "device_e2_write";
                 case "e1_legacy_unknown_zero_credit_cancel" -> "device_e5_write";
                 case "e3_config", "e3_config_batch" -> "device_e3_write";
@@ -3152,7 +3165,7 @@ public class AuditReplayBusinessPermissionGuard {
 
     private static boolean isE1SuperAdminDecision(AuditReplayCommand command) {
         if (command == null || !"E".equalsIgnoreCase(command.domain()) || command.op() == null) return false;
-        return Set.of("e1_sku_create", "e1_sku_update", HostingCenterService.OPERATION).contains(command.op());
+        return Set.of("e1_sku_create", "e1_sku_update", HostingCenterService.OPERATION, CatalogProductSeriesService.OPERATION).contains(command.op());
     }
 
     private boolean hasAuthority(String requiredAuthority) {

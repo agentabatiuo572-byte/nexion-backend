@@ -169,8 +169,14 @@ public class MybatisDeviceCatalogRepository implements DeviceCatalogRepository {
     @Override
     public Optional<DeviceSkuView> updateSku(
             String skuId, DeviceSkuUpsertRequest request, LocalDateTime expectedUpdatedAt, LocalDateTime now) {
+        return updateSku(skuId, request, expectedUpdatedAt, now, null);
+    }
+
+    @Override
+    public Optional<DeviceSkuView> updateSku(String skuId, DeviceSkuUpsertRequest request,
+            LocalDateTime expectedUpdatedAt, LocalDateTime now, String catalogSeriesCode) {
         DeviceCatalogMapper.SkuWrite write = skuWrite(skuId, request, null, now);
-        int updated = mapper.updateSku(write, expectedUpdatedAt);
+        int updated = mapper.updateSku(write, expectedUpdatedAt, catalogSeriesCode);
         if (updated > 0) {
             mapper.upsertSkuMetadata(write);
             persistTaglineTranslations(skuId, request.taglineTranslations());

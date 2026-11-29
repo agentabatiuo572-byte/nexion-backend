@@ -1,6 +1,7 @@
 package ffdd.opsconsole.platform.application;
 
 import ffdd.opsconsole.device.application.HostingCenterService;
+import ffdd.opsconsole.device.application.CatalogProductSeriesService;
 
 import ffdd.opsconsole.emergency.application.OpsKillSwitchService;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -371,7 +372,8 @@ public class A2AccessPolicy {
     }
 
     private boolean canRecoverHostingCenters(AuditReplayCommand command, long actorId, Set<String> grants) {
-        return command != null && "E".equals(command.domain()) && HostingCenterService.OPERATION.equals(command.op())
+        return command != null && "E".equals(command.domain())
+                && Set.of(HostingCenterService.OPERATION, CatalogProductSeriesService.OPERATION).contains(command.op())
                 && roleResolver.isActiveAdministrator(actorId) && grants.containsAll(Set.of("device_e1_read", "device_e1_write"))
                 && (grants.contains("platform_a2_proposal_create") || grants.contains("platform_a2_write"));
     }

@@ -129,7 +129,7 @@ class OpsDeviceServiceTest {
     }
 
     private OpsDeviceService service(OpsReadTimeSeedPolicy seedPolicy) {
-        return new OpsDeviceService(capture,
+        var instance = new OpsDeviceService(capture,
                 deviceRepository,
                 catalogRepository,
                 configFacade,
@@ -144,6 +144,10 @@ class OpsDeviceServiceTest {
                 seedPolicy,
                 lockMapper,
                 storageService, null, phonePolicies, mock(TestCloudActivationAdmission.class));
+        var catalogSeries = new CatalogProductSeriesService(configFacade, new com.fasterxml.jackson.databind.ObjectMapper(),
+                mock(org.springframework.jdbc.core.JdbcTemplate.class), auditLogService);
+        org.springframework.test.util.ReflectionTestUtils.setField(instance, "catalogSeries", catalogSeries);
+        return instance;
     }
 
     private OpsDeviceService serviceWithDownloadPublicationResult(String result) {

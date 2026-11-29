@@ -126,6 +126,10 @@ final class AuditApprovalRechecks {
             return "LEARNING_COURSE_REWARD_SNAPSHOT_CHANGED".equals(reason);
         }
         return switch (command.op()) {
+            case "e1_product_series_upsert" -> code == 409 && "E".equals(command.domain())
+                    && "PRODUCT_SERIES_REVISION_CONFLICT".equals(reason);
+            case "e1_sku_create", "e1_sku_update" -> "E".equals(command.domain())
+                    && ("SKU_SERIES_DISABLED".equals(reason) || "SKU_SERIES_LOCKED".equals(reason));
             case "e2_task_create", "e2_task_update" -> "E".equals(command.domain()) && command.params()!=null
                     && "PHONE".equals(command.params().get("poolCode"))
                     && Set.of("PHONE_TASK_REWARD_FIELDS_FORBIDDEN","SIMULATED_DURATION_SECONDS_INVALID",

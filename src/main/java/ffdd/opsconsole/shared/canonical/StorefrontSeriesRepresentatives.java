@@ -64,11 +64,17 @@ public class StorefrontSeriesRepresentatives {
     }
 
     static Map<String, CatalogTargetProduct> select(List<CatalogTargetProduct> renderable, Map<String, Decision> releases) {
+        return select(renderable, releases, CatalogTargetProduct::seriesCode);
+    }
+
+    static Map<String, CatalogTargetProduct> select(List<CatalogTargetProduct> renderable, Map<String, Decision> releases,
+                                                   java.util.function.Function<CatalogTargetProduct, String> group) {
         Map<String, CatalogTargetProduct> winners = new LinkedHashMap<>();
         for (CatalogTargetProduct target : renderable) {
-            if (StringUtils.hasText(target.seriesCode())
+            String code = group.apply(target);
+            if (StringUtils.hasText(code)
                     && purchaseStatus(target, releases.get(target.productNo())).canPurchase()) {
-                winners.merge(target.seriesCode(), target,
+                winners.merge(code, target,
                         (left, right) -> REPRESENTATIVE_ORDER.compare(left, right) <= 0 ? left : right);
             }
         }

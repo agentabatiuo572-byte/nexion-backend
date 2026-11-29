@@ -1115,7 +1115,10 @@ public interface DeviceCatalogMapper extends BaseMapper<DeviceSkuEntity> {
 
     @Update("""
             UPDATE nx_product p
-               SET name=#{sku.name},tier=#{sku.tier},series_code=#{sku.seriesCode},
+               SET name=#{sku.name},tier=#{sku.tier},
+                   catalog_series_code=CASE WHEN #{catalogSeriesCode,jdbcType=VARCHAR} IS NULL THEN p.catalog_series_code
+                       ELSE NULLIF(#{catalogSeriesCode,jdbcType=VARCHAR},#{sku.seriesCode}) END,
+                   series_code=#{sku.seriesCode},
                    status=CASE WHEN #{sku.status}='on' THEN 'ON_SALE' WHEN #{sku.status}='pending' THEN 'PENDING' ELSE 'OFF_SALE' END,
                    price_usdt=#{sku.price},compute_points=COALESCE(#{sku.computePoints},compute_points),hashrate=#{sku.canonicalHashrate},estimated_daily_usdt=#{sku.dailyEarn},daily_nex=#{sku.dailyEarnNex},
                    monthly_target_usdt=#{sku.monthlyTargetUsdt},monthly_target_band_pct=#{sku.monthlyTargetBandPct},
@@ -1131,10 +1134,14 @@ public interface DeviceCatalogMapper extends BaseMapper<DeviceSkuEntity> {
                        ELSE p.storefront_sort_order END,
                    updated_at=GREATEST(CURRENT_TIMESTAMP(6),updated_at + INTERVAL 1 MICROSECOND)
              WHERE product_no=#{sku.skuId} AND is_deleted=0 AND updated_at=#{expectedUpdatedAt}
-               AND (p.series_code <=> #{sku.seriesCode} OR NOT """ + SERIES_LOCKED + """
+               AND ((p.series_code <=> #{sku.seriesCode}
+                   AND (#{catalogSeriesCode,jdbcType=VARCHAR} IS NULL
+                       OR COALESCE(p.catalog_series_code,p.series_code) <=> #{catalogSeriesCode,jdbcType=VARCHAR}))
+                   OR NOT """ + SERIES_LOCKED + """
                    )
             """)
-    int updateSku(@Param("sku") SkuWrite sku, @Param("expectedUpdatedAt") LocalDateTime expectedUpdatedAt);
+    int updateSku(@Param("sku") SkuWrite sku, @Param("expectedUpdatedAt") LocalDateTime expectedUpdatedAt,
+                  @Param("catalogSeriesCode") String catalogSeriesCode);
 
     @Update("""
             UPDATE nx_product

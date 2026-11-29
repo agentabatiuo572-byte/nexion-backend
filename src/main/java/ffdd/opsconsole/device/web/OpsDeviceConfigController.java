@@ -1,6 +1,7 @@
 package ffdd.opsconsole.device.web;
 
 import ffdd.opsconsole.device.application.HostingCenterService;
+import ffdd.opsconsole.device.application.CatalogProductSeriesService;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.device.application.OpsDeviceService;
 import ffdd.opsconsole.device.dto.E2PhoneTierConfigUpdateRequest;
@@ -23,6 +24,8 @@ import org.springframework.web.bind.annotation.RestController;
 public class OpsDeviceConfigController {
     @org.springframework.beans.factory.annotation.Autowired
     private HostingCenterService hostingCenters;
+    @org.springframework.beans.factory.annotation.Autowired
+    private CatalogProductSeriesService catalogSeries;
 
     private final OpsDeviceService deviceService;
 
@@ -30,6 +33,12 @@ public class OpsDeviceConfigController {
     @PreAuthorize("hasAuthority('device_e1_read')")
     public ApiResult<HostingCenterService.State> hostingCenters() {
         return ApiResult.ok(hostingCenters.read());
+    }
+
+    @GetMapping("/product-series")
+    @PreAuthorize("hasAuthority('device_e1_read')")
+    public ApiResult<CatalogProductSeriesService.AdminView> productSeries() {
+        return ApiResult.ok(catalogSeries.adminView());
     }
 
     @GetMapping("/task-pricing")
