@@ -107,12 +107,13 @@ class OpsVietnamPaymentServiceTest {
     @Test
     void fxWriteRejectsOutOfRangeSpreadBeforeAnyDatabaseWrite() {
         FxQuoteUpdateRequest request = new FxQuoteUpdateRequest(
-                new BigDecimal("26000"), new BigDecimal("3.01"), 30, 0L,
+                new BigDecimal("26000"), new BigDecimal("50.01"), 30, 0L,
                 "weekly market calibration", "finance-admin");
 
         assertThatThrownBy(() -> service.updateFxQuote("fx-1", request))
                 .isInstanceOf(BizException.class)
                 .hasMessage("FX_SPREAD_OUT_OF_RANGE");
+        verify(mapper, never()).updateFxQuoteConfig(any(), any(), any(), any(), anyString(), anyString());
     }
 
     @Test
@@ -126,23 +127,24 @@ class OpsVietnamPaymentServiceTest {
                         "version", 0L),
                 Map.of(
                         "configCode", "VND_USDT",
-                        "baseRateVndPerUsdt", new BigDecimal("25900"),
-                        "buySpreadPct", new BigDecimal("1.5"),
+                        "baseRateVndPerUsdt", new BigDecimal("26000"),
+                        "buySpreadPct", new BigDecimal("50.00"),
                         "lockWindowMinutes", 30,
                         "version", 1L));
         when(mapper.updateFxQuoteConfig(
-                new BigDecimal("25900"), new BigDecimal("1.50"), 30, 0L,
+                new BigDecimal("26000"), new BigDecimal("50.00"), 30, 0L,
                 "finance-admin", "weekly market calibration")).thenReturn(1);
         when(mapper.insertFxQuoteHistory(
                 any(), any(), any(), any(), any(), any(), anyString(), anyString(), anyString())).thenReturn(1);
         ApiResult<Map<String, Object>> result = service.updateFxQuote(
                 "fx-2",
-                new FxQuoteUpdateRequest(new BigDecimal("25900"), new BigDecimal("1.5"), 30, 0L,
+                new FxQuoteUpdateRequest(new BigDecimal("26000"), new BigDecimal("50"), 30, 0L,
                         "weekly market calibration", "finance-admin"));
 
         assertThat(result.getData()).containsEntry("version", 1L);
+        assertThat((BigDecimal) result.getData().get("quoteRateVndPerUsdt")).isEqualByComparingTo("39000");
         verify(mapper).updateFxQuoteConfig(
-                new BigDecimal("25900"), new BigDecimal("1.50"), 30, 0L,
+                new BigDecimal("26000"), new BigDecimal("50.00"), 30, 0L,
                 "finance-admin", "weekly market calibration");
         verify(audit).recordRequired(any());
         verify(outbox).publish(eq("FX_QUOTE_CONFIG"), eq("VND_USDT"),
