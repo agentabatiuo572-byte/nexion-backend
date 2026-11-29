@@ -55,7 +55,11 @@ public class DirectPushClient {
         return "FCM=" + configurationState("FCM") + ";APNS=" + configurationState("APNS");
     }
     public String configurationState(String provider) {
-        if (!enabled()) return "DISABLED";
+        return configurationState(provider, enabled());
+    }
+
+    private String configurationState(String provider, boolean enabled) {
+        if (!enabled) return "DISABLED";
         try {
             if ("FCM".equals(provider)) {
                 String project = property("fcm.project-id");
@@ -94,11 +98,23 @@ public class DirectPushClient {
 
     Result send(long deliveryId, long notificationId, String provider, String token, Map<String,String> alert, String apnsTopic,
                 boolean showConfiguredAlert, Instant expiresAt, String threadId) {
+        return send(deliveryId, notificationId, provider, token, alert, apnsTopic, showConfiguredAlert, expiresAt, threadId, enabled());
+    }
+
+    Result sendProductionAndroidSupport(long deliveryId, long notificationId, String token, String summary) {
+        boolean enabled = ffdd.opsconsole.shared.security.UserAuthEnvironment.hasSingleActiveProfile(env, "prod")
+                && env.getProperty("native-push.support-android.enabled", Boolean.class, false);
+        return send(deliveryId, notificationId, "FCM", token, Map.of("title", "UVEL", "body", summary),
+                null, true, null, null, enabled);
+    }
+
+    private Result send(long deliveryId, long notificationId, String provider, String token, Map<String,String> alert, String apnsTopic,
+                boolean showConfiguredAlert, Instant expiresAt, String threadId, boolean enabled) {
         boolean testApns = apnsTopic != null;
         if (testApns && !("APNS".equals(provider) && NativePushService.TEST_APNS_TOPIC.equals(apnsTopic)
                 && Boolean.TRUE.equals(env.getProperty("nexion.deployment.public-test", Boolean.class))))
             return new Result("BLOCKED","APNS_TOPIC_NOT_CONFIGURED",null);
-        String state = testApns ? (enabled() ? "CONFIGURED" : "DISABLED") : configurationState(provider);
+        String state = testApns ? (enabled ? "CONFIGURED" : "DISABLED") : configurationState(provider, enabled);
         if (!"CONFIGURED".equals(state)) return new Result("BLOCKED",state,null);
         if (!NativePushService.validNativeToken(provider,"FCM".equals(provider)?"android":"ios",token))
             return new Result("INVALID_TOKEN","INVALID_NATIVE_TOKEN",null);

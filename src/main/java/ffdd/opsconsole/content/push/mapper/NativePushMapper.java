@@ -86,6 +86,50 @@ public interface NativePushMapper {
     @Select("SELECT notification_id FROM nx_native_push_cursor WHERE id=1 FOR UPDATE")
     Long lockCursor();
 
+    String PRODUCTION_SUPPORT_SCOPE = """
+        n.type='SUPPORT_REPLY' AND n.is_deleted=0 AND i.provider='FCM' AND i.platform='android'
+        AND EXISTS (
+          SELECT 1 FROM nx_business_notification_fact f
+          JOIN nx_support_human_message h ON h.message_id=CAST(SUBSTRING(f.fact_key,9) AS UNSIGNED)
+          WHERE f.notification_biz_no=n.biz_no AND f.user_id=n.user_id AND LEFT(f.fact_key,8)='SUPPORT:'
+            AND h.customer_id=n.user_id AND h.actor_type='ADMIN' AND h.committed_at>=#{sinceUtc}
+        )
+        """;
+
+    String SUPPORT_DELIVERY = """
+        EXISTS (
+          SELECT 1 FROM nx_notification n JOIN nx_native_push_installation i ON i.installation_id=d.installation_id
+          WHERE n.id=d.notification_id AND n.user_id=d.user_id AND
+        """ + PRODUCTION_SUPPORT_SCOPE + ")";
+
+    @Insert("""
+        INSERT IGNORE INTO nx_native_push_delivery
+          (notification_id,installation_id,user_id,binding_epoch,status,attempts,next_attempt_at,created_at,updated_at)
+        SELECT n.id,i.installation_id,n.user_id,i.binding_epoch,'QUEUED',0,
+          NOW(6),NOW(6),NOW(6)
+        FROM nx_notification n JOIN nx_native_push_installation i ON i.user_id=n.user_id
+          AND i.active=1 AND i.permission='granted'
+        JOIN nx_user u ON u.id=n.user_id AND u.is_deleted=0 AND u.status='ACTIVE' AND u.sandbox=0
+        LEFT JOIN nx_user_preference p ON p.user_id=n.user_id AND p.is_deleted=0
+        WHERE n.created_at>=i.bound_at AND n.created_at>DATE_SUB(NOW(6),INTERVAL 24 HOUR)
+          AND COALESCE(p.notify_system,1)=1 AND
+        """ + PRODUCTION_SUPPORT_SCOPE)
+    int discoverProductionAndroidSupport(@Param("sinceUtc") java.time.LocalDateTime sinceUtc);
+
+    @Select("""
+        SELECT d.id,d.notification_id,d.installation_id,d.user_id,d.binding_epoch,d.attempts,d.lease_token,d.expires_at,d.thread_id
+        FROM nx_native_push_delivery d WHERE d.status IN ('QUEUED','RETRY','BLOCKED') AND d.next_attempt_at<=NOW(6)
+          AND
+        """ + SUPPORT_DELIVERY + " ORDER BY d.id LIMIT 1 FOR UPDATE SKIP LOCKED")
+    Delivery lockNextProductionAndroidSupport(@Param("sinceUtc") java.time.LocalDateTime sinceUtc);
+
+    @Update("""
+        UPDATE nx_native_push_delivery d SET status='UNKNOWN',last_error='WORKER_OUTCOME_UNKNOWN',
+          lease_token=NULL,lease_until=NULL,updated_at=NOW(6)
+        WHERE d.status='SENDING' AND d.lease_until<NOW(6) AND
+        """ + SUPPORT_DELIVERY)
+    int expireProductionAndroidSupportClaims(@Param("sinceUtc") java.time.LocalDateTime sinceUtc);
+
     @Insert("""
         INSERT IGNORE INTO nx_native_push_delivery
         (notification_id,installation_id,user_id,binding_epoch,status,attempts,next_attempt_at,created_at,updated_at)

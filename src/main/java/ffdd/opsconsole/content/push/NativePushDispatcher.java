@@ -8,6 +8,7 @@ import ffdd.opsconsole.shared.security.UserAccountBlocklistVerifier;
 import ffdd.opsconsole.shared.security.UserAuthEnvironment;
 import ffdd.opsconsole.shared.security.mapper.AuthSessionMapper;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.UUID;
 import java.util.Map;
 import ffdd.opsconsole.emergency.application.OpsKillSwitchService;
@@ -55,22 +56,40 @@ public class NativePushDispatcher {
             if (testBusinessAlerts()) mapper.discoverNova(sandbox, NativePushService.TEST_APNS_TOPIC);
             mapper.expireAmbiguousClaims();
         });
+        dispatch(sandbox, null);
+    }
+
+    public void tickProductionAndroidSupport(LocalDateTime sinceUtc) {
+        if (killSwitch.notificationEmergencyStop()) return;
+        discoveryTransaction.executeWithoutResult(tx -> {
+            mapper.discoverProductionAndroidSupport(sinceUtc);
+            mapper.expireProductionAndroidSupportClaims(sinceUtc);
+        });
+        dispatch(0, sinceUtc);
+    }
+
+    private void dispatch(int sandbox, LocalDateTime supportSinceUtc) {
         for (int count = 0; count < 20; count++) {
             Delivery delivery = transaction.execute(tx -> {
-                Delivery next = mapper.lockNext();
+                Delivery next = supportSinceUtc == null
+                        ? mapper.lockNext() : mapper.lockNextProductionAndroidSupport(supportSinceUtc);
                 if (next == null) return null;
                 String token = UUID.randomUUID().toString();
                 mapper.claim(next.id(), token);
                 return new Delivery(next.id(), next.notificationId(), next.installationId(), next.userId(), next.bindingEpoch(), next.attempts() + 1, token, next.expiresAt(), next.threadId());
             });
             if (delivery == null) return;
-            send(delivery, sandbox);
+            send(delivery, sandbox, supportSinceUtc != null);
         }
     }
 
     void send(Delivery delivery, int sandbox) {
+        send(delivery, sandbox, false);
+    }
+
+    private void send(Delivery delivery, int sandbox, boolean productionSupport) {
         try {
-            attemptSend(delivery, sandbox);
+            attemptSend(delivery, sandbox, productionSupport);
         } catch (EarningRouteReadFailure failure) {
             // The receipt read can mark the send transaction rollback-only.
             transaction.executeWithoutResult(tx -> {
@@ -84,7 +103,7 @@ public class NativePushDispatcher {
         }
     }
 
-    private void attemptSend(Delivery delivery, int sandbox) {
+    private void attemptSend(Delivery delivery, int sandbox, boolean productionSupport) {
         // ponytail: serialize one installation through the bounded HTTP call. Replace with a fenced gateway if throughput requires it.
         // Locks stay held through send so an accepted registration/removal cannot race with an old binding's send.
         transaction.executeWithoutResult(tx -> {
@@ -102,6 +121,12 @@ public class NativePushDispatcher {
             }
             var notification = mapper.ownedNotification(delivery.notificationId(), delivery.userId());
             if (notification == null) { finish(delivery, "CANCELLED", "NOTIFICATION_REMOVED", null, 0); return; }
+            if (productionSupport && (!"SUPPORT_REPLY".equals(notification.type())
+                    || !"FCM".equals(installation.provider()) || !"android".equals(installation.platform())
+                    || killSwitch.notificationEmergencyStop())) {
+                finish(delivery, "CANCELLED", "SUPPORT_PUSH_NOT_APPLICABLE", null, 0);
+                return;
+            }
             java.time.Instant effectiveExpiry = effectiveExpiry(delivery, installation);
             if (effectiveExpiry != null && !java.time.Instant.now().isBefore(effectiveExpiry)) {
                 finish(delivery, "CANCELLED", "PUSH_EXPIRED", null, 0); return;
@@ -142,7 +167,11 @@ public class NativePushDispatcher {
                     && NativePushService.TEST_APNS_TOPIC.equals(installation.apnsTopic())
                     && mapper.isNewSignInNotice(notification.id(), delivery.userId());
             DirectPushClient.Result result;
-            if (nova || appUpdate || support || earning || installation.apnsTopic() != null) {
+            if (productionSupport) {
+                String language = ffdd.opsconsole.shared.i18n.InterfaceLanguages.baseCode(notification.language());
+                result = provider.sendProductionAndroidSupport(delivery.id(), notification.id(), installation.clientId(),
+                        DirectPushClient.supportReply("zh".equals(language) ? "vi" : language));
+            } else if (nova || appUpdate || support || earning || installation.apnsTopic() != null) {
                 String summary = DirectPushClient.message(notification.language());
                 if (support) summary = DirectPushClient.supportReply(notification.language());
                 if (newSignIn) summary = notification.body();
