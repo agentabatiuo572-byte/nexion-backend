@@ -1,6 +1,8 @@
 package ffdd.opsconsole.platform.application;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.content.push.NativePushService;
 import ffdd.opsconsole.content.push.mapper.NativePushMapper;
@@ -28,7 +30,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class AppUpdateService {
+    private static final String IOS_SIGNING_PREFIX = "ios-signing-";
     private final JdbcTemplate jdbc;
+    private final AppUpdateApkService apkUploads;
     private final ObjectMapper json;
     private final NativePushMapper push;
     private final AdminOperatorRoleResolver adminRoles;
@@ -54,7 +58,9 @@ public class AppUpdateService {
     public record Policy(String releaseId, String artifactId, String versionName, int latestBuild, int minBuild,
                          String updateType, String downloadUrl, String sha256, Text notes, Text reasons, String appId,
                          Integer minNativeBuild, Integer maxNativeBuild, Long sizeBytes, String signature) {}
-    public record Draft(String artifactId, Integer minBuild, Text notes, Text reasons) {}
+    public record SigningVersion(String versionName, JsonNode latestBuild) {}
+    public record Draft(String artifactId, Integer minBuild, Text notes, Text reasons,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) SigningVersion iosSigning) {}
     public record Command(Long revision, UUID requestId, String reason, Draft policy) {}
     public record PublicView(String platform, String decision, Policy policy) {}
     public record Snapshot(String status, Policy live, Policy candidate, boolean restoring, Policy livePackage, Policy liveResource,
@@ -63,13 +69,15 @@ public class AppUpdateService {
     public record AdminView(String platform, long revision, String status, Policy live, Policy candidate, Policy previous,
                             boolean canRestore, boolean restoring, String requestReason, List<Artifact> artifacts,
                             List<String> allowedActions, List<Event> history, Policy livePackage, Policy liveResource,
-                            Policy previousPackage, Policy previousResource, boolean autoPublishOnApproval) {}
+                            Policy previousPackage, Policy previousResource, boolean autoPublishOnApproval, boolean apkUploadEnabled, boolean androidPublishPush, String iosSigningUrl,
+                            boolean iosSigningEntry) {}
 
     // All mutable candidate fields belong to one platform row, locked throughout a command.
     public static class State {
         public String status = "idle";
         public Policy live, candidate, previous;
         public Policy livePackage, liveResource, previousPackage, previousResource;
+        public Policy legacyAndroidPackage;
         public boolean canRestore, restoring;
         public Set<String> editors = new LinkedHashSet<>();
         public String submitter, approver, requestReason;
@@ -79,12 +87,16 @@ public class AppUpdateService {
     private record Row(long revision, State state) {}
     private record Receipt(String action, String actorId, String hash) {}
 
-    public PublicView current(String platform, int build, Integer resourceBuild, String appId, String hostPackage) {
+    public PublicView current(String platform, int build, Integer resourceBuild, String appId, String hostPackage, boolean managedApk) {
         checkPlatform(platform);
         if (build < 1 || (resourceBuild != null && resourceBuild < 0)) throw new BizException("构建号无效");
         State s = load(platform, false).state;
         List<Artifact> available = artifacts(platform);
         Policy pkg = s.livePackage;
+        if (pkg != null && managedApk(pkg.artifactId)
+                && (!managedApk || !NativePushService.TEST_ANDROID_PACKAGE.equals(hostPackage))) {
+            pkg = s.legacyAndroidPackage;
+        }
         if (pkg != null && !currentArtifact(available, pkg)) pkg = null;
         if (pkg != null && testIosPackage(platform, pkg.updateType, pkg.downloadUrl)
                 && !NativePushService.TEST_APNS_TOPIC.equals(hostPackage)) pkg = null;
@@ -138,7 +150,8 @@ public class AppUpdateService {
             case "save" -> {
                 Draft draft = command.policy;
                 if (draft == null || draft.minBuild == null) throw new BizException("请填写版本策略");
-                Artifact a = artifact(platform, draft.artifactId);
+                if (draft.iosSigning != null && draft.artifactId != null) throw new BizException("请选择一种发布来源");
+                Artifact a = draft.iosSigning == null ? artifact(platform, draft.artifactId) : signingArtifact(platform, draft.iosSigning);
                 Policy baseline = "resource".equals(a.updateType) ? state.liveResource : state.livePackage;
                 if (baseline != null && a.latestBuild <= baseline.latestBuild)
                     throw new BizException("构建号必须大于同类线上构建号");
@@ -167,23 +180,27 @@ public class AppUpdateService {
                 Policy baseline = "resource".equals(state.candidate.updateType) ? state.liveResource : state.livePackage;
                 if (baseline != null && state.candidate.latestBuild <= baseline.latestBuild)
                     throw new BizException(409, "请重新选择高于线上版本的安装包");
-                checkArtifact(platform, state.candidate);
+                if (manualIos(state.candidate)) checkSigningCandidate(platform, state.candidate);
+                else checkArtifact(platform, state.candidate);
                 state.editors.add(actor);
                 submit(state, actor, reason);
             }
             case "withdraw", "reject" -> finishCandidate(state, false);
             case "approve" -> {
+                if (!state.restoring && manualIos(state.candidate)) checkSigningCandidate(platform, state.candidate);
                 state.approver = actor;
                 state.status = "approved";
                 if (autoPublish(platform, state)) {
                     Policy candidate = state.candidate;
                     publish(platform, state);
-                    int sandbox = UserAuthEnvironment.resolve(environment).orElseThrow() == UserAuthEnvironment.SANDBOX ? 1 : 0;
-                    push.createIosUpdateNotices(candidate.latestBuild, candidate.versionName, sandbox, NativePushService.TEST_APNS_TOPIC);
-                    push.queueIosUpdateNotices(candidate.latestBuild, sandbox, NativePushService.TEST_APNS_TOPIC);
+                    queuePackageUpdate(platform, candidate);
                 }
             }
-            case "publish" -> publish(platform, state);
+            case "publish" -> {
+                Policy candidate = state.restoring ? null : state.candidate;
+                publish(platform, state);
+                if (androidPublishPush(platform, candidate)) queuePackageUpdate(platform, candidate);
+            }
             default -> throw new BizException("未知操作");
         }
         long revision = row.revision + 1;
@@ -201,19 +218,39 @@ public class AppUpdateService {
         if (state.restoring) {
             checkArtifact(platform, state.previousPackage);
             checkArtifact(platform, state.previousResource);
-        } else checkArtifact(platform, state.candidate);
+        } else {
+            if (manualIos(state.candidate)) registerSigningRelease(platform, state.candidate);
+            checkArtifact(platform, state.candidate);
+        }
         Policy oldPackage = state.livePackage, oldResource = state.liveResource;
         if (state.restoring) {
             state.livePackage = state.previousPackage;
             state.liveResource = state.previousResource;
         } else if ("resource".equals(state.candidate.updateType)) state.liveResource = state.candidate;
         else state.livePackage = state.candidate;
+        if ("android".equals(platform) && oldPackage != null && !managedApk(oldPackage.artifactId)) {
+            state.legacyAndroidPackage = oldPackage;
+        }
         state.previousPackage = oldPackage;
         state.previousResource = oldResource;
         state.previous = state.live;
         state.canRestore = true;
         state.live = state.candidate;
         finishCandidate(state, true);
+    }
+
+    private void queuePackageUpdate(String platform, Policy candidate) {
+        int sandbox = UserAuthEnvironment.resolve(environment).orElseThrow() == UserAuthEnvironment.SANDBOX ? 1 : 0;
+        push.createPackageUpdateNotices(platform, candidate.latestBuild, candidate.versionName, sandbox, NativePushService.TEST_APNS_TOPIC);
+        push.queuePackageUpdateNotices(platform, candidate.latestBuild, sandbox, NativePushService.TEST_APNS_TOPIC);
+    }
+
+    private boolean androidPublishPush(String platform, Policy candidate) {
+        return "android".equals(platform) && candidate != null && "package".equals(candidate.updateType) && apkUploads.enabled();
+    }
+
+    private static boolean managedApk(String id) {
+        return id != null && id.startsWith(AppUpdateApkService.MANAGED_PREFIX);
     }
 
     private boolean autoPublish(String platform, State state) {
@@ -229,9 +266,64 @@ public class AppUpdateService {
                 && testIosInstallUrl.equals(downloadUrl);
     }
 
+    private boolean iosSigningEntry(String platform) {
+        return (UserAuthEnvironment.hasSingleActiveProfile(environment, "dev")
+                || UserAuthEnvironment.hasSingleActiveProfile(environment, "test"))
+                && testIosPackage(platform, "package", testIosInstallUrl);
+    }
+
+    private static boolean manualIos(Policy policy) {
+        return policy != null && policy.artifactId.startsWith(IOS_SIGNING_PREFIX);
+    }
+
+    private Artifact signingArtifact(String platform, SigningVersion input) {
+        if (!iosSigningEntry(platform)) throw new BizException(403, "当前环境不支持超级签版本登记");
+        String version = input.versionName == null ? "" : input.versionName.strip();
+        if (version.isBlank() || version.length() > 48 || version.chars().anyMatch(Character::isISOControl)
+                || input.latestBuild == null || !input.latestBuild.isIntegralNumber() || !input.latestBuild.canConvertToInt()
+                || input.latestBuild.intValue() < 1) {
+            throw new BizException("请输入 iOS 版本号和实际构建号");
+        }
+        int build = input.latestBuild.intValue();
+        var matching = artifacts(platform).stream()
+                .filter(a -> "package".equals(a.updateType) && a.latestBuild == build).findFirst();
+        if (matching.isPresent()) {
+            Artifact existing = matching.get();
+            if (!existing.downloadUrl.equals(testIosInstallUrl) || !existing.versionName.equals(version))
+                throw new BizException(409, "该构建号已登记，版本号或安装地址不一致");
+            return existing;
+        }
+        Integer rows = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM nx_app_update_artifact WHERE platform='ios' AND latest_build=?",
+                Integer.class, build);
+        if (rows != null && rows > 0) throw new BizException(409, "该构建号已有不可用的登记记录");
+        return new Artifact(IOS_SIGNING_PREFIX + build, platform, version, build, "package",
+                testIosInstallUrl, signingFingerprint(version, build), null, null, null, null, null);
+    }
+
+    private String signingFingerprint(String versionName, int build) {
+        // The legacy iOS client requires a hex SHA field for the fixed signing link.
+        // For operator-attested releases this identifies the declared release, not IPA bytes.
+        return digest("ios-signing-v1\n" + testIosInstallUrl + "\n" + build + "\n" + versionName);
+    }
+
+    private void checkSigningCandidate(String platform, Policy policy) {
+        Artifact expected = signingArtifact(platform, new SigningVersion(policy.versionName, json.getNodeFactory().numberNode(policy.latestBuild)));
+        if (!expected.policy(policy.releaseId, policy.minBuild, policy.notes, policy.reasons).equals(policy))
+            throw new BizException(409, "签商发布记录或安装地址已改变，请重新创建草稿");
+    }
+
+    private void registerSigningRelease(String platform, Policy policy) {
+        checkSigningCandidate(platform, policy);
+        jdbc.update("""
+                INSERT INTO nx_app_update_artifact(artifact_id,platform,version_name,latest_build,download_url,sha256)
+                VALUES (?,'ios',?,?,?,?) ON DUPLICATE KEY UPDATE artifact_id=artifact_id
+                """, policy.artifactId, policy.versionName, policy.latestBuild, policy.downloadUrl, policy.sha256);
+    }
+
     private void checkArtifact(String platform, Policy policy) {
         if (policy == null) return; // Approved recovery to the original, empty policy.
-        if (!currentArtifact(artifacts(platform), policy))
+        if (!currentArtifact(artifacts(platform), policy) || (managedApk(policy.artifactId) && !apkUploads.stored(policy.sha256)))
             throw new BizException(409, "当前产物与送审版本不一致");
     }
 
@@ -262,10 +354,18 @@ public class AppUpdateService {
 
     private boolean trusted(Artifact a) {
         if (!a.sha256.matches("[a-f0-9]{64}") || a.latestBuild < 1 || a.versionName.isBlank()) return false;
+        if (a.artifactId.startsWith(IOS_SIGNING_PREFIX)) return iosSigningEntry(a.platform)
+                && "package".equals(a.updateType) && a.downloadUrl.equals(testIosInstallUrl)
+                && a.artifactId.equals(IOS_SIGNING_PREFIX + a.latestBuild)
+                && a.sha256.equals(signingFingerprint(a.versionName, a.latestBuild));
         if ("resource".equals(a.updateType)) return trustedResource(a);
-        if ("android".equals(a.platform))
+        if ("android".equals(a.platform)) {
+            if (managedApk(a.artifactId)) return apkUploads.enabled()
+                    && a.artifactId.equals(AppUpdateApkService.MANAGED_PREFIX + a.sha256)
+                    && a.downloadUrl.equals(androidDownloadOrigin + AppUpdateApkService.DOWNLOAD_PATH + a.sha256 + ".apk");
             return androidDownloadOrigin.matches("https://[a-zA-Z0-9.-]+")
                     && a.downloadUrl.equals(androidDownloadOrigin + "/app-updates/android/" + a.sha256 + ".apk");
+        }
         return testIosPackage(a.platform, a.updateType, a.downloadUrl)
                 || a.downloadUrl.matches("https://apps[.]apple[.]com/(?:[a-z]{2}/)?app/(?:[A-Za-z0-9_%.-]+/)?id[0-9]+");
     }
@@ -377,7 +477,9 @@ public class AppUpdateService {
                         decode(r.getString(5),Snapshot.class),decode(r.getString(6),Snapshot.class)),platform);
         return new AdminView(platform,row.revision,s.status,s.live,s.candidate,s.previous,s.canRestore,s.restoring,
                 s.requestReason,artifacts(platform),actions(platform,s,admin),history,s.livePackage,s.liveResource,
-                s.previousPackage,s.previousResource,autoPublish(platform,s));
+                s.previousPackage,s.previousResource,autoPublish(platform,s),
+                "android".equals(platform) && apkUploads.enabled(), !s.restoring && androidPublishPush(platform, s.candidate),
+                testIosPackage(platform, "package", testIosInstallUrl) ? testIosInstallUrl : null, iosSigningEntry(platform));
     }
 
     private String encode(Object object) {

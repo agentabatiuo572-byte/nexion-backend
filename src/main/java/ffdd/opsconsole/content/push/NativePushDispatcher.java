@@ -149,11 +149,11 @@ public class NativePushDispatcher {
             boolean nova = notification.isNova();
             boolean enhanced = testBusinessAlerts();
             boolean appUpdate = "APP_UPDATE".equals(notification.type());
-            if (appUpdate && (!enhanced || !"ios".equals(installation.platform())
-                    || !NativePushService.TEST_APNS_TOPIC.equals(installation.apnsTopic())
+            if (appUpdate && (!enhanced || !eligibleUpdatePlatform(installation)
                     || installation.appBuild() == null || notification.updateBuild() == null
                     || installation.appBuild() >= notification.updateBuild()
-                    || mapper.activeIosUpdate(notification.updateBuild(), env.getProperty("nexion.app-updates.test-ios-install-url", "")) == 0
+                    || mapper.activePackageUpdate(installation.platform(), notification.updateBuild(), notification.id(),
+                            env.getProperty("nexion.app-updates.test-ios-install-url", "")) == 0
                     || killSwitch.notificationEmergencyStop())) {
                 finish(delivery, "CANCELLED", "APP_UPDATE_NOT_APPLICABLE", null, 0);
                 return;
@@ -171,6 +171,9 @@ public class NativePushDispatcher {
                 String language = ffdd.opsconsole.shared.i18n.InterfaceLanguages.baseCode(notification.language());
                 result = provider.sendProductionAndroidSupport(delivery.id(), notification.id(), installation.clientId(),
                         DirectPushClient.supportReply("zh".equals(language) ? "vi" : language));
+            } else if (appUpdate && "android".equals(installation.platform())) {
+                result = provider.sendTestAndroidUpdate(delivery.id(), notification.id(), installation.clientId(),
+                        Map.of("title", notification.title(), "body", notification.body()));
             } else if (nova || appUpdate || support || earning || installation.apnsTopic() != null) {
                 String summary = DirectPushClient.message(notification.language());
                 if (support) summary = DirectPushClient.supportReply(notification.language());
@@ -202,6 +205,16 @@ public class NativePushDispatcher {
                 finish(delivery, status, result.code(), result.taskId(), "BLOCKED".equals(status) ? 300 : Math.max(result.retryAfterSeconds(), retryDelay(delivery)));
             }
         });
+    }
+
+    private boolean eligibleUpdatePlatform(NativePushMapper.Installation installation) {
+        if ("android".equals(installation.platform())) {
+            return (UserAuthEnvironment.hasSingleActiveProfile(env, "dev") || UserAuthEnvironment.hasSingleActiveProfile(env, "test"))
+                    && "FCM".equals(installation.provider())
+                    && installation.apnsTopic() == null;
+        }
+        return "ios".equals(installation.platform()) && "APNS".equals(installation.provider())
+                && NativePushService.TEST_APNS_TOPIC.equals(installation.apnsTopic());
     }
 
     private void finish(Delivery d, String status, String error, String task, int delay) {
