@@ -22,7 +22,7 @@ def locations():
 
     database = urlsplit(setting("URL").removeprefix("jdbc:"))
     query = """
-        SELECT platform,sha256,'apk',download_url FROM nx_app_update_artifact WHERE platform='android' AND available=1
+        SELECT platform,sha256,'apk',download_url FROM nx_app_update_artifact WHERE platform='android' AND available=1 AND artifact_id NOT LIKE 'apk-sha256-%'
         UNION ALL
         SELECT platform,sha256,'wgt',download_url FROM nx_app_update_resource WHERE available=1 ORDER BY 1,2,3;
     """

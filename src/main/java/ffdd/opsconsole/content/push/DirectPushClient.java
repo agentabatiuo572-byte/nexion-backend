@@ -94,6 +94,15 @@ public class DirectPushClient {
 
     Result send(long deliveryId, long notificationId, String provider, String token, Map<String,String> alert, String apnsTopic,
                 boolean showConfiguredAlert, Instant expiresAt, String threadId) {
+        return send(deliveryId, notificationId, provider, token, alert, apnsTopic, showConfiguredAlert, expiresAt, threadId, null);
+    }
+
+    Result sendTestAndroidUpdate(long deliveryId, long notificationId, String token, Map<String,String> alert) {
+        return send(deliveryId, notificationId, "FCM", token, alert, null, true, null, null, NativePushService.TEST_ANDROID_PACKAGE);
+    }
+
+    private Result send(long deliveryId, long notificationId, String provider, String token, Map<String,String> alert, String apnsTopic,
+                        boolean showConfiguredAlert, Instant expiresAt, String threadId, String androidPackage) {
         boolean testApns = apnsTopic != null;
         if (testApns && !("APNS".equals(provider) && NativePushService.TEST_APNS_TOPIC.equals(apnsTopic)
                 && Boolean.TRUE.equals(env.getProperty("nexion.deployment.public-test", Boolean.class))))
@@ -117,8 +126,10 @@ public class DirectPushClient {
                     return new Result("CANCELLED","PUSH_EXPIRED",null);
                 }
                 long ttl = expiresAt == null ? 3600 : Math.max(1, expiresAt.getEpochSecond() - Instant.now().getEpochSecond());
-                String body=json.writeValueAsString(Map.of("message",Map.of("token",token,"notification",alert,"data",data,
-                        "android",Map.of("priority","high","ttl",ttl+"s","notification",Map.of("channel_id","uvel_notifications")))));
+                Map<String,Object> android = new java.util.HashMap<>(Map.of("priority", "high", "ttl", ttl + "s",
+                        "notification", Map.of("channel_id", "uvel_notifications")));
+                if (androidPackage != null) android.put("restricted_package_name", androidPackage);
+                String body=json.writeValueAsString(Map.of("message",Map.of("token",token,"notification",alert,"data",data,"android",android)));
                 request=request(URI.create("https://fcm.googleapis.com/v1/projects/"+property("fcm.project-id")+"/messages:send"),body)
                         .header("Authorization","Bearer "+access).build();
             } else {

@@ -29,6 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class AppUpdateService {
     private final JdbcTemplate jdbc;
+    private final AppUpdateApkService apkUploads;
     private final ObjectMapper json;
     private final NativePushMapper push;
     private final AdminOperatorRoleResolver adminRoles;
@@ -63,13 +64,14 @@ public class AppUpdateService {
     public record AdminView(String platform, long revision, String status, Policy live, Policy candidate, Policy previous,
                             boolean canRestore, boolean restoring, String requestReason, List<Artifact> artifacts,
                             List<String> allowedActions, List<Event> history, Policy livePackage, Policy liveResource,
-                            Policy previousPackage, Policy previousResource, boolean autoPublishOnApproval) {}
+                            Policy previousPackage, Policy previousResource, boolean autoPublishOnApproval, boolean apkUploadEnabled, boolean androidPublishPush, String iosSigningUrl) {}
 
     // All mutable candidate fields belong to one platform row, locked throughout a command.
     public static class State {
         public String status = "idle";
         public Policy live, candidate, previous;
         public Policy livePackage, liveResource, previousPackage, previousResource;
+        public Policy legacyAndroidPackage;
         public boolean canRestore, restoring;
         public Set<String> editors = new LinkedHashSet<>();
         public String submitter, approver, requestReason;
@@ -79,12 +81,16 @@ public class AppUpdateService {
     private record Row(long revision, State state) {}
     private record Receipt(String action, String actorId, String hash) {}
 
-    public PublicView current(String platform, int build, Integer resourceBuild, String appId, String hostPackage) {
+    public PublicView current(String platform, int build, Integer resourceBuild, String appId, String hostPackage, boolean managedApk) {
         checkPlatform(platform);
         if (build < 1 || (resourceBuild != null && resourceBuild < 0)) throw new BizException("构建号无效");
         State s = load(platform, false).state;
         List<Artifact> available = artifacts(platform);
         Policy pkg = s.livePackage;
+        if (pkg != null && managedApk(pkg.artifactId)
+                && (!managedApk || !NativePushService.TEST_ANDROID_PACKAGE.equals(hostPackage))) {
+            pkg = s.legacyAndroidPackage;
+        }
         if (pkg != null && !currentArtifact(available, pkg)) pkg = null;
         if (pkg != null && testIosPackage(platform, pkg.updateType, pkg.downloadUrl)
                 && !NativePushService.TEST_APNS_TOPIC.equals(hostPackage)) pkg = null;
@@ -178,12 +184,14 @@ public class AppUpdateService {
                 if (autoPublish(platform, state)) {
                     Policy candidate = state.candidate;
                     publish(platform, state);
-                    int sandbox = UserAuthEnvironment.resolve(environment).orElseThrow() == UserAuthEnvironment.SANDBOX ? 1 : 0;
-                    push.createIosUpdateNotices(candidate.latestBuild, candidate.versionName, sandbox, NativePushService.TEST_APNS_TOPIC);
-                    push.queueIosUpdateNotices(candidate.latestBuild, sandbox, NativePushService.TEST_APNS_TOPIC);
+                    queuePackageUpdate(platform, candidate);
                 }
             }
-            case "publish" -> publish(platform, state);
+            case "publish" -> {
+                Policy candidate = state.restoring ? null : state.candidate;
+                publish(platform, state);
+                if (androidPublishPush(platform, candidate)) queuePackageUpdate(platform, candidate);
+            }
             default -> throw new BizException("未知操作");
         }
         long revision = row.revision + 1;
@@ -208,12 +216,29 @@ public class AppUpdateService {
             state.liveResource = state.previousResource;
         } else if ("resource".equals(state.candidate.updateType)) state.liveResource = state.candidate;
         else state.livePackage = state.candidate;
+        if ("android".equals(platform) && oldPackage != null && !managedApk(oldPackage.artifactId)) {
+            state.legacyAndroidPackage = oldPackage;
+        }
         state.previousPackage = oldPackage;
         state.previousResource = oldResource;
         state.previous = state.live;
         state.canRestore = true;
         state.live = state.candidate;
         finishCandidate(state, true);
+    }
+
+    private void queuePackageUpdate(String platform, Policy candidate) {
+        int sandbox = UserAuthEnvironment.resolve(environment).orElseThrow() == UserAuthEnvironment.SANDBOX ? 1 : 0;
+        push.createPackageUpdateNotices(platform, candidate.latestBuild, candidate.versionName, sandbox, NativePushService.TEST_APNS_TOPIC);
+        push.queuePackageUpdateNotices(platform, candidate.latestBuild, sandbox, NativePushService.TEST_APNS_TOPIC);
+    }
+
+    private boolean androidPublishPush(String platform, Policy candidate) {
+        return "android".equals(platform) && candidate != null && "package".equals(candidate.updateType) && apkUploads.enabled();
+    }
+
+    private static boolean managedApk(String id) {
+        return id != null && id.startsWith(AppUpdateApkService.MANAGED_PREFIX);
     }
 
     private boolean autoPublish(String platform, State state) {
@@ -231,7 +256,7 @@ public class AppUpdateService {
 
     private void checkArtifact(String platform, Policy policy) {
         if (policy == null) return; // Approved recovery to the original, empty policy.
-        if (!currentArtifact(artifacts(platform), policy))
+        if (!currentArtifact(artifacts(platform), policy) || (managedApk(policy.artifactId) && !apkUploads.stored(policy.sha256)))
             throw new BizException(409, "当前产物与送审版本不一致");
     }
 
@@ -263,9 +288,13 @@ public class AppUpdateService {
     private boolean trusted(Artifact a) {
         if (!a.sha256.matches("[a-f0-9]{64}") || a.latestBuild < 1 || a.versionName.isBlank()) return false;
         if ("resource".equals(a.updateType)) return trustedResource(a);
-        if ("android".equals(a.platform))
+        if ("android".equals(a.platform)) {
+            if (managedApk(a.artifactId)) return apkUploads.enabled()
+                    && a.artifactId.equals(AppUpdateApkService.MANAGED_PREFIX + a.sha256)
+                    && a.downloadUrl.equals(androidDownloadOrigin + AppUpdateApkService.DOWNLOAD_PATH + a.sha256 + ".apk");
             return androidDownloadOrigin.matches("https://[a-zA-Z0-9.-]+")
                     && a.downloadUrl.equals(androidDownloadOrigin + "/app-updates/android/" + a.sha256 + ".apk");
+        }
         return testIosPackage(a.platform, a.updateType, a.downloadUrl)
                 || a.downloadUrl.matches("https://apps[.]apple[.]com/(?:[a-z]{2}/)?app/(?:[A-Za-z0-9_%.-]+/)?id[0-9]+");
     }
@@ -377,7 +406,9 @@ public class AppUpdateService {
                         decode(r.getString(5),Snapshot.class),decode(r.getString(6),Snapshot.class)),platform);
         return new AdminView(platform,row.revision,s.status,s.live,s.candidate,s.previous,s.canRestore,s.restoring,
                 s.requestReason,artifacts(platform),actions(platform,s,admin),history,s.livePackage,s.liveResource,
-                s.previousPackage,s.previousResource,autoPublish(platform,s));
+                s.previousPackage,s.previousResource,autoPublish(platform,s),
+                "android".equals(platform) && apkUploads.enabled(), !s.restoring && androidPublishPush(platform, s.candidate),
+                testIosPackage(platform, "package", testIosInstallUrl) ? testIosInstallUrl : null);
     }
 
     private String encode(Object object) {

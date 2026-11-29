@@ -129,12 +129,14 @@ public interface NativePushMapper {
         """ + " AND " + LIVE_NOVA_CHANNEL)
     int discoverNova(@Param("sandbox") int sandbox, @Param("testTopic") String testTopic);
 
-    String IOS_UPDATE_INSTALLATIONS = """
+    String PACKAGE_UPDATE_INSTALLATIONS = """
         FROM nx_native_push_installation i
         JOIN nx_user u ON u.id=i.user_id AND u.is_deleted=0 AND u.status='ACTIVE' AND u.sandbox=#{sandbox}
         JOIN nx_app_session_state a ON a.user_id=i.user_id AND a.installation_id=i.installation_id AND a.session_chain_id=i.session_chain_id
         LEFT JOIN nx_user_preference p ON p.user_id=i.user_id AND p.is_deleted=0
-        WHERE i.platform='ios' AND i.provider='APNS' AND i.apns_topic=#{testTopic}
+        WHERE i.platform=#{platform}
+          AND ((i.platform='ios' AND i.provider='APNS' AND i.apns_topic=#{testTopic})
+            OR (i.platform='android' AND i.provider='FCM' AND i.apns_topic IS NULL))
           AND i.active=1 AND i.permission='granted' AND i.app_build<#{build} AND COALESCE(p.notify_system,1)=1
           AND EXISTS(SELECT 1 FROM nx_user_session s WHERE s.user_id=i.user_id AND s.installation_id=i.installation_id
               AND s.session_chain_id=i.session_chain_id AND s.app_session_version=a.app_session_version
@@ -144,15 +146,15 @@ public interface NativePushMapper {
 
     @Insert("""
         INSERT IGNORE INTO nx_notification(biz_no,user_id,type,title,body,cta_href,push_status)
-        SELECT DISTINCT CONCAT('APP_UPDATE:ios:',#{build}),u.id,'APP_UPDATE',
+        SELECT DISTINCT CONCAT('APP_UPDATE:',#{platform},':',#{build}),u.id,'APP_UPDATE',
           CASE LOWER(LEFT(u.language,2)) WHEN 'zh' THEN '有新版本' WHEN 'vi' THEN 'Có phiên bản mới' ELSE 'New version available' END,
           CASE LOWER(LEFT(u.language,2))
             WHEN 'zh' THEN CONCAT(#{versionName},' 已发布，点击查看更新。')
             WHEN 'vi' THEN CONCAT('Phiên bản ',#{versionName},' đã phát hành. Nhấn để xem bản cập nhật.')
             ELSE CONCAT('Version ',#{versionName},' is ready. Tap to view the update.')
           END, '/pages/me/app-update', 'NATIVE_ONLY'
-        """ + IOS_UPDATE_INSTALLATIONS)
-    int createIosUpdateNotices(@Param("build") int build, @Param("versionName") String versionName,
+        """ + PACKAGE_UPDATE_INSTALLATIONS)
+    int createPackageUpdateNotices(@Param("platform") String platform, @Param("build") int build, @Param("versionName") String versionName,
                                @Param("sandbox") int sandbox, @Param("testTopic") String testTopic);
 
     @Insert("""
@@ -162,23 +164,26 @@ public interface NativePushMapper {
         FROM (
           SELECT i.installation_id,i.user_id,i.binding_epoch,
                  ROW_NUMBER() OVER(PARTITION BY i.user_id ORDER BY i.updated_at DESC,i.installation_id) AS preference
-        """ + IOS_UPDATE_INSTALLATIONS + """
+        """ + PACKAGE_UPDATE_INSTALLATIONS + """
         ) d
-        JOIN nx_notification n ON n.user_id=d.user_id AND n.biz_no=CONCAT('APP_UPDATE:ios:',#{build})
+        JOIN nx_notification n ON n.user_id=d.user_id AND n.biz_no=CONCAT('APP_UPDATE:',#{platform},':',#{build})
         LEFT JOIN nx_native_push_delivery prior ON prior.notification_id=n.id
         WHERE d.preference=1 AND n.is_deleted=0 AND prior.id IS NULL
         """)
-    int queueIosUpdateNotices(@Param("build") int build, @Param("sandbox") int sandbox, @Param("testTopic") String testTopic);
+    int queuePackageUpdateNotices(@Param("platform") String platform, @Param("build") int build, @Param("sandbox") int sandbox, @Param("testTopic") String testTopic);
 
     @Select("""
         SELECT COUNT(*) FROM nx_app_update_platform s
         JOIN nx_app_update_artifact a ON a.artifact_id=JSON_UNQUOTE(JSON_EXTRACT(s.state_json,'$.livePackage.artifactId'))
-        WHERE s.platform='ios' AND a.platform='ios' AND a.available=TRUE AND a.latest_build=#{build}
-          AND a.download_url=#{downloadUrl}
+        JOIN nx_notification n ON n.id=#{notificationId} AND n.type='APP_UPDATE'
+          AND n.biz_no=CONCAT('APP_UPDATE:',#{platform},':',#{build})
+        WHERE s.platform=#{platform} AND a.platform=#{platform} AND a.available=TRUE AND a.latest_build=#{build}
+          AND (#{platform}='android' OR a.download_url=#{iosUrl})
           AND a.download_url=JSON_UNQUOTE(JSON_EXTRACT(s.state_json,'$.livePackage.downloadUrl'))
           AND a.sha256=JSON_UNQUOTE(JSON_EXTRACT(s.state_json,'$.livePackage.sha256'))
         """)
-    int activeIosUpdate(@Param("build") int build, @Param("downloadUrl") String downloadUrl);
+    int activePackageUpdate(@Param("platform") String platform, @Param("build") int build,
+                            @Param("notificationId") long notificationId, @Param("iosUrl") String iosUrl);
 
     @Select("""
         SELECT id,notification_id,installation_id,user_id,binding_epoch,attempts,lease_token,expires_at,thread_id
@@ -249,7 +254,7 @@ public interface NativePushMapper {
                 AND n.biz_no LIKE 'NATIVE1:EARNING:%'
                 AND EXISTS (SELECT 1 FROM nx_native_push_delivery d WHERE d.notification_id=n.id AND d.user_id=n.user_id))
             OR (((n.biz_no LIKE 'NOVA-%' AND LEFT(n.type,5)='NOVA_')
-                OR (n.biz_no LIKE 'APP_UPDATE:ios:%' AND n.type='APP_UPDATE')) AND EXISTS
+                OR ((n.biz_no LIKE 'APP_UPDATE:ios:%' OR n.biz_no LIKE 'APP_UPDATE:android:%') AND n.type='APP_UPDATE')) AND EXISTS
               (SELECT 1 FROM nx_native_push_delivery d WHERE d.notification_id=n.id AND d.user_id=n.user_id)))
         """)
     Notification ownedNotification(@Param("id") long id, @Param("user") long user);
