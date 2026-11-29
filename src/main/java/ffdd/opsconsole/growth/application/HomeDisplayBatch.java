@@ -36,21 +36,38 @@ public record HomeDisplayBatch(long sequence, boolean enabled, long startAt, lon
 
     public HomeDisplayBatch extend(long now, long onlineMin, long onlineMax, long paidMin, long paidMax,
                                   LongBinaryOperator random) {
-        int consumed = index(now);
+        return extend(now, startAt, 1, onlineMin, onlineMax, 1, paidMin, paidMax, random);
+    }
+
+    HomeDisplayBatch extend(long now, long anchorAt, int onlineInterval, long onlineMin, long onlineMax,
+                            int paidInterval, long paidMin, long paidMax, LongBinaryOperator random) {
+        int current = index(now);
+        // Clients need the previous second to show the current payout delta when the batch rolls.
+        int consumed = paidInterval > 1 ? Math.max(0, current - 1) : current;
         long nextStart = startAt + consumed * 1000L;
-        // A server outage does not invent missed activity. Resume at the last durable balance.
-        if (now >= startAt + online.length * 1000L) nextStart = now;
         long[] nextOnline = Arrays.copyOfRange(online, consumed, online.length);
         long[] nextPaid = Arrays.copyOfRange(paidCents, consumed, paidCents.length);
         Long[] nextJobs = Arrays.copyOfRange(activeJobs, consumed, activeJobs.length);
+        // A server outage does not invent missed activity. Resume at the last durable balance.
+        if (now >= startAt + online.length * 1000L) {
+            nextStart = now - Math.floorMod(now - anchorAt, 1000L) - (current - consumed) * 1000L;
+            if (current > consumed) {
+                nextOnline[0] = nextOnline[1];
+                nextPaid[0] = nextPaid[1];
+                nextJobs[0] = nextJobs[1];
+            }
+        }
         int kept = nextOnline.length;
         nextOnline = Arrays.copyOf(nextOnline, WINDOW_SECONDS + 1);
         nextPaid = Arrays.copyOf(nextPaid, WINDOW_SECONDS + 1);
         nextJobs = Arrays.copyOf(nextJobs, WINDOW_SECONDS + 1);
+        // The window rolls forward, but both growth schedules keep their original anchor.
+        long elapsed = Math.floorDiv(nextStart - anchorAt, 1000L);
         for (int i = kept; i <= WINDOW_SECONDS; i++) {
-            long onlineStep = random.applyAsLong(onlineMin, onlineMax + 1);
+            long onlineStep = (elapsed + i) % onlineInterval == 0 ? random.applyAsLong(onlineMin, onlineMax + 1) : 0;
+            long paidStep = (elapsed + i) % paidInterval == 0 ? random.applyAsLong(paidMin, paidMax + 1) : 0;
             nextOnline[i] = Math.min(9_000_000_000_000L, Math.addExact(nextOnline[i - 1], onlineStep));
-            nextPaid[i] = Math.min(900_000_000_000_000L, Math.addExact(nextPaid[i - 1], random.applyAsLong(paidMin, paidMax + 1)));
+            nextPaid[i] = Math.min(900_000_000_000_000L, Math.addExact(nextPaid[i - 1], paidStep));
             if (nextJobs[i - 1] != null) {
                 nextJobs[i] = Math.min(MAX_ACTIVE_JOBS, nextJobs[i - 1] + onlineStep);
             }

@@ -43,11 +43,15 @@ public class OpsGrowthCommandBoundary {
         String normalizedTarget = target == null || target.isBlank() ? "GLOBAL" : target.trim();
         String scope = commandScope(normalizedModule, normalizedOperation, normalizedTarget, request);
         String requestText = String.valueOf(request);
-        // Keep the two older H9 request fingerprints. An explicitly cleared base is its own command.
-        if (request instanceof GrowthPublicStatsUpdateRequest h9 && h9.activeJobsBase() == null) {
-            requestText = requestText.substring(0, requestText.length() - ", activeJobsBase=null]".length()) + "]";
-            if (h9.globeDisplay() == null) {
-                requestText = requestText.substring(0, requestText.length() - ", globeDisplay=null]".length()) + "]";
+        // Keep fingerprints of H9 commands prepared before the interval fields existed.
+        if (request instanceof GrowthPublicStatsUpdateRequest h9
+                && h9.homeOnlineIntervalSec() == null && h9.homePaidIntervalSec() == null) {
+            requestText = requestText.substring(0, requestText.length() - ", homeOnlineIntervalSec=null, homePaidIntervalSec=null]".length()) + "]";
+            if (h9.activeJobsBase() == null) {
+                requestText = requestText.substring(0, requestText.length() - ", activeJobsBase=null]".length()) + "]";
+                if (h9.globeDisplay() == null) {
+                    requestText = requestText.substring(0, requestText.length() - ", globeDisplay=null]".length()) + "]";
+                }
             }
         }
         String requestHash = hash(scope + "|" + requestText);
