@@ -2,6 +2,7 @@ package ffdd.opsconsole.platform.application;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.content.push.NativePushService;
 import ffdd.opsconsole.content.push.mapper.NativePushMapper;
@@ -57,7 +58,7 @@ public class AppUpdateService {
     public record Policy(String releaseId, String artifactId, String versionName, int latestBuild, int minBuild,
                          String updateType, String downloadUrl, String sha256, Text notes, Text reasons, String appId,
                          Integer minNativeBuild, Integer maxNativeBuild, Long sizeBytes, String signature) {}
-    public record SigningVersion(String versionName, Integer latestBuild) {}
+    public record SigningVersion(String versionName, JsonNode latestBuild) {}
     public record Draft(String artifactId, Integer minBuild, Text notes, Text reasons,
                         @JsonInclude(JsonInclude.Include.NON_NULL) SigningVersion iosSigning) {}
     public record Command(Long revision, UUID requestId, String reason, Draft policy) {}
@@ -277,13 +278,15 @@ public class AppUpdateService {
 
     private Artifact signingArtifact(String platform, SigningVersion input) {
         if (!iosSigningEntry(platform)) throw new BizException(403, "当前环境不支持超级签版本登记");
-        String version = input.versionName == null ? "" : input.versionName.trim();
-        if (version.isEmpty() || version.length() > 48 || version.chars().anyMatch(Character::isISOControl)
-                || input.latestBuild == null || input.latestBuild < 1) {
+        String version = input.versionName == null ? "" : input.versionName.strip();
+        if (version.isBlank() || version.length() > 48 || version.chars().anyMatch(Character::isISOControl)
+                || input.latestBuild == null || !input.latestBuild.isIntegralNumber() || !input.latestBuild.canConvertToInt()
+                || input.latestBuild.intValue() < 1) {
             throw new BizException("请输入 iOS 版本号和实际构建号");
         }
+        int build = input.latestBuild.intValue();
         var matching = artifacts(platform).stream()
-                .filter(a -> "package".equals(a.updateType) && a.latestBuild == input.latestBuild).findFirst();
+                .filter(a -> "package".equals(a.updateType) && a.latestBuild == build).findFirst();
         if (matching.isPresent()) {
             Artifact existing = matching.get();
             if (!existing.downloadUrl.equals(testIosInstallUrl) || !existing.versionName.equals(version))
@@ -292,10 +295,10 @@ public class AppUpdateService {
         }
         Integer rows = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM nx_app_update_artifact WHERE platform='ios' AND latest_build=?",
-                Integer.class, input.latestBuild);
+                Integer.class, build);
         if (rows != null && rows > 0) throw new BizException(409, "该构建号已有不可用的登记记录");
-        return new Artifact(IOS_SIGNING_PREFIX + input.latestBuild, platform, version, input.latestBuild, "package",
-                testIosInstallUrl, signingFingerprint(version, input.latestBuild), null, null, null, null, null);
+        return new Artifact(IOS_SIGNING_PREFIX + build, platform, version, build, "package",
+                testIosInstallUrl, signingFingerprint(version, build), null, null, null, null, null);
     }
 
     private String signingFingerprint(String versionName, int build) {
@@ -305,7 +308,7 @@ public class AppUpdateService {
     }
 
     private void checkSigningCandidate(String platform, Policy policy) {
-        Artifact expected = signingArtifact(platform, new SigningVersion(policy.versionName, policy.latestBuild));
+        Artifact expected = signingArtifact(platform, new SigningVersion(policy.versionName, json.getNodeFactory().numberNode(policy.latestBuild)));
         if (!expected.policy(policy.releaseId, policy.minBuild, policy.notes, policy.reasons).equals(policy))
             throw new BizException(409, "签商发布记录或安装地址已改变，请重新创建草稿");
     }
