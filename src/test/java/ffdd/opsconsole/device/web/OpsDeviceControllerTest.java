@@ -191,7 +191,7 @@ class OpsDeviceControllerTest {
                 null,
                 null,
                 null,
-                new ffdd.opsconsole.device.dto.TaskSimulationSettings(null, null, null, null, null),
+                new ffdd.opsconsole.device.dto.TaskSimulationSettings(null, null, null),
                 "PHONE");
         DeviceTaskPriceRequest price = new DeviceTaskPriceRequest(new BigDecimal("0.60"), "rebalance", "superadmin");
         DeviceTaskStatusRequest status = new DeviceTaskStatusRequest("inactive", "retire", "superadmin");
