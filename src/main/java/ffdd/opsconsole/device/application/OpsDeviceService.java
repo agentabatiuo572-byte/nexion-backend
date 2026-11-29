@@ -140,6 +140,8 @@ import org.springframework.util.StringUtils;
 public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditReplayable {
     @org.springframework.beans.factory.annotation.Autowired
     private HostingCenterService hostingCenters;
+    @org.springframework.beans.factory.annotation.Autowired
+    private CatalogProductSeriesService catalogSeries;
 
     private static final ObjectMapper E1_AUDIT_JSON = new ObjectMapper();
     private static final Set<String> RESTORABLE_STATUSES = Set.of("RECYCLED");
@@ -407,25 +409,29 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public ApiResult<DeviceSkuView> createSku(String idempotencyKey, DeviceSkuUpsertRequest request) {
+        return createSku(idempotencyKey, request, null);
+    }
+
+    private ApiResult<DeviceSkuView> createSku(String idempotencyKey, DeviceSkuUpsertRequest request, String catalogCode) {
         String scope = "E1_SKU_CREATE";
         if (request != null) request.validateStoreDisplayControls();
         if (request == null || request.createRequestId() == null) {
             // Existing clients can still recover a successful old operation key.
-            SkuWriteReplay replay = skuWriteReplay(scope, idempotencyKey, "", request, null);
+            SkuWriteReplay replay = skuWriteReplay(scope, idempotencyKey, "", request, null, catalogCode);
             if (replay.response() != null) return replay.response();
             if (request == null || A2ReplayContext.operationId() == null) {
                 return ApiResult.fail(422, "SKU_CREATE_REQUEST_ID_REQUIRED");
             }
             // An old frozen A2 ticket retains the actual SKU identity it reviewed.
             return e1IdempotentHashed(scope, idempotencyKey, replay.requestHash(),
-                    () -> createSkuOnce(idempotencyKey, request, null));
+                    () -> createSkuOnce(idempotencyKey, request, null, catalogCode));
         }
-        SkuCreateDraft input = skuCreateDraft(request);
+        SkuCreateDraft input = skuCreateDraft(request, catalogCode);
         if (A2ReplayContext.isReplaying()) {
             var draft = skuCreateRequests.claimForReplay(input.createRequestId(), input.businessHash(),
                     A2ReplayContext.operationId());
             return draft.resultSkuId() == null
-                    ? createSkuOnce(idempotencyKey, request, draft.requestId())
+                    ? createSkuOnce(idempotencyKey, request, draft.requestId(), catalogCode)
                     : ApiResult.ok(skuCreateRequests.result(draft));
         }
         var command = requireE1Command(idempotencyKey, request.reason());
@@ -442,13 +448,13 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
                 }
                 throw new BizException(409, "SKU_CREATE_REQUEST_ALREADY_PROPOSED");
             }
-            return createSkuOnce(idempotencyKey, request, draft.requestId());
+            return createSkuOnce(idempotencyKey, request, draft.requestId(), catalogCode);
         });
     }
 
     private ApiResult<DeviceSkuView> createSkuOnce(
-            String idempotencyKey, DeviceSkuUpsertRequest incomingRequest, String createRequestId) {
-        DeviceSkuUpsertRequest request = monthlyTargetRequest(incomingRequest, null, true, createRequestId);
+            String idempotencyKey, DeviceSkuUpsertRequest incomingRequest, String createRequestId, String catalogCode) {
+        DeviceSkuUpsertRequest request = monthlyTargetRequest(incomingRequest, null, true, createRequestId, catalogCode);
         ApiResult<DeviceSkuView> guard = requireSkuCommand(idempotencyKey, request);
         if (guard != null) return guard;
         ApiResult<DeviceSkuView> mediaObjectGuard = requireSkuMediaObject(request);
@@ -484,6 +490,8 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         }
         LocalDateTime changedAt = LocalDateTime.now(clock);
         DeviceSkuView created = catalogRepository.createSku(skuId, writeRequest, changedAt);
+        if (catalogCode != null && !catalogCode.equals(writeRequest.seriesCode()))
+            catalogSeries.bind(skuId, new CatalogProductSeriesService.Selection(catalogCode, writeRequest.seriesCode(), true));
         simulationPolicies.saveProduct(skuId,classes,"on".equals(created.status()),changedAt);
         created=created.withTaskPolicy(simulationPolicies.productView(skuId));
         if (number != null) skuCreateRequests.finish(createRequestId, number, created);
@@ -504,16 +512,21 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     @Transactional
     public ApiResult<DeviceSkuView> updateSku(
             String skuId, String expectedUpdatedAt, String idempotencyKey, DeviceSkuUpsertRequest request) {
+        return updateSku(skuId, expectedUpdatedAt, idempotencyKey, request, null);
+    }
+
+    private ApiResult<DeviceSkuView> updateSku(
+            String skuId, String expectedUpdatedAt, String idempotencyKey, DeviceSkuUpsertRequest request, String catalogCode) {
         String scope = "E1_SKU_UPDATE";
         if (request != null) request.validateStoreDisplayControls();
         SkuRevision revision = parseSkuRevision(expectedUpdatedAt);
         String revisionText = revision.value() == null ? expectedUpdatedAt : revision.value().toString();
-        SkuWriteReplay replay = skuWriteReplay(scope, idempotencyKey, skuId, request, revisionText);
+        SkuWriteReplay replay = skuWriteReplay(scope, idempotencyKey, skuId, request, revisionText, catalogCode);
         if (replay.response() != null) {
             return replay.response();
         }
         DeviceSkuUpsertRequest incomingRequest=request;
-        request = monthlyTargetRequest(request, catalogRepository.findSku(normalizeId(skuId)).orElse(null), true, null);
+        request = monthlyTargetRequest(request, catalogRepository.findSku(normalizeId(skuId)).orElse(null), true, null, catalogCode);
         ApiResult<DeviceSkuView> guard = requireSkuCommand(idempotencyKey, request);
         if (guard != null) {
             return guard;
@@ -575,7 +588,8 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         boolean newlyListed=!"on".equals(before.status()) && "on".equals(nextStatus);
         boolean targetChanged=!sameAmount(before.monthlyTargetUsdt(),effectiveWriteRequest.monthlyTargetUsdt())
                 ||!sameAmount(before.monthlyTargetBandPct(),effectiveWriteRequest.monthlyTargetBandPct());
-        boolean seriesChanged = !Objects.equals(before.seriesCode(), effectiveWriteRequest.seriesCode());
+        var selection = catalogSelection(incomingRequest, before, catalogCode, true);
+        boolean seriesChanged = selection.changed();
         if (seriesChanged && before.seriesLocked()) return ApiResult.fail(409, "SKU_SERIES_LOCKED");
         if ((scopeChanged || newlyListed || targetChanged || seriesChanged || storeDisplayControlsChanged(
                 effectiveWriteRequest, before.displaySoldBase(), before.liveActivityVisible(), before.storeSortOrder())) && !A2ReplayContext.isReplaying()) {
@@ -601,9 +615,9 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
                 "on".equals(nextStatus) && !legacyOnSaleMaintenance,
                 Boolean.TRUE.equals(effectiveWriteRequest.clearMonthlyTarget()));
         LocalDateTime changedAt = LocalDateTime.now(clock);
-        DeviceSkuView updated = catalogRepository.updateSku(
-                        normalized, effectiveWriteRequest, expectedRevision, changedAt)
-                .orElse(null);
+        DeviceSkuView updated = (selection.changed()
+                ? catalogRepository.updateSku(normalized, effectiveWriteRequest, expectedRevision, changedAt, selection.code())
+                : catalogRepository.updateSku(normalized, effectiveWriteRequest, expectedRevision, changedAt)).orElse(null);
         if (updated == null) {
             return ApiResult.fail(409, "SKU_VERSION_CONFLICT");
         }
@@ -3782,18 +3796,27 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     }
 
     private static boolean sameAmount(BigDecimal a,BigDecimal b) { return a==null?b==null:b!=null && a.compareTo(b)==0; }
+    private CatalogProductSeriesService.Selection catalogSelection(DeviceSkuUpsertRequest request, DeviceSkuView before,
+                                                                   String catalogCode, boolean forUpdate) {
+        boolean share = before == null ? "Share".equals(normalizeExact(request.tier()))
+                : "SHARE".equals(before.productType()) || "CLOUD_SHARE".equals(before.productType());
+        String family = before == null ? null : before.seriesCode();
+        // Keep the legacy field on its existing fixed-rule contract.
+        if (catalogCode == null) requireStoreSkuSeries(request.seriesCode() == null ? family : request.seriesCode(),
+                share ? "SHARE" : "DEVICE");
+        String requested = catalogCode != null ? catalogCode
+                : Objects.equals(request.seriesCode(), family) ? null : request.seriesCode();
+        return catalogSeries.selection(requested, before == null ? null : before.skuId(), family,
+                before != null && before.seriesLocked(), share, forUpdate);
+    }
+
     private DeviceSkuUpsertRequest monthlyTargetRequest(
-            DeviceSkuUpsertRequest request, DeviceSkuView before, boolean approval, String createRequestId) {
+            DeviceSkuUpsertRequest request, DeviceSkuView before, boolean approval, String createRequestId, String catalogCode) {
         if(request==null)return null;
         String key = before != null ? before.skuId() : createRequestId != null ? createRequestId
                 : normalizeSkuId(request.skuId(), request.name());
-        // Existing product_type is retained by catalog updates; new products derive it from tier.
-        String productType=before==null ? ("Share".equals(normalizeExact(request.tier())) ? "SHARE" : "DEVICE") : before.productType();
         boolean listing="on".equals(normalizeSkuStatus(request.status())) && (before==null || !"on".equals(before.status()));
-        String series = request.seriesCode() == null && before != null ? before.seriesCode() : request.seriesCode();
-        requireStoreSkuSeries(series, productType);
-        if (before != null && before.seriesLocked() && !Objects.equals(before.seriesCode(), series))
-            throw new BizException(409, "SKU_SERIES_LOCKED");
+        String series = catalogSelection(request, before, catalogCode, approval).ruleFamily();
         boolean clear=Boolean.TRUE.equals(request.clearMonthlyTarget());
         BigDecimal target=clear?null:request.monthlyTargetUsdt()!=null?request.monthlyTargetUsdt():before==null?null:before.monthlyTargetUsdt();
         BigDecimal band=clear?null:request.monthlyTargetBandPct()!=null?request.monthlyTargetBandPct():before==null?null:before.monthlyTargetBandPct();
@@ -5784,17 +5807,18 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
 
     @SuppressWarnings("unchecked")
     private SkuWriteReplay skuWriteReplay(String scope, String key, String skuId,
-            DeviceSkuUpsertRequest request, String revision) {
+            DeviceSkuUpsertRequest request, String revision, String catalogCode) {
         // The wrapper distinguishes raw hashes from old normalized hashes and preserves actor binding.
-        String requestHash = e1RequestHashStructured(scope, skuId,
-                detail("rawRequest", request, "operator", operator(request == null ? null : request.operator()),
-                        "expectedUpdatedAt", revision));
+        var body = detail("rawRequest", request, "operator", operator(request == null ? null : request.operator()),
+                "expectedUpdatedAt", revision);
+        if (catalogCode != null) body.put("catalogSeriesCode", catalogCode);
+        String requestHash = e1RequestHashStructured(scope, skuId, body);
         var active = idempotencyService.activeRequest(scope, key);
         if (active == null) {
             return new SkuWriteReplay(requestHash, null);
         }
         String storedHash = active.requestHash();
-        if (!storedHash.equals(requestHash) && !matchesLegacySkuHash(scope, skuId, request, revision, active)) {
+        if (!storedHash.equals(requestHash) && (catalogCode != null || !matchesLegacySkuHash(scope, skuId, request, revision, active))) {
             throw new BizException(409, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
         }
         if (!active.hasReceipt()) {
@@ -6189,11 +6213,11 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
                 });
             }
             case "e1_sku_create" -> {
-                return createSku(idem, buildSkuUpsertRequest(p, reason, operator));
+                return createSku(idem, buildSkuUpsertRequest(p, reason, operator), str(p, "catalogSeriesCode"));
             }
             case "e1_sku_update" -> {
                 return updateSku(str(p, "skuId"), str(p, "expectedUpdatedAt"), idem,
-                        buildSkuUpsertRequest(p, reason, operator));
+                        buildSkuUpsertRequest(p, reason, operator), str(p, "catalogSeriesCode"));
             }
             case "e1_sku_status" -> {
                 DeviceSkuStatusRequest req = new DeviceSkuStatusRequest(str(p, "status"), reason, operator);
@@ -6262,6 +6286,10 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
             }
             case HostingCenterService.OPERATION -> {
                 return ApiResult.ok(hostingCenters.apply(p, operator, reason));
+            }
+            case CatalogProductSeriesService.OPERATION -> {
+                catalogSeries.apply(p, operator, reason);
+                return ApiResult.ok(null);
             }
             case "e1_early_access_update" -> {
                 DeviceEarlyAccessUpdateRequest req = new DeviceEarlyAccessUpdateRequest(
@@ -6395,10 +6423,10 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
 
     /** Resolves the draft identity before reading current business state, so retries can recover an existing result. */
     public SkuCreateDraft skuCreateDraft(AuditReplayCommand command) {
-        return skuCreateDraft(buildSkuUpsertRequest(command.params(), null, null));
+        return skuCreateDraft(buildSkuUpsertRequest(command.params(), null, null), str(command.params(), "catalogSeriesCode"));
     }
 
-    private SkuCreateDraft skuCreateDraft(DeviceSkuUpsertRequest request) {
+    private SkuCreateDraft skuCreateDraft(DeviceSkuUpsertRequest request, String catalogCode) {
         String createRequestId = SkuCreateRequests.requestId(request.createRequestId());
         var payload = (com.fasterxml.jackson.databind.node.ObjectNode) E1_AUDIT_JSON.valueToTree(request);
         payload.remove(List.of("skuId", "createRequestId", "reason", "operator", "sold", "imagePreviewUrl"));
@@ -6414,6 +6442,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
             payload.get("taglineTranslations").fields().forEachRemaining(field -> translations.put(field.getKey(), field.getValue()));
             payload.set("taglineTranslations", E1_AUDIT_JSON.valueToTree(translations));
         }
+        if (catalogCode != null) payload.put("catalogSeriesCode", catalogCode);
         return new SkuCreateDraft(createRequestId, e1RequestHashStructured("E1_SKU_CREATE_DRAFT", createRequestId, payload),
                 normalizeText(request.name()), normalizeExact(request.tier()), request.seriesCode());
     }
@@ -6439,7 +6468,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
             if (!Objects.equals(before.updatedAt(), revision.value()))
                 throw new BizException(409, "SKU_VERSION_CONFLICT");
         }
-        input=monthlyTargetRequest(input,before,false,createRequestId);
+        input=monthlyTargetRequest(input,before,false,createRequestId,str(params,"catalogSeriesCode"));
         String inventoryError = skuInventoryError(input);
         if (inventoryError != null) throw new BizException(OpsErrorCode.VALIDATION_FAILED.httpStatus(), inventoryError);
         DeviceSkuUpsertRequest after = normalizeSkuPhaseRequest(input,
@@ -6448,6 +6477,20 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
             after = withTrialEligible(after, before != null && Boolean.TRUE.equals(before.trialEligible()));
         var classes=simulationPolicies.writePools(skuId,after.allowedPoolCodes(),before==null?List.of():before.allowedPoolCodes());
         return new SkuProposalReview(skuId,before,after,classes,createRequestId);
+    }
+
+    public CatalogProductSeriesService.Review reviewCatalogSeries(Map<String,Object> params) {
+        return catalogSeries.review(params);
+    }
+
+    public record SkuCatalogSeriesReview(String beforeCode, String beforeName, String afterCode, String afterName) {}
+
+    public SkuCatalogSeriesReview skuCatalogSeriesReview(AuditReplayCommand command, SkuProposalReview review) {
+        var before = review.before();
+        var prior = before == null ? null : catalogSeries.selectedCode(before.skuId(), before.seriesCode());
+        var next = catalogSelection(buildSkuUpsertRequest(command.params(), null, null), before,
+                str(command.params(), "catalogSeriesCode"), false).code();
+        return new SkuCatalogSeriesReview(prior, catalogSeries.label(prior), next, catalogSeries.label(next));
     }
 
     public void skuStatusReview(Map<String,Object> params) {

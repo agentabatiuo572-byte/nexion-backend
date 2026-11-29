@@ -29,6 +29,10 @@ public interface DeviceCatalogRepository {
     Optional<DeviceSkuView> updateSku(
             String skuId, DeviceSkuUpsertRequest request, LocalDateTime expectedUpdatedAt, LocalDateTime now);
 
+    default Optional<DeviceSkuView> updateSku(String skuId, DeviceSkuUpsertRequest request,
+            LocalDateTime expectedUpdatedAt, LocalDateTime now, String catalogSeriesCode) {
+        return updateSku(skuId, request, expectedUpdatedAt, now);
+    }
     Optional<DeviceSkuView> updateSkuStatus(
             String skuId, String status, LocalDateTime expectedUpdatedAt, LocalDateTime now);
 

@@ -63,6 +63,7 @@ import ffdd.opsconsole.device.application.MonthlyTargetRewardOutOfRangeException
 import ffdd.opsconsole.treasury.application.TreasuryThresholdApproval;
 import ffdd.opsconsole.device.application.E2TaskPricingApproval;
 import ffdd.opsconsole.device.application.HostingCenterService;
+import ffdd.opsconsole.device.application.CatalogProductSeriesService;
 import ffdd.opsconsole.device.application.OpsDeviceService.SkuCreateDraft;
 import ffdd.opsconsole.device.application.SkuCreateRequests;
 import ffdd.opsconsole.device.domain.DeviceSkuView;
@@ -609,6 +610,13 @@ public class OpsAuditCenterService {
                 }
                 var disclosureReview = replayBusinessPermissionGuard.freezeDisclosureReview(command);
                 if (disclosureReview != null) stored.set("disclosureReview", objectMapper.valueToTree(disclosureReview));
+                if (isCatalogSeriesCommand(command)) {
+                    var review = devices.reviewCatalogSeries(command.params());
+                    var metadata = stored.putObject(CatalogProductSeriesService.REVIEW_FIELD);
+                    var writer = objectMapper.writerWithDefaultPrettyPrinter();
+                    metadata.put("before", review.before() == null ? "未创建" : writer.writeValueAsString(review.before()));
+                    metadata.put("after", writer.writeValueAsString(review.after()));
+                }
                 if (isHostingCenterCommand(command)) {
                     var review = hostingCenters.review(command.params());
                     ticket.setBeforeValue("托管机房清单 r" + review.before().revision());
@@ -692,6 +700,13 @@ public class OpsAuditCenterService {
                         com.fasterxml.jackson.databind.JsonNode current = objectMapper.valueToTree(review.before());
                         after.fieldNames().forEachRemaining(key -> before.set(key, current.path(key)));
                     }
+                    var series = devices.skuCatalogSeriesReview(command, review);
+                    if (series.beforeCode() != null) {
+                        before.put("catalogSeriesCode", series.beforeCode());
+                        before.put("catalogSeriesName", series.beforeName());
+                    }
+                    after.put("catalogSeriesCode", series.afterCode());
+                    after.put("catalogSeriesName", series.afterName());
                     before.put("displaySoldBase", currentBase);
                     before.put("liveActivityVisible", currentVisibility);
                     ticket.setSourceDomain("E1");
@@ -2030,6 +2045,7 @@ public class OpsAuditCenterService {
             stored.remove(A4RegistryApproval.MAKER_FIELD);
             var skuReview = stored.remove("skuReview");
             stored.remove(HostingCenterService.REVIEW_FIELD);
+            stored.remove(CatalogProductSeriesService.REVIEW_FIELD);
             stored.remove("ambassadorPolicyReview");
             var version=stored.remove("ruleStatusReviewVersion");
             if("E".equals(stored.path("domain").asText()) && "e2_task_status".equals(stored.path("op").asText())
@@ -2070,6 +2086,10 @@ public class OpsAuditCenterService {
     private boolean isSkuReviewCommand(AuditReplayCommand command) {
         return command != null && "E".equals(command.domain())
                 && ("e1_sku_create".equals(command.op()) || "e1_sku_update".equals(command.op()));
+    }
+
+    private boolean isCatalogSeriesCommand(AuditReplayCommand command) {
+        return command != null && "E".equals(command.domain()) && CatalogProductSeriesService.OPERATION.equals(command.op());
     }
 
     private boolean isHostingCenterCommand(AuditReplayCommand command) {
@@ -2150,6 +2170,7 @@ public class OpsAuditCenterService {
         }
         String reviewKey = isSkuReviewCommand(command) ? "skuReview"
                 : isHostingCenterCommand(command) ? HostingCenterService.REVIEW_FIELD
+                : isCatalogSeriesCommand(command) ? CatalogProductSeriesService.REVIEW_FIELD
                 : G3MarketApproval.supports(command) ? "marketPolicyReview"
                 : TeamFundApproval.isVRank(command) ? "vrankPolicyReview"
                 : TeamFundApproval.supports(command) && !TeamFundApproval.isSettlement(command) ? "ambassadorPolicyReview" : null;

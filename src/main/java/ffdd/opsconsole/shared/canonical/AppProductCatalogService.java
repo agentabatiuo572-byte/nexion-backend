@@ -55,6 +55,10 @@ public class AppProductCatalogService {
     private final ffdd.opsconsole.device.application.SimulatedTaskPolicyService taskPolicies;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private PlatformExperienceConfigService platformExperience;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.device.application.CatalogProductSeriesService catalogSeries;
+
+    private record LadderSeries(String code, String name, String ruleFamily, String representativeProductNo) {}
 
     public ApiResult<Map<String, Object>> catalog() {
         return catalog(null, null);
@@ -110,6 +114,22 @@ public class AppProductCatalogService {
             response.put("runId", "");
             response.put("revision", revision == null ? null : revision.toString());
             response.put("products", products);
+            var bindings = catalogSeries.assignments();
+            if (userId != null && !bindings.isEmpty())
+                response.put("ownedLadderSeries", catalogSeries.ownedAssignments(userId));
+            for (var product : products) {
+                String assigned = bindings.get(product.get("id"));
+                if (assigned != null) product.put("catalogSeriesCode", assigned);
+            }
+            var representatives = StorefrontSeriesRepresentatives.select(targets, releases,
+                    target -> bindings.getOrDefault(target.productNo(), target.seriesCode()));
+            response.put("ladderSeries", catalogSeries.read().series().stream()
+                    .filter(series -> series.enabled() && series.showInLadder())
+                    .map(series -> {
+                        var representative = representatives.get(series.code());
+                        return new LadderSeries(series.code(), series.name(), series.ruleFamily(),
+                                representative == null ? null : representative.productNo());
+                    }).toList());
             return ApiResult.ok(response);
         } catch (RuntimeException ex) {
             return ApiResult.fail(500, "PRODUCT_CATALOG_INVALID");
