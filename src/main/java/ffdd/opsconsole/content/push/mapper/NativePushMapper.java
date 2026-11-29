@@ -179,7 +179,7 @@ public interface NativePushMapper {
         JOIN nx_app_session_state a ON a.user_id=i.user_id AND a.installation_id=i.installation_id AND a.session_chain_id=i.session_chain_id
         LEFT JOIN nx_user_preference p ON p.user_id=i.user_id AND p.is_deleted=0
         WHERE i.platform=#{platform}
-          AND ((i.platform='ios' AND i.provider='APNS' AND i.apns_topic=#{testTopic})
+          AND ((i.platform='ios' AND i.provider='APNS' AND i.apns_topic <=> #{testTopic,jdbcType=VARCHAR})
             OR (i.platform='android' AND i.provider='FCM' AND i.apns_topic IS NULL))
           AND i.active=1 AND i.permission='granted' AND i.app_build<#{build} AND COALESCE(p.notify_system,1)=1
           AND EXISTS(SELECT 1 FROM nx_user_session s WHERE s.user_id=i.user_id AND s.installation_id=i.installation_id

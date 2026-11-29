@@ -108,8 +108,8 @@ public class DirectPushClient {
                 null, true, null, null, enabled, null);
     }
 
-    Result sendTestAndroidUpdate(long deliveryId, long notificationId, String token, Map<String,String> alert) {
-        return send(deliveryId, notificationId, "FCM", token, alert, null, true, null, null, enabled(), NativePushService.TEST_ANDROID_PACKAGE);
+    Result sendAndroidUpdate(long deliveryId, long notificationId, String token, Map<String,String> alert, String packageName) {
+        return send(deliveryId, notificationId, "FCM", token, alert, null, true, null, null, enabled(), packageName);
     }
 
     private Result send(long deliveryId, long notificationId, String provider, String token, Map<String,String> alert, String apnsTopic,

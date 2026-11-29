@@ -26,9 +26,13 @@ import java.util.HexFormat;
 public class AppUpdateApkService {
     public static final long MAX_BYTES = 64L * 1024 * 1024;
     public static final String DOWNLOAD_PATH = "/api/app/updates/apk/";
+    public static final String PRODUCTION_DOWNLOAD_PATH = "/app-updates/android/";
+    public static final String PRODUCTION_ORIGIN = "https://api.uvel.ai";
     public static final String MIME = "application/vnd.android.package-archive";
     static final String MANAGED_PREFIX = "apk-sha256-";
     private static final String TEST_SIGNER = "30dd78c1168e4936cb8177dda82917637b2d19320fde0e792ad551ed4d67305a";
+    // Certificate of the published ai.uvel.app APK, used for Android in-place upgrades.
+    private static final String PRODUCTION_SIGNER = "38066bdb885ce8b52e29af497a32972c21ffcc421f122198fad02a21d02666e1";
     private final JdbcTemplate jdbc;
     private final ObjectStorageService storage;
     private final Environment environment;
@@ -43,10 +47,24 @@ public class AppUpdateApkService {
     }
 
     public boolean enabled() {
+        if (production()) return true;
         return (UserAuthEnvironment.hasSingleActiveProfile(environment, "dev")
                 || UserAuthEnvironment.hasSingleActiveProfile(environment, "test"))
                 && Boolean.TRUE.equals(environment.getProperty("nexion.deployment.public-test", Boolean.class))
                 && "https://api-test.uvel.ai".equals(origin);
+    }
+
+    public boolean production() {
+        return UserAuthEnvironment.hasSingleActiveProfile(environment, "prod");
+    }
+
+    private String signer() {
+        return production() ? PRODUCTION_SIGNER : TEST_SIGNER;
+    }
+
+    String downloadUrl(String hash) {
+        return production() ? PRODUCTION_ORIGIN + PRODUCTION_DOWNLOAD_PATH + hash + ".apk"
+                : origin + DOWNLOAD_PATH + hash + ".apk";
     }
 
     public record Registered(String artifactId, String versionName, int latestBuild, String sha256) {}
@@ -60,20 +78,21 @@ public class AppUpdateApkService {
             temp = Files.createTempFile("uvel-app-update-", ".apk");
             apk.transferTo(temp);
             var verified = new ApkVerifier.Builder(temp.toFile()).build().verify();
-            if (!verified.isVerified() || !verified.isVerifiedUsingV2Scheme() || verified.getSignerCertificates().size() != 1
-                    || !TEST_SIGNER.equals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+            if (!verified.isVerified() || (!production() && !verified.isVerifiedUsingV2Scheme()) || verified.getSignerCertificates().size() != 1
+                    || !signer().equals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                             .digest(verified.getSignerCertificates().get(0).getEncoded())))) {
-                throw new BizException(422, "APK 签名与已核实的 TEST 签名不符");
+                throw new BizException(422, "APK 签名与本环境已发布的安装包不符");
             }
             String version;
             int build;
             try (ApkFile parser = new ApkFile(temp.toFile())) {
                 var metadata = parser.getApkMeta();
-                if (!NativePushService.TEST_ANDROID_PACKAGE.equals(metadata.getPackageName()) || metadata.getVersionCode() == null
+                String packageName = production() ? NativePushService.PRODUCTION_ANDROID_PACKAGE : NativePushService.TEST_ANDROID_PACKAGE;
+                if (!packageName.equals(metadata.getPackageName()) || metadata.getVersionCode() == null
                         || metadata.getVersionCode() < 1 || metadata.getVersionCode() > Integer.MAX_VALUE
                         || metadata.getVersionName() == null || metadata.getVersionName().isBlank()
                         || metadata.getVersionName().length() > 48) {
-                    throw new BizException(422, "APK 包名或版本不符合 TEST 发布要求");
+                    throw new BizException(422, "APK 包名或版本不符合本环境的发布要求");
                 }
                 version = metadata.getVersionName();
                 build = metadata.getVersionCode().intValue();
@@ -84,7 +103,7 @@ public class AppUpdateApkService {
             }
             String hash = HexFormat.of().formatHex(digest.digest());
             String id = MANAGED_PREFIX + hash;
-            String url = origin + DOWNLOAD_PATH + hash + ".apk";
+            String url = downloadUrl(hash);
             jdbc.update("""
                     INSERT INTO nx_app_update_artifact(artifact_id,platform,version_name,latest_build,download_url,sha256)
                     VALUES (?,'android',?,?,?,?) ON DUPLICATE KEY UPDATE artifact_id=artifact_id
@@ -120,7 +139,7 @@ public class AppUpdateApkService {
                 WHERE s.platform='android' AND a.platform='android' AND a.available=TRUE AND a.artifact_id=?
                   AND a.sha256=? AND a.sha256=JSON_UNQUOTE(JSON_EXTRACT(s.state_json,'$.livePackage.sha256'))
                   AND a.download_url=? AND a.download_url=JSON_UNQUOTE(JSON_EXTRACT(s.state_json,'$.livePackage.downloadUrl'))
-                """, Integer.class, MANAGED_PREFIX + hash, hash, origin + DOWNLOAD_PATH + hash + ".apk");
+                """, Integer.class, MANAGED_PREFIX + hash, hash, downloadUrl(hash));
         return count != null && count == 1 && stored(hash);
     }
 

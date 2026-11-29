@@ -36,6 +36,7 @@ public class AppUpdateService {
     private final ObjectMapper json;
     private final NativePushMapper push;
     private final AdminOperatorRoleResolver adminRoles;
+    private final PlatformExperienceConfigService experience;
     private final Environment environment;
     @Value("${nexion.app-updates.android-download-origin:}")
     private final String androidDownloadOrigin;
@@ -77,7 +78,7 @@ public class AppUpdateService {
         public String status = "idle";
         public Policy live, candidate, previous;
         public Policy livePackage, liveResource, previousPackage, previousResource;
-        public Policy legacyAndroidPackage;
+        public Policy legacyAndroidPackage, legacyIosPackage;
         public boolean canRestore, restoring;
         public Set<String> editors = new LinkedHashSet<>();
         public String submitter, approver, requestReason;
@@ -88,14 +89,24 @@ public class AppUpdateService {
     private record Receipt(String action, String actorId, String hash) {}
 
     public PublicView current(String platform, int build, Integer resourceBuild, String appId, String hostPackage, boolean managedApk) {
+        return current(platform, build, resourceBuild, appId, hostPackage, managedApk, false);
+    }
+
+    public PublicView current(String platform, int build, Integer resourceBuild, String appId, String hostPackage,
+                              boolean managedApk, boolean signingInstaller) {
         checkPlatform(platform);
         if (build < 1 || (resourceBuild != null && resourceBuild < 0)) throw new BizException("构建号无效");
         State s = load(platform, false).state;
         List<Artifact> available = artifacts(platform);
         Policy pkg = s.livePackage;
         if (pkg != null && managedApk(pkg.artifactId)
-                && (!managedApk || !NativePushService.TEST_ANDROID_PACKAGE.equals(hostPackage))) {
+                && !(apkUploads.production() ? NativePushService.PRODUCTION_ANDROID_PACKAGE.equals(hostPackage)
+                : managedApk && NativePushService.TEST_ANDROID_PACKAGE.equals(hostPackage))) {
             pkg = s.legacyAndroidPackage;
+        }
+        if (apkUploads.production() && manualIos(pkg)
+                && (!signingInstaller || !NativePushService.PRODUCTION_IOS_BUNDLE.equals(hostPackage))) {
+            pkg = s.legacyIosPackage;
         }
         if (pkg != null && !currentArtifact(available, pkg)) pkg = null;
         if (pkg != null && testIosPackage(platform, pkg.updateType, pkg.downloadUrl)
@@ -231,6 +242,9 @@ public class AppUpdateService {
         if ("android".equals(platform) && oldPackage != null && !managedApk(oldPackage.artifactId)) {
             state.legacyAndroidPackage = oldPackage;
         }
+        if (apkUploads.production() && "ios".equals(platform) && oldPackage != null && !manualIos(oldPackage)) {
+            state.legacyIosPackage = oldPackage;
+        }
         state.previousPackage = oldPackage;
         state.previousResource = oldResource;
         state.previous = state.live;
@@ -241,8 +255,9 @@ public class AppUpdateService {
 
     private void queuePackageUpdate(String platform, Policy candidate) {
         int sandbox = UserAuthEnvironment.resolve(environment).orElseThrow() == UserAuthEnvironment.SANDBOX ? 1 : 0;
-        push.createPackageUpdateNotices(platform, candidate.latestBuild, candidate.versionName, sandbox, NativePushService.TEST_APNS_TOPIC);
-        push.queuePackageUpdateNotices(platform, candidate.latestBuild, sandbox, NativePushService.TEST_APNS_TOPIC);
+        String topic = apkUploads.production() ? null : NativePushService.TEST_APNS_TOPIC;
+        push.createPackageUpdateNotices(platform, candidate.latestBuild, candidate.versionName, sandbox, topic);
+        push.queuePackageUpdateNotices(platform, candidate.latestBuild, sandbox, topic);
     }
 
     private boolean androidPublishPush(String platform, Policy candidate) {
@@ -255,7 +270,8 @@ public class AppUpdateService {
 
     private boolean autoPublish(String platform, State state) {
         return !state.restoring && state.candidate != null
-                && testIosPackage(platform, state.candidate.updateType, state.candidate.downloadUrl);
+                && (testIosPackage(platform, state.candidate.updateType, state.candidate.downloadUrl)
+                || (apkUploads.production() && "ios".equals(platform) && manualIos(state.candidate)));
     }
 
     private boolean testIosPackage(String platform, String type, String downloadUrl) {
@@ -266,10 +282,13 @@ public class AppUpdateService {
                 && testIosInstallUrl.equals(downloadUrl);
     }
 
-    private boolean iosSigningEntry(String platform) {
-        return (UserAuthEnvironment.hasSingleActiveProfile(environment, "dev")
+    private String signingUrl(String platform) {
+        if (!"ios".equals(platform)) return "";
+        if (apkUploads.production()) return experience.officialIosInstaller();
+        boolean test = (UserAuthEnvironment.hasSingleActiveProfile(environment, "dev")
                 || UserAuthEnvironment.hasSingleActiveProfile(environment, "test"))
                 && testIosPackage(platform, "package", testIosInstallUrl);
+        return test ? testIosInstallUrl : "";
     }
 
     private static boolean manualIos(Policy policy) {
@@ -277,7 +296,8 @@ public class AppUpdateService {
     }
 
     private Artifact signingArtifact(String platform, SigningVersion input) {
-        if (!iosSigningEntry(platform)) throw new BizException(403, "当前环境不支持超级签版本登记");
+        String url = signingUrl(platform);
+        if (url.isBlank()) throw new BizException(403, "请先配置官方 iOS 安装地址");
         String version = input.versionName == null ? "" : input.versionName.strip();
         if (version.isBlank() || version.length() > 48 || version.chars().anyMatch(Character::isISOControl)
                 || input.latestBuild == null || !input.latestBuild.isIntegralNumber() || !input.latestBuild.canConvertToInt()
@@ -289,7 +309,7 @@ public class AppUpdateService {
                 .filter(a -> "package".equals(a.updateType) && a.latestBuild == build).findFirst();
         if (matching.isPresent()) {
             Artifact existing = matching.get();
-            if (!existing.downloadUrl.equals(testIosInstallUrl) || !existing.versionName.equals(version))
+            if (!existing.downloadUrl.equals(url) || !existing.versionName.equals(version))
                 throw new BizException(409, "该构建号已登记，版本号或安装地址不一致");
             return existing;
         }
@@ -298,13 +318,13 @@ public class AppUpdateService {
                 Integer.class, build);
         if (rows != null && rows > 0) throw new BizException(409, "该构建号已有不可用的登记记录");
         return new Artifact(IOS_SIGNING_PREFIX + build, platform, version, build, "package",
-                testIosInstallUrl, signingFingerprint(version, build), null, null, null, null, null);
+                url, signingFingerprint(url, version, build), null, null, null, null, null);
     }
 
-    private String signingFingerprint(String versionName, int build) {
+    private String signingFingerprint(String url, String versionName, int build) {
         // The legacy iOS client requires a hex SHA field for the fixed signing link.
         // For operator-attested releases this identifies the declared release, not IPA bytes.
-        return digest("ios-signing-v1\n" + testIosInstallUrl + "\n" + build + "\n" + versionName);
+        return digest("ios-signing-v1\n" + url + "\n" + build + "\n" + versionName);
     }
 
     private void checkSigningCandidate(String platform, Policy policy) {
@@ -354,15 +374,15 @@ public class AppUpdateService {
 
     private boolean trusted(Artifact a) {
         if (!a.sha256.matches("[a-f0-9]{64}") || a.latestBuild < 1 || a.versionName.isBlank()) return false;
-        if (a.artifactId.startsWith(IOS_SIGNING_PREFIX)) return iosSigningEntry(a.platform)
-                && "package".equals(a.updateType) && a.downloadUrl.equals(testIosInstallUrl)
+        if (a.artifactId.startsWith(IOS_SIGNING_PREFIX)) return !a.downloadUrl.isBlank()
+                && "package".equals(a.updateType) && a.downloadUrl.equals(signingUrl(a.platform))
                 && a.artifactId.equals(IOS_SIGNING_PREFIX + a.latestBuild)
-                && a.sha256.equals(signingFingerprint(a.versionName, a.latestBuild));
+                && a.sha256.equals(signingFingerprint(a.downloadUrl, a.versionName, a.latestBuild));
         if ("resource".equals(a.updateType)) return trustedResource(a);
         if ("android".equals(a.platform)) {
             if (managedApk(a.artifactId)) return apkUploads.enabled()
                     && a.artifactId.equals(AppUpdateApkService.MANAGED_PREFIX + a.sha256)
-                    && a.downloadUrl.equals(androidDownloadOrigin + AppUpdateApkService.DOWNLOAD_PATH + a.sha256 + ".apk");
+                    && a.downloadUrl.equals(apkUploads.downloadUrl(a.sha256));
             return androidDownloadOrigin.matches("https://[a-zA-Z0-9.-]+")
                     && a.downloadUrl.equals(androidDownloadOrigin + "/app-updates/android/" + a.sha256 + ".apk");
         }
@@ -470,6 +490,7 @@ public class AppUpdateService {
 
     private AdminView view(String platform, Row row, Authentication admin) {
         State s = row.state;
+        String iosSigningUrl = signingUrl(platform);
         List<Event> history = jdbc.query("""
                 SELECT action,actor,reason,created_at,before_json,after_json FROM nx_app_update_history
                 WHERE platform=? ORDER BY revision DESC LIMIT 100
@@ -479,7 +500,7 @@ public class AppUpdateService {
                 s.requestReason,artifacts(platform),actions(platform,s,admin),history,s.livePackage,s.liveResource,
                 s.previousPackage,s.previousResource,autoPublish(platform,s),
                 "android".equals(platform) && apkUploads.enabled(), !s.restoring && androidPublishPush(platform, s.candidate),
-                testIosPackage(platform, "package", testIosInstallUrl) ? testIosInstallUrl : null, iosSigningEntry(platform));
+                iosSigningUrl.isBlank() ? null : iosSigningUrl, !iosSigningUrl.isBlank());
     }
 
     private String encode(Object object) {

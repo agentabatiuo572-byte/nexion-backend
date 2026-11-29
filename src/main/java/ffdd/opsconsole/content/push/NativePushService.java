@@ -26,6 +26,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class NativePushService {
     public static final String TEST_APNS_TOPIC = "ai.uvel.app.test";
+    public static final String PRODUCTION_ANDROID_PACKAGE = "ai.uvel.app";
+    public static final String PRODUCTION_IOS_BUNDLE = "ai.uvel.app";
     public static final String TEST_ANDROID_PACKAGE = "ai.uvel.app.test";
     private static final String EARNING_RECEIPT_ROUTE = "/pages/me/receipts?receiptNo=";
     private static final String EARNING_FINANCE_ROUTE = "/pages/me/notifications?section=notifications&filter=finance";
@@ -60,7 +62,7 @@ public class NativePushService {
                 || !("android".equals(request.platform()) || "ios".equals(request.platform()))
                 || !("granted".equals(request.permission()) || "denied".equals(request.permission()) || "unknown".equals(request.permission()))
                 || request.appVersion() == null || request.appVersion().length() > 64
-                || (request.appBuild() != null && (request.appBuild() < 1 || (!"android".equals(request.platform()) && !TEST_APNS_TOPIC.equals(request.apnsTopic()))))
+                || (request.appBuild() != null && request.appBuild() < 1)
                 || (request.apnsTopic() != null && !("APNS".equals(request.provider()) && TEST_APNS_TOPIC.equals(request.apnsTopic()))))
             throw new BizException(400, "INVALID_PUSH_REGISTRATION");
         String hash = hashToken(token);

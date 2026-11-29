@@ -2,6 +2,7 @@ package ffdd.opsconsole.content.push;
 
 import ffdd.opsconsole.content.push.mapper.NativePushMapper;
 import ffdd.opsconsole.content.push.mapper.NativePushMapper.Delivery;
+import ffdd.opsconsole.platform.application.PlatformExperienceConfigService;
 import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.security.UserAccountBlocklistVerifier;
@@ -34,6 +35,7 @@ public class NativePushDispatcher {
     private final TransactionTemplate discoveryTransaction;
     @Autowired private OpsKillSwitchService killSwitch;
     @Autowired private NativePushService pushService;
+    @Autowired private PlatformExperienceConfigService experienceConfig;
 
     public NativePushDispatcher(NativePushMapper mapper, AuthSessionMapper sessions, UserAccountBlocklistVerifier blocklist,
             PlatformConfigFacade config, DirectPushClient provider, Environment env, PlatformTransactionManager transactions) {
@@ -149,11 +151,15 @@ public class NativePushDispatcher {
             boolean nova = notification.isNova();
             boolean enhanced = testBusinessAlerts();
             boolean appUpdate = "APP_UPDATE".equals(notification.type());
-            if (appUpdate && (!enhanced || !eligibleUpdatePlatform(installation)
+            boolean productionUpdate = appUpdate && UserAuthEnvironment.hasSingleActiveProfile(env, "prod");
+            String signingUrl = appUpdate && "ios".equals(installation.platform())
+                    ? (productionUpdate ? experienceConfig.officialIosInstaller()
+                    : env.getProperty("nexion.app-updates.test-ios-install-url", "")) : "";
+            if (appUpdate && ((!enhanced && !productionUpdate) || !eligibleUpdatePlatform(installation, productionUpdate)
                     || installation.appBuild() == null || notification.updateBuild() == null
                     || installation.appBuild() >= notification.updateBuild()
                     || mapper.activePackageUpdate(installation.platform(), notification.updateBuild(), notification.id(),
-                            env.getProperty("nexion.app-updates.test-ios-install-url", "")) == 0
+                            signingUrl) == 0
                     || killSwitch.notificationEmergencyStop())) {
                 finish(delivery, "CANCELLED", "APP_UPDATE_NOT_APPLICABLE", null, 0);
                 return;
@@ -172,8 +178,9 @@ public class NativePushDispatcher {
                 result = provider.sendProductionAndroidSupport(delivery.id(), notification.id(), installation.clientId(),
                         DirectPushClient.supportReply("zh".equals(language) ? "vi" : language));
             } else if (appUpdate && "android".equals(installation.platform())) {
-                result = provider.sendTestAndroidUpdate(delivery.id(), notification.id(), installation.clientId(),
-                        Map.of("title", notification.title(), "body", notification.body()));
+                result = provider.sendAndroidUpdate(delivery.id(), notification.id(), installation.clientId(),
+                        Map.of("title", notification.title(), "body", notification.body()),
+                        productionUpdate ? NativePushService.PRODUCTION_ANDROID_PACKAGE : NativePushService.TEST_ANDROID_PACKAGE);
             } else if (nova || appUpdate || support || earning || installation.apnsTopic() != null) {
                 String summary = DirectPushClient.message(notification.language());
                 if (support) summary = DirectPushClient.supportReply(notification.language());
@@ -207,14 +214,14 @@ public class NativePushDispatcher {
         });
     }
 
-    private boolean eligibleUpdatePlatform(NativePushMapper.Installation installation) {
+    private boolean eligibleUpdatePlatform(NativePushMapper.Installation installation, boolean production) {
         if ("android".equals(installation.platform())) {
-            return (UserAuthEnvironment.hasSingleActiveProfile(env, "dev") || UserAuthEnvironment.hasSingleActiveProfile(env, "test"))
+            return (production || UserAuthEnvironment.hasSingleActiveProfile(env, "dev") || UserAuthEnvironment.hasSingleActiveProfile(env, "test"))
                     && "FCM".equals(installation.provider())
                     && installation.apnsTopic() == null;
         }
         return "ios".equals(installation.platform()) && "APNS".equals(installation.provider())
-                && NativePushService.TEST_APNS_TOPIC.equals(installation.apnsTopic());
+                && (production ? installation.apnsTopic() == null : NativePushService.TEST_APNS_TOPIC.equals(installation.apnsTopic()));
     }
 
     private void finish(Delivery d, String status, String error, String task, int delay) {
