@@ -43,7 +43,8 @@ public class AppUpdateApkService {
     }
 
     public boolean enabled() {
-        return UserAuthEnvironment.hasSingleActiveProfile(environment, "test")
+        return (UserAuthEnvironment.hasSingleActiveProfile(environment, "dev")
+                || UserAuthEnvironment.hasSingleActiveProfile(environment, "test"))
                 && Boolean.TRUE.equals(environment.getProperty("nexion.deployment.public-test", Boolean.class))
                 && "https://api-test.uvel.ai".equals(origin);
     }

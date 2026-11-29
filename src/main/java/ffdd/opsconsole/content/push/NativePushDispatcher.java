@@ -180,7 +180,8 @@ public class NativePushDispatcher {
 
     private boolean eligibleUpdatePlatform(NativePushMapper.Installation installation) {
         if ("android".equals(installation.platform())) {
-            return UserAuthEnvironment.hasSingleActiveProfile(env, "test") && "FCM".equals(installation.provider())
+            return (UserAuthEnvironment.hasSingleActiveProfile(env, "dev") || UserAuthEnvironment.hasSingleActiveProfile(env, "test"))
+                    && "FCM".equals(installation.provider())
                     && installation.apnsTopic() == null;
         }
         return "ios".equals(installation.platform()) && "APNS".equals(installation.provider())
