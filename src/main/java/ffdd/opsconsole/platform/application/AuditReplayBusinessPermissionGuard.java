@@ -634,9 +634,13 @@ public class AuditReplayBusinessPermissionGuard {
             try {
                 var proposal = new com.fasterxml.jackson.databind.ObjectMapper().convertValue(command.params(),
                         ffdd.opsconsole.onboarding.application.PhoneCalibrationConfigService.Proposal.class);
+                long now = System.currentTimeMillis();
                 if (proposal.expectedRevision() < 0 || proposal.effectiveAt() < 0
-                        || proposal.effectiveAt() > System.currentTimeMillis() + 366L * 86400000) {
+                        || proposal.effectiveAt() > now + 366L * 86400000) {
                     return ApiResult.fail(422, "PHONE_CALIBRATION_PROPOSAL_INVALID");
+                }
+                if (proposal.effectiveAt() > 0 && proposal.effectiveAt() <= now) {
+                    return ApiResult.fail(422, "PHONE_CALIBRATION_EFFECTIVE_TIME_NOT_FUTURE");
                 }
                 var service = new ffdd.opsconsole.onboarding.application.PhoneCalibrationConfigService(configFacade,
                         java.time.Clock.systemUTC());
