@@ -120,10 +120,14 @@ final class AuditApprovalRechecks {
         }
         if (A4RegistryApproval.supports(command)) return "A4_SCHEMA_VERSION_STALE".equals(reason);
         if (LearningCourseActivationApproval.supports(command)) {
-            return Set.of("LEARNING_ACTIVATION_SNAPSHOT_CHANGED", "COVERAGE_BELOW_REDLINE").contains(reason);
+            return Set.of("LEARNING_ACTIVATION_SNAPSHOT_CHANGED", "COVERAGE_BELOW_REDLINE", "LEARNING_REWARD_OUT_OF_RANGE")
+                    .contains(reason);
+        }
+        if (OpsI18nLearningService.isCourseRewardRangeAdjustment(command)) {
+            return code == 409 && Set.of("LEARNING_COURSE_REVISION_CONFLICT", "LEARNING_REWARD_RANGE_COURSES_OUTSIDE").contains(reason);
         }
         if (OpsI18nLearningService.isCourseRewardAdjustment(command)) {
-            return "LEARNING_COURSE_REWARD_SNAPSHOT_CHANGED".equals(reason);
+            return Set.of("LEARNING_COURSE_REWARD_SNAPSHOT_CHANGED", "LEARNING_REWARD_OUT_OF_RANGE").contains(reason);
         }
         return switch (command.op()) {
             case "e1_product_series_upsert" -> code == 409 && "E".equals(command.domain())

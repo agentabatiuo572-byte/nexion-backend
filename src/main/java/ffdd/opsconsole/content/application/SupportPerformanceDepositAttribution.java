@@ -47,8 +47,9 @@ final class SupportPerformanceDepositAttribution {
             var candidateProofs = proofs.getOrDefault(id, List.of());
             if (candidates.size() != 1) continue;
             var fact = candidates.get(0);
-            if (fact.historicalEnvironmentStatus() != ffdd.opsconsole.finance.facade.SupportPaymentFacts.Status.READY
-                    || SupportAnalyticsService.proofRejected(payments, fact)) continue;
+            // The sampler reads matched wallet settlements for production customers. Lifetime
+            // environment coverage is independent of whether this recharge was credited.
+            if (SupportAnalyticsService.proofRejected(payments, fact)) continue;
             verifiedOwners.put(id, fact.customerId());
             if (candidateRows.size() != 1 || candidateProofs.size() != 1) continue;
             var row = candidateRows.get(0);

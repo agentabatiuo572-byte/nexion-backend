@@ -1,0 +1,508 @@
+{
+  "version": "default-2026.11.30",
+  "status": "PUBLISHED",
+  "revision": 1,
+  "locales": {
+    "zh": {
+      "hero": "等级越高，好友购买奖励比例、晋级奖励和月薪可能更高，具体以等级页为准。",
+      "sections": [
+        {
+          "id": "overview",
+          "title": "什么是等级",
+          "body": "等级由自购算力点、团队算力点、已购人数和 V 等级人数共同决定，当前开放 {firstRank} 至 {lastRank}。",
+          "order": 1
+        },
+        {
+          "id": "overview-detail",
+          "title": "等级与奖励",
+          "body": "每升一级，好友购买奖励比例、晋级奖励和月薪可能更高，具体以等级页为准。",
+          "order": 2
+        },
+        {
+          "id": "ladder",
+          "title": "{rankCount} 个等级",
+          "body": "每个等级都有自己的条件和奖励，点页面底部按钮查看你的进度。",
+          "order": 3
+        },
+        {
+          "id": "promotion",
+          "title": "怎么升级",
+          "body": "同时满足目标等级和之前各级的条件后升级，每次一级。V8 另需另一位 V8 的推荐信和官方审核。",
+          "order": 4
+        },
+        {
+          "id": "requirement-self",
+          "title": "1. 自购算力点",
+          "body": "你购买设备后，设备的算力点计入自购算力点，以已确认的订单为准。",
+          "order": 5
+        },
+        {
+          "id": "requirement-direct",
+          "title": "2. 已购人数",
+          "body": "好友和好友的好友里，至少有一笔有效已付款订单的人数。任何商品都算，不看金额。",
+          "order": 6
+        },
+        {
+          "id": "requirement-team",
+          "title": "3. 团队算力点",
+          "body": "一至七级团队成员（不含你自己）购买设备的算力点计入团队算力点，以已确认的订单为准。",
+          "order": 7
+        },
+        {
+          "id": "requirement-legs",
+          "title": "4. V 等级人数",
+          "body": "部分等级还要求好友和好友的好友里达到指定等级的人数，等级更高的也算。",
+          "order": 8
+        },
+        {
+          "id": "stepwise",
+          "title": "逐级晋升",
+          "body": "条件满足后自动晋升，每次一级，最高自动升到 V7；V8 由官方审核后升级。",
+          "order": 9
+        },
+        {
+          "id": "protection",
+          "title": "等级保护",
+          "body": "{protection}",
+          "order": 10
+        },
+        {
+          "id": "rewards",
+          "title": "每级解锁什么",
+          "body": "各级不同，可能有更高的好友购买奖励比例、晋级奖励和月薪，具体以等级页为准。",
+          "order": 11
+        },
+        {
+          "id": "unlock-network",
+          "title": "好友购买奖励",
+          "body": "好友和好友的好友付款买设备时，按算奖励时你的等级从订单金额中给你奖励，比例见等级页。",
+          "order": 12
+        },
+        {
+          "id": "unlock-cultivation",
+          "title": "晋级奖励",
+          "body": "升到新等级时一次性发放 UVT，发给你本人，冷却后可用。",
+          "order": 13
+        },
+        {
+          "id": "salary",
+          "title": "每月月薪",
+          "body": "设有月薪的等级，每个自然月可手动领取一次 USDT 月薪，月末截止，次月 1 日起作废。金额按当月到达过的最高等级，按到达时的设置锁定，之后的调整只影响以后的月份。新到达的等级从次日起可领；月末最后一天才到达的，只限下月 1 日当天可领上个月的。平台暂时不能发放时可能领不到，过了截止日仍作废。领取后本月再升级不补差，领取后进入可用余额。以实际发放为准。",
+          "order": 14
+        },
+        {
+          "id": "v8-perks",
+          "title": "V8 会员权益",
+          "body": "渠道宣传、年度旅游、VIP 专属客服、资金转移、新市场优先权，具体以官方通知为准。",
+          "order": 15
+        },
+        {
+          "id": "example",
+          "title": "示例：{fromRank} 升 {toRank}",
+          "body": "以下仅作说明，数值以当前规则为准。",
+          "order": 16
+        },
+        {
+          "id": "example-start",
+          "title": "起点",
+          "body": "假设你当前是 {fromRank}，目标是 {toRank}。",
+          "order": 17
+        },
+        {
+          "id": "example-self",
+          "title": "自购",
+          "body": "{toRank} 需要自购算力点达到 {selfComputePoints}。",
+          "order": 18
+        },
+        {
+          "id": "example-team",
+          "title": "团队",
+          "body": "{toRank} 需要团队算力点达到 {teamComputePoints}，已购人数 {directRefs}。",
+          "order": 19
+        },
+        {
+          "id": "example-legs",
+          "title": "V 等级人数",
+          "body": "{toRank} 的人数要求：{rankLegs}。",
+          "order": 20
+        },
+        {
+          "id": "example-trigger",
+          "title": "完成升级",
+          "body": "以上条件都满足后，你会从 {fromRank} 升到 {toRank}。",
+          "order": 21
+        },
+        {
+          "id": "example-results",
+          "title": "{toRank} 的权益",
+          "body": "以下为当前规则下的权益，不代表已发放。",
+          "order": 22
+        },
+        {
+          "id": "result-network",
+          "title": "好友购买奖励",
+          "body": "一级比例 {directRate}，以实际发放为准。",
+          "order": 23
+        },
+        {
+          "id": "result-cultivation",
+          "title": "晋级奖励",
+          "body": "升到 {toRank} 可得晋级奖励，金额见等级页。",
+          "order": 24
+        },
+        {
+          "id": "faq-members",
+          "title": "团队有人，为什么还没升级？",
+          "body": "团队人数不等于已购人数。好友和好友的好友里有有效付款订单才算已购；你还要同时满足目标等级和之前各级的自购算力点、团队算力点和人数要求。",
+          "order": 25
+        },
+        {
+          "id": "faq-rank",
+          "title": "团队算力点减少后会怎样？",
+          "body": "{protection}",
+          "order": 26
+        },
+        {
+          "id": "faq-rewards",
+          "title": "在哪里看进度、奖励和月薪？",
+          "body": "等级页看进度、领取月薪；奖励到账情况见奖励明细。",
+          "order": 27
+        }
+      ]
+    },
+    "en": {
+      "hero": "Higher ranks can bring higher friend purchase rates, larger rank-up rewards and larger monthly rewards. See the rank page for details.",
+      "sections": [
+        {
+          "id": "overview",
+          "title": "What ranks are",
+          "body": "Your rank depends on your own compute points, team compute points, buyers and people at a required rank. Ranks {firstRank} to {lastRank} are open.",
+          "order": 1
+        },
+        {
+          "id": "overview-detail",
+          "title": "Ranks and rewards",
+          "body": "Each rank can bring a higher purchase rate, rank-up reward and monthly reward. See the rank page.",
+          "order": 2
+        },
+        {
+          "id": "ladder",
+          "title": "{rankCount} ranks",
+          "body": "Each rank has its own requirements and rewards. Tap the button below to see your progress.",
+          "order": 3
+        },
+        {
+          "id": "promotion",
+          "title": "How to move up",
+          "body": "Meet the requirements of the next rank and every rank before it to move up one rank at a time. V8 also needs a recommendation from another V8 and an official review.",
+          "order": 4
+        },
+        {
+          "id": "requirement-self",
+          "title": "1. Own compute points",
+          "body": "Devices you buy add to your own compute points, based on confirmed orders.",
+          "order": 5
+        },
+        {
+          "id": "requirement-direct",
+          "title": "2. Buyers",
+          "body": "People among your friends and their friends with at least one valid paid order. Any product counts, whatever the amount.",
+          "order": 6
+        },
+        {
+          "id": "requirement-team",
+          "title": "3. Team compute points",
+          "body": "Devices bought by team members in levels 1–7 (not counting you) add to your team compute points, based on confirmed orders.",
+          "order": 7
+        },
+        {
+          "id": "requirement-legs",
+          "title": "4. People at a rank",
+          "body": "Some ranks also need a number of friends and their friends at a given rank; higher ranks count too.",
+          "order": 8
+        },
+        {
+          "id": "stepwise",
+          "title": "One rank at a time",
+          "body": "You move up automatically, one rank at a time, up to V7. V8 is granted after an official review.",
+          "order": 9
+        },
+        {
+          "id": "protection",
+          "title": "Rank protection",
+          "body": "{protection}",
+          "order": 10
+        },
+        {
+          "id": "rewards",
+          "title": "What each rank unlocks",
+          "body": "It differs by rank: a higher friend purchase rate, a rank-up reward or a monthly reward. See the rank page.",
+          "order": 11
+        },
+        {
+          "id": "unlock-network",
+          "title": "Friend purchase reward",
+          "body": "When your friends or their friends pay for a device, you get a share of the order at the rate for your rank when the reward is calculated. See the rank page.",
+          "order": 12
+        },
+        {
+          "id": "unlock-cultivation",
+          "title": "Rank-up reward",
+          "body": "A one-time UVT reward when you reach a new rank, paid to you and usable after the cooling period.",
+          "order": 13
+        },
+        {
+          "id": "salary",
+          "title": "Monthly reward",
+          "body": "Ranks with a monthly reward can claim it in USDT once each calendar month. It must be claimed by the end of the month and expires from the 1st of the next month. The amount follows the highest rank reached that month and is fixed by the settings when you reached it; later changes only affect later months. A newly reached rank is claimable from the next day. If you reach it on the last day of the month, you can claim the previous month on the 1st of the next month only. If payouts are temporarily unavailable, you may not be able to claim, and the reward still expires after the deadline. Ranking up after you claim that month isn't topped up. Claimed rewards go to your available balance. Subject to actual payout.",
+          "order": 14
+        },
+        {
+          "id": "v8-perks",
+          "title": "V8 benefits",
+          "body": "Official promotion, annual trip, VIP support, fund transfer and new-market priority. Details are announced officially.",
+          "order": 15
+        },
+        {
+          "id": "example",
+          "title": "Example: {fromRank} to {toRank}",
+          "body": "For illustration only; figures follow the current rules.",
+          "order": 16
+        },
+        {
+          "id": "example-start",
+          "title": "Starting point",
+          "body": "Say you're {fromRank} and aiming for {toRank}.",
+          "order": 17
+        },
+        {
+          "id": "example-self",
+          "title": "Own purchases",
+          "body": "{toRank} needs {selfComputePoints} in own compute points.",
+          "order": 18
+        },
+        {
+          "id": "example-team",
+          "title": "Team",
+          "body": "{toRank} needs {teamComputePoints} in team compute points and {directRefs} buyers.",
+          "order": 19
+        },
+        {
+          "id": "example-legs",
+          "title": "People at a rank",
+          "body": "{toRank} requirement: {rankLegs}.",
+          "order": 20
+        },
+        {
+          "id": "example-trigger",
+          "title": "Moving up",
+          "body": "Once all of the above are met, you move from {fromRank} to {toRank}.",
+          "order": 21
+        },
+        {
+          "id": "example-results",
+          "title": "What {toRank} unlocks",
+          "body": "Benefits under the current rules; not a payout.",
+          "order": 22
+        },
+        {
+          "id": "result-network",
+          "title": "Friend purchase reward",
+          "body": "First-level rate {directRate}, subject to actual payout.",
+          "order": 23
+        },
+        {
+          "id": "result-cultivation",
+          "title": "Rank-up reward",
+          "body": "You get a rank-up reward at {toRank}; see the rank page for the amount.",
+          "order": 24
+        },
+        {
+          "id": "faq-members",
+          "title": "My team has people. Why haven't I ranked up?",
+          "body": "Team size isn't the same as buyers. Friends and their friends count as buyers once they have a valid paid order, and you also need to meet the own, team and people requirements of the target rank and every rank before it.",
+          "order": 25
+        },
+        {
+          "id": "faq-rank",
+          "title": "What if my team compute points go down?",
+          "body": "{protection}",
+          "order": 26
+        },
+        {
+          "id": "faq-rewards",
+          "title": "Where can I see progress, rewards and monthly rewards?",
+          "body": "The rank page shows your progress and lets you claim monthly rewards; see your reward history for payouts.",
+          "order": 27
+        }
+      ]
+    },
+    "vi": {
+      "hero": "Hạng càng cao, tỷ lệ thưởng bạn bè mua hàng, thưởng thăng hạng và thưởng tháng có thể càng cao. Xem chi tiết tại trang hạng.",
+      "sections": [
+        {
+          "id": "overview",
+          "title": "Hạng là gì",
+          "body": "Hạng phụ thuộc vào điểm tính toán cá nhân, điểm tính toán nhóm, số người đã mua và số người đạt hạng yêu cầu. Hiện mở từ {firstRank} đến {lastRank}.",
+          "order": 1
+        },
+        {
+          "id": "overview-detail",
+          "title": "Hạng và phần thưởng",
+          "body": "Mỗi hạng có thể có tỷ lệ thưởng mua hàng, thưởng thăng hạng và thưởng tháng cao hơn. Xem trang hạng.",
+          "order": 2
+        },
+        {
+          "id": "ladder",
+          "title": "{rankCount} hạng",
+          "body": "Mỗi hạng có điều kiện và phần thưởng riêng. Nhấn nút bên dưới để xem tiến độ.",
+          "order": 3
+        },
+        {
+          "id": "promotion",
+          "title": "Cách lên hạng",
+          "body": "Đáp ứng điều kiện của hạng tiếp theo và các hạng trước đó để lên từng hạng. V8 cần thêm thư giới thiệu từ một V8 khác và xét duyệt chính thức.",
+          "order": 4
+        },
+        {
+          "id": "requirement-self",
+          "title": "1. Điểm tính toán cá nhân",
+          "body": "Thiết bị bạn mua được cộng vào điểm của bạn, theo đơn hàng đã xác nhận.",
+          "order": 5
+        },
+        {
+          "id": "requirement-direct",
+          "title": "2. Số người đã mua",
+          "body": "Số bạn bè và bạn của bạn bè có ít nhất một đơn đã thanh toán hợp lệ. Mọi sản phẩm đều tính, không xét giá trị.",
+          "order": 6
+        },
+        {
+          "id": "requirement-team",
+          "title": "3. Điểm tính toán nhóm",
+          "body": "Thiết bị do thành viên nhóm từ cấp 1 đến cấp 7 (không tính bạn) mua được cộng vào điểm nhóm, theo đơn hàng đã xác nhận.",
+          "order": 7
+        },
+        {
+          "id": "requirement-legs",
+          "title": "4. Số người đạt hạng",
+          "body": "Một số hạng còn yêu cầu số bạn bè và bạn của bạn bè đạt hạng nhất định; hạng cao hơn cũng tính.",
+          "order": 8
+        },
+        {
+          "id": "stepwise",
+          "title": "Lên từng hạng",
+          "body": "Bạn được tự động lên hạng, mỗi lần một hạng, tối đa V7. V8 được xét duyệt chính thức.",
+          "order": 9
+        },
+        {
+          "id": "protection",
+          "title": "Bảo vệ hạng",
+          "body": "{protection}",
+          "order": 10
+        },
+        {
+          "id": "rewards",
+          "title": "Mỗi hạng mở khóa gì",
+          "body": "Mỗi hạng khác nhau: có thể có tỷ lệ thưởng bạn bè mua hàng cao hơn, thưởng thăng hạng hoặc thưởng tháng. Xem trang hạng.",
+          "order": 11
+        },
+        {
+          "id": "unlock-network",
+          "title": "Thưởng bạn bè mua hàng",
+          "body": "Khi bạn bè hoặc bạn của bạn bè thanh toán mua thiết bị, bạn nhận thưởng theo tỷ lệ của hạng bạn khi tính thưởng. Xem trang hạng.",
+          "order": 12
+        },
+        {
+          "id": "unlock-cultivation",
+          "title": "Thưởng thăng hạng",
+          "body": "Thưởng UVT một lần khi bạn lên hạng mới, trả cho chính bạn, dùng được sau thời gian chờ.",
+          "order": 13
+        },
+        {
+          "id": "salary",
+          "title": "Thưởng hằng tháng",
+          "body": "Các hạng có thưởng tháng được nhận thưởng USDT một lần mỗi tháng dương lịch. Hạn nhận là cuối tháng và hết hiệu lực từ ngày 1 tháng sau. Số tiền theo hạng cao nhất đạt được trong tháng và cố định theo thiết lập khi bạn đạt hạng; thay đổi sau đó chỉ áp dụng cho các tháng sau. Hạng mới đạt được nhận từ ngày hôm sau. Nếu đạt vào ngày cuối tháng, bạn chỉ có thể nhận của tháng trước vào ngày 1 tháng sau. Nếu tạm thời chưa thể chi trả, bạn có thể không nhận được và thưởng vẫn hết hiệu lực sau hạn. Lên hạng sau khi nhận trong tháng không được bù chênh lệch. Thưởng đã nhận vào số dư khả dụng. Theo chi trả thực tế.",
+          "order": 14
+        },
+        {
+          "id": "v8-perks",
+          "title": "Quyền lợi V8",
+          "body": "Quảng bá chính thức, du lịch hằng năm, hỗ trợ VIP, chuyển tiền và ưu tiên thị trường mới. Chi tiết theo thông báo chính thức.",
+          "order": 15
+        },
+        {
+          "id": "example",
+          "title": "Ví dụ: {fromRank} lên {toRank}",
+          "body": "Chỉ để minh họa; số liệu theo quy tắc hiện hành.",
+          "order": 16
+        },
+        {
+          "id": "example-start",
+          "title": "Điểm bắt đầu",
+          "body": "Giả sử bạn đang ở {fromRank} và muốn lên {toRank}.",
+          "order": 17
+        },
+        {
+          "id": "example-self",
+          "title": "Mua cá nhân",
+          "body": "{toRank} cần {selfComputePoints} điểm cá nhân.",
+          "order": 18
+        },
+        {
+          "id": "example-team",
+          "title": "Nhóm",
+          "body": "{toRank} cần {teamComputePoints} điểm nhóm và {directRefs} người đã mua.",
+          "order": 19
+        },
+        {
+          "id": "example-legs",
+          "title": "Số người đạt hạng",
+          "body": "Yêu cầu của {toRank}: {rankLegs}.",
+          "order": 20
+        },
+        {
+          "id": "example-trigger",
+          "title": "Lên hạng",
+          "body": "Khi đáp ứng đủ các điều kiện trên, bạn sẽ lên từ {fromRank} lên {toRank}.",
+          "order": 21
+        },
+        {
+          "id": "example-results",
+          "title": "Quyền lợi của {toRank}",
+          "body": "Quyền lợi theo quy tắc hiện hành, không phải khoản đã chi trả.",
+          "order": 22
+        },
+        {
+          "id": "result-network",
+          "title": "Thưởng bạn bè mua hàng",
+          "body": "Tỷ lệ cấp một {directRate}, theo kết quả chi trả thực tế.",
+          "order": 23
+        },
+        {
+          "id": "result-cultivation",
+          "title": "Thưởng thăng hạng",
+          "body": "Bạn nhận thưởng thăng hạng khi lên {toRank}; số tiền xem trang hạng.",
+          "order": 24
+        },
+        {
+          "id": "faq-members",
+          "title": "Vì sao nhóm có người mà tôi chưa lên hạng?",
+          "body": "Số thành viên khác số người đã mua. Bạn bè và bạn của bạn bè có đơn đã thanh toán hợp lệ mới tính là đã mua; bạn cũng cần đạt điều kiện điểm cá nhân, điểm nhóm và số người của hạng mục tiêu và các hạng trước đó.",
+          "order": 25
+        },
+        {
+          "id": "faq-rank",
+          "title": "Nếu điểm của nhóm giảm thì sao?",
+          "body": "{protection}",
+          "order": 26
+        },
+        {
+          "id": "faq-rewards",
+          "title": "Xem tiến độ, thưởng và thưởng tháng ở đâu?",
+          "body": "Trang hạng hiển thị tiến độ và cho nhận thưởng tháng; xem lịch sử thưởng để biết khoản đã nhận.",
+          "order": 27
+        }
+      ]
+    }
+  }
+}

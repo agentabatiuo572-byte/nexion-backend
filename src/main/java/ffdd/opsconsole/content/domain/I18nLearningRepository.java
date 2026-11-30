@@ -100,6 +100,12 @@ public interface I18nLearningRepository {
 
     List<LearningCourseView> listCourses();
 
+    record CourseRewardEntry(String courseId, String title, String version, BigDecimal rewardNex) {}
+
+    default List<CourseRewardEntry> lockedCourseRewards() {
+        throw new UnsupportedOperationException("LEARNING_REWARD_RANGE_COURSES_UNAVAILABLE");
+    }
+
     Optional<LearningCourseView> findCourse(String courseId);
 
     /** Public App projection; unpublished message revisions must never enter these views. */

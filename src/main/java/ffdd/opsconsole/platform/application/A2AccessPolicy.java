@@ -319,6 +319,10 @@ public class A2AccessPolicy {
         if (A4RegistryApproval.supports(command)) {
             return permissions.getPermissionCodes(actorId).contains(A4RegistryApproval.MAKER_AUTHORITY);
         }
+        if (OpsI18nLearningService.isCourseRewardRangeAdjustment(command)) {
+            return command.params() != null && command.params().get("makerAdminId") instanceof Number maker
+                    && maker.longValue() == actorId && canReadOwnCourseRewardProposal(permissions.getPermissionCodes(actorId));
+        }
         if (OpsI18nLearningService.isCourseRewardAdjustment(command)) {
             var review = OpsI18nLearningService.CourseRewardReview.fromCommand(command);
             return review != null && review.makerAdminId() == actorId

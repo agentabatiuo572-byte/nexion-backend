@@ -2391,6 +2391,9 @@ public class OpsTrustDisclosureService implements AuditReplayable {
                 return deleteJurisdiction(jurisdiction, idem,
                         new TrustDisclosureActionRequest(longVal(p, "expectedRevision"), null, operator, reason));
             }
+            case OpsI18nLearningService.COURSE_REWARD_RANGE_ADJUST -> {
+                return i18nLearningService.updateApprovedRewardRange(idem, OpsI18nLearningService.rewardRangeRequest(p, reason));
+            }
             case OpsI18nLearningService.COURSE_REWARD_ADJUST -> {
                 var review = OpsI18nLearningService.CourseRewardReview.fromCommand(cmd);
                 var request = new LearningRewardUpdateRequest(OpsI18nLearningService.courseRewardAmount(p.get("rewardNex")), operator, reason);

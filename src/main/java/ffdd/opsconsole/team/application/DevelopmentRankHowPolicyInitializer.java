@@ -33,6 +33,7 @@ public class DevelopmentRankHowPolicyInitializer implements ApplicationRunner {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void run(ApplicationArguments args) {
+        if (config.activeValue(PublishedRankHowPolicyService.B155_ARCHIVE_KEY).isPresent()) return;
         Map<String, Object> currentBaseline = currentBaseline();
         boolean inserted = config.insertAdminValueIfMissing(
                 PublishedRankHowPolicyService.CONFIG_KEY,

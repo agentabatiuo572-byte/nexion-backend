@@ -21,6 +21,8 @@ public class AppPurchasePaymentController {
         owner(auth);
         var result = policy.current();
         if (service.orderUsdtTopupEnabled()) result.put("orderPayUsdtRoute", "WALLET_TOPUP");
+        var purchaseUsdtRoutes = service.purchaseUsdtRoutes();
+        if (!purchaseUsdtRoutes.isEmpty()) result.put("purchaseUsdtRoutes", purchaseUsdtRoutes);
         return ApiResult.ok(result);
     }
 

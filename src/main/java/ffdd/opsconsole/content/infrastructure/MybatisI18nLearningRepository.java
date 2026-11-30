@@ -475,6 +475,28 @@ public class MybatisI18nLearningRepository implements I18nLearningRepository {
     }
 
     @Override
+    public List<CourseRewardEntry> lockedCourseRewards() {
+        Map<List<String>, CourseRewardEntry> rewards = new LinkedHashMap<>();
+        for (var row : helpArticleMapper.currentCourseRewards()) {
+            String id = courseId(row.getArticleCode());
+            String version = "v" + Math.max(1, value(row.getVersionNo()));
+            rewards.put(List.of(id, version), new CourseRewardEntry(id, row.getTitle(), version, row.getRewardNex()));
+        }
+        for (var row : courseVersionMapper.currentDraftRewards()) {
+            var draft = toCourseVersionView(row);
+            var entry = new CourseRewardEntry(draft.courseId(), draft.payload().titleZh(), draft.version(), draft.payload().rewardNex());
+            var key = List.of(draft.courseId(), draft.version());
+            var current = rewards.get(key);
+            if (current == null || current.rewardNex() == null || entry.rewardNex() == null
+                    || current.rewardNex().compareTo(entry.rewardNex()) != 0) {
+                if (current != null) rewards.put(List.of(draft.courseId(), draft.version(), "draft"), entry);
+                else rewards.put(key, entry);
+            }
+        }
+        return List.copyOf(rewards.values());
+    }
+
+    @Override
     public List<LearningCourseView> listCourses() {
         return learningCourseEntities().stream()
                 .map(this::toCourseView)

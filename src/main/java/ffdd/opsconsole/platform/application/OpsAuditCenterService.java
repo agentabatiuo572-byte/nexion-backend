@@ -560,6 +560,33 @@ public class OpsAuditCenterService {
             params.put("refundAmountUsdt", review.refundAmountUsdt());
             command = new AuditReplayCommand(command.domain(), command.op(), params);
         }
+        if (OpsI18nLearningService.isCourseRewardRangeAdjustment(command)) {
+            Long makerId = A2ReplayContext.authenticatedAdminId();
+            var expected = OpsI18nLearningService.COURSE_REWARD_RANGE_TARGET;
+            if (makerId == null || !Set.of("I", "I7").contains(sourceDomain.toUpperCase(Locale.ROOT))
+                    || !expected.id().equals(objectText) || !expected.equals(target)
+                    || (request.targets() != null && !request.targets().isEmpty())) {
+                return ApiResult.fail(403, "A2_BUSINESS_CONTEXT_MISMATCH");
+            }
+            if (command.params() == null || !command.params().keySet().equals(Set.of("min", "max", "expectedRevision"))) {
+                return ApiResult.fail(422, "LEARNING_REWARD_RANGE_INVALID");
+            }
+            var change = learning.reviewRewardRangeChange(OpsI18nLearningService.rewardRangeRequest(command.params(), reason));
+            if (!change.after().widens(change.before())) return ApiResult.fail(409, "LEARNING_REWARD_RANGE_DIRECT_REQUIRED");
+            var before = change.before();
+            var after = change.after();
+            command = new AuditReplayCommand("I", OpsI18nLearningService.COURSE_REWARD_RANGE_ADJUST,
+                    Map.of("min", after.min().toPlainString(), "max", after.max().toPlainString(),
+                            "expectedRevision", before.revision(), "makerAdminId", makerId));
+            ticket.setAction("放宽课程奖励范围");
+            ticket.setSourceDomain("I");
+            ticket.setOperationType("fund");
+            ticket.setAmplifies(1);
+            ticket.setSos(0);
+            ticket.setRoleGate("超管");
+            ticket.setBeforeValue(before.min().toPlainString() + " – " + before.max().toPlainString() + " UVT");
+            ticket.setAfterValue(after.min().toPlainString() + " – " + after.max().toPlainString() + " UVT");
+        }
         CourseRewardReview rewardReview = null;
         if (OpsI18nLearningService.isCourseRewardAdjustment(command)) {
             Long makerId = A2ReplayContext.authenticatedAdminId();
@@ -1939,7 +1966,7 @@ public class OpsAuditCenterService {
         }
         detail.put("domain", TreasuryThresholdApproval.supports(command) || E2TaskPricingApproval.supports(command)
                 || LearningCourseActivationApproval.supports(command) || OpsI18nLearningService.isCourseRewardAdjustment(command)
-                || TeamFundApproval.supports(command) || HardwareQuotaApproval.supports(command)
+                || OpsI18nLearningService.isCourseRewardRangeAdjustment(command) || TeamFundApproval.supports(command) || HardwareQuotaApproval.supports(command)
                 || G3MarketApproval.supports(command) || H8RewardParamApproval.supports(command)
                 || G4CatalogApproval.supports(command) || G4DividendApproval.supports(command)
                 || G4ParamApproval.supports(command) || H5GrowthApproval.supports(command)

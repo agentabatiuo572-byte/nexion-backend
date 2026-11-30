@@ -69,6 +69,31 @@ public interface SupportBindingMapper extends BaseMapper<SupportAgentAssignmentE
     @Select("<script>SELECT scope_customer.id FROM nx_user scope_customer WHERE 1=1 " + CUSTOMER_SCOPE_PREDICATE
             + " AND scope_customer.id IN <foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach></script>")
     List<Long> readableCustomers(@Param("scope") ReadScope scope,@Param("ids") Collection<Long> ids);
+
+    @Select("""
+        <script>SELECT scope_customer.id customerId, scope_binding.agent_admin_id agentAdminId,
+                         COALESCE(ad.nickname,ad.username) agentName, scope_binding.source
+          FROM nx_user scope_customer
+          LEFT JOIN nx_support_agent_user_assignment scope_binding
+            ON scope_binding.user_id=scope_customer.id AND
+        """ + UNIQUE_SCOPE_BINDING + """
+          LEFT JOIN nx_admin ad ON ad.id=scope_binding.agent_admin_id
+          WHERE scope_customer.is_deleted=0 AND (
+          <choose>
+            <when test="scope.mode.name() == 'MANAGED'">
+        """ + SupportGroupMapper.SCOPE_SUPERVISOR + " AND (" + SCOPE_GROUP_BINDING + " OR " + SCOPE_GROUP_QUEUE
+                + " OR (scope_binding.agent_admin_id=#{scope.actorId} AND " + SupportGroupMapper.SCOPE_SERVICE + "))" + """
+            </when>
+            <otherwise>
+        """ + SupportGroupMapper.SCOPE_SUPER_ADMIN + """
+            </otherwise>
+          </choose>)
+          AND scope_customer.id IN
+          <foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>
+          FOR SHARE</script>
+        """)
+    List<Map<String, Object>> profileAdvisors(@Param("scope") ReadScope scope,
+                                             @Param("ids") Collection<Long> ids);
     String SCOPED_POOL_FILTER="FROM nx_support_binding_pool p JOIN nx_user scope_customer ON scope_customer.id=p.customer_id WHERE 1=1 "
             + CUSTOMER_SCOPE_PREDICATE + " AND NOT EXISTS(SELECT 1 FROM nx_support_agent_user_assignment active_pool_binding WHERE active_pool_binding.user_id=p.customer_id AND active_pool_binding.status='ACTIVE' AND active_pool_binding.is_deleted=0 FOR SHARE) <if test='reason != null'>AND p.reason=#{reason}</if> <if test='keyword != null'>AND (scope_customer.nickname LIKE CONCAT('%',#{keyword},'%') OR CAST(scope_customer.id AS CHAR)=#{keyword} OR LOCATE(#{keyword},scope_customer.phone)>0)</if> ";
     @Select("<script>SELECT COUNT(*) "+SCOPED_POOL_FILTER+" FOR SHARE</script>")

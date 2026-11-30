@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /** C1 list projection that deliberately excludes the internal numeric database id. */
@@ -27,13 +28,19 @@ public record UserProfileListView(
         Long activeDeviceCount,
         LocalDateTime registeredAt,
         LocalDateTime lastLoginAt,
-        UserInviterView inviter) {
+        UserInviterView inviter,
+        Map<String, Object> supportAdvisor) {
 
     public static UserProfileListView from(UserAccountView value, String roleCode) {
         return from(value, roleCode, null);
     }
 
     public static UserProfileListView from(UserAccountView value, String roleCode, UserInviterView inviter) {
+        return from(value, roleCode, inviter, null);
+    }
+
+    public static UserProfileListView from(UserAccountView value, String roleCode, UserInviterView inviter,
+                                           Map<String, Object> supportAdvisor) {
         String role = roleCode == null ? "" : roleCode.trim().toUpperCase(Locale.ROOT);
         boolean full = Set.of("SUPER_ADMIN", "RISK", "AUDITOR").contains(role);
         boolean canFinance = full || Set.of("FINANCE", "FINANCE_LEAD", "SUPPORT").contains(role);
@@ -49,6 +56,6 @@ public record UserProfileListView(
                 canSeeRiskBand ? value.riskBand() : null,
                 canSeeDevices ? value.deviceCount() : null,
                 canSeeDevices ? value.activeDeviceCount() : null,
-                value.registeredAt(), value.lastLoginAt(), inviter);
+                value.registeredAt(), value.lastLoginAt(), inviter, supportAdvisor);
     }
 }
