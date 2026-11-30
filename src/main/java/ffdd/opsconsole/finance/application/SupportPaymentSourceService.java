@@ -92,7 +92,7 @@ public class SupportPaymentSourceService implements FinanceSupportPaymentFactsFa
                 if (source.customerId() != row.customerId() || !source.sourceBusinessId().equals("CR-" + row.cid())
                         || source.amount().compareTo(row.creditedUsdt()) != 0) continue;
                 String network = ffdd.opsconsole.finance.cregis.CregisNetwork.fromChainId(row.chainId()).name();
-                if (result.putIfAbsent(row.ledgerId(), new ChainTopupEvidence(network, row.feeUsdt())) != null) {
+                if (result.putIfAbsent(row.ledgerId(), new ChainTopupEvidence(network, row.feeUsdt(), row.status())) != null) {
                     ambiguous.add(row.ledgerId());
                 }
             }

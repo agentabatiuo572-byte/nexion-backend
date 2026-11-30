@@ -37,16 +37,19 @@ public interface SupportPaymentSourceMapper {
         """)
     List<BankTopupAmount> bankTopupVnd(@Param("ids") List<Long> ids);
 
-    record ChainTopupRow(long ledgerId, long customerId, long cid, String chainId,
+    record ChainTopupRow(long ledgerId, long customerId, long cid, String chainId, String status,
                          java.math.BigDecimal creditedUsdt, java.math.BigDecimal feeUsdt) { }
 
     @Select("""
         <script>
-        SELECT ledger_id ledgerId,user_id customerId,cid,chain_id chainId,
-               net_amount creditedUsdt,fee_amount feeUsdt
-          FROM nx_cregis_deposit_event
-         WHERE ledger_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
-           AND credited_at IS NOT NULL AND chain_id IN ('2510','60','195')
+        SELECT e.ledger_id ledgerId,e.user_id customerId,e.cid,e.chain_id chainId,e.status,
+               e.net_amount creditedUsdt,e.fee_amount feeUsdt
+          FROM nx_cregis_deposit_event e
+          JOIN nx_deposit_order d ON d.deposit_no=CONCAT('CR-',e.cid) AND d.user_id=e.user_id
+                AND d.ledger_id=e.ledger_id AND d.is_deleted=0
+                AND (d.status=e.status OR (d.status='CREDITED' AND e.status IN ('REORG_INVESTIGATING','PROVIDER_CONFLICT_HOLD')))
+         WHERE e.ledger_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+           AND e.credited_at IS NOT NULL AND e.chain_id IN ('2510','60','195')
         </script>
         """)
     List<ChainTopupRow> chainTopups(@Param("ids") List<Long> ids);

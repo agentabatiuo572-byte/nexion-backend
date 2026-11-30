@@ -34,11 +34,23 @@ public final class SupportPerformanceAggregation {
             SupportPerformanceDepositAttribution.Result attribution,
             java.util.function.Function<List<Point>, Map<String, List<Evidence>>> history,
             Map<Long, ChainTopupEvidence> chainTopups) {
+        var reversedOriginals = corrections.stream().filter(correction -> "REVERSE".equals(correction.phase())
+                        && Objects.equals(attribution.verifiedOriginals().get(correction.originalFactId()), correction.customerId()))
+                .map(ConfirmedDepositCorrection::originalFactId).collect(Collectors.toSet());
         var originals = new HashMap<String, SupportPaymentFacts.Fact>();
         for (var fact : payments.facts()) {
             if (fact.kind() == SupportPaymentFacts.Kind.DEPOSIT && SupportPerformance.CURRENCY.equals(fact.currency())
                     && Objects.equals(attribution.verifiedOriginals().get(fact.factId()), fact.customerId())
                     && depositChannel(fact) != null) {
+                if (fact.source() == SupportPaymentFacts.Source.DEPOSIT_ORDER) {
+                    var chain = chainTopups.get(fact.ledgerId());
+                    boolean credited = chain != null && switch (chain.status()) {
+                        case "CREDITED", "REORG_INVESTIGATING", "PROVIDER_CONFLICT_HOLD" -> true;
+                        case "REORG_REVERSED" -> reversedOriginals.contains(fact.factId());
+                        default -> false;
+                    };
+                    if (!credited) continue;
+                }
                 originals.put(fact.factId(), fact);
             }
         }
