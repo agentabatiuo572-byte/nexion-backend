@@ -25,7 +25,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -1324,7 +1323,7 @@ public class SupportPerformanceExportService {
 
     private static String instant(LocalDateTime value) {
         if (value == null) return null;
-        return LocalDateTime.ofInstant(value.atZone(StorageTime.ZONE).toInstant(), ZoneOffset.UTC).toString() + "Z";
+        return value.atZone(StorageTime.ZONE).toInstant().toString();
     }
 
     private String clip(String value) {
