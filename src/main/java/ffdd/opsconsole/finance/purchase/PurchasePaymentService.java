@@ -243,17 +243,6 @@ public class PurchasePaymentService {
         if(networkGate==null || number(networkGate.get("deposit_enabled"))!=1)
             throw new BizException(409,"CREGIS_DIRECT_PAYMENT_PAUSED");
     }
-    private Map<String,Object> dedicatedAddress(CregisNetwork network){
-        var candidate=db.one("SELECT id,address FROM nx_cregis_deposit_address WHERE project_id=? AND chain_id=? AND state='UNASSIGNED' AND user_id IS NULL AND purpose='WALLET_TOPUP' ORDER BY id LIMIT 1",cr.getProjectId(),network.chainId());
-        if(candidate==null)throw new BizException(503,"CREGIS_DIRECT_ADDRESS_POOL_UNAVAILABLE");
-        String address=text(candidate.get("address"));
-        if(!crGateway.provider().addressBelongs(network.chainId(),address)
-                ||!crGateway.provider().zeroAddressBalance(network.currency(),address)||!chain.zeroUsdtBalance(network,address))
-            throw new BizException(409,"CREGIS_DIRECT_ADDRESS_REQUIRES_REVIEW");
-        var head=chain.allocationHead(network);if(!head.hash().equalsIgnoreCase(chain.blockHash(network,head.number())))throw new BizException(503,"CREGIS_DIRECT_ALLOCATION_ANCHOR_INVALID");
-        candidate.put("allocationBlock",head.number());candidate.put("allocationHash",head.hash());candidate.put("proofExpiresAt",now().plusSeconds(5));
-        return candidate;
-    }
     public Map<String,Object> quote(long owner,Map<String,Object> input){
         String kind=text(input.get("kind")),method=text(input.get("paymentMethod"));
         if(!KINDS.contains(kind))throw new BizException(422,"PURCHASE_PAYMENT_KIND_INVALID");
@@ -631,6 +620,7 @@ public class PurchasePaymentService {
     }
 
     private Map<String, String> frozenTrialPolicy(Map<String, Object> quote) {
+        if (quote.get("trialPricingPolicy")==null) return Map.of();
         var policy = new LinkedHashMap<String, String>();
         map(quote.get("trialPricingPolicy")).forEach((key, value) -> policy.put(key, text(value)));
         return policy;
@@ -775,7 +765,7 @@ public class PurchasePaymentService {
         boolean bsc=cregis(originalQuote.get("payment_method"));
         CregisNetwork network=bsc?network(originalQuote.get("payment_method")):null;
         ready(text(originalQuote.get("payment_method")));
-        Map<String,Object> candidate=bsc?dedicatedAddress(network):null;
+        var candidate=bsc?depositService.prepareDedicatedAddress(network):null;
         // HDPay commits the immutable intent before create; BSC atomically dedicates an existing proven pool address.
         return writeTx(()->{
             if(bsc)cregisGate(network,true,true);
@@ -839,12 +829,9 @@ public class PurchasePaymentService {
             db.write("INSERT INTO nx_purchase_payment_intent(intent_no,quote_id,user_id,kind,payment_method,command_key,payload_json,quote_json,pricing_hash,status,expires_at,provider_project,quota_reservation_json) VALUES(?,?,?,?,?,?,?,?,?,'CREATING',?,?,?)",
                     no,quoteId,owner,quote.get("kind"),quote.get("payment_method"),key,quote.get("payload_json"),quote.get("quote_json"),quote.get("pricing_hash"),timestamp(intentDeadline),cr.getProjectId(),quotaJson);
             if(bsc){
-                var locked=db.one("SELECT id,address FROM nx_cregis_deposit_address WHERE id=? AND project_id=? AND chain_id=? AND state='UNASSIGNED' AND user_id IS NULL AND purpose='WALLET_TOPUP' FOR UPDATE",candidate.get("id"),cr.getProjectId(),network.chainId());
-                if(locked==null||!candidate.get("address").equals(locked.get("address"))||!((Instant)candidate.get("proofExpiresAt")).isAfter(now()))
-                    throw new BizException(409,"CREGIS_DIRECT_ADDRESS_ALLOCATION_RETRY");
-                if(db.write("UPDATE nx_cregis_deposit_address SET state='DIRECT_PURCHASE',purpose='PURCHASE_DIRECT',purchase_intent_no=?,allocation_block=?,allocation_hash=?,updated_at=NOW(6) WHERE id=? AND state='UNASSIGNED' AND user_id IS NULL",no,candidate.get("allocationBlock"),candidate.get("allocationHash"),candidate.get("id"))!=1)
-                    throw new BizException(409,"CREGIS_DIRECT_ADDRESS_ALLOCATION_RETRY");
-                db.write("UPDATE nx_purchase_payment_intent SET address=?,scan_block=?,status='AWAITING_PAYMENT',version=version+1 WHERE intent_no=?",candidate.get("address"),number(candidate.get("allocationBlock"))+1,no);
+                depositService.dedicateAddress(candidate,no);
+                db.write("UPDATE nx_purchase_payment_intent SET address=?,scan_block=?,status='AWAITING_PAYMENT',version=version+1 WHERE intent_no=?",
+                        candidate.address(),candidate.head().number()+1,no);
             }
             return values("intent",db.one(SELECT,no),"winner",!bsc);
         });

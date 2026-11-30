@@ -145,7 +145,29 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     int claimProvisionGate();
     @Select("SELECT COUNT(*) FROM nx_cregis_deposit_address WHERE project_id=#{projectId} AND chain_id=#{chainId}")
     int allocatedAddressCount(@Param("projectId") long projectId, @Param("chainId") String chainId);
-    @Select("SELECT COUNT(*) FROM nx_cregis_deposit_address WHERE project_id=#{projectId} AND chain_id=#{chainId} AND state='UNASSIGNED' AND user_id IS NULL")
+    String POOL_SCOPE = "(a.chain_id=#{chainId} OR (#{chainId} IN ('2510','60') AND a.chain_id IN ('2510','60')))";
+    String FREE_POOL_ADDRESSES = """
+            FROM nx_cregis_deposit_address a
+            WHERE a.project_id=#{projectId} AND a.address IS NOT NULL
+              AND a.state='UNASSIGNED' AND a.user_id IS NULL AND a.purpose='WALLET_TOPUP'
+              AND
+            """+ POOL_SCOPE + """
+              AND (a.chain_id='195' OR NOT EXISTS (
+                SELECT 1 FROM nx_cregis_deposit_address other
+                 WHERE other.project_id=a.project_id AND other.address=a.address
+                   AND other.chain_id IN ('2510','60') AND other.chain_id<>a.chain_id
+                   AND (other.user_id IS NOT NULL OR other.purpose<>'WALLET_TOPUP'
+                        OR other.state NOT IN ('UNASSIGNED','VERIFYING')
+                        OR (other.state='UNASSIGNED' AND other.chain_id=#{chainId}))))
+            """;
+    String DISTINCT_PENDING_POOL_ADDRESSES = """
+            AND NOT (a.chain_id IN ('2510','60') AND a.state='VERIFYING' AND EXISTS (
+                SELECT 1 FROM nx_cregis_deposit_address other
+                 WHERE other.project_id=a.project_id AND other.address=a.address
+                   AND other.chain_id IN ('2510','60') AND other.chain_id<>a.chain_id
+                   AND other.state IN ('UNASSIGNED','READY','DIRECT_PURCHASE')))
+            """;
+    @Select("SELECT COUNT(*) " + FREE_POOL_ADDRESSES)
     int availableAddressCount(@Param("projectId") long projectId, @Param("chainId") String chainId);
     @Select("SELECT p.enabled,p.target_count AS target,p.low_watermark AS lowWatermark,p.batch_size AS batchSize,p.max_concurrency AS concurrency,r.refill_active AS refillActive,UNIX_TIMESTAMP(r.retry_after)*1000 AS retryAfter,r.last_error AS lastError,p.version FROM nx_cregis_address_pool_policy p JOIN nx_cregis_address_pool_policy r ON r.id=#{network.cursorId,javaType=int} WHERE p.id=1")
     Map<String,Object> poolPolicy(@Param("network") CregisNetwork network);
@@ -154,7 +176,11 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             @Param("batch") int batch,@Param("concurrency") int concurrency,@Param("version") long version);
     @Update("UPDATE nx_cregis_address_pool_policy SET refill_active=#{active} WHERE id=#{network.cursorId,javaType=int}")
     int setPoolRefillActive(@Param("network") CregisNetwork network,boolean active);
-    @Select("SELECT COUNT(*) FROM nx_cregis_deposit_address WHERE project_id=#{projectId} AND chain_id=#{chainId} AND state IN ('QUEUED','PROVISIONING','VERIFYING','UNKNOWN')")
+    @Select("""
+            SELECT COUNT(DISTINCT COALESCE(a.address,CONCAT('row:',a.id)))
+            FROM nx_cregis_deposit_address a WHERE a.project_id=#{projectId}
+            AND a.state IN ('QUEUED','PROVISIONING','VERIFYING','UNKNOWN') AND
+            """ + POOL_SCOPE + DISTINCT_PENDING_POOL_ADDRESSES)
     int outstandingAddressCount(@Param("projectId") long projectId,@Param("chainId") String chainId);
     @Select("SELECT COUNT(*) FROM nx_cregis_deposit_address WHERE project_id=#{projectId} AND chain_id=#{chainId} AND state='PROVISIONING'")
     int submittingAddressCount(@Param("projectId") long projectId,@Param("chainId") String chainId);
@@ -164,32 +190,58 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     int enqueuePoolAddress(@Param("projectId") long projectId,@Param("chainId") String chainId,@Param("requestId") String requestId);
     @Select("SELECT id,request_id AS requestId FROM nx_cregis_deposit_address WHERE project_id=#{projectId} AND chain_id=#{chainId} AND state='QUEUED' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED")
     Map<String,Object> lockQueuedAddress(@Param("projectId") long projectId,@Param("chainId") String chainId);
+    @Select("""
+            SELECT id,request_id AS requestId FROM nx_cregis_deposit_address WHERE project_id=#{projectId}
+              AND chain_id=#{chainId} AND state='QUEUED' AND request_id LIKE 'evm-fallback-%'
+             ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
+            """)
+    Map<String,Object> lockFallbackQueuedAddress(@Param("projectId") long projectId,@Param("chainId") String chainId);
+    @Select("""
+            SELECT COUNT(*) FROM nx_cregis_deposit_address WHERE project_id=#{projectId}
+              AND chain_id=#{chainId} AND state IN ('QUEUED','PROVISIONING','VERIFYING','UNASSIGNED')
+              AND request_id LIKE 'evm-fallback-%'
+            """)
+    int fallbackAddressPending(@Param("projectId") long projectId,@Param("chainId") String chainId);
     @Update("UPDATE nx_cregis_deposit_address SET state='PROVISIONING',creation_block=#{block},updated_at=NOW() WHERE id=#{id} AND state='QUEUED'")
     int claimQueuedAddress(@Param("id") long id,@Param("block") long block);
     @Update("UPDATE nx_cregis_deposit_address SET state='CANCELLED' WHERE id=#{id} AND state='QUEUED'")
     int cancelQueuedAddress(long id);
+    @Update("""
+            UPDATE nx_cregis_deposit_address SET state='CANCELLED'
+             WHERE project_id=#{projectId} AND chain_id=#{chainId} AND state='QUEUED' AND request_id NOT LIKE 'evm-fallback-%'
+            """)
+    int cancelNetworkQueue(@Param("projectId") long projectId, @Param("chainId") String chainId);
+    @Update("""
+            UPDATE nx_cregis_deposit_address SET state='CANCELLED'
+             WHERE project_id=#{projectId} AND chain_id='60' AND state='QUEUED' AND request_id NOT LIKE 'evm-%'
+            """)
+    int cancelLegacyErc20Queue(@Param("projectId") long projectId);
     @Update("UPDATE nx_cregis_deposit_address SET state='REJECTED' WHERE request_id=#{requestId} AND state='PROVISIONING'")
     int rejectPoolAttempt(String requestId);
     @Update("UPDATE nx_cregis_address_pool_policy SET retry_after=DATE_ADD(NOW(),INTERVAL #{seconds} SECOND),last_error=#{code} WHERE id=#{network.cursorId,javaType=int}")
     int pausePoolSubmission(@Param("network") CregisNetwork network,@Param("code") String code,@Param("seconds") int seconds);
     @Select("SELECT id,address,creation_block AS creationBlock,COALESCE(verification_block,creation_block) AS verificationBlock FROM nx_cregis_deposit_address WHERE project_id=#{projectId} AND chain_id=#{chainId} AND state='VERIFYING' ORDER BY id LIMIT #{limit}")
     List<Map<String,Object>> verifyingCandidates(@Param("projectId") long projectId,@Param("chainId") String chainId,@Param("limit") int limit);
-    @Select("SELECT COUNT(*) FROM nx_cregis_deposit_address WHERE project_id=#{projectId} AND chain_id=#{chainId} AND state IN ('PROVISIONING','VERIFYING','UNKNOWN')")
+    @Select("""
+            SELECT COUNT(DISTINCT COALESCE(a.address,CONCAT('row:',a.id)))
+            FROM nx_cregis_deposit_address a WHERE a.project_id=#{projectId}
+            AND a.state IN ('PROVISIONING','VERIFYING','UNKNOWN') AND
+            """ + POOL_SCOPE + DISTINCT_PENDING_POOL_ADDRESSES)
     int pendingAddressCount(@Param("projectId") long projectId, @Param("chainId") String chainId);
     @Select("SELECT COUNT(*) FROM nx_cregis_deposit_address WHERE project_id=#{projectId} AND chain_id=#{chainId} AND state='UNKNOWN'")
     int unknownAddressCount(@Param("projectId") long projectId, @Param("chainId") String chainId);
     @Update("UPDATE nx_cregis_deposit_address SET state='UNKNOWN' WHERE project_id=#{projectId} AND chain_id=#{chainId} AND state='PROVISIONING' AND updated_at < DATE_SUB(NOW(),INTERVAL 2 MINUTE)")
     int expireProvisioning(@Param("projectId") long projectId, @Param("chainId") String chainId);
     @Select("""
-            SELECT COUNT(*) AS total,
-                   COALESCE(SUM(state='UNASSIGNED'),0) AS unassigned,
-                   COALESCE(SUM(state='READY'),0) AS assigned,
-                   COALESCE(SUM(state IN ('VERIFYING','PROVISIONING')),0) AS verifying,
-                   COALESCE(SUM(state='QUEUED'),0) AS queued,
-                   COALESCE(SUM(state='UNKNOWN'),0) AS `unknown`
-              FROM nx_cregis_deposit_address
-             WHERE project_id=#{projectId} AND chain_id=#{chainId}
-            """)
+            SELECT COUNT(DISTINCT COALESCE(a.address,CONCAT('row:',a.id))) AS total,
+                   COUNT(DISTINCT CASE WHEN a.state='READY' THEN a.address END) AS assigned,
+                   COUNT(DISTINCT CASE WHEN a.state IN ('VERIFYING','PROVISIONING')
+                     THEN COALESCE(a.address,CONCAT('row:',a.id)) END) AS verifying,
+                   COALESCE(SUM(a.state='QUEUED'),0) AS queued,
+                   COUNT(DISTINCT CASE WHEN a.state='UNKNOWN'
+                     THEN COALESCE(a.address,CONCAT('row:',a.id)) END) AS `unknown`
+              FROM nx_cregis_deposit_address a WHERE a.project_id=#{projectId} AND
+            """ + POOL_SCOPE)
     Map<String, Object> addressPool(@Param("projectId") long projectId, @Param("chainId") String chainId);
     @Update("UPDATE nx_cregis_provision_gate SET state='IDLE' WHERE id=1 AND state='BUSY'")
     int releaseProvisionGate();
@@ -259,10 +311,52 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """)
     Map<String, Object> lockUnassignedAddress(@Param("projectId") long projectId,
                                                @Param("chainId") String chainId);
-    @Select("SELECT id,address FROM nx_cregis_deposit_address WHERE project_id=#{projectId} AND chain_id=#{chainId} AND state='UNASSIGNED' AND user_id IS NULL ORDER BY id LIMIT #{offset},1")
+    String POOL_CANDIDATE_FIELDS = "SELECT a.id,a.address,a.chain_id AS chainId,UNIX_TIMESTAMP(a.created_at) AS createdSecond ";
+    @Select(POOL_CANDIDATE_FIELDS + FREE_POOL_ADDRESSES + " ORDER BY a.chain_id=#{chainId} DESC,RAND() LIMIT 5")
+    List<Map<String,Object>> sharedPoolCandidates(@Param("projectId") long projectId,@Param("chainId") String chainId);
+    @Select(POOL_CANDIDATE_FIELDS + FREE_POOL_ADDRESSES + " ORDER BY a.id LIMIT #{offset},1")
     Map<String,Object> peekUnassignedAddress(@Param("projectId") long projectId,@Param("chainId") String chainId,@Param("offset") int offset);
-    @Select("SELECT id,address FROM nx_cregis_deposit_address WHERE id=#{id} AND project_id=#{projectId} AND chain_id=#{chainId} AND state='UNASSIGNED' AND user_id IS NULL FOR UPDATE SKIP LOCKED")
+    @Select("SELECT a.id,a.address " + FREE_POOL_ADDRESSES + " AND a.id=#{id} FOR UPDATE SKIP LOCKED")
     Map<String,Object> lockPoolCandidate(@Param("projectId") long projectId,@Param("chainId") String chainId,@Param("id") long id);
+    @Select("""
+            SELECT id,state,user_id AS userId,purpose,creation_block AS creationBlock
+             FROM nx_cregis_deposit_address
+             WHERE project_id=#{projectId} AND chain_id=#{chainId} AND address=#{address}
+            """)
+    Map<String,Object> addressOnNetwork(@Param("projectId") long projectId,@Param("chainId") String chainId,
+                                       @Param("address") String address);
+    @Insert("""
+            INSERT INTO nx_cregis_deposit_address
+             (project_id,chain_id,address,request_id,state,creation_block)
+            VALUES(#{projectId},#{chainId},#{address},#{requestId},'VERIFYING',#{block})
+            """)
+    int trackSharedPoolAddress(@Param("projectId") long projectId,@Param("chainId") String chainId,
+            @Param("address") String address,@Param("requestId") String requestId,@Param("block") long block);
+    @Insert("""
+            INSERT INTO nx_cregis_deposit_address
+             (project_id,chain_id,address,request_id,state,creation_block,verification_block)
+            VALUES(#{projectId},#{chainId},#{address},#{requestId},'UNASSIGNED',#{block},#{block})
+            """)
+    int addProvenPoolAddress(@Param("projectId") long projectId,@Param("chainId") String chainId,
+            @Param("address") String address,@Param("requestId") String requestId,@Param("block") long block);
+    @Update("""
+            UPDATE nx_cregis_deposit_address SET state='DIRECT_PURCHASE',purpose='PURCHASE_DIRECT',
+             purchase_intent_no=#{intent},allocation_block=#{block},allocation_hash=#{hash}
+             WHERE id=#{id} AND state='UNASSIGNED' AND user_id IS NULL AND purpose='WALLET_TOPUP'
+            """)
+    int dedicatePoolAddress(@Param("id") long id,@Param("intent") String intent,
+                            @Param("block") long block,@Param("hash") String hash);
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_cregis_chain_observation
+                           WHERE project_id=#{projectId} AND chain_id=#{network.chainId,javaType=java.lang.String} AND address=#{address})
+                OR EXISTS(SELECT 1 FROM nx_cregis_deposit_event
+                           WHERE project_id=#{projectId} AND chain_id=#{network.chainId,javaType=java.lang.String} AND address=#{address})
+                OR EXISTS(SELECT 1 FROM nx_cregis_deposit_delivery
+                           WHERE chain_id=#{network.chainId,javaType=java.lang.String} AND address=#{address} AND accepted=1
+                             AND JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(raw_json),raw_json,'{}'),'$.pid'))=CAST(#{projectId} AS CHAR))
+            """)
+    boolean hasAddressActivity(@Param("network") CregisNetwork network,@Param("projectId") long projectId,
+                               @Param("address") String address);
     @Update("""
             UPDATE nx_cregis_deposit_address
                SET user_id=#{userId},state='READY',allocation_block=#{block},allocation_hash=#{hash}
@@ -504,7 +598,8 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     int disputedDeliveryCountForProject(@Param("projectId") long projectId);
 
     @Select("""
-            SELECT address,state,project_id AS projectId,allocation_block AS allocationBlock
+            SELECT id,address,state,project_id AS projectId,allocation_block AS allocationBlock,
+                   UNIX_TIMESTAMP(created_at) AS createdSecond
               FROM nx_cregis_deposit_address
              WHERE user_id=#{userId} AND chain_id=#{chainId}
             """)

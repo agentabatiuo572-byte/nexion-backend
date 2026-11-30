@@ -183,6 +183,25 @@ public final class BscDepositProof {
         if (from < 0 || to < from || to - from >= properties.getChainScanBlocks() || addresses == null
                 || addresses.isEmpty() || addresses.size() > 60) throw invalid();
         validateNetwork(network);
+        return scanEvm(network,from,to,addresses,0);
+    }
+
+    /** A legacy address may not have had a local watch row on the other EVM chain. */
+    boolean noUsdtHistorySince(CregisNetwork network,String address,long createdSecond,Head head) {
+        long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
+        long low = 0;
+        long high = head.number();
+        while (low < high) {
+            long number = low + (high-low)/2;
+            JsonNode block = call(network,"eth_getBlockByNumber","[\"" + hex(number) + "\",false]",deadline);
+            if (!block.isObject() || hexLong(block.path("number").asText())!=number) throw invalid();
+            if (hexLong(block.path("timestamp").asText()) < createdSecond) low = number+1;
+            else high = number;
+        }
+        return scanEvm(network,low,head.number(),List.of(address),deadline).isEmpty();
+    }
+
+    private List<Observation> scanEvm(CregisNetwork network,long from,long to,List<String> addresses,long deadline) {
         StringBuilder recipients = new StringBuilder();
         for (String address : addresses) {
             if (address == null || !address.matches("(?i)0x[0-9a-f]{40}")) throw invalid();
@@ -193,7 +212,7 @@ public final class BscDepositProof {
         String params = "[{\"fromBlock\":\"" + hex(from) + "\",\"toBlock\":\"" + hex(to)
                 + "\",\"address\":\"" + network.tokenId()
                 + "\",\"topics\":[\"" + TRANSFER_TOPIC + "\",null,[" + recipients + "]]}]";
-        JsonNode logs = call(network,"eth_getLogs", params);
+        JsonNode logs = call(network,"eth_getLogs",params,deadline);
         if (!logs.isArray()) throw invalid();
         List<Observation> found = new ArrayList<>();
         for (JsonNode log : logs) {

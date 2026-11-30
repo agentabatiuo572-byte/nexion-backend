@@ -24,6 +24,8 @@ public enum CregisNetwork {
     public String policyTokenId() { return "USDT-"+network(); }
     public String depositChainName() { return "CREGIS_USDT_"+network(); }
     public int cursorId() { return switch(this) { case BEP20 -> 1; case ERC20 -> 2; case TRC20 -> 3; }; }
+    public boolean sharesEvmAddress() { return this != TRC20; }
+    public CregisNetwork otherEvmNetwork() { return this == BEP20 ? ERC20 : BEP20; }
 
     public String normalizeAddress(String address) {
         if (this==TRC20) return TronAddress.normalize(address);
