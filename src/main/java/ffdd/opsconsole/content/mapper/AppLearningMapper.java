@@ -252,6 +252,14 @@ public interface AppLearningMapper extends BaseMapper<HelpArticleEntity> {
             """)
     int countSandboxGrantedReward(@Param("runId") String runId, @Param("userId") Long userId, @Param("courseId") String courseId, @Param("courseVersion") String courseVersion);
 
+    @Select("""
+            SELECT amount_nex FROM nx_learning_sandbox_reward_ledger
+             WHERE run_id = #{runId} AND user_id = #{userId} AND course_id = #{courseId}
+               AND course_version = #{courseVersion} AND status = 'GRANTED' AND is_deleted = 0
+            """)
+    BigDecimal sandboxGrantedRewardAmount(@Param("runId") String runId, @Param("userId") Long userId,
+                                         @Param("courseId") String courseId, @Param("courseVersion") String courseVersion);
+
     @Insert("""
             INSERT IGNORE INTO nx_learning_sandbox_reward_ledger (reward_no, run_id, user_id, course_id, course_version, amount_nex, status, source, source_environment, created_at, updated_at, is_deleted)
             VALUES (#{rewardNo}, #{runId}, #{userId}, #{courseId}, #{courseVersion}, #{amount}, 'GRANTED', 'mock', 'SANDBOX', NOW(), NOW(), 0)
@@ -422,6 +430,14 @@ public interface AppLearningMapper extends BaseMapper<HelpArticleEntity> {
     int countGrantedReward(@Param("userId") Long userId,
                            @Param("courseId") String courseId,
                            @Param("courseVersion") String courseVersion);
+
+    @Select("""
+            SELECT amount_nex FROM nx_learning_reward_ledger
+             WHERE user_id = #{userId} AND course_id = #{courseId}
+               AND course_version = #{courseVersion} AND status = 'GRANTED' AND is_deleted = 0
+            """)
+    BigDecimal grantedRewardAmount(@Param("userId") Long userId, @Param("courseId") String courseId,
+                                  @Param("courseVersion") String courseVersion);
 
     @Insert("""
             INSERT IGNORE INTO nx_learning_reward_ledger (

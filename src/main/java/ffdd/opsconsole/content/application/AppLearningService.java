@@ -12,9 +12,11 @@ import ffdd.opsconsole.content.domain.LearningRewardCourseRef;
 import ffdd.opsconsole.content.domain.LearningQuizReceipt;
 import ffdd.opsconsole.content.domain.LearningSandboxIdempotencyRow;
 import ffdd.opsconsole.content.domain.LearningSandboxCourseRow;
+import ffdd.opsconsole.content.domain.TutorialRewardRange;
 import ffdd.opsconsole.content.dto.AppLearningQuizSubmitRequest;
 import ffdd.opsconsole.content.mapper.AppLearningMapper;
 import ffdd.opsconsole.finance.application.EarningsReleaseService;
+import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
@@ -31,8 +33,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -51,6 +55,8 @@ public class AppLearningService {
     private final LearningSandboxQuizIdempotencyService sandboxIdempotencyService;
     @Value("${nexion.learning.acceptance-run-id:}")
     private final String acceptanceRunId;
+    @Autowired
+    private PlatformConfigFacade rewardRangeConfig;
 
     public ApiResult<AppLearningOverview> overview(Long userId, String language) {
         if (userId == null || userId <= 0) return ApiResult.fail(403, "USER_AUTH_REQUIRED");
@@ -269,32 +275,36 @@ public class AppLearningService {
     }
 
     private AppLearningQuizResult resultAfterCompletion(
-            Long userId, LearningCourseView course, int score, int attempts, String sourceEnvironment, boolean issueReward) {
+            Long userId, LearningCourseView course, int score, int attempts, String sourceEnvironment,
+            boolean issueReward) {
         boolean passed = score >= (course.passScore() == null ? 100 : course.passScore());
         boolean sandbox = sandbox(sourceEnvironment);
-        boolean granted = countGrantedReward(sandbox, userId, course) > 0;
-        if (issueReward && passed && course.rewardNex() != null && course.rewardNex().signum() > 0) {
-            if (!granted) {
-                String rewardNo = sandbox
-                        ? "LEARN:" + sandboxRunId() + ":" + userId + ":" + course.id() + ":" + course.version()
-                        : "LEARN:" + userId + ":" + course.id() + ":" + course.version();
-                granted = grantReward(sandbox, rewardNo, userId, course) == 1;
-                if (granted) {
-                    if (!sandbox) earningsReleaseService.creditReward(userId,
-                            "LEARNING_REWARD", rewardNo, "UVT", course.rewardNex(), "PRODUCTION", rewardNo + ":NEX");
-                    if (!sandbox) {
-                        treasuryLedgerPostingFacade.postLedgerEntry(rewardNo, userId, "LEARNING_REWARD", "UVT", "IN",
-                                course.rewardNex(), "SUCCESS", "完成课程 " + course.id() + " " + course.version());
-                    }
+        BigDecimal grantedAmount = grantedRewardAmount(sandbox, userId, course);
+        if (grantedAmount == null && issueReward && passed && course.rewardNex() != null && course.rewardNex().signum() > 0) {
+            if (!sandbox) {
+                TutorialRewardRange range = TutorialRewardRange.fromConfig(rewardRangeConfig == null ? Optional.empty()
+                        : rewardRangeConfig.activeValue(TutorialRewardRange.CONFIG_KEY));
+                if (!range.contains(course.rewardNex())) {
+                    throw new BizException(422, "LEARNING_REWARD_OUT_OF_RANGE");
                 }
             }
-            if (!granted) {
-                granted = countGrantedReward(sandbox, userId, course) > 0;
+            String rewardNo = sandbox
+                    ? "LEARN:" + sandboxRunId() + ":" + userId + ":" + course.id() + ":" + course.version()
+                    : "LEARN:" + userId + ":" + course.id() + ":" + course.version();
+            if (grantReward(sandbox, rewardNo, userId, course) == 1) {
+                grantedAmount = course.rewardNex();
+                if (!sandbox) {
+                    earningsReleaseService.creditReward(userId,
+                            "LEARNING_REWARD", rewardNo, "UVT", course.rewardNex(), "PRODUCTION", rewardNo + ":NEX");
+                    treasuryLedgerPostingFacade.postLedgerEntry(rewardNo, userId, "LEARNING_REWARD", "UVT", "IN",
+                            course.rewardNex(), "SUCCESS", "完成课程 " + course.id() + " " + course.version());
+                }
+            } else {
+                grantedAmount = grantedRewardAmount(sandbox, userId, course);
             }
         }
-        return new AppLearningQuizResult(course.id(), course.version(), score, passed, passed, granted,
-                granted ? course.rewardNex() : BigDecimal.ZERO, attempts, true, sourceEnvironment,
-                sandbox(sourceEnvironment) ? sandboxRunId() : "");
+        return new AppLearningQuizResult(course.id(), course.version(), score, passed, passed, grantedAmount != null,
+                nz(grantedAmount), attempts, true, sourceEnvironment, sandbox ? sandboxRunId() : "");
     }
 
     private String lockedRewardEnvironment(Long userId) {
@@ -552,6 +562,11 @@ public class AppLearningService {
     private int countGrantedReward(boolean sandbox, Long userId, LearningCourseView course) {
         return sandbox ? learningMapper.countSandboxGrantedReward(sandboxRunId(), userId, course.id(), course.version())
                 : learningMapper.countGrantedReward(userId, course.id(), course.version());
+    }
+
+    private BigDecimal grantedRewardAmount(boolean sandbox, Long userId, LearningCourseView course) {
+        return sandbox ? learningMapper.sandboxGrantedRewardAmount(sandboxRunId(), userId, course.id(), course.version())
+                : learningMapper.grantedRewardAmount(userId, course.id(), course.version());
     }
 
     private int grantReward(boolean sandbox, String rewardNo, Long userId, LearningCourseView course) {

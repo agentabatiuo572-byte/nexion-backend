@@ -75,12 +75,10 @@ public class OpsI18nLearningService {
     public static final String COURSE_REWARD_ADJUST = "i7_course_reward_adjust";
     public static final String COURSE_REWARD_RANGE_ADJUST = "i7_course_reward_range_adjust";
     public static final AuditLockTarget COURSE_REWARD_RANGE_TARGET = new AuditLockTarget("I", "learning_reward_range", "active");
-    private static final String REWARD_RANGE_KEY = "learning.course.reward_range";
+    private static final String REWARD_RANGE_KEY = TutorialRewardRange.CONFIG_KEY;
     private static final String REWARD_RANGE_REVISION_CONFLICT = "LEARNING_COURSE_REVISION_CONFLICT";
     private static final BigDecimal MAX_COURSE_REWARD = new BigDecimal("999999999999.999999");
-    private static final com.fasterxml.jackson.databind.ObjectMapper RANGE_JSON = new com.fasterxml.jackson.databind.ObjectMapper();
     private static final String FOCUS_MESSAGE_KEY = "milestones.earnCross";
-    private static final TutorialRewardRange DEFAULT_REWARD_RANGE = new TutorialRewardRange(new BigDecimal("10"), new BigDecimal("50"));
     private static final List<String> SOURCES = List.of(
             "nx_i18n_namespace",
             "nx_i18n_message",
@@ -1202,14 +1200,9 @@ public class OpsI18nLearningService {
     }
 
     private TutorialRewardRange rewardRange(boolean lock) {
-        if (rewardRangeConfig == null) return DEFAULT_REWARD_RANGE;
+        if (rewardRangeConfig == null) return TutorialRewardRange.fromConfig(java.util.Optional.empty());
         var stored = lock ? rewardRangeConfig.activeValueForUpdate(REWARD_RANGE_KEY) : rewardRangeConfig.activeValue(REWARD_RANGE_KEY);
-        if (stored.isEmpty()) return DEFAULT_REWARD_RANGE;
-        try {
-            return RANGE_JSON.readValue(stored.get(), TutorialRewardRange.class);
-        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
-            throw new IllegalStateException("LEARNING_REWARD_RANGE_CONFIG_INVALID", invalid);
-        }
+        return TutorialRewardRange.fromConfig(stored);
     }
 
     private String canonical(List<String> values, String value) {
