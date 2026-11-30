@@ -90,7 +90,7 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
     private Table read(Type type, Window window, Scope scope, SupportPerformance.Snapshot snapshot) {
         Long actor = ownership.actorId();
         if (snapshot == null || actor == null) return null;
-        var month = usableMonth(snapshot, window.month()).orElse(null);
+        var month = snapshot.months().stream().filter(entry -> window.month().equals(entry.month())).findFirst().orElse(null);
         if (month == null) return null;
         var coverage = new Coverage(Status.valueOf(month.coverage().name()),
                 month.reasons().stream().map(Enum::name).toList());
@@ -103,7 +103,7 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
                 .filter(assignment -> visible(assignment, scope, actor)).forEach(assignment -> buckets.computeIfAbsent(assignment,
                         key -> SupportPerformanceAggregation.subtotal(month.month(), key, List.of())));
         var subtotals = List.copyOf(buckets.values());
-        if (subtotals.isEmpty() && coverage.status() != Status.COMPLETE) return null;
+        if (subtotals.isEmpty()) return new Table(type, Columns.forType(type), List.of(), coverage, 0, List.of());
 
         var agentNames = names.byIds(subtotals.stream().map(row -> row.attribution().agentId())
                 .filter(Objects::nonNull).distinct().toList());
@@ -152,14 +152,7 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
         if (window == null) return null;
         if (snapshot == null) return "EXPORT_SOURCE_UNAVAILABLE";
         if (cache.stale(snapshot)) return "EXPORT_DATA_STALE";
-        return usableMonth(snapshot, window.month()).isEmpty() ? "EXPORT_ROWS_UNVERIFIED" : null;
-    }
-
-    private static Optional<SupportPerformance.Month> usableMonth(SupportPerformance.Snapshot snapshot, String month) {
-        return snapshot.months().stream().filter(m -> m.month().equals(month))
-                .filter(m -> m.coverage() == SupportPerformance.Coverage.COMPLETE
-                        || m.coverage() == SupportPerformance.Coverage.PARTIAL)
-                .findFirst();
+        return null;
     }
 
     private static boolean visible(EventAttribution attribution, Scope scope, Long actor) {
@@ -177,7 +170,7 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
         var portfolio = snapshot.events().stream().filter(event -> event.effectiveAt().isBefore(month.to())
                 && visible(event.attribution(), scope, actor)).toList();
         var monthEvents = portfolio.stream().filter(event -> month.contains(event.effectiveAt())).toList();
-        if (monthEvents.isEmpty() && coverage.status() == Status.PARTIAL) return null;
+        if (monthEvents.isEmpty()) return new Table(type, Columns.forType(type), List.of(), coverage, 0, List.of());
         var ids = monthEvents.stream().map(Event::customerId).distinct().toList();
         Map<Long, RootDisplayRow> allowed = new LinkedHashMap<>();
         for (var readScope : scope.currentCustomerScopes(actor)) {
@@ -191,8 +184,9 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
                 .filter(Objects::nonNull).distinct().toList());
         List<Map<String, String>> rows = new ArrayList<>();
         if (type == Type.CUSTOMER_DETAIL) {
-            var cumulative = portfolio.stream().filter(event -> identifiable(event, allowed)).collect(Collectors.toMap(
-                            CustomerAgent::of, Event::deltaUsdt, BigDecimal::add));
+            var cumulative = portfolio.stream().filter(event -> identifiable(event, allowed))
+                    .filter(event -> coverage.status() == Status.COMPLETE || countsTowardPerformance(event))
+                    .collect(Collectors.toMap(CustomerAgent::of, Event::deltaUsdt, BigDecimal::add));
             disclosed.stream().collect(Collectors.groupingBy(CustomerAgent::of, LinkedHashMap::new, Collectors.toList()))
                     .forEach((key, events) -> rows.add(customer(window, month, coverage, events, allowed.get(key.customerId()),
                             key.agentId() == null ? null : agentNames.get(key.agentId()), cumulative.get(key),
@@ -208,16 +202,20 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
         if (!restricted.isEmpty()) {
             // One anonymous subtotal; none of its source identifiers enter the frozen export.
             Map<String, String> summary = new LinkedHashMap<>();
-            String amount = decimal(restricted.stream().map(Event::deltaUsdt).reduce(BigDecimal.ZERO, BigDecimal::add));
+            String amount = coverage.status() != Status.COMPLETE
+                    && restricted.stream().noneMatch(SupportPerformanceExportFacts::countsTowardPerformance)
+                    ? null : decimal(restricted.stream().map(Event::deltaUsdt).reduce(BigDecimal.ZERO, BigDecimal::add));
+            String reasons = java.util.stream.Stream.concat(coverage.reasons().stream(), java.util.stream.Stream.of("RESTRICTED_HISTORY"))
+                    .collect(Collectors.joining(","));
             if (type == Type.CUSTOMER_DETAIL) {
                 addContext(summary, window, coverage);
                 summary.put("month", month.month());
                 summary.put("performanceAmount", amount);
-                summary.put("missingSources", String.join(",", coverage.reasons()) + ",RESTRICTED_HISTORY");
+                summary.put("missingSources", reasons);
             } else {
                 summary.put("status", "RESTRICTED_HISTORY");
                 summary.put("performanceDeltaUsdt", amount);
-                summary.put("coverageReason", "RESTRICTED_HISTORY");
+                summary.put("coverageReason", reasons);
             }
             rows.add(summary);
         }
@@ -237,6 +235,10 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
     private static boolean identifiable(Event event, Map<Long, RootDisplayRow> allowed) {
         return event.attribution().state() != SupportPerformance.AttributionState.UNKNOWN
                 && allowed.containsKey(event.customerId());
+    }
+
+    private static boolean countsTowardPerformance(Event event) {
+        return event.kind() != Kind.REFERENCE && event.kind() != Kind.WITHDRAWAL_REFERENCE;
     }
 
     private static Map<String, String> customer(Window window, SupportPerformance.Month month, Coverage coverage,
@@ -261,7 +263,7 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
         subtotal.withdrawals().forEach((channel, withdrawal) ->
                 row.put("withdrawalByChannel." + channel + ".walletDebited", decimal(withdrawal.walletDebitedUsdt())));
         fillReferences(row, "", events);
-        row.put("performanceAmount", decimal(subtotal.performanceUsdt()));
+        row.put("performanceAmount", performanceAmount(subtotal, coverage));
         row.put("customerAgentCumulativePerformance", decimal(cumulative));
         addContext(row, window, coverage);
         return row;
@@ -321,7 +323,7 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
         }
         if (attribution.groupId() != null) row.put("group", groupNames.get(attribution.groupId()));
         row.put("month", subtotal.month());
-        row.put("performanceAmount", decimal(subtotal.performanceUsdt()));
+        row.put("performanceAmount", performanceAmount(subtotal, coverage));
         row.put("inflowTotal", total(subtotal.inflows()));
         row.put("correctionTotal", total(subtotal.corrections()));
         subtotal.inflows().forEach((channel, amount) -> row.put("inflowByChannel." + channel, decimal(amount)));
@@ -357,6 +359,11 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
         row.put("businessZone", window.businessZone());
         row.put("coverage", coverage.status().name());
         row.put("missingSources", String.join(",", coverage.reasons()));
+    }
+
+    private static String performanceAmount(MonthlySubtotal subtotal, Coverage coverage) {
+        if (coverage.status() != Status.COMPLETE && subtotal.inflows().isEmpty() && subtotal.withdrawals().isEmpty()) return null;
+        return decimal(subtotal.performanceUsdt());
     }
 
     private static void fillReferences(Map<String, String> row, String prefix, List<Event> events) {

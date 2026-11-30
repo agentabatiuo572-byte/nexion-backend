@@ -559,19 +559,13 @@ public class SupportPerformanceExportService {
             item.put("restrictedHistoryRows", null);
             item.put("coverage", null);
             item.put("status", "UNAVAILABLE");
-            item.put("reasonCodes", window == null
-                    ? List.of("EXPORT_GENERATION_UPGRADING", "EXPORT_ROWS_UNVERIFIED")
-                    : List.of("EXPORT_SOURCE_UNAVAILABLE"));
+            item.put("reasonCodes", List.of(window == null ? "EXPORT_GENERATION_UPGRADING" : "EXPORT_SOURCE_UNAVAILABLE"));
             return item;
         }
         Coverage coverage = table.coverage();
-        boolean readable = coverage == null || coverage.status() == Status.COMPLETE || coverage.status() == Status.PARTIAL;
         String status;
         List<String> reasons = coverage == null ? List.of() : coverage.reasons();
-        if (!readable) {
-            status = "UNAVAILABLE";
-            reasons = append(reasons, "EXPORT_SOURCE_UNAVAILABLE");
-        } else if (table.rows().isEmpty()) {
+        if (table.rows().isEmpty()) {
             status = "EMPTY";
             reasons = List.of("EXPORT_EMPTY");
         } else if (table.rows().size() > limit(type)
@@ -583,8 +577,8 @@ public class SupportPerformanceExportService {
             status = "AVAILABLE";
         }
         item.put("columns", columnLabels(table.columns()));
-        item.put("availableRows", readable ? table.rows().size() : null);
-        item.put("restrictedHistoryRows", readable ? table.restrictedHistoryRows() : null);
+        item.put("availableRows", table.rows().size());
+        item.put("restrictedHistoryRows", table.restrictedHistoryRows());
         item.put("coverage", coverageMap(coverage));
         item.put("status", status);
         item.put("reasonCodes", reasons);
