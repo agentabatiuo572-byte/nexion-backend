@@ -18,6 +18,7 @@ import ffdd.opsconsole.finance.application.WithdrawalConfigApproval;
 import ffdd.opsconsole.growth.application.OpsGrowthService;
 import ffdd.opsconsole.platform.domain.AuditLockTarget;
 import ffdd.opsconsole.platform.domain.AuditReplayCommand;
+import ffdd.opsconsole.user.application.SponsorChangeService;
 import ffdd.opsconsole.platform.domain.AuditReplayContext;
 import ffdd.opsconsole.platform.domain.PlatformConfigItem;
 import ffdd.opsconsole.platform.domain.PlatformConfigRepository;
@@ -172,6 +173,8 @@ public class OpsAuditCenterService {
     @Autowired
     private HostingCenterService hostingCenters;
     @Autowired
+    private SponsorChangeService sponsorChanges;
+    @Autowired
     private SkuCreateRequests skuCreateRequests;
     private final OpsI18nLearningService learning;
     @Autowired @Lazy
@@ -221,6 +224,7 @@ public class OpsAuditCenterService {
 
     private boolean canReadOriginalKeyProposal(AuditOperationTicketEntity ticket, AuditReplayCommand command,
             A2AccessPolicy.OriginalKeyReader reader) {
+        if (SponsorChangeService.supports(command)) return sponsorChanges.canView();
         if (AuditReplayBusinessPermissionGuard.skuCreateRequestId(command) != null) {
             return accessPolicy.canRecoverOwnSkuCreate(reader)
                     || (reader.grants().contains("platform_a2_read") && canReadOwnProposal(ticket, command, reader.actorId()));
@@ -356,6 +360,10 @@ public class OpsAuditCenterService {
 
     public ApiResult<AuditOperationTicket> createProposal(String idempotencyKey, AuditOperationProposalRequest request) {
         var command = request == null ? null : request.command();
+        if (SponsorChangeService.supports(command)) {
+            var permission = replayBusinessPermissionGuard.validateProposal(command);
+            if (permission.getCode() != 0) return ApiResult.fail(permission.getCode(), permission.getMessage());
+        }
         SkuCreateDraft draft = null;
         if (StringUtils.hasText(idempotencyKey) && AuditReplayBusinessPermissionGuard.isSkuCreate(command)
                 && command.params() != null && command.params().containsKey("createRequestId")) {
@@ -527,6 +535,28 @@ public class OpsAuditCenterService {
             sourceDomain = descriptor.sourceDomain();
             ticket.setSourceDomain(normalizeDomain(sourceDomain));
             target = descriptor.target();
+        }
+        SponsorChangeService.Proposal sponsorProposal = null;
+        if (SponsorChangeService.supports(command)) {
+            sponsorProposal = sponsorChanges.prepare(command);
+            if (target != null && !sponsorProposal.locks().contains(target)
+                    || request.targets() != null && !request.targets().isEmpty()
+                            && !Set.copyOf(request.targets()).equals(Set.copyOf(sponsorProposal.locks()))) {
+                return ApiResult.fail(422, "A2_TARGET_MISMATCH");
+            }
+            target = null;
+            command = sponsorProposal.command();
+            sourceDomain = "C";
+            ticket.setSourceDomain(sourceDomain);
+            ticket.setAction("修改用户邀请人");
+            ticket.setObjectText(sponsorProposal.subject());
+            ticket.setBeforeValue(sponsorProposal.oldSponsor());
+            ticket.setAfterValue(sponsorProposal.newSponsor() + " · 影响 " + sponsorProposal.affected() + " 人");
+            ticket.setOperatorRole("超管");
+            ticket.setRoleGate("超管");
+            ticket.setOperationType("param");
+            ticket.setAmplifies(0);
+            ticket.setSos(0);
         }
         var pendingOperation = PendingApprovalProjection.operation(command);
         if (pendingOperation != null) {
@@ -801,7 +831,7 @@ public class OpsAuditCenterService {
         }
         String refundOrderNo = refundOrderNo(command);
         if (promotions != null && refundOrderNo != null) promotions.lockOrderParticipants(refundOrderNo);
-        List<AuditLockTarget> targets = request.targets();
+        List<AuditLockTarget> targets = sponsorProposal == null ? request.targets() : sponsorProposal.locks();
         if (descriptor != null && "F5".equals(descriptor.sourceDomain())) {
             if (target != null && "commission_event".equals(target.type())) {
                 var commissionTargets = teams.commissionEventApprovalTargets(target);
@@ -839,7 +869,8 @@ public class OpsAuditCenterService {
             for (AuditLockTarget t : targets) {
                 int exists = lockMapper.countActiveByTarget(t.domain(), t.type(), t.id());
                 if (exists > 0) {
-                    return ApiResult.fail(409, "OBJECT_ALREADY_PENDING");
+                    return sponsorProposal == null ? ApiResult.fail(409, "OBJECT_ALREADY_PENDING")
+                            : sponsorLockConflict(sponsorProposal, t);
                 }
             }
             for (AuditLockTarget t : targets) {
@@ -856,7 +887,8 @@ public class OpsAuditCenterService {
                     // 多锁并发命中 uk_target:前 i-1 个 insert 已在当前事务内,必须标记回滚,否则 commit 后留下孤儿锁
                     // (ticketId 指向未创建的 ticket,uk_target 永久被占,后续同 target propose 永远 409)
                     TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
-                    return ApiResult.fail(409, "OBJECT_ALREADY_PENDING");
+                    return sponsorProposal == null ? ApiResult.fail(409, "OBJECT_ALREADY_PENDING")
+                            : sponsorLockConflict(sponsorProposal, t);
                 }
             }
         }
@@ -891,6 +923,14 @@ public class OpsAuditCenterService {
                 .detail(auditDetail)
                 .build());
         return ApiResult.ok(toTicket(ticket, true));
+    }
+
+    private ApiResult<AuditOperationTicket> sponsorLockConflict(SponsorChangeService.Proposal proposal, AuditLockTarget target) {
+        var locks = lockMapper.selectActiveTargetLocks("C", SponsorChangeService.LOCK_TYPE, List.of(target.id()));
+        if (locks.isEmpty()) return ApiResult.fail(409, "OBJECT_ALREADY_PENDING");
+        return rejectionResult(ApiResult.fail(409, "OBJECT_ALREADY_PENDING", Map.of(
+                "pendingOperationId", locks.get(0).ticketId(), "lockedUserNo", target.id(),
+                "lockedRole", target.id().equals(proposal.subject()) ? "SUBJECT" : "NEW_SPONSOR")));
     }
 
     private ApiResult<AuditOperationTicket> reuseSkuCreateProposal(SkuCreateRequests.Draft draft, String key, String operator) {
@@ -1371,6 +1411,10 @@ public class OpsAuditCenterService {
                                     accessPolicy.requireOriginalKeyProposalReader()))))) {
             return fail(OpsErrorCode.FORBIDDEN, OpsErrorCode.FORBIDDEN.name());
         }
+        if (SponsorChangeService.supports(command)) {
+            return sponsorChanges.canView() ? ApiResult.ok(toTicket(ticket, mine))
+                    : ApiResult.fail(404, "OPERATION_RESULT_UNKNOWN");
+        }
         if ("PROPOSE".equals(verb) && approvalFailureReason(ticket) != null) return ApiResult.ok(toTicket(ticket, mine));
         var metadata = ticketMetadata(ticket, command);
         return ApiResult.ok(receipt.withViewerMetadata(mine, metadata.operationCode(), metadata.fundEffect(),
@@ -1436,6 +1480,16 @@ public class OpsAuditCenterService {
     }
 
     private ApiResult<Void> approvalIntegrity(AuditOperationTicketEntity ticket, AuditReplayCommand cmd, Long actorId) {
+        if (SponsorChangeService.supports(cmd)) {
+            String subject = Objects.toString(cmd.params().get("subjectUserNo"), "");
+            String target = Objects.toString(cmd.params().get("newSponsorUserNo"), "");
+            var locks = lockMapper.selectActiveByTicketId(ticket.getOperationId()).stream()
+                    .map(row -> new AuditLockTarget(row.getTargetDomain(), row.getTargetType(), row.getTargetId())).toList();
+            if (!"C".equals(ticket.getSourceDomain()) || !subject.equals(ticket.getObjectText())
+                    || locks.size() != 2 || !locks.containsAll(SponsorChangeService.locks(subject, target))) {
+                return ApiResult.fail(403, "A2_BUSINESS_CONTEXT_MISMATCH");
+            }
+        }
         Long avatarMaker = A2ReplayContext.isAvatarCommand(cmd)
                 ? boundMakerId(ticket.getCommandJson(), "avatarMakerAdminId") : null;
         if (A2ReplayContext.isAvatarCommand(cmd)) {
@@ -1677,6 +1731,9 @@ public class OpsAuditCenterService {
                     }
                     return ApiResult.fail(replayResult.getCode(), replayResult.getMessage());
                 }
+                if (SponsorChangeService.supports(cmd)) {
+                    storeSponsorResult(ticket, "sponsorChangeResult", replayResult.getData());
+                }
                 if (f4Settlement) {
                     if (!(replayResult.getData() instanceof F4SettlementResult actual)) {
                         throw new IllegalStateException("F4_APPROVAL_RESULT_MISSING");
@@ -1718,6 +1775,9 @@ public class OpsAuditCenterService {
         int updated = ticketMapper.updateById(ticket);
         if (f4Settlement && updated != 1) throw new IllegalStateException("F4_APPROVAL_RESULT_UPDATE_FAILED");
         if (skuCreate && updated != 1) throw new IllegalStateException("SKU_CREATE_APPROVAL_RESULT_UPDATE_FAILED");
+        if (SponsorChangeService.supports(ticketCommand) && updated != 1) {
+            throw new IllegalStateException("SPONSOR_CHANGE_APPROVAL_UPDATE_FAILED");
+        }
         if (promotions != null && lockedRefundOrder != null
                 && (STATUS_REJECTED.equals(nextStatus) || "withdrawn".equals(nextStatus))) {
             promotions.clearA2Refund(ticket.getOperationId(), lockedRefundOrder);
@@ -1725,6 +1785,16 @@ public class OpsAuditCenterService {
         recordDecision(ticket, auditAction, authenticatedOperator,
                 decisionDetail(ticket, nextStatus, idempotencyKey, request.reason()));
         return ApiResult.ok(toTicket(ticket, makerMatches));
+    }
+
+    private void storeSponsorResult(AuditOperationTicketEntity ticket, String key, Object value) {
+        try {
+            var stored = (com.fasterxml.jackson.databind.node.ObjectNode) objectMapper.readTree(ticket.getCommandJson());
+            stored.set(key, objectMapper.valueToTree(value));
+            ticket.setCommandJson(objectMapper.writeValueAsString(stored));
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("SPONSOR_CHANGE_APPROVAL_RESULT_WRITE_FAILED", ex);
+        }
     }
 
     private void storeSkuCreateResult(AuditOperationTicketEntity ticket, DeviceSkuView sku) {
@@ -1816,6 +1886,10 @@ public class OpsAuditCenterService {
         try {
             var stored = (com.fasterxml.jackson.databind.node.ObjectNode) objectMapper.readTree(ticket.getCommandJson());
             stored.put(APPROVAL_FAILURE_REASON, failure.getMessage());
+            if (SponsorChangeService.supports(originalCommand) && failure.response() instanceof ApiResult<?> failed
+                    && failed.getData() instanceof Map<?, ?> data) {
+                stored.set("staleReasons", objectMapper.valueToTree(data.get("staleReasons")));
+            }
             ticket.setCommandJson(objectMapper.writeValueAsString(stored));
         } catch (JsonProcessingException invalid) {
             throw new IllegalStateException("A2 approval snapshot cannot store its recheck result", invalid);
@@ -2284,6 +2358,7 @@ public class OpsAuditCenterService {
 
     private TicketMetadata ticketMetadata(AuditOperationTicketEntity ticket, AuditReplayCommand command) {
         String domain = normalizeDomain(ticket.getSourceDomain());
+        if (SponsorChangeService.supports(command)) return new TicketMetadata(SponsorChangeService.OPERATION, null, null);
         if ("A".equals(domain) && A4RegistryApproval.supports(command)) {
             return new TicketMetadata(command.op(), null, null);
         }
@@ -2343,6 +2418,19 @@ public class OpsAuditCenterService {
         String reason = TreasuryThresholdApproval.bankRun(command) && command.params() != null
                 && command.params().get("proposalReason") instanceof String proposalReason
                 ? proposalReason : row.getReason();
+        JsonNode sponsorSnapshot = null;
+        JsonNode sponsorResult = null;
+        JsonNode sponsorStaleReasons = null;
+        if (SponsorChangeService.supports(command) && sponsorChanges.canView()) {
+            try {
+                var stored = objectMapper.readTree(row.getCommandJson());
+                sponsorSnapshot = stored.path("params").get("sponsorChangeSnapshot");
+                sponsorResult = stored.get("sponsorChangeResult");
+                sponsorStaleReasons = stored.get("staleReasons");
+            } catch (JsonProcessingException invalid) {
+                throw new IllegalStateException("SPONSOR_CHANGE_APPROVAL_SNAPSHOT_INVALID", invalid);
+            }
+        }
         return new AuditOperationTicket(
                 row.getOperationId(),
                 row.getAction(),
@@ -2375,7 +2463,7 @@ public class OpsAuditCenterService {
                 commissionReverseEvidence(command), v8PromotionSnapshot(row, command), withdrawalConfigChanges(row, command),
                 approvalFailureReason(row), f4BusinessResult(row, command), lastF4ApprovalAttemptResult(row, command),
                 H3GrowthApproval.missionTarget(command), AuditReplayBusinessPermissionGuard.skuCreateRequestId(command),
-                resultSkuId(row, command));
+                resultSkuId(row, command), sponsorSnapshot, sponsorResult, sponsorStaleReasons);
     }
 
     private F4SettlementResult f4BusinessResult(AuditOperationTicketEntity ticket, AuditReplayCommand command) {
@@ -2660,7 +2748,10 @@ public class OpsAuditCenterService {
                                 && ticketsById.get(ticket.getOperationId()).approvalFailureReason() != null
                                 ? " · 复核失败:" + ticketsById.get(ticket.getOperationId()).approvalFailureReason() : ""),
                         ticketsById.get(ticket.getOperationId()) == null
-                                ? null : ticketsById.get(ticket.getOperationId()).operationCode())));
+                                ? null : ticketsById.get(ticket.getOperationId()).operationCode(),
+                        ticketsById.get(ticket.getOperationId()).sponsorChangeSnapshot(),
+                        ticketsById.get(ticket.getOperationId()).sponsorChangeResult(),
+                        ticketsById.get(ticket.getOperationId()).staleReasons())));
         historyMapper.selectList(new LambdaQueryWrapper<AuditOperationHistoryEntity>()
                         .eq(AuditOperationHistoryEntity::getIsDeleted, 0)
                         .orderByDesc(AuditOperationHistoryEntity::getId))
@@ -2676,7 +2767,10 @@ public class OpsAuditCenterService {
                         row.getCreatedAt() == null ? row.getTimeLabel() : row.getCreatedAt().format(ISO),
                         row.getNote(),
                         ticketsById.get(row.getOperationId()) == null
-                                ? null : ticketsById.get(row.getOperationId()).operationCode()))
+                                ? null : ticketsById.get(row.getOperationId()).operationCode(),
+                        ticketsById.get(row.getOperationId()).sponsorChangeSnapshot(),
+                        ticketsById.get(row.getOperationId()).sponsorChangeResult(),
+                        ticketsById.get(row.getOperationId()).staleReasons()))
                 .forEach(row -> rowsByOperation.putIfAbsent(row.id(), row));
         return rowsByOperation.values().stream()
                 .sorted(Comparator.comparing(this::historyTime).reversed()

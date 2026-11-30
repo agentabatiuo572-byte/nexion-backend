@@ -262,7 +262,15 @@ public class SupportCustomerProfileService {
     @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Map<String,Object> flows(Long customer,long page,int size,String currency,String status,String from,String to,
             String kind, String group) {
-        SupportWorkbenchService.requireSafeId(customer);SupportWorkbenchService.validatePage(page,size);ownership.requireRead(customer);
+        SupportWorkbenchService.requireSafeId(customer);
+        ownership.requireRead(customer);
+        return flowsForAuthorizedCustomer(customer, page, size, currency, status, from, to, kind, group);
+    }
+
+    /** Shared B153/B159 selector, after the caller authorizes the same customer in its transaction. */
+    public Map<String,Object> flowsForAuthorizedCustomer(Long customer,long page,int size,String currency,String status,
+            String from,String to,String kind,String group) {
+        SupportWorkbenchService.validatePage(page,size);
         if (kind != null && !Set.of("DEPOSIT", "WITHDRAWAL").contains(kind)
                 || group != null && !Set.of("CREDITED", "SUCCEEDED", "UNFINISHED").contains(group)) {
             throw new BizException(422, "SUPPORT_FLOW_FILTER_INVALID");

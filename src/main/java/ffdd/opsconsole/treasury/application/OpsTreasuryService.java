@@ -1354,6 +1354,30 @@ public class OpsTreasuryService {
         return ApiResult.ok(new PageResult<>(total, pageNum, pageSize, rows));
     }
 
+    @Transactional(readOnly = true)
+    public ApiResult<TreasuryLedgerBillView.D4Page> d4Bills(TreasuryLedgerQueryRequest request) {
+        var page = ledgerBills(request).getData();
+        var ids = page.getRecords().stream().map(TreasuryLedgerBillView::userId).distinct().toList();
+        var names = new java.util.HashMap<Long, String>();
+        for (var account : ledgerRepository.d4Accounts(ids)) {
+            names.put(account.userId(), account.supportAdvisorName());
+        }
+        var rows = page.getRecords().stream()
+                .map(bill -> new TreasuryLedgerBillView.D4Row(bill, names.get(bill.userId()))).toList();
+        return ApiResult.ok(new TreasuryLedgerBillView.D4Page(
+                page.getTotal(), page.getPageNum(), page.getPageSize(), rows, true));
+    }
+
+    @Transactional(readOnly = true)
+    public ApiResult<Map<String, Object>> d4UserLedger(Long userId, String from, String to) {
+        var result = userLedger(userId, from, to);
+        if (result.getCode() != 0) return result;
+        var account = ledgerRepository.d4Accounts(List.of(userId)).stream().findFirst().orElse(null);
+        result.getData().put("nickname", account == null ? null : account.nickname());
+        result.getData().put("supportAdvisorName", account == null ? null : account.supportAdvisorName());
+        return result;
+    }
+
     public ApiResult<Map<String, Object>> userLedger(Long userId) {
         return userLedger(userId, null, null);
     }

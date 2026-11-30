@@ -321,7 +321,9 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
                AND (resource_type LIKE CONCAT('%', #{object}, '%')
                  OR resource_id LIKE CONCAT('%', #{object}, '%')
                  OR biz_no LIKE CONCAT('%', #{object}, '%')
-                 OR detail_json LIKE CONCAT('%', #{object}, '%'))
+                 OR ((action IS NULL OR action!='SUPPORT_ASSIGNMENT_CHANGED'
+                       OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(detail_json,'$.sponsorChange')),'false')!='true')
+                    AND detail_json LIKE CONCAT('%', #{object}, '%')))
              </if>
              <if test='startTime != null'>AND created_at &gt;= #{startTime}</if>
              <if test='endTime != null'>AND created_at &lt;= #{endTime}</if>
@@ -389,7 +391,9 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
              <if test='q.operatorExact != null and q.operatorExact != ""'>AND actor_username = #{q.operatorExact}</if>
              <if test='q.object != null and q.object != ""'>
                AND (resource_type LIKE CONCAT('%', #{q.object}, '%') OR resource_id LIKE CONCAT('%', #{q.object}, '%')
-                 OR biz_no LIKE CONCAT('%', #{q.object}, '%') OR detail_json LIKE CONCAT('%', #{q.object}, '%'))
+                 OR biz_no LIKE CONCAT('%', #{q.object}, '%') OR ((action IS NULL OR action!='SUPPORT_ASSIGNMENT_CHANGED'
+                       OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(detail_json,'$.sponsorChange')),'false')!='true')
+                    AND detail_json LIKE CONCAT('%', #{q.object}, '%')))
              </if>
              <if test='q.startTime != null'>AND created_at &gt;= #{q.startTime}</if>
              <if test='q.endTime != null'>AND created_at &lt;= #{q.endTime}</if>
@@ -439,7 +443,9 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
              <if test='q.operatorExact != null and q.operatorExact != ""'>AND actor_username = #{q.operatorExact}</if>
              <if test='q.object != null and q.object != ""'>
                AND (resource_type LIKE CONCAT('%', #{q.object}, '%') OR resource_id LIKE CONCAT('%', #{q.object}, '%')
-                 OR biz_no LIKE CONCAT('%', #{q.object}, '%') OR detail_json LIKE CONCAT('%', #{q.object}, '%'))
+                 OR biz_no LIKE CONCAT('%', #{q.object}, '%') OR ((action IS NULL OR action!='SUPPORT_ASSIGNMENT_CHANGED'
+                       OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(detail_json,'$.sponsorChange')),'false')!='true')
+                    AND detail_json LIKE CONCAT('%', #{q.object}, '%')))
              </if>
              <if test='q.startTime != null'>AND created_at &gt;= #{q.startTime}</if>
              <if test='q.endTime != null'>AND created_at &lt;= #{q.endTime}</if>

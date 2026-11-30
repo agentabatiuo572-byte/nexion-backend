@@ -2,7 +2,6 @@ package ffdd.opsconsole.treasury.web;
 
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.shared.api.ApiResult;
-import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.treasury.application.OpsTreasuryService;
 import ffdd.opsconsole.treasury.domain.TreasuryLedgerBillView;
 import ffdd.opsconsole.treasury.dto.TreasuryLedgerQueryRequest;
@@ -26,7 +25,7 @@ public class OpsBillsController {
 
     @GetMapping
     @PreAuthorize("hasAuthority('finance_d4_read')")
-    public ApiResult<PageResult<TreasuryLedgerBillView>> bills(
+    public ApiResult<TreasuryLedgerBillView.D4Page> bills(
             @RequestParam(required = false) String type,
             @RequestParam(required = false) Long userId,
             @RequestParam(required = false) String keyword,
@@ -36,7 +35,7 @@ public class OpsBillsController {
             @RequestParam(required = false) String to,
             @RequestParam(required = false) Integer pageNum,
             @RequestParam(required = false) Integer pageSize) {
-        return treasuryService.ledgerBills(query(type, userId, keyword, bizNo, status, from, to, pageNum, pageSize));
+        return treasuryService.d4Bills(query(type, userId, keyword, bizNo, status, from, to, pageNum, pageSize));
     }
 
     @GetMapping("/users/{userId}")
@@ -45,7 +44,7 @@ public class OpsBillsController {
             @PathVariable Long userId,
             @RequestParam(required = false) String from,
             @RequestParam(required = false) String to) {
-        return treasuryService.userLedger(userId, from, to);
+        return treasuryService.d4UserLedger(userId, from, to);
     }
 
     @GetMapping("/running-balance")

@@ -74,14 +74,20 @@ public class VRankPromotionEventConsumer {
                 }
                 throw new IllegalStateException("VRANK_PROMOTION_DELIVERY_NOT_COMPLETE:" + claim.status());
             }
+            var covered = new java.util.HashSet<Long>();
+            for (var id : node.path("sponsorChangeCoveredUsers")) {
+                if (id.isIntegralNumber() && id.canConvertToLong() && id.longValue() > 0) covered.add(id.longValue());
+            }
             Long sponsor = commissionRepository.findSponsorUserId(userId);
             if (sponsor != null && !sponsor.equals(userId)) {
                 Long nextSponsor = commissionRepository.findSponsorUserId(sponsor);
-                vRankPromotionEngine.evaluate(new VRankPromotionContext(
-                        sponsor, VRankPromotionContext.TriggerType.SYSTEM_EVALUATION, claim.eventId(), "ENGINE"));
-                if (nextSponsor != null && !nextSponsor.equals(userId) && !nextSponsor.equals(sponsor)) {
+                if (!covered.contains(sponsor)) {
                     vRankPromotionEngine.evaluate(new VRankPromotionContext(
-                            nextSponsor, VRankPromotionContext.TriggerType.SYSTEM_EVALUATION, claim.eventId(), "ENGINE"));
+                            sponsor, VRankPromotionContext.TriggerType.SYSTEM_EVALUATION, claim.eventId(), "ENGINE", covered));
+                }
+                if (nextSponsor != null && !nextSponsor.equals(userId) && !nextSponsor.equals(sponsor) && !covered.contains(nextSponsor)) {
+                    vRankPromotionEngine.evaluate(new VRankPromotionContext(
+                            nextSponsor, VRankPromotionContext.TriggerType.SYSTEM_EVALUATION, claim.eventId(), "ENGINE", covered));
                 }
                 log.info("VRANK_PROMOTION_COMPLETED cascade done: user={} toCode={} L1={} L2={}",
                         userId, toCode, sponsor, nextSponsor);

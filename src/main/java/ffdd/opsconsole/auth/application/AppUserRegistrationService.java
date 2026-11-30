@@ -460,6 +460,7 @@ public class AppUserRegistrationService {
             return null;
         }
         if (!code.matches("[A-Z0-9]{4,32}")) throw new BizException(422,"USER_REGISTRATION_SPONSOR_INVALID");
+        if (mapper.lockSponsorGraph() == null) throw new IllegalStateException("SPONSOR_GRAPH_MUTEX_MISSING");
         List<UserEntity> candidates=mapper.findActiveSponsorsByCanonicalCode(code);
         if (candidates.isEmpty()) throw new BizException(422,"USER_REGISTRATION_SPONSOR_NOT_FOUND");
         if (candidates.size()!=1) throw new BizException(409,"USER_REGISTRATION_SPONSOR_AMBIGUOUS");

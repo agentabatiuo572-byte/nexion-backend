@@ -491,6 +491,7 @@ public class SupportPerformanceReadService {
         String version = board.version();
         requireVersion(query.expectedVersion(), version, "SUPPORT_LEADERBOARD_VERSION_CHANGED");
         if (complete) rank(observed, snapshot, month, query, groups, publication.evidence());
+        addRankGaps(observed, query.board(), complete);
         var matches = observed.stream().filter(r -> query.keyword() == null
                 || r.name().toLowerCase(Locale.ROOT).contains(query.keyword().toLowerCase(Locale.ROOT))).toList();
         Map<String, Object> body = fields("metricVersion", SupportPerformance.DEFINITION_VERSION, "generation", "READY",
@@ -604,6 +605,12 @@ public class SupportPerformanceReadService {
                         && (rows.get(0).groupId() == null || provedGroups.contains(rows.get(0).groupId())))
                 && qualified.values().stream().allMatch(rows -> rows.size() == 1) && !duplicated;
         boolean amountComplete = month.coverage() == Coverage.COMPLETE;
+        var monthBindings = withCapabilities ? snapshot.bindings().stream()
+                .filter(binding -> leaderboardActivityScope(binding.attribution(), groups))
+                .collect(Collectors.groupingBy(binding -> binding.attribution().agentId())) : Map.<Long, List<Binding>>of();
+        var monthEvents = withCapabilities ? snapshot.events().stream()
+                .filter(event -> month.contains(event.effectiveAt()) && leaderboardActivityScope(event.attribution(), groups))
+                .collect(Collectors.groupingBy(event -> event.attribution().agentId())) : Map.<Long, List<Event>>of();
         boolean complete = candidatesComplete && (query.board() == Board.customers
                 || query.board() == Board.firstPayment && month.firstHistoryComplete()
                 || query.board() == Board.netContribution && amountComplete);
@@ -657,18 +664,46 @@ public class SupportPerformanceReadService {
             String avatarUrl = "ATTACHED".equals(account.avatarState()) && Long.valueOf(id).equals(account.avatarAdminId())
                     && account.avatarAssetId() != null && account.avatarVersion() != null
                     ? SupportLeaderboardService.performanceAvatarUrl(id, query, version) : null;
+            var performance = fields("currency", SupportPerformance.CURRENCY, "month", month.month(),
+                    "performanceAmount", amount(value, amountComplete), "inflowTotal", amount(inflows, amountComplete),
+                    "withdrawalTotal", amount(debits, amountComplete));
+            if (withCapabilities) {
+                SupportPerformanceMetrics.monthlyCustomerActivity(month.from(), month.to(),
+                        monthBindings.getOrDefault(id, List.of()), monthEvents.getOrDefault(id, List.of()))
+                        .forEach((key, measured) -> performance.put(key, count(measured, amountComplete)));
+            }
             return new Ranked(id, name, metric, fields("agentId", Long.toString(id), "name", name, "avatarUrl", avatarUrl,
                     "groupName", group, "qualification", qualification, "rank", null, "isTied", false,
                     "rankMetricCoverage", metricComplete ? "COMPLETE" : metric == null ? "UNKNOWN" : "PARTIAL",
                     "firstPayment", boardCount(first, month.firstHistoryComplete()), "customers", boardCount(customers, currentCountsComplete),
-                    "performance", fields("currency", SupportPerformance.CURRENCY, "month", month.month(),
-                            "performanceAmount", amount(value, amountComplete), "inflowTotal", amount(inflows, amountComplete),
-                            "withdrawalTotal", amount(debits, amountComplete)),
+                    "performance", performance,
                     "movement", movementUnavailable(!candidatesComplete ? "CANDIDATES_INCOMPLETE" : "METRIC_INCOMPLETE"),
                     "canViewCustomers", withCapabilities && ownership.canReadAgent(actor, id)));
         }).sorted(Comparator.comparing(Ranked::amount, Comparator.nullsLast(Comparator.reverseOrder()))
                 .thenComparingLong(Ranked::id)).toList();
         return new BoardRows(observed, version, complete, candidatesComplete);
+    }
+
+    private static boolean leaderboardActivityScope(EventAttribution attribution, Set<Long> groups) {
+        return attribution.agentId() != null && attribution.state() != AttributionState.UNKNOWN
+                && (groups.isEmpty() || attribution.groupId() != null && groups.contains(attribution.groupId()));
+    }
+
+    private static void addRankGaps(List<Ranked> rows, Board board, boolean complete) {
+        BigDecimal previous = null;
+        BigDecimal gap = null;
+        for (var rank : rows) {
+            if (complete && previous != null && previous.compareTo(rank.amount()) != 0) {
+                gap = previous.subtract(rank.amount());
+            }
+            var performance = mapAt(rank.row(), "performance");
+            performance.put("gapToPrevious", gap == null
+                    ? fields("value", null, "observed", null, "status", "UNKNOWN",
+                            "reasons", List.of(complete ? "LEADER" : "RANKING_PROVISIONAL"))
+                    : board == Board.netContribution ? amount(gap, true) : count(gap.longValueExact(), true));
+            rank.row().put("performance", performance);
+            previous = rank.amount();
+        }
     }
 
     private void rank(List<Ranked> rows, Snapshot snapshot, Month month, SupportLeaderboardQuery.Normalized query,

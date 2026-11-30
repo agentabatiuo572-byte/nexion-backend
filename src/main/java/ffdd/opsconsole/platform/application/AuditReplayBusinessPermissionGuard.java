@@ -57,6 +57,7 @@ import ffdd.opsconsole.shared.exception.PhoneReplacementException;
 import ffdd.opsconsole.shared.security.AdminOperatorRoleResolver;
 import ffdd.opsconsole.shared.security.AdminPermissionCache;
 import ffdd.opsconsole.shared.security.SuperAdminAuthorization;
+import ffdd.opsconsole.user.application.SponsorChangeService;
 import ffdd.opsconsole.team.application.OpsTeamService;
 import ffdd.opsconsole.team.domain.TeamCommissionRepository;
 import java.nio.charset.StandardCharsets;
@@ -436,6 +437,11 @@ public class AuditReplayBusinessPermissionGuard {
     }
 
     public ApiResult<Void> validateProposal(AuditReplayCommand command) {
+        if (SponsorChangeService.supports(command)) {
+            return !delegatedProposal() && hasAuthority("platform_a2_write")
+                    && superAdmins.isSuperAdmin(SecurityContextHolder.getContext().getAuthentication())
+                    ? ApiResult.ok() : ApiResult.fail(403, "SPONSOR_CHANGE_SUPER_ADMIN_REQUIRED");
+        }
         if (HardwareQuotaApproval.supports(command)) {
             return canProposeHardwareQuota(command) ? ApiResult.ok()
                     : ApiResult.fail(403, "A2_BUSINESS_PERMISSION_DENIED:" + HardwareQuotaApproval.AUTHORITY);
@@ -695,6 +701,11 @@ public class AuditReplayBusinessPermissionGuard {
      */
     ApiResult<AuditReplayCommand> bindProposalCommand(AuditOperationProposalRequest request) {
         AuditReplayCommand command = request.command();
+        if (SponsorChangeService.supports(command)) return ApiResult.ok(command);
+        if (isSponsorChangeTarget(request.target()) || request.targets() != null
+                && request.targets().stream().anyMatch(AuditReplayBusinessPermissionGuard::isSponsorChangeTarget)) {
+            return ApiResult.fail(422, "A2_TARGET_MISMATCH");
+        }
         if (!OpsI18nLearningService.isCourseRewardRangeAdjustment(command)
                 && (isCourseRewardRangeTarget(request.target()) || (request.targets() != null
                 && request.targets().stream().anyMatch(AuditReplayBusinessPermissionGuard::isCourseRewardRangeTarget)))) {
@@ -901,6 +912,11 @@ public class AuditReplayBusinessPermissionGuard {
         return ApiResult.ok(new AuditReplayCommand(command.domain(), command.op(), params));
     }
 
+    private static boolean isSponsorChangeTarget(AuditLockTarget target) {
+        return target != null && "C".equalsIgnoreCase(target.domain())
+                && SponsorChangeService.LOCK_TYPE.equalsIgnoreCase(target.type());
+    }
+
     ApiResult<Void> validateRejection(AuditReplayCommand command) {
         return validateDecisionPermission(command, false);
     }
@@ -952,6 +968,10 @@ public class AuditReplayBusinessPermissionGuard {
 
     private ApiResult<Void> validateBusinessDecisionPermission(
             AuditReplayCommand command, boolean approving, boolean roleAllowed) {
+        if (SponsorChangeService.supports(command)) {
+            return roleAllowed && hasAuthority("platform_a2_operation_approve")
+                    ? ApiResult.ok() : ApiResult.fail(403, "SPONSOR_CHANGE_SUPER_ADMIN_REQUIRED");
+        }
         if (HardwareQuotaApproval.supports(command)) {
             return superAdmins.isSuperAdmin(SecurityContextHolder.getContext().getAuthentication())
                     && hasAuthority("platform_a2_operation_approve") && hasAuthority(HardwareQuotaApproval.AUTHORITY)
@@ -1373,6 +1393,7 @@ public class AuditReplayBusinessPermissionGuard {
      */
     ApiResult<DelegatedProposalDescriptor> validateProposalContext(
             AuditOperationProposalRequest request, AuditReplayCommand boundCommand) {
+        if (SponsorChangeService.supports(boundCommand)) return ApiResult.ok(null);
         if (isVRankOverride(boundCommand)) {
             if (delegatedProposal()) {
                 return ApiResult.fail(403, "A2_BUSINESS_CONTEXT_UNMAPPED");

@@ -162,7 +162,7 @@ public class VRankPromotionEngine {
             if (firstReached) {
                 rewardDispatcher.dispatch(userId, toCode, snapshot, ctx);
             }
-            publishPromotionCompleted(userId, fromCode, toCode);
+            publishPromotionCompleted(userId, fromCode, toCode, ctx.alreadyScheduledAncestors());
         }
 
         return toCode;
@@ -315,10 +315,15 @@ public class VRankPromotionEngine {
      * 失败不阻断晋升(v_rank + 派奖已 commit);事件丢失由 VRankPromotionScheduler 兜底补评估。
      */
     void publishPromotionCompleted(Long userId, String fromCode, String toCode) {
+        publishPromotionCompleted(userId, fromCode, toCode, java.util.Set.of());
+    }
+
+    private void publishPromotionCompleted(Long userId, String fromCode, String toCode, java.util.Set<Long> covered) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("userId", userId);
         payload.put("fromCode", fromCode);
         payload.put("toCode", toCode);
+        if (!covered.isEmpty()) payload.put("sponsorChangeCoveredUsers", covered.stream().sorted().toList());
         try {
             eventOutboxService.publish("vrank", String.valueOf(userId), PROMOTION_EVENT_TYPE, payload);
             log.info("V-Rank promotion event published: user={} {} → {}", userId, fromCode, toCode);

@@ -316,15 +316,15 @@ public interface BusinessNotificationMapper {
           read_flag,push_status,push_attempts,next_push_at,created_at,updated_at,is_deleted)
         SELECT #{bizNo},u.id,'earning_credited','low',
           CASE LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1))
-            WHEN 'zh' THEN COALESCE(NULLIF(msg.zh_value,''), #{zh})
-            WHEN 'vi' THEN COALESCE(NULLIF(msg.vi_value,''), #{vi})
-            ELSE COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(msg.translations_json,
-                     CONCAT('$.',JSON_QUOTE(LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1)))))),''),NULLIF(msg.en_value,''),#{en}) END,
+            WHEN 'zh' THEN COALESCE(NULLIF(title.zh_value,''), JSON_UNQUOTE(JSON_EXTRACT(#{zh}, '$.title')))
+            WHEN 'vi' THEN COALESCE(NULLIF(title.vi_value,''), JSON_UNQUOTE(JSON_EXTRACT(#{vi}, '$.title')))
+            ELSE COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(title.translations_json,
+                     CONCAT('$.',JSON_QUOTE(LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1)))))),''),NULLIF(title.en_value,''),JSON_UNQUOTE(JSON_EXTRACT(#{en}, '$.title'))) END,
           CASE LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1))
-            WHEN 'zh' THEN COALESCE(NULLIF(msg.zh_value,''), #{zh})
-            WHEN 'vi' THEN COALESCE(NULLIF(msg.vi_value,''), #{vi})
-            ELSE COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(msg.translations_json,
-                     CONCAT('$.',JSON_QUOTE(LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1)))))),''),NULLIF(msg.en_value,''),#{en}) END,
+            WHEN 'zh' THEN COALESCE(NULLIF(body.zh_value,''), JSON_UNQUOTE(JSON_EXTRACT(#{zh}, '$.body')))
+            WHEN 'vi' THEN COALESCE(NULLIF(body.vi_value,''), JSON_UNQUOTE(JSON_EXTRACT(#{vi}, '$.body')))
+            ELSE COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(body.translations_json,
+                     CONCAT('$.',JSON_QUOTE(LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1)))))),''),NULLIF(body.en_value,''),JSON_UNQUOTE(JSON_EXTRACT(#{en}, '$.body'))) END,
           CASE LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1))
             WHEN 'zh' THEN COALESCE(NULLIF(cta.zh_value,''), '查看详情')
             WHEN 'vi' THEN COALESCE(NULLIF(cta.vi_value,''), 'Xem chi tiết')
@@ -332,7 +332,8 @@ public interface BusinessNotificationMapper {
                      CONCAT('$.',JSON_QUOTE(LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1)))))),''),NULLIF(cta.en_value,''),'View details') END,
           #{fact.route},0,'DELIVERED',0,NOW(),COALESCE(#{fact.occurredAt},NOW()),NOW(),0
         FROM nx_user u
-        LEFT JOIN nx_i18n_message_version msg ON msg.message_key='notifications.business.earning_credited' AND msg.status='PUBLISHED' AND msg.is_deleted=0
+        LEFT JOIN nx_i18n_message_version title ON title.message_key=CONCAT('notifications.business.earning_credited','.title') AND title.status='PUBLISHED' AND title.is_deleted=0
+        LEFT JOIN nx_i18n_message_version body ON body.message_key=CONCAT('notifications.business.earning_credited','.body') AND body.status='PUBLISHED' AND body.is_deleted=0
         LEFT JOIN nx_i18n_message_version cta ON cta.message_key='notifications.details' AND cta.status='PUBLISHED' AND cta.is_deleted=0
         WHERE u.id=#{fact.userId} AND u.is_deleted=0
         """)
@@ -344,15 +345,15 @@ public interface BusinessNotificationMapper {
           read_flag,push_status,push_attempts,next_push_at,created_at,updated_at,is_deleted)
         SELECT #{bizNo},u.id,CASE WHEN #{fact.messageKey}='earning_credited' THEN 'earning_credited' ELSE #{fact.category} END,CASE WHEN #{fact.messageKey}='earning_credited' THEN 'low' WHEN #{fact.category} IN ('FUNDS_RESULT','ACCOUNT_SECURITY') THEN 'critical' ELSE 'high' END,
           CASE LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1))
-            WHEN 'zh' THEN COALESCE(NULLIF(msg.zh_value,''), #{zh})
-            WHEN 'vi' THEN COALESCE(NULLIF(msg.vi_value,''), #{vi})
-            ELSE COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(msg.translations_json,
-                     CONCAT('$.',JSON_QUOTE(LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1)))))),''),NULLIF(msg.en_value,''),#{en}) END,
+            WHEN 'zh' THEN COALESCE(NULLIF(title.zh_value,''), JSON_UNQUOTE(JSON_EXTRACT(#{zh}, '$.title')))
+            WHEN 'vi' THEN COALESCE(NULLIF(title.vi_value,''), JSON_UNQUOTE(JSON_EXTRACT(#{vi}, '$.title')))
+            ELSE COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(title.translations_json,
+                     CONCAT('$.',JSON_QUOTE(LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1)))))),''),NULLIF(title.en_value,''),JSON_UNQUOTE(JSON_EXTRACT(#{en}, '$.title'))) END,
           CASE LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1))
-            WHEN 'zh' THEN COALESCE(NULLIF(msg.zh_value,''), #{zh})
-            WHEN 'vi' THEN COALESCE(NULLIF(msg.vi_value,''), #{vi})
-            ELSE COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(msg.translations_json,
-                     CONCAT('$.',JSON_QUOTE(LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1)))))),''),NULLIF(msg.en_value,''),#{en}) END,
+            WHEN 'zh' THEN COALESCE(NULLIF(body.zh_value,''), JSON_UNQUOTE(JSON_EXTRACT(#{zh}, '$.body')))
+            WHEN 'vi' THEN COALESCE(NULLIF(body.vi_value,''), JSON_UNQUOTE(JSON_EXTRACT(#{vi}, '$.body')))
+            ELSE COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(body.translations_json,
+                     CONCAT('$.',JSON_QUOTE(LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1)))))),''),NULLIF(body.en_value,''),JSON_UNQUOTE(JSON_EXTRACT(#{en}, '$.body'))) END,
           CASE LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1))
             WHEN 'zh' THEN COALESCE(NULLIF(cta.zh_value,''), '查看详情')
             WHEN 'vi' THEN COALESCE(NULLIF(cta.vi_value,''), 'Xem chi tiết')
@@ -361,10 +362,15 @@ public interface BusinessNotificationMapper {
           #{fact.route},0,CASE WHEN #{fact.messageKey} LIKE 'withdrawal_%' OR #{fact.messageKey}='earning_credited' THEN 'DELIVERED' ELSE 'QUEUED' END,
           0,NOW(),COALESCE(#{fact.occurredAt},NOW()),NOW(),0
         FROM nx_user u
-        LEFT JOIN nx_i18n_message_version msg ON msg.message_key=CONCAT('notifications.business.',#{fact.messageKey}) AND msg.status='PUBLISHED' AND msg.is_deleted=0
+        LEFT JOIN nx_i18n_message_version title ON title.message_key=CONCAT(CONCAT('notifications.business.',#{fact.messageKey}),'.title') AND title.status='PUBLISHED' AND title.is_deleted=0
+        LEFT JOIN nx_i18n_message_version body ON body.message_key=CONCAT(CONCAT('notifications.business.',#{fact.messageKey}),'.body') AND body.status='PUBLISHED' AND body.is_deleted=0
         LEFT JOIN nx_i18n_message_version cta ON cta.message_key='notifications.details' AND cta.status='PUBLISHED' AND cta.is_deleted=0
         WHERE u.id=#{fact.userId} AND u.is_deleted=0
-        ON DUPLICATE KEY UPDATE type=VALUES(type),priority=VALUES(priority),title=VALUES(title),body=VALUES(body),
+        ON DUPLICATE KEY UPDATE type=VALUES(type),priority=VALUES(priority),
+          title=IF(nx_notification.id>(SELECT last_legacy_notification_id FROM nx_business_notification_copy_cutover WHERE id=1),
+                   VALUES(title),nx_notification.title),
+          body=IF(nx_notification.id>(SELECT last_legacy_notification_id FROM nx_business_notification_copy_cutover WHERE id=1),
+                  VALUES(body),nx_notification.body),
           cta_label=VALUES(cta_label),cta_href=VALUES(cta_href)
         """)
     int notify(@Param("fact") BusinessNotificationFact fact,@Param("bizNo") String bizNo,

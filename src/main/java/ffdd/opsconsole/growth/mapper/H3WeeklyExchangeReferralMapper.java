@@ -29,9 +29,10 @@ public interface H3WeeklyExchangeReferralMapper {
     @Select("""
             SELECT sponsor.id AS ownerUserId,member.id AS memberUserId,member.created_at AS registeredAt
               FROM nx_user member
-              JOIN nx_user sponsor ON sponsor.id=member.sponsor_user_id
+              LEFT JOIN nx_sponsor_change_registration_origin original ON original.member_user_id=member.id
+              JOIN nx_user sponsor ON sponsor.id=CASE WHEN original.member_user_id IS NOT NULL THEN original.original_sponsor_user_id ELSE member.sponsor_user_id END
                 AND sponsor.status='ACTIVE' AND sponsor.is_deleted=0 AND COALESCE(sponsor.sandbox,0)=0
-             WHERE member.id=#{memberUserId} AND member.sponsor_user_id=#{sponsorUserId}
+             WHERE member.id=#{memberUserId} AND sponsor.id=#{sponsorUserId}
                AND member.status='ACTIVE' AND member.is_deleted=0 AND COALESCE(member.sandbox,0)=0
              LIMIT 1
             """)

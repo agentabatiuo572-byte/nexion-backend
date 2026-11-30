@@ -16,12 +16,12 @@ public final class SupportPerformanceMetrics {
 
     public static Map<String, Long> counts(Snapshot snapshot, Instant from, Instant to, List<Event> events,
                                            Predicate<EventAttribution> scope) {
-        var firstBinding = new HashMap<Long, Instant>();
+        var bindings = snapshot.bindings().stream().filter(binding -> scope.test(binding.attribution())).toList();
         var bound = new java.util.HashSet<Long>();
-        for (var binding : snapshot.bindings()) {
-            if (!scope.test(binding.attribution()) || !binding.from().isBefore(to)) continue;
-            firstBinding.merge(binding.customerId(), binding.from(), (left, right) -> left.isBefore(right) ? left : right);
-            if (binding.to() == null || !binding.to().isBefore(to)) bound.add(binding.customerId());
+        for (var binding : bindings) {
+            if (binding.from().isBefore(to) && (binding.to() == null || !binding.to().isBefore(to))) {
+                bound.add(binding.customerId());
+            }
         }
         var balance = new HashMap<Long, BigDecimal>();
         for (var event : events) {
@@ -30,14 +30,26 @@ public final class SupportPerformanceMetrics {
         }
         var counts = new LinkedHashMap<String, Long>();
         counts.put("boundAtCutoff", (long) bound.size());
-        counts.put("newlyBound", firstBinding.values().stream().filter(at -> !at.isBefore(from)).count());
-        counts.put("withInflow", distinct(events, Kind.INFLOW));
-        counts.put("withWithdrawal", distinct(events, Kind.WITHDRAWAL));
+        counts.putAll(monthlyCustomerActivity(from, to, bindings, events));
         counts.put("firstPayment", snapshot.firstPayments().stream()
                 .filter(first -> first.confirmed() && "USDT".equals(first.currency()) && scope.test(first.attribution())
                         && SupportPerformance.contains(from, to, first.at())).count());
         counts.put("negativePerformance", balance.values().stream().filter(amount -> amount.signum() < 0).count());
         return counts;
+    }
+
+    static Map<String, Long> monthlyCustomerActivity(Instant from, Instant to, List<Binding> bindings, List<Event> events) {
+        var firstBinding = new HashMap<Long, Instant>();
+        for (var binding : bindings) {
+            if (binding.from().isBefore(to)) {
+                firstBinding.merge(binding.customerId(), binding.from(), (left, right) -> left.isBefore(right) ? left : right);
+            }
+        }
+        var activity = new LinkedHashMap<String, Long>();
+        activity.put("newlyBound", firstBinding.values().stream().filter(at -> !at.isBefore(from)).count());
+        activity.put("withInflow", distinct(events, Kind.INFLOW));
+        activity.put("withWithdrawal", distinct(events, Kind.WITHDRAWAL));
+        return activity;
     }
 
     private static long distinct(List<Event> events, Kind kind) {

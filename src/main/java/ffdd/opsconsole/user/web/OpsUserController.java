@@ -69,6 +69,8 @@ public class OpsUserController {
     private final OpsUserService userService;
     private final OpsUser360Service user360Service;
     private final AdminOperatorRoleResolver roleResolver;
+    @org.springframework.beans.factory.annotation.Value("${nexion.deployment.trusted-proxy-forwarding:false}")
+    private boolean trustedLoginIp;
 
     @GetMapping("/active-summary")
     @PreAuthorize("hasAuthority('user_c1_read')")
@@ -99,6 +101,8 @@ public class OpsUserController {
     }
 
     @GetMapping("/profiles")
+    @org.springframework.transaction.annotation.Transactional(
+            isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     @PreAuthorize("hasAuthority('user_c1_read')")
     public ApiResult<PageResult<UserProfileListView>> profiles(
             @ModelAttribute UserQueryRequest request, Authentication authentication) {
@@ -114,11 +118,14 @@ public class OpsUserController {
         String roleCode = roleResolver.resolveCode();
         List<UserAccountView> rows = page.getRecords() == null ? List.of() : page.getRecords();
         List<Long> ids = rows.stream().map(UserAccountView::id).toList();
-        Map<Long, UserInviterView> inviters = ids.isEmpty() ? Map.of() : userService.inviters(ids);
+        Map<Long, UserInviterView> inviters = ids.isEmpty() ? Map.of() : userService.navigableInviters(ids);
         var advisors = user360Service.profileAdvisors(ids);
+        var funds = UserProfileListView.canReadFunds(roleCode) ? user360Service.profileFunds(ids)
+                : Map.<Long, Map<String, Object>>of();
         List<UserProfileListView> records = rows.stream()
                 .map(record -> UserProfileListView.from(record, roleCode, inviters.getOrDefault(record.id(),
-                        UserInviterView.unknown(UserInviterView.Reason.SOURCE_READ_FAILED)), advisors.get(record.id())))
+                        UserInviterView.unknown(UserInviterView.Reason.SOURCE_READ_FAILED).withNavigation(false)),
+                        advisors.get(record.id()), funds.get(record.id()), trustedLoginIp))
                 .toList();
         return ApiResult.ok(new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), records));
     }

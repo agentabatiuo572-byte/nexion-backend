@@ -22,6 +22,7 @@ import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.team.application.TeamFundApproval;
 import ffdd.opsconsole.team.application.HardwareQuotaApproval;
 import ffdd.opsconsole.treasury.application.TreasuryThresholdApproval;
+import ffdd.opsconsole.user.application.SponsorChangeService;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -110,9 +111,11 @@ public class AuditReplayDispatcher {
     private LearningCourseActivationApproval learningCourseActivationApproval;
     @Autowired
     private A4RegistryApproval a4RegistryApproval;
+    @Autowired
+    private SponsorChangeService sponsorChanges;
 
     private static boolean specialized(AuditReplayCommand cmd) {
-        return A4RegistryApproval.supports(cmd) || G4CatalogApproval.supports(cmd)
+        return SponsorChangeService.supports(cmd) || A4RegistryApproval.supports(cmd) || G4CatalogApproval.supports(cmd)
                 || LearningCourseActivationApproval.supports(cmd) || H4GrowthApproval.supports(cmd)
                 || G4DividendApproval.supports(cmd) || G4ParamApproval.supports(cmd) || H3GrowthApproval.supports(cmd) || K1RiskApproval.supports(cmd) || K2OtpInitialApproval.supports(cmd)
                 || G2G7ParamApproval.supports(cmd)
@@ -143,6 +146,7 @@ public class AuditReplayDispatcher {
     public ApiResult<?> dispatch(AuditReplayCommand cmd, AuditReplayContext ctx) {
         var permission = validateReplayPermission(cmd);
         if (permission.getCode() != 0) return permission;
+        if (SponsorChangeService.supports(cmd)) return ApiResult.ok(sponsorChanges.approve(cmd, ctx));
         if (A4RegistryApproval.supports(cmd)) {
             return a4RegistryApproval.replay(cmd);
         }

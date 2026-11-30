@@ -154,7 +154,8 @@ public class EventOutboxDispatchScheduler {
                         D4_WALLET_LEDGER_EVENT_TYPE,
                         D6_FX_QUOTE_CHANGED_EVENT_TYPE,
                         K4_WITHDRAWAL_ESCALATED_EVENT_TYPE,
-                        VRANK_PROMOTION_COMPLETED_EVENT_TYPE));
+                        VRANK_PROMOTION_COMPLETED_EVENT_TYPE,
+                        ffdd.opsconsole.user.application.SponsorChangeService.EVALUATE_EVENT));
         supportedEventTypes.addAll(C2_HIGH_RISK_EVENT_TYPES);
         supportedEventTypes.addAll(C1_AUDIT_EVENT_TYPES);
         supportedEventTypes.addAll(C5_SECURITY_EVENT_TYPES);

@@ -1,6 +1,7 @@
 package ffdd.opsconsole.team.domain;
 
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * F1 V-Rank 晋升评估上下文(引擎入参 VO)。
@@ -11,9 +12,15 @@ public record VRankPromotionContext(
         Long userId,
         TriggerType triggerType,
         String sourceEventId,
-        String operator) {
+        String operator,
+        Set<Long> alreadyScheduledAncestors) {
+
+    public VRankPromotionContext(Long userId, TriggerType triggerType, String sourceEventId, String operator) {
+        this(userId, triggerType, sourceEventId, operator, Set.of());
+    }
 
     public VRankPromotionContext {
+        alreadyScheduledAncestors = Set.copyOf(alreadyScheduledAncestors);
         if (userId == null) {
             throw new IllegalArgumentException("userId must not be null");
         }

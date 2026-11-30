@@ -22,8 +22,16 @@ public class FinanceSupportReadService {
         return listFunds.listFunds(customers);
     }
 
+    public Map<Long, Map<String, Object>> listFunds(List<Long> customers, boolean profileWallets) {
+        return listFunds.listFunds(customers, profileWallets);
+    }
+
     public Map<String, Object> fundSummary(Long customer) {
         return listFunds.summary(customer);
+    }
+
+    public Map<String, Object> profileFundSummary(Long customer) {
+        return listFunds.summary(customer, true);
     }
     /** Bulk selection evidence: unknown stays unknown so the same customers keep being selected. */
     public Map<String,Object> totals(Long customer) { return totals(customer,false); }

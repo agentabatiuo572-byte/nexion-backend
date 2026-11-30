@@ -1,7 +1,17 @@
 package ffdd.opsconsole.user.domain;
 
-/** C1 list inviter projection: no numeric id, navigation target or support-owner fields. */
-public record UserInviterView(State state, String userNo, String nickname, Reason reason) {
+import com.fasterxml.jackson.annotation.JsonInclude;
+
+/** C1 inviter projection without internal IDs or support-owner fields. */
+public record UserInviterView(State state, String userNo, String nickname, Reason reason,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) Boolean navigable) {
+    public UserInviterView(State state, String userNo, String nickname, Reason reason) {
+        this(state, userNo, nickname, reason, null);
+    }
+
+    public UserInviterView withNavigation(boolean allowed) {
+        return new UserInviterView(state, userNo, nickname, reason, allowed);
+    }
     public enum State { PRESENT, NONE, DELETED, UNKNOWN }
     public enum Reason { DANGLING_SPONSOR, ENVIRONMENT_CONFLICT, UNKNOWN_ENVIRONMENT, SOURCE_READ_FAILED }
 
