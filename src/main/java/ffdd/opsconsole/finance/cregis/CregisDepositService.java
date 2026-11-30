@@ -29,7 +29,8 @@ public class CregisDepositService {
     private final java.util.concurrent.ExecutorService poolWorkers = java.util.concurrent.Executors.newFixedThreadPool(10, r -> {
         Thread thread = new Thread(r,"cregis-address-pool"); thread.setDaemon(true); return thread;
     });
-    private final Object allocationScanLock = new Object();
+    private final Map<CregisNetwork,Object> allocationScanLocks = Map.of(
+            CregisNetwork.BEP20,new Object(),CregisNetwork.ERC20,new Object(),CregisNetwork.TRC20,new Object());
     private final java.util.concurrent.atomic.AtomicBoolean poolMaintenanceRunning = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile boolean closing;
     @org.springframework.context.event.EventListener(org.springframework.context.event.ContextClosedEvent.class)
@@ -94,10 +95,15 @@ public class CregisDepositService {
             return Map.of("enabled", false, "creditEnabled", false,
                     "network", network.network(), "reason", "CREGIS_DEPOSIT_PAUSED");
         if(network!=CregisNetwork.BEP20) {
-            boolean available=router.provider().projectCoins().stream().anyMatch(coin->coin.addressEnabled()
-                    && network.chainId().equals(coin.chainId()) && network.tokenMatches(coin.tokenId()));
-            if(!available) return Map.of("enabled",false,"creditEnabled",false,"network",network.network(),"reason","CREGIS_DEPOSIT_NETWORK_UNAVAILABLE");
-            chain.head(network);
+            try {
+                boolean available=router.provider().projectCoins().stream().anyMatch(coin->coin.addressEnabled()
+                        && network.chainId().equals(coin.chainId()) && network.tokenMatches(coin.tokenId()));
+                if(!available) return Map.of("enabled",false,"creditEnabled",false,"network",network.network(),"reason","CREGIS_DEPOSIT_NETWORK_UNAVAILABLE");
+                chain.head(network);
+            } catch (RuntimeException failure) {
+                if (network.sharesEvmAddress() && allocationProofPending(failure)) return preparingAddress(network);
+                throw failure;
+            }
         }
         if (config.getDepositConfirmations() < 15) throw new BizException(503, "CREGIS_CONFIRMATIONS_INVALID");
         var currentPolicy = policies.current();
@@ -124,16 +130,22 @@ public class CregisDepositService {
                 || !on(visibleGate, "assignEnabled"))
             return Map.of("enabled", false, "creditEnabled", false,
                     "network", network.network(), "reason", "CREGIS_DEPOSIT_PAUSED");
-        Map<String,Object> assigned = allocateDepositAddress(network,userId);
+        Map<String,Object> assigned;
+        try {
+            assigned = allocateDepositAddress(network,userId);
+        } catch (RuntimeException failure) {
+            if (network.sharesEvmAddress() && allocationProofPending(failure)) return preparingAddress(network);
+            throw failure;
+        }
         if (assigned == null) assigned = userAddress(network,userId);
         if (assigned == null) return preparingAddress(network);
         if (!"READY".equals(assigned.get("state")) || number(assigned,"projectId") != config.getProjectId())
             throw new BizException(409, "CREGIS_ADDRESS_REQUIRES_REVIEW");
         Map<String, Object> currentGate = db.provisionGate();
-        if(!depositEnabled(network)) return Map.of("enabled",false,"creditEnabled",false,"network",network.network(),"reason","CREGIS_DEPOSIT_PAUSED");
-        boolean creditEnabled = config.isDepositCreditEnabled() && currentGate != null
-                && "IDLE".equals(currentGate.get("state")) && on(currentGate, "assignEnabled")
-                && on(currentGate, "creditEnabled");
+        if (currentGate == null || !"IDLE".equals(currentGate.get("state")) || !on(currentGate,"assignEnabled")
+                || !depositEnabled(network))
+            return Map.of("enabled",false,"creditEnabled",false,"network",network.network(),"reason","CREGIS_DEPOSIT_PAUSED");
+        boolean creditEnabled = config.isDepositCreditEnabled() && on(currentGate,"creditEnabled");
         return Map.of("enabled", true, "creditEnabled", creditEnabled,
                 "network", network.network(), "address", assigned.get("address"),
                 "confirmations", currentPolicy.confirmations(), "feeUsdt", currentPolicy.feeUsdt(), "minDepositUsdt", currentPolicy.minDepositUsdt(),
@@ -145,36 +157,49 @@ public class CregisDepositService {
         Map<String,Object> existing = other == null ? null : userAddress(other,userId);
         if (existing != null && "READY".equals(existing.get("state")) && number(existing,"projectId") == config.getProjectId()) {
             String address = (String) existing.get("address");
-            AllocationProof reuse = optionalAllocationProof(network,address,number(existing,"createdSecond"));
+            AllocationProof reuse = allocationProof(network,address,number(existing,"createdSecond"));
             if (reuse != null) {
-                var assigned = commitDepositAddress(network,userId,number(existing,"id"),true,existing,address,reuse,null);
-                if (assigned != null) return assigned;
+                return commitDepositAddress(network,userId,number(existing,"id"),true,existing,address,reuse);
             }
         }
         var candidates = poolCandidates(network);
         boolean crossNetworkRejected = false;
+        boolean pending = false;
         for (var candidate : candidates) {
             String address = (String) candidate.get("address");
             long createdSecond = number(candidate,"createdSecond");
-            AllocationProof proof = poolAllocationProof(network,candidate);
+            AllocationProof proof;
+            try {
+                proof = poolAllocationProof(network,candidate);
+            } catch (RuntimeException failure) {
+                if (other == null || !allocationProofPending(failure)) throw failure;
+                pending = true;
+                continue;
+            }
             if (proof == null) {
                 crossNetworkRejected |= !network.chainId().equals(candidate.get("chainId"));
                 continue;
             }
-            AllocationProof sibling = other == null || existing != null || !canUseNetwork(other) ? null
-                    : optionalAllocationProof(other,address,createdSecond);
-            if (!Instant.now().isBefore(proof.expiresAt())) proof = poolAllocationProof(network,candidate);
-            if (proof == null) continue;
-            var assigned = commitDepositAddress(network,userId,number(candidate,"id"),false,existing,address,proof,sibling);
-            if (assigned != null) return assigned;
+            var assigned = commitDepositAddress(network,userId,number(candidate,"id"),false,existing,address,proof);
+            if (assigned != null) {
+                if (other != null && existing == null && address.equals(assigned.get("address"))) {
+                    try {
+                        poolWorkers.execute(() -> registerSibling(other,userId,address,createdSecond));
+                    } catch (java.util.concurrent.RejectedExecutionException stopping) {
+                        log.warn("Cregis {} sibling registration deferred: {}",other,safeReason(stopping));
+                    }
+                }
+                return assigned;
+            }
+            pending = true;
             if (other != null && !java.util.Objects.equals(existing,userAddress(other,userId))) return null;
         }
-        if (crossNetworkRejected) enqueueFallbackAddress(network,userId);
+        if (crossNetworkRejected && !pending) enqueueFallbackAddress(network,userId,existing);
         return null;
     }
 
     private Map<String,Object> commitDepositAddress(CregisNetwork network,long userId,long sourceId,boolean reuse,
-            Map<String,Object> expectedSibling,String address,AllocationProof proof,AllocationProof sibling) {
+            Map<String,Object> expectedSibling,String address,AllocationProof proof) {
         return transactions.execute(ignored -> {
             var gate = db.lockProvisionGate();
             if (gate == null || !"IDLE".equals(gate.get("state")) || !on(gate,"assignEnabled") || !depositEnabledLocked(network))
@@ -189,10 +214,6 @@ public class CregisDepositService {
             Long id = provenAddressId(address,proof);
             if (id == null) return null;
             assignProvenAddress(id,userId,proof);
-            if (sibling != null && depositEnabledLocked(sibling.network())) {
-                Long siblingId = provenAddressId(address,sibling);
-                if (siblingId != null) assignProvenAddress(siblingId,userId,sibling);
-            }
             return Map.of("address",address,"state","READY","projectId",config.getProjectId());
         });
     }
@@ -218,7 +239,7 @@ public class CregisDepositService {
     private AllocationProof poolAllocationProof(CregisNetwork network,Map<String,Object> candidate) {
         String address = (String) candidate.get("address");
         if (!network.chainId().equals(candidate.get("chainId"))) {
-            return optionalAllocationProof(network,address,number(candidate,"createdSecond"));
+            return allocationProof(network,address,number(candidate,"createdSecond"));
         }
         var proof = allocationProof(network,address,number(candidate,"createdSecond"));
         if (proof != null) return proof;
@@ -249,15 +270,26 @@ public class CregisDepositService {
         return network.sharesEvmAddress() ? CregisNetwork.BEP20 : network;
     }
 
-    private AllocationProof optionalAllocationProof(CregisNetwork network,String address,long createdSecond) {
+    private static boolean allocationProofPending(RuntimeException failure) {
+        return failure instanceof CregisGatewayException || failure instanceof org.springframework.dao.TransientDataAccessException
+                || failure instanceof IllegalStateException
+                && java.util.Set.of("CREGIS_BSC_PROOF_UNAVAILABLE","CREGIS_BSC_PROOF_INVALID",
+                            "CREGIS_ALLOCATION_HEAD_CHANGED","CREGIS_ADDRESS_HISTORY_PENDING",
+                            "CREGIS_ADDRESS_SCAN_PAGE_MISSING","CREGIS_CHAIN_OBSERVATION_INSERT_FAILED")
+                        .contains(String.valueOf(failure.getMessage()));
+    }
+
+    private void registerSibling(CregisNetwork network,long userId,String address,long createdSecond) {
         try {
-            return allocationProof(network,address,createdSecond);
-        } catch (CregisGatewayException unavailable) {
-            return null;
-        } catch (IllegalStateException unavailable) {
-            if (java.util.Set.of("CREGIS_BSC_PROOF_UNAVAILABLE","CREGIS_BSC_PROOF_INVALID","CREGIS_ALLOCATION_HEAD_CHANGED")
-                    .contains(String.valueOf(unavailable.getMessage()))) return null;
-            throw unavailable;
+            if (closing || !canUseNetwork(network) || userAddress(network,userId) != null) return;
+            var primary = userAddress(network.otherEvmNetwork(),userId);
+            if (primary != null && address.equals(primary.get("address")) && "READY".equals(primary.get("state"))
+                    && number(primary,"projectId") == config.getProjectId()) {
+                var proof = allocationProof(network,address,createdSecond);
+                if (proof != null) commitDepositAddress(network,userId,number(primary,"id"),true,primary,address,proof);
+            }
+        } catch (RuntimeException failure) {
+            log.warn("Cregis {} sibling registration deferred: {}",network,safeReason(failure));
         }
     }
 
@@ -269,7 +301,7 @@ public class CregisDepositService {
         if (network.sharesEvmAddress() && db.hasAddressActivity(network,projectId,address)) return null;
         long finalized = chain.finalizedHeight(network,config.getDepositConfirmations());
         if (finalized < 0) throw new IllegalStateException("CREGIS_ALLOCATION_HEAD_CHANGED");
-        synchronized (allocationScanLock) {
+        synchronized (allocationScanLocks.get(network)) {
             Long cursor = db.cursor(network);
             if (cursor == null || cursor <= finalized) scanTrackedAddresses(network,finalized);
         }
@@ -277,16 +309,17 @@ public class CregisDepositService {
                 || !router.provider().zeroAddressBalance(network.currency(),address)
                 || !chain.zeroUsdtBalance(network,address)) return null;
         var head = chain.allocationHead(network);
-        if (row == null && (createdSecond<=0 || !chain.noUsdtHistorySince(network,address,createdSecond,head))) return null;
-        if (verifying) {
+        boolean noHistory = true;
+        if (network.sharesEvmAddress() && (row == null || verifying)) {
+            Long start = verifying ? number(row,"creationBlock") : null;
+            noHistory = chain.noUsdtHistorySince(network,address,createdSecond,start,head);
+        } else if (verifying) {
             long start = number(row,"creationBlock");
-            if (start>head.number() || (head.number()-start < config.getChainScanBlocks()
-                    ? !chain.scan(network,start,head.number(),List.of(address)).isEmpty()
-                    : !chain.noUsdtHistorySince(network,address,createdSecond,head))) return null;
+            noHistory = start <= head.number() && chain.scan(network,start,head.number(),List.of(address)).isEmpty();
         }
         if (head.number()<finalized || !head.hash().equalsIgnoreCase(chain.blockHash(network,head.number())))
             throw new IllegalStateException("CREGIS_ALLOCATION_HEAD_CHANGED");
-        return new AllocationProof(network,finalized,head,Instant.now().plusSeconds(5),verifying);
+        return noHistory ? new AllocationProof(network,finalized,head,Instant.now().plusSeconds(5),verifying) : null;
     }
 
     private Long provenAddressId(String address,AllocationProof proof) {
@@ -336,14 +369,24 @@ public class CregisDepositService {
             throw new BizException(503,"CREGIS_DIRECT_ADDRESS_POOL_UNAVAILABLE");
         }
         var candidates = poolCandidates(network);
+        boolean pending = false;
         for (var candidate : candidates) {
             String address = (String) candidate.get("address");
-            AllocationProof proof = optionalAllocationProof(network,address,number(candidate,"createdSecond"));
+            AllocationProof proof;
+            try {
+                proof = allocationProof(network,address,number(candidate,"createdSecond"));
+            } catch (RuntimeException failure) {
+                if (!allocationProofPending(failure)) throw failure;
+                pending = true;
+                continue;
+            }
             if (proof != null) return new DedicatedAddress(number(candidate,"id"),address,network,
                     proof.finalized(),proof.head(),proof.expiresAt(),proof.verifying());
         }
+        if (pending) throw new BizException(503,"CREGIS_DIRECT_ADDRESS_POOL_UNAVAILABLE");
         if (!candidates.isEmpty()) {
-            if (candidates.stream().noneMatch(row -> network.chainId().equals(row.get("chainId")))) enqueueFallbackAddress(network,0);
+            if (candidates.stream().noneMatch(row -> network.chainId().equals(row.get("chainId"))))
+                enqueueFallbackAddress(network,0,null);
             throw new BizException(409,"CREGIS_DIRECT_ADDRESS_REQUIRES_REVIEW");
         }
         throw new BizException(503,"CREGIS_DIRECT_ADDRESS_POOL_UNAVAILABLE");
@@ -506,13 +549,14 @@ public class CregisDepositService {
         });
     }
 
-    private void enqueueFallbackAddress(CregisNetwork network,long userId) {
+    private void enqueueFallbackAddress(CregisNetwork network,long userId,Map<String,Object> expectedSibling) {
         // The physical pool may be full even though none of its addresses can be proven on this chain.
         transactions.executeWithoutResult(ignored -> {
             var gate = db.lockProvisionGate();
             if (gate==null || !"IDLE".equals(gate.get("state")) || !on(gate,"assignEnabled") || !on(gate,"creditEnabled")
                     || !depositEnabledLocked(network)) return;
-            if (userId>0 && userAddress(network,userId)!=null) return;
+            if (userId>0 && (userAddress(network,userId)!=null
+                    || !java.util.Objects.equals(expectedSibling,userAddress(network.otherEvmNetwork(),userId)))) return;
             var raw = db.poolPolicy(poolPolicyNetwork(network));
             if (!CregisAddressPoolPolicy.from(raw).enabled() || submissionCoolingDown(raw)
                     || db.fallbackAddressPending(config.getProjectId(),network.chainId())>0) return;
