@@ -672,7 +672,7 @@ public final class HttpCregisGateway implements CregisGateway {
         private static final SecureRandom INSTANCE = new SecureRandom();
     }
 
-    private static final class BoundedBodySubscriber implements HttpResponse.BodySubscriber<byte[]> {
+    static final class BoundedBodySubscriber implements HttpResponse.BodySubscriber<byte[]> {
         private final int maxBytes;
         private final ByteArrayOutputStream output;
         private final CompletableFuture<byte[]> body = new CompletableFuture<>();
@@ -680,7 +680,7 @@ public final class HttpCregisGateway implements CregisGateway {
         private volatile Flow.Subscription subscription;
         private int received;
 
-        private BoundedBodySubscriber(int maxBytes, int timeoutMs) {
+        BoundedBodySubscriber(int maxBytes, int timeoutMs) {
             this.maxBytes = maxBytes;
             this.output = new ByteArrayOutputStream(Math.min(maxBytes, 8192));
             this.deadline = RESPONSE_DEADLINES.schedule(this::timeOut, timeoutMs, TimeUnit.MILLISECONDS);

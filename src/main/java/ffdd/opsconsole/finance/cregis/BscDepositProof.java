@@ -226,10 +226,15 @@ public final class BscDepositProof {
     }
 
     public Head head(CregisNetwork network) {
+        return head(network, null);
+    }
+
+    Head head(CregisNetwork network, Duration timeout) {
         if(network==CregisNetwork.TRC20)return tron.head();
-        if (hexLong(call(network,"eth_chainId", "[]").asText()) != hexLong(network.rpcChainId())) throw invalid();
-        long height = hexLong(call(network,"eth_blockNumber", "[]").asText());
-        JsonNode block = call(network,"eth_getBlockByNumber", "[\"" + hex(height) + "\",false]");
+        long deadline = timeout == null ? 0 : System.nanoTime() + timeout.toNanos();
+        if (hexLong(call(network,"eth_chainId", "[]", deadline).asText()) != hexLong(network.rpcChainId())) throw invalid();
+        long height = hexLong(call(network,"eth_blockNumber", "[]", deadline).asText());
+        JsonNode block = call(network,"eth_getBlockByNumber", "[\"" + hex(height) + "\",false]", deadline);
         if (!block.isObject()) throw invalid();
         return new Head(height, hash(block.path("hash").asText()));
     }
@@ -349,6 +354,10 @@ public final class BscDepositProof {
     }
 
     private JsonNode call(CregisNetwork network,String method, String params) {
+        return call(network, method, params, 0);
+    }
+
+    private JsonNode call(CregisNetwork network,String method, String params, long deadline) {
         String configured = properties.rpcUrl(network);
         if (configured == null || configured.isBlank()) throw invalid();
         URI uri;
@@ -359,22 +368,34 @@ public final class BscDepositProof {
                 || uri.getUserInfo() != null || uri.getFragment() != null) throw invalid();
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"" + method
                 + "\",\"params\":" + params + "}";
-        HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(8))
+        Duration timeout = deadline == 0 ? Duration.ofSeconds(8) : Duration.ofNanos(deadline - System.nanoTime());
+        if (timeout.isNegative() || timeout.isZero()) throw invalid();
+        HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout)
                 .header("Content-Type", "application/json")
                 .header("User-Agent", "NexGrid-Cregis-ReadOnly/1.0")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
         Exception lastFailure = null;
-        for (int attempt = 0; attempt < 2; attempt++) {
+        int attempts = deadline == 0 ? 2 : 1;
+        for (int attempt = 0; attempt < attempts; attempt++) {
             try {
-                HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-                try (InputStream stream = response.body()) {
-                    byte[] bytes = stream.readNBytes(1_048_577);
-                    if (response.statusCode() != 200 || bytes.length > 1_048_576) throw invalid();
-                    JsonNode root = json.readTree(new String(bytes, StandardCharsets.UTF_8));
-                    if (root == null || root.hasNonNull("error") || root.path("id").asInt(-1) != 1
-                            || !root.has("result")) throw invalid();
-                    return root.get("result");
+                byte[] bytes;
+                if (deadline == 0) {
+                    HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                    try (InputStream stream = response.body()) {
+                        if (response.statusCode() != 200) throw invalid();
+                        bytes = stream.readNBytes(1_048_577);
+                    }
+                } else {
+                    HttpResponse<byte[]> response = http.send(request, ignored -> new HttpCregisGateway.BoundedBodySubscriber(
+                            1_048_576, (int) Math.max(1, Duration.ofNanos(deadline - System.nanoTime()).toMillis())));
+                    if (response.statusCode() != 200) throw invalid();
+                    bytes = response.body();
                 }
+                if (bytes.length > 1_048_576) throw invalid();
+                JsonNode root = json.readTree(new String(bytes, StandardCharsets.UTF_8));
+                if (root == null || root.hasNonNull("error") || root.path("id").asInt(-1) != 1
+                        || !root.has("result")) throw invalid();
+                return root.get("result");
             } catch (Exception unavailable) {
                 lastFailure = unavailable;
                 if (unavailable instanceof InterruptedException) {

@@ -11,6 +11,7 @@ import ffdd.opsconsole.treasury.domain.TreasuryLedgerRepository;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
@@ -185,7 +186,7 @@ public class CregisDepositService {
         var gate=config.getMode()==CregisProperties.Mode.PROVIDER?db.provisionGate():null;
         for(var network:CregisNetwork.values()) {
             var business=config.getMode()==CregisProperties.Mode.PROVIDER?db.networkSwitch(network):null;
-            String reason=depositDisabledReason(network,business,gate);
+            String reason=depositDisabledReason(network,business,gate,network!=CregisNetwork.BEP20);
             var row=new java.util.LinkedHashMap<String,Object>();row.put("network",network.network());
             row.put("enabled",reason==null);row.put("disabledReason",reason);row.put("confirmations",policy.confirmations());
             row.put("feeUsdt",policy.feeUsdt());row.put("minDepositUsdt",policy.minDepositUsdt());
@@ -193,18 +194,20 @@ public class CregisDepositService {
         }
         return Map.of("networks",rows);
     }
-    private String depositDisabledReason(CregisNetwork network,Map<String,Object> business,Map<String,Object> gate) {
+    private String depositDisabledReason(CregisNetwork network,Map<String,Object> business,Map<String,Object> gate,
+                                         boolean checkAddressAvailability) {
         if(config.getMode()!=CregisProperties.Mode.PROVIDER || !config.isDepositEnabled() || !config.isDepositCreditEnabled()
                 || !config.depositNetworkEnabled(network) || !config.networkConfigured(network))return "NOT_CONFIGURED";
         if(business==null)return "NETWORK_SWITCH_MISSING";
         if(!on(business,"depositEnabled"))return "NETWORK_SWITCH_OFF";
         if(gate==null || !"IDLE".equals(gate.get("state")))return "RISK_HOLD";
         if(!on(gate,"assignEnabled") || !on(gate,"creditEnabled"))return "GLOBAL_SWITCH_OFF";
-        if(network==CregisNetwork.TRC20) {
+        if(checkAddressAvailability) {
             try {
                 if(router.provider().projectCoins().stream().noneMatch(coin->coin.addressEnabled()
                         && network.chainId().equals(coin.chainId()) && network.tokenMatches(coin.tokenId())))return "ADDRESS_ASSET_UNAVAILABLE";
-                chain.head(network);
+                if (network == CregisNetwork.ERC20) chain.head(network, Duration.ofSeconds(3));
+                else chain.head(network);
             } catch(RuntimeException unavailable) { return "CHAIN_PROOF_UNAVAILABLE"; }
         }
         return null;
@@ -398,7 +401,7 @@ public class CregisDepositService {
             var raw=db.networkSwitch(network);
             if(raw==null)throw new IllegalStateException("CREGIS_NETWORK_SWITCH_MISSING");
             var row=new java.util.LinkedHashMap<String,Object>(raw);row.put("depositEnabled",on(raw,"depositEnabled"));
-            String reason=depositDisabledReason(network,raw,gate);
+            String reason=depositDisabledReason(network,raw,gate,network==CregisNetwork.TRC20);
             row.put("depositAvailable",reason==null);row.put("depositDisabledReason",reason);
             row.put("addressAvailable",db.availableAddressCount(config.getProjectId(),network.chainId())>0);
             networkSwitches.add(row);
