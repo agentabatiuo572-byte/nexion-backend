@@ -15,6 +15,16 @@ import org.springframework.transaction.annotation.Transactional;
 public class FinanceSupportReadService {
     private final DepositOrderMapper deposits;
     private final WithdrawalOrderMapper withdrawals;
+    @org.springframework.beans.factory.annotation.Autowired
+    private SupportListFundsReadService listFunds;
+
+    public Map<Long, Map<String, Object>> listFunds(List<Long> customers) {
+        return listFunds.listFunds(customers);
+    }
+
+    public Map<String, Object> fundSummary(Long customer) {
+        return listFunds.summary(customer);
+    }
     /** Bulk selection evidence: unknown stays unknown so the same customers keep being selected. */
     public Map<String,Object> totals(Long customer) { return totals(customer,false); }
 
@@ -73,19 +83,31 @@ public class FinanceSupportReadService {
 
     public Map<String,Object> flows(Long customer,long page,int size,String currency,String status,
             java.time.LocalDateTime from,java.time.LocalDateTime to) {
-        var q=new HashMap<String,Object>();q.put("userId",customer);q.put("currency",currency);q.put("status",status);
-        q.put("from",businessTime(from));q.put("to",businessTime(to));q.put("limit",size);q.put("offset",Math.multiplyExact(page-1,size));
-        List<Map<String,Object>> records=new ArrayList<>();
-        for(var source:deposits.supportFlows(q)) {
-            var row=new LinkedHashMap<>(source);
-            for(String field:List.of("principal","fee","net","paymentAmount")) row.put(field,decimal(row.get(field)));
-            for(String field:List.of("createdAt","completedAt")) {
-                Object value=row.get(field);java.time.LocalDateTime date=value instanceof java.sql.Timestamp stamp?stamp.toLocalDateTime():value instanceof java.time.LocalDateTime at?at:null;
-                row.put(field,date==null?null:date.atZone(ffdd.opsconsole.shared.config.DateTimeFormatConfig.BUSINESS_ZONE).toInstant().toString());
-            }
-            records.add(row);
+        return flows(customer, page, size, currency, status, from, to, null, null);
+    }
+
+    public Map<String,Object> flows(Long customer, long page, int size, String currency, String status,
+            java.time.LocalDateTime from, java.time.LocalDateTime to, String kind, String group) {
+        var query = new HashMap<String, Object>();
+        query.put("userId", customer);
+        query.put("currency", currency);
+        query.put("status", status);
+        query.put("kind", kind);
+        query.put("group", group);
+        query.put("from", businessTime(from));
+        query.put("to", businessTime(to));
+        query.put("limit", size);
+        query.put("offset", Math.multiplyExact(page - 1, size));
+        query.put("pageNum", page);
+        if (group != null) {
+            query.put("ids", List.of(customer));
+            query.put("storageOffsetSeconds", ffdd.opsconsole.shared.config.StorageTime.offset().getTotalSeconds());
+            return listFunds.groupedFlows(query);
         }
-        return Map.of("records",records,"total",deposits.supportFlowCount(q),"pageNum",page,"pageSize",size);
+
+        var records = SupportListFundsReadService.formatFlows(deposits.supportFlows(query));
+        if (listFunds != null) listFunds.decorateWithdrawals(customer, records);
+        return Map.of("records", records, "total", deposits.supportFlowCount(query), "pageNum", page, "pageSize", size);
     }
     /** Published display totals: a completed read without an amount is a proven decimal zero. */
     private static final List<String> PROVEN_ZERO_FIELDS=List.of("creditedDepositTotal","successfulWithdrawalPrincipalTotal","processingWithdrawalPrincipalTotal");

@@ -15,6 +15,7 @@ import ffdd.opsconsole.content.dto.I18nLocalizedCopyRequest;
 import ffdd.opsconsole.content.dto.I18nVersionActionRequest;
 import ffdd.opsconsole.content.dto.LearningCourseUpsertRequest;
 import ffdd.opsconsole.content.dto.LearningFeaturedUpdateRequest;
+import ffdd.opsconsole.content.dto.LearningRewardRangeRequest;
 import ffdd.opsconsole.content.dto.LearningRewardUpdateRequest;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
@@ -239,6 +240,15 @@ public class OpsI18nLearningController {
             @RequestBody I18nActionRequest request) {
         return executeCommand("I7_COURSE_ARCHIVE:" + courseId, idempotencyKey, request,
                 () -> i18nLearningService.archiveCourse(courseId, idempotencyKey, request));
+    }
+
+    @PatchMapping("/reward-range")
+    @PreAuthorize("hasAuthority('content_i7_course_reward_adjust')")
+    public ApiResult<Object> updateRewardRange(
+            @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
+            @RequestBody LearningRewardRangeRequest request) {
+        return executeCommand("I7_LEARNING_REWARD_RANGE", idempotencyKey, request,
+                () -> i18nLearningService.updateRewardRange(idempotencyKey, request));
     }
 
     @PatchMapping("/courses/{courseId}/reward")

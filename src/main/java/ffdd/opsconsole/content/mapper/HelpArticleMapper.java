@@ -13,6 +13,13 @@ import org.apache.ibatis.annotations.Update;
 
 public interface HelpArticleMapper extends BaseMapper<HelpArticleEntity> {
     @Select("""
+            SELECT article_code, title, version_no, reward_nex
+              FROM nx_help_article
+             WHERE article_code LIKE 'learn.%' AND is_deleted = 0 AND status <> 2
+             ORDER BY id FOR SHARE
+            """)
+    List<HelpArticleEntity> currentCourseRewards();
+    @Select("""
             SELECT article_code AS id, title AS scriptGroup, content AS text,
                    COALESCE(surface, '—') AS ctaPath,
                    CASE status WHEN 1 THEN 'published' WHEN 2 THEN 'archived' ELSE 'draft' END AS status,

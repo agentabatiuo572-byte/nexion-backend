@@ -602,6 +602,7 @@ $migrations = @(
   (Join-Path $root "scripts\migrations\20261124_d5_min_withdrawal.sql"),
   (Join-Path $root "scripts\migrations\20261127_b142_finance_launch_defaults.sql")
   (Join-Path $root "scripts\migrations\20261130_d6_buy_spread_ceiling.sql")
+  (Join-Path $root "scripts\migrations\20261130_b154_learning_reward_range.sql")
   (Join-Path $root "scripts\migrations\20261127_d5_small_amount_launch_default.sql")
   (Join-Path $root "scripts\migrations\20261127_h3_quest_claim_reward_tier_event.sql")
   (Join-Path $root "scripts\migrations\20261127_b147_withdrawal_compliance_threshold_event.sql")

@@ -115,6 +115,7 @@ final class SupportFinanceSql {
       """;
     static final String FLOW_FILTER="""
       WHERE 1=1 <if test='currency!=null'>AND currency=#{currency}</if>
+       <if test='kind!=null'>AND kind=#{kind}</if>
        <if test='status!=null'>AND status=#{status}</if>
        <if test='from!=null'>AND createdAt &gt;= #{from}</if>
        <if test='to!=null'>AND createdAt &lt; #{to}</if>

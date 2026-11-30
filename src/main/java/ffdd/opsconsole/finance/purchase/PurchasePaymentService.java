@@ -45,6 +45,8 @@ import static ffdd.opsconsole.finance.purchase.PurchasePaymentPolicyService.mone
 public class PurchasePaymentService {
     @org.springframework.beans.factory.annotation.Autowired
     private HostingCenterService hostingCenters;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.finance.cregis.CregisDepositService depositService;
 
     @Value("${PURCHASE_QUOTA_HOLD_ENABLED:false}")
     private boolean quotaHoldEnabled;
@@ -52,15 +54,35 @@ public class PurchasePaymentService {
     @Value("${NEXION_ORDER_USDT_TOPUP_ENABLED:false}")
     private boolean orderUsdtTopupEnabled;
 
+    @Value("${NEXION_PURCHASE_USDT_TOPUP_ENABLED:false}")
+    private boolean purchaseUsdtTopupEnabled;
+
+    private static final Map<String, String> PURCHASE_USDT_ROUTES = Map.of(
+            "TRIAL_CONVERT", "WALLET_TOPUP",
+            "TRADE_IN", "WALLET_TOPUP",
+            "CAPACITY_KEEP", "WALLET_TOPUP");
+
     public boolean orderUsdtTopupEnabled() {
         return orderUsdtTopupEnabled;
     }
 
+    public Map<String, String> purchaseUsdtRoutes() {
+        return purchaseUsdtTopupEnabled ? PURCHASE_USDT_ROUTES : Map.of();
+    }
+
     private void requireDirectMethod(String kind, String method) {
-        if (orderUsdtTopupEnabled && "ORDER_PAY".equals(kind)
-                && ("CREGIS_USDT_BSC".equals(method) || "CREGIS_USDT_ERC20".equals(method))) {
+        if (!"CREGIS_USDT_BSC".equals(method) && !"CREGIS_USDT_ERC20".equals(method)) return;
+        if (orderUsdtTopupEnabled && "ORDER_PAY".equals(kind)) {
             throw new BizException(409, "ORDER_USDT_USE_TOPUP");
         }
+        if (requiresPurchaseTopup(kind, method)) {
+            throw new BizException(409, "PURCHASE_USDT_USE_TOPUP");
+        }
+    }
+
+    private boolean requiresPurchaseTopup(String kind, String method) {
+        return purchaseUsdtTopupEnabled && PURCHASE_USDT_ROUTES.containsKey(kind)
+                && ("CREGIS_USDT_BSC".equals(method) || "CREGIS_USDT_ERC20".equals(method));
     }
 
     private final PurchasePaymentMapper db;
@@ -125,6 +147,20 @@ public class PurchasePaymentService {
 
     /** Channel availability for the original trial SKU, independent of its price and eligibility. */
     public List<String> availableTrialPaymentMethods() {
+        List<String> methods = new ArrayList<>();
+        methods.add("WALLET");
+        if (purchaseUsdtTopupEnabled) {
+            try {
+                for (var row : maps(depositService.networkPolicy().get("networks"))) {
+                    if (!Boolean.TRUE.equals(row.get("enabled"))) continue;
+                    String network = text(row.get("network"));
+                    if ("BEP20".equals(network)) methods.add("CREGIS_USDT_BSC");
+                    if ("ERC20".equals(network)) methods.add("CREGIS_USDT_ERC20");
+                }
+            } catch (org.springframework.dao.DataAccessException | BizException unavailable) {
+                log.warn("Could not read trial wallet top-up networks", unavailable);
+            }
+        }
         Set<String> configured = new HashSet<>();
         try {
             for (var channel : maps(policy.current().get("channels"))) {
@@ -134,14 +170,13 @@ public class PurchasePaymentService {
             }
         } catch (RuntimeException unavailable) {
             log.warn("Could not read trial purchase payment policy", unavailable);
-            return List.of("WALLET");
+            return methods;
         }
 
-        List<String> methods = new ArrayList<>();
-        methods.add("WALLET");
         List<CregisNetwork> openNetworks = new ArrayList<>();
         for (var network : CregisNetwork.values()) {
-            if (!configured.contains(method(network)) || !cregisDirectConfigured(network)) continue;
+            if (requiresPurchaseTopup("TRIAL_CONVERT", method(network))
+                    || !configured.contains(method(network)) || !cregisDirectConfigured(network)) continue;
             try {
                 cregisGate(network, true, false);
                 openNetworks.add(network);
@@ -629,10 +664,12 @@ public class PurchasePaymentService {
         // New replacement quotes are retired. The owner's original stored quote
         // can still proceed through the existing one-use, expiry and pricing checks.
         var payload = parse(originalQuote.get("payload_json"));
-        requireNoActiveIntent(owner, kind, payload,
-                parse(originalQuote.get("quote_json")));
-        requireUnusedQuote(quoteId);
-        requireDirectMethod(kind, text(originalQuote.get("payment_method")));
+        String method = text(originalQuote.get("payment_method"));
+        boolean purchaseTopup = requiresPurchaseTopup(kind, method);
+        if (purchaseTopup) requireUnusedQuote(quoteId);
+        requireNoActiveIntent(owner, kind, payload, parse(originalQuote.get("quote_json")));
+        if (!purchaseTopup) requireUnusedQuote(quoteId);
+        requireDirectMethod(kind, method);
         if (order) requireOrdinaryOrderPayment(owner, payload);
         return new CreatePreflight(originalQuote, null, trial ? checkTrialConfirmation(owner, key, originalQuote) : null);
     }

@@ -113,11 +113,12 @@ public class OpsUserController {
         PageResult<UserAccountView> page = result.getData();
         String roleCode = roleResolver.resolveCode();
         List<UserAccountView> rows = page.getRecords() == null ? List.of() : page.getRecords();
-        Map<Long, UserInviterView> inviters = rows.isEmpty() ? Map.of() : userService.inviters(
-                rows.stream().map(UserAccountView::id).toList());
+        List<Long> ids = rows.stream().map(UserAccountView::id).toList();
+        Map<Long, UserInviterView> inviters = ids.isEmpty() ? Map.of() : userService.inviters(ids);
+        var advisors = user360Service.profileAdvisors(ids);
         List<UserProfileListView> records = rows.stream()
                 .map(record -> UserProfileListView.from(record, roleCode, inviters.getOrDefault(record.id(),
-                        UserInviterView.unknown(UserInviterView.Reason.SOURCE_READ_FAILED))))
+                        UserInviterView.unknown(UserInviterView.Reason.SOURCE_READ_FAILED)), advisors.get(record.id())))
                 .toList();
         return ApiResult.ok(new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), records));
     }

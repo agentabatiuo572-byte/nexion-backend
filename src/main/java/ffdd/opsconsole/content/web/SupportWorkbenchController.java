@@ -49,7 +49,20 @@ public class SupportWorkbenchController {
                 ffdd.opsconsole.shared.config.BusinessCalendar.legacy(),java.time.Instant.now(),24)));
     }
 
-    @GetMapping({"/overview","/customers"})
+    @GetMapping("/customers")
+    @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
+    public ApiResult<Map<String,Object>> customers(@RequestParam(required=false) Long agentId,
+            @RequestParam(defaultValue="ALL") String filter,@RequestParam(required=false) String keyword,
+            @RequestParam(defaultValue="1") long pageNum,@RequestParam(defaultValue="20") int pageSize,
+            @RequestParam(required=false) String from,@RequestParam(required=false) String to,
+            @RequestParam(required=false) ReadMode mode,@RequestParam(required=false) Long groupId,
+            @RequestParam(defaultValue="false") boolean includeFunds) {
+        if (!includeFunds) return snapshot(agentId, filter, keyword, pageNum, pageSize, from, to, mode, groupId);
+        productionPathGuard.requireOpsWriteAllowed();
+        return ApiResult.ok(workbench.snapshot(mode,groupId,agentId,filter,keyword,pageNum,pageSize,from,to,true));
+    }
+
+    @GetMapping("/overview")
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
     public ApiResult<Map<String,Object>> snapshot(@RequestParam(required=false) Long agentId,
             @RequestParam(defaultValue="ALL") String filter,@RequestParam(required=false) String keyword,
@@ -89,12 +102,21 @@ public class SupportWorkbenchController {
         ownership.requireRead(customerId);
         return user360.detail(customerId, true);
     }
+    @GetMapping("/customers/{customerId}/fund-summary")
+    @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
+    public ApiResult<Map<String,Object>> fundSummary(@PathVariable Long customerId) {
+        productionPathGuard.requireOpsWriteAllowed();
+        return ApiResult.ok(profiles.fundSummary(customerId));
+    }
+
     @GetMapping("/customers/{customerId}/flows")
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
     public ApiResult<Map<String,Object>> flows(@PathVariable Long customerId,@RequestParam(defaultValue="1") long pageNum,
             @RequestParam(defaultValue="20") int pageSize,@RequestParam(required=false) String currency,@RequestParam(required=false) String status,
-            @RequestParam(required=false) String from,@RequestParam(required=false) String to) {
-        productionPathGuard.requireOpsWriteAllowed();return ApiResult.ok(profiles.flows(customerId,pageNum,pageSize,currency,status,from,to));
+            @RequestParam(required=false) String from,@RequestParam(required=false) String to,
+            @RequestParam(required=false) String kind,@RequestParam(required=false) String group) {
+        productionPathGuard.requireOpsWriteAllowed();
+        return ApiResult.ok(profiles.flows(customerId,pageNum,pageSize,currency,status,from,to,kind,group));
     }
     @GetMapping("/customers/{customerId}/avatar")
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")

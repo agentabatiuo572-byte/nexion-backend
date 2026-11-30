@@ -456,7 +456,8 @@ public class AuditReplayBusinessPermissionGuard {
             return a4RegistryApproval.canPropose(command) ? ApiResult.ok()
                     : ApiResult.fail(403, "A4_REGISTRY_MAKER_FORBIDDEN");
         }
-        if (OpsI18nLearningService.isCourseRewardAdjustment(command)) {
+        if (OpsI18nLearningService.isCourseRewardAdjustment(command)
+                || OpsI18nLearningService.isCourseRewardRangeAdjustment(command)) {
             return hasAuthority("content_i7_course_reward_adjust") ? ApiResult.ok()
                     : ApiResult.fail(403, "A2_BUSINESS_PERMISSION_DENIED:content_i7_course_reward_adjust");
         }
@@ -694,6 +695,11 @@ public class AuditReplayBusinessPermissionGuard {
      */
     ApiResult<AuditReplayCommand> bindProposalCommand(AuditOperationProposalRequest request) {
         AuditReplayCommand command = request.command();
+        if (!OpsI18nLearningService.isCourseRewardRangeAdjustment(command)
+                && (isCourseRewardRangeTarget(request.target()) || (request.targets() != null
+                && request.targets().stream().anyMatch(AuditReplayBusinessPermissionGuard::isCourseRewardRangeTarget)))) {
+            return ApiResult.fail(403, "A2_BUSINESS_CONTEXT_MISMATCH");
+        }
         if (!isSkuCreate(command) && (isSkuCreateTarget(request.target())
                 || (request.targets() != null && request.targets().stream()
                         .anyMatch(AuditReplayBusinessPermissionGuard::isSkuCreateTarget)))) {
@@ -749,6 +755,10 @@ public class AuditReplayBusinessPermissionGuard {
             return ApiResult.fail(403, "A2_BUSINESS_CONTEXT_MISMATCH");
         }
         return ApiResult.ok(learningCourseActivationApproval.prepare(request, A2ReplayContext.authenticatedAdminId()));
+    }
+
+    private static boolean isCourseRewardRangeTarget(AuditLockTarget target) {
+        return target != null && target.type() != null && "learning_reward_range".equalsIgnoreCase(target.type().trim());
     }
 
     private ApiResult<Void> validateF3ConfigProposal(Map<?, ?> params) {
@@ -951,7 +961,8 @@ public class AuditReplayBusinessPermissionGuard {
         if (approving && isF5StatusUiAlias(command)) return ApiResult.fail(422, "F5_COMMISSION_STATUS_COMMAND_REQUIRED");
         if (A4RegistryApproval.isOperation(command)) return a4RegistryApproval.validateChecker();
         if (OpsKillSwitchService.isRestoreCommand(command)) return validateJ1RestoreChecker();
-        if (OpsI18nLearningService.isCourseRewardAdjustment(command)) return validateCourseRewardChecker();
+        if (OpsI18nLearningService.isCourseRewardAdjustment(command)
+                || OpsI18nLearningService.isCourseRewardRangeAdjustment(command)) return validateCourseRewardChecker();
         if (G4CatalogApproval.supports(command))
             return g4CatalogApproval.validateChecker(command, A2ReplayContext.authenticatedAdminId(), approving);
         if (LearningCourseActivationApproval.supports(command))
@@ -1098,7 +1109,8 @@ public class AuditReplayBusinessPermissionGuard {
         }
         if (isJ4Execution(command)) return validateJ4SnapshotCurrent(command);
         if (isE4Refund(command) || A4RegistryApproval.isOperation(command) || OpsKillSwitchService.isRestoreCommand(command)
-                || OpsI18nLearningService.isCourseRewardAdjustment(command) || G4CatalogApproval.supports(command)
+                || OpsI18nLearningService.isCourseRewardAdjustment(command)
+                || OpsI18nLearningService.isCourseRewardRangeAdjustment(command) || G4CatalogApproval.supports(command)
                 || LearningCourseActivationApproval.supports(command) || H4GrowthApproval.supports(command)
                 || G4DividendApproval.supports(command) || H3GrowthApproval.supports(command) || K1RiskApproval.supports(command) || K2OtpInitialApproval.supports(command)
                 || G3MarketApproval.supports(command) || G2G7ParamApproval.supports(command)
@@ -1389,7 +1401,8 @@ public class AuditReplayBusinessPermissionGuard {
         if (A4RegistryApproval.supports(boundCommand)) {
             return ApiResult.ok(A4RegistryApproval.describe(boundCommand));
         }
-        if (OpsI18nLearningService.isCourseRewardAdjustment(boundCommand)) {
+        if (OpsI18nLearningService.isCourseRewardAdjustment(boundCommand)
+                || OpsI18nLearningService.isCourseRewardRangeAdjustment(boundCommand)) {
             // The ticket writer validates the exact context when it attaches the server-only review.
             return ApiResult.ok(null);
         }

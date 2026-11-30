@@ -14,15 +14,18 @@ import java.sql.Timestamp;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @ApplicationService
+@Slf4j
 public class SupportWorkbenchService {
     private static final long MAX_SAFE_INTEGER=9007199254740991L;
     private static final Set<String> FILTERS=Set.of("ALL","WINDOW_ACTIVE","ACTIVE","DORMANT","UNKNOWN",
-            "DUE","WAITING_REPLY","FIRST_CONTACT","STOPPED","TODO");
+            "DUE","WAITING_REPLY","FIRST_CONTACT","STOPPED","TODO","WITHDRAWING");
     private final SupportWorkbenchMapper mapper;
     private final SupportBindingMapper bindings;
     private final SupportOwnershipService ownership;
@@ -55,16 +58,27 @@ public class SupportWorkbenchService {
     }
 
     public Map<String,Object> snapshot(ReadMode mode,Long groupId,Long agentId,String filter,String keyword,long page,int size,String from,String to) {
+        return snapshot(mode, groupId, agentId, filter, keyword, page, size, from, to, false);
+    }
+
+    public Map<String,Object> snapshot(ReadMode mode,Long groupId,Long agentId,String filter,String keyword,long page,int size,
+                                      String from,String to,boolean includeFunds) {
         validatePage(page,size);
         String selected=filter==null?"ALL":filter;
         if(!FILTERS.contains(selected)) throw new BizException(422,"SUPPORT_FILTER_INVALID");
         if(keyword!=null && keyword.length()>200) throw new BizException(422,"SUPPORT_KEYWORD_TOO_LONG");
+        boolean withdrawing = "WITHDRAWING".equals(selected);
+        boolean personalOnly = includeFunds || withdrawing;
+        if (personalOnly && mode != null && mode != ReadMode.PERSONAL) {
+            throw new BizException(422, "SUPPORT_FUNDS_PERSONAL_SCOPE_REQUIRED");
+        }
         // Reject inaccessible scopes before the activity write; recheck in the response transaction.
-        if(mode==null) ownership.defaultQueryScope(groupId,agentId);
-        else ownership.queryScope(mode,groupId,agentId);
+        ReadScope requested = mode == null ? ownership.defaultQueryScope(groupId,agentId) : ownership.queryScope(mode,groupId,agentId);
+        requirePersonalFundsScope(personalOnly, requested);
         var coverage=activity.checkpoint();
         return transaction().execute(status -> {
             ReadScope scopedAgent=mode==null ? ownership.defaultQueryScope(groupId,agentId) : ownership.queryScope(mode,groupId,agentId);
+            requirePersonalFundsScope(personalOnly, scopedAgent);
             SupportRules rules=bindings.rules();
             var q=query(scopedAgent,null,rules,coverage);
             q.put("filter",selected); q.put("keyword",keyword==null || keyword.isBlank()?null:keyword.trim());
@@ -74,14 +88,29 @@ public class SupportWorkbenchService {
                     ?null:totals.get("knownActiveCount"));
             if(rules.dormantDays()==null) totals.put("dormantTotal",null);
             if(rules.maintenanceDays()==null) totals.put("dueTotal",null);
-            long count=mapper.count(q);
             var pageData=new LinkedHashMap<String,Object>();
-            pageData.put("total",count); pageData.put("pageNum",page); pageData.put("pageSize",size);
+            pageData.put("pageNum",page); pageData.put("pageSize",size);
             pageData.put("filter",selected); pageData.put("available",available(selected,rules));
-            var pageRows=mapper.customers(q);
+            List<Map<String, Object>> pageRows;
+            try {
+                pageData.put("total", mapper.count(q));
+                pageRows = mapper.customers(q);
+            } catch (DataAccessException ex) {
+                if (!withdrawing) throw ex;
+                log.warn("B153 withdrawing customer filter unavailable", ex);
+                pageData.put("total", null);
+                pageData.put("available", false);
+                pageData.put("unavailableReason", "READ_FAILED");
+                pageRows = List.of();
+            }
             var pageInviters=inviters(pageRows);
-            pageData.put("records",pageRows.stream().map(row->customerView(row,rules,
-                    pageInviters.getOrDefault(number(row.get("customerId")),INVITER_UNREAD))).toList());
+            var funds = includeFunds ? profiles.listFunds(pageRows.stream().map(row -> number(row.get("customerId"))).toList()) : Map.of();
+            pageData.put("records",pageRows.stream().map(row -> {
+                long id = number(row.get("customerId"));
+                var view = customerView(row, rules, pageInviters.getOrDefault(id, INVITER_UNREAD));
+                if (includeFunds) view.put("funds", funds.get(id));
+                return view;
+            }).toList());
             var result=metadata(scopedAgent,rules,coverage);
             result.put("overview",totals); result.put("customers",pageData);
             result.put("performance",performance(scopedAgent,coverage.observedThroughAt(),from,to));
@@ -92,6 +121,12 @@ public class SupportWorkbenchService {
                     "observationLagMillis",Math.max(0,Duration.between(coverage.observedThroughAt().toInstant(ZoneOffset.UTC),Instant.now()).toMillis())));
             return wire(result);
         });
+    }
+
+    private static void requirePersonalFundsScope(boolean required, ReadScope scope) {
+        if (required && scope.mode() != ReadMode.PERSONAL) {
+            throw new BizException(422, "SUPPORT_FUNDS_PERSONAL_SCOPE_REQUIRED");
+        }
     }
 
     public Map<String,Object> detail(Long customer) {

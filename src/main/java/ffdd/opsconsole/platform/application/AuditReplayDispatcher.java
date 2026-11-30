@@ -65,7 +65,7 @@ public class AuditReplayDispatcher {
                     "h8_referral_settlement", "h8_referral_settlement_user")),
             Map.entry("I", Set.of("i3_cap_adjust", "i4_trust_section_manage", "i4_disclosure_publish", "i5_disclosure_publish",
                     "i4_gate_adjust", "i5_gate_adjust", "i5_matrix_configure", "i5_matrix_archive",
-                    "i5_jurisdiction_status", "i5_jurisdiction_delete", "i7_course_reward_adjust")),
+                    "i5_jurisdiction_status", "i5_jurisdiction_delete", "i7_course_reward_adjust", "i7_course_reward_range_adjust")),
             Map.entry("J", Set.of("j1_gate_resume", "j1_gate_kill", "j1_batch_kill", "j2_country_manage",
                     "j2_emergency_block", "j3_alert_config", "j4_playbook_execute", "j4_playbook_rollback")),
             Map.entry("K", Set.of("k1_cluster_freeze", "k1_cluster_release", "k1_cluster_cleared", "k1_cluster_flag",

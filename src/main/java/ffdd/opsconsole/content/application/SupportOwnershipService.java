@@ -9,6 +9,8 @@ import ffdd.opsconsole.shared.exception.BizException;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
@@ -143,6 +145,32 @@ public class SupportOwnershipService {
             readable.addAll(mapper.readableCustomers(queryScope(mode, null, null), ids));
         }
         return readable;
+    }
+
+    @Transactional
+    public Map<Long, Map<String, Object>> profileAdvisors(Collection<Long> customerIds) {
+        if (customerIds.isEmpty()) return Map.of();
+        Long actor = actorId();
+        boolean superAdmin = mapper.roles(actor).stream().anyMatch(SupportOwnershipService::superRole);
+        if (!superAdmin && groups.qualificationCurrent(actor, "SUPERVISOR") == null) return Map.of();
+
+        ReadScope scope = new ReadScope(actor, superAdmin ? ReadMode.ALL : ReadMode.MANAGED, null, null);
+        Map<Long, Map<String, Object>> result = new LinkedHashMap<>();
+        for (var row : mapper.profileAdvisors(scope, customerIds)) {
+            Long id = ((Number) row.get("customerId")).longValue();
+            Object advisor = row.get("agentAdminId");
+            if (advisor == null) {
+                result.put(id, Map.of("state", "UNBOUND"));
+            } else {
+                Map<String, Object> view = new LinkedHashMap<>();
+                view.put("state", "BOUND");
+                view.put("agentAdminId", advisor);
+                view.put("agentName", row.get("agentName"));
+                view.put("source", row.get("source"));
+                result.put(id, view);
+            }
+        }
+        return result;
     }
 
     /** Recheck frozen IDs only within the scope that authorized their disclosure. */

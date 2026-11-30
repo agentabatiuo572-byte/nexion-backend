@@ -32,10 +32,13 @@ import ffdd.opsconsole.content.dto.I18nLocalizedCopyRequest;
 import ffdd.opsconsole.content.dto.I18nVersionActionRequest;
 import ffdd.opsconsole.content.dto.LearningCourseUpsertRequest;
 import ffdd.opsconsole.content.dto.LearningFeaturedUpdateRequest;
+import ffdd.opsconsole.content.dto.LearningRewardRangeRequest;
 import ffdd.opsconsole.content.dto.LearningRewardUpdateRequest;
 import ffdd.opsconsole.platform.application.A2ReplayContext;
 import ffdd.opsconsole.platform.application.PlatformExperienceConfigService;
+import ffdd.opsconsole.platform.domain.AuditLockTarget;
 import ffdd.opsconsole.platform.domain.AuditReplayCommand;
+import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.platform.mapper.AuditObjectLockMapper;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.audit.AuditLogQueryRequest;
@@ -70,8 +73,14 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class OpsI18nLearningService {
     public static final String COURSE_REWARD_ADJUST = "i7_course_reward_adjust";
+    public static final String COURSE_REWARD_RANGE_ADJUST = "i7_course_reward_range_adjust";
+    public static final AuditLockTarget COURSE_REWARD_RANGE_TARGET = new AuditLockTarget("I", "learning_reward_range", "active");
+    private static final String REWARD_RANGE_KEY = "learning.course.reward_range";
+    private static final String REWARD_RANGE_REVISION_CONFLICT = "LEARNING_COURSE_REVISION_CONFLICT";
+    private static final BigDecimal MAX_COURSE_REWARD = new BigDecimal("999999999999.999999");
+    private static final com.fasterxml.jackson.databind.ObjectMapper RANGE_JSON = new com.fasterxml.jackson.databind.ObjectMapper();
     private static final String FOCUS_MESSAGE_KEY = "milestones.earnCross";
-    private static final TutorialRewardRange REWARD_RANGE = new TutorialRewardRange(new BigDecimal("10"), new BigDecimal("50"));
+    private static final TutorialRewardRange DEFAULT_REWARD_RANGE = new TutorialRewardRange(new BigDecimal("10"), new BigDecimal("50"));
     private static final List<String> SOURCES = List.of(
             "nx_i18n_namespace",
             "nx_i18n_message",
@@ -91,6 +100,10 @@ public class OpsI18nLearningService {
     private final OpsReadTimeSeedPolicy readTimeSeedPolicy;
     private final AuditObjectLockMapper lockMapper;
     private final EventOutboxService eventOutboxService;
+    @Autowired
+    private PlatformConfigFacade rewardRangeConfig;
+    @Autowired
+    private LearningAcceptanceSandboxGate learningAcceptanceGate;
     private Supplier<List<String>> operatingLanguages = () -> List.of("en");
 
     @Autowired
@@ -609,6 +622,7 @@ public class OpsI18nLearningService {
     }
 
     CourseActivation lockCourseActivation(CourseActivationKind kind, String courseId, String version) {
+        rewardRange(true);
         LearningCourseView current = findCourseForUpdate(courseId);
         if (current == null) return null;
         var target = learningRepository.findCourseVersionForActivation(current.id(),
@@ -641,6 +655,7 @@ public class OpsI18nLearningService {
                 throw new BizException(422, "LEARNING_COURSE_QUIZ_INCOMPLETE");
             }
         }
+        if (invalidReward(activation.targetReward())) throw new BizException(422, "LEARNING_REWARD_OUT_OF_RANGE");
         String primaryTitle = target == null ? current.titleZh() : target.payload().titleZh();
         if (primaryTitle != null && primaryTitle.trim().codePointCount(0, primaryTitle.trim().length()) > 128) {
             throw new BizException(422, "LEARNING_COURSE_COPY_TOO_LONG");
@@ -712,6 +727,83 @@ public class OpsI18nLearningService {
 
     public static boolean isCourseRewardAdjustment(AuditReplayCommand command) {
         return command != null && "I".equals(command.domain()) && COURSE_REWARD_ADJUST.equals(command.op());
+    }
+
+    public static boolean isCourseRewardRangeAdjustment(AuditReplayCommand command) {
+        return command != null && "I".equals(command.domain()) && COURSE_REWARD_RANGE_ADJUST.equals(command.op());
+    }
+
+    public record RewardRangeChange(TutorialRewardRange before, TutorialRewardRange after) {}
+
+    public static LearningRewardRangeRequest rewardRangeRequest(Map<String, Object> params, String reason) {
+        Object revision = params.get("expectedRevision");
+        BigDecimal version = courseRewardAmount(revision);
+        Long expected = version == null || version.scale() > 0 || version.signum() < 0
+                || version.compareTo(BigDecimal.valueOf(Long.MAX_VALUE)) >= 0 ? null : version.longValueExact();
+        return new LearningRewardRangeRequest(courseRewardAmount(params.get("min")), courseRewardAmount(params.get("max")),
+                reason, expected);
+    }
+
+    public RewardRangeChange reviewRewardRangeChange(LearningRewardRangeRequest request) {
+        learningAcceptanceGate.requireProductionMutationAllowed();
+        BigDecimal min = request == null ? null : request.min();
+        BigDecimal max = request == null ? null : request.max();
+        if (min == null || max == null || min.signum() <= 0 || max.compareTo(min) < 0
+                || max.compareTo(MAX_COURSE_REWARD) > 0 || min.scale() > 6 || max.scale() > 6) {
+            throw new BizException(422, "LEARNING_REWARD_RANGE_INVALID");
+        }
+        if (request.expectedRevision() == null || request.expectedRevision() < 0) {
+            throw new BizException(422, "LEARNING_REWARD_RANGE_INVALID");
+        }
+        TutorialRewardRange before = rewardRange(true);
+        if (request.expectedRevision() != before.revision()) throw new BizException(409, REWARD_RANGE_REVISION_CONFLICT);
+        return new RewardRangeChange(before,
+                new TutorialRewardRange(min.stripTrailingZeros(), max.stripTrailingZeros(), before.revision() + 1));
+    }
+
+    @Transactional
+    public ApiResult<Object> updateRewardRange(String key, LearningRewardRangeRequest request) {
+        return applyRewardRange(key, request, null);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public ApiResult<Object> updateApprovedRewardRange(String key, LearningRewardRangeRequest request) {
+        String operationId = A2ReplayContext.operationId();
+        if (operationId == null) return ApiResult.fail(403, "LEARNING_REWARD_RANGE_APPROVAL_REQUIRED");
+        return applyRewardRange(key, request, operationId);
+    }
+
+    private ApiResult<Object> applyRewardRange(String key, LearningRewardRangeRequest request, String operationId) {
+        var guard = requireIdempotencyAndReason(key, request == null ? null : request.reason());
+        if (guard != null) return fail(guard);
+        var change = reviewRewardRangeChange(request);
+        var before = change.before();
+        var after = change.after();
+        boolean widens = after.widens(before);
+        if (widens && operationId == null) return ApiResult.fail(403, "LEARNING_REWARD_RANGE_APPROVAL_REQUIRED");
+        if (!widens && operationId != null) return ApiResult.fail(409, "LEARNING_REWARD_RANGE_DIRECT_REQUIRED");
+        if (operationId == null && lockMapper.countActiveByTarget(
+                COURSE_REWARD_RANGE_TARGET.domain(), COURSE_REWARD_RANGE_TARGET.type(), COURSE_REWARD_RANGE_TARGET.id()) > 0) {
+            return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
+        }
+        if (after.min().compareTo(before.min()) == 0 && after.max().compareTo(before.max()) == 0) {
+            return ApiResult.ok(before);
+        }
+        var outside = learningRepository.lockedCourseRewards().stream()
+                .filter(reward -> !after.contains(reward.rewardNex())).toList();
+        if (!outside.isEmpty()) {
+            return ApiResult.fail(409, "LEARNING_REWARD_RANGE_COURSES_OUTSIDE", Map.of("courses", outside));
+        }
+        rewardRangeConfig.upsertAdminValue(REWARD_RANGE_KEY, String.format(
+                "{\"min\":%s,\"max\":%s,\"revision\":%d}", after.min().toPlainString(), after.max().toPlainString(), after.revision()),
+                "JSON", "learning", request.reason().trim());
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("from", before);
+        detail.put("to", after);
+        if (operationId != null) detail.put("a2OperationId", operationId);
+        audit("I7_LEARNING_REWARD_RANGE_CHANGED", "LEARNING_REWARD_RANGE", COURSE_REWARD_RANGE_TARGET.id(),
+                null, key, request.reason(), detail);
+        return ApiResult.ok(after);
     }
 
     public record CourseRewardReview(String version, long revision, String rewardNex, long makerAdminId) {
@@ -865,7 +957,7 @@ public class OpsI18nLearningService {
                 messages.stream().filter(row -> FOCUS_MESSAGE_KEY.equals(row.messageKey())).findFirst().orElse(null),
                 messages,
                 courses,
-                REWARD_RANGE,
+                rewardRange(false),
                 featuredCourseId(courses),
                 null,
                 CATEGORIES,
@@ -1106,7 +1198,18 @@ public class OpsI18nLearningService {
     }
 
     private boolean invalidReward(BigDecimal rewardNex) {
-        return rewardNex == null || rewardNex.compareTo(REWARD_RANGE.min()) < 0 || rewardNex.compareTo(REWARD_RANGE.max()) > 0;
+        return !rewardRange(true).contains(rewardNex);
+    }
+
+    private TutorialRewardRange rewardRange(boolean lock) {
+        if (rewardRangeConfig == null) return DEFAULT_REWARD_RANGE;
+        var stored = lock ? rewardRangeConfig.activeValueForUpdate(REWARD_RANGE_KEY) : rewardRangeConfig.activeValue(REWARD_RANGE_KEY);
+        if (stored.isEmpty()) return DEFAULT_REWARD_RANGE;
+        try {
+            return RANGE_JSON.readValue(stored.get(), TutorialRewardRange.class);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+            throw new IllegalStateException("LEARNING_REWARD_RANGE_CONFIG_INVALID", invalid);
+        }
     }
 
     private String canonical(List<String> values, String value) {

@@ -286,6 +286,10 @@ public class OpsUser360Service {
         return ApiResult.ok(response);
     }
 
+    public Map<Long, Map<String, Object>> profileAdvisors(List<Long> customerIds) {
+        return supportOwnership.profileAdvisors(customerIds);
+    }
+
     private <T> Read<T> read(Supplier<ApiResult<T>> supplier) {
         try {
             ApiResult<T> result = supplier.get();
@@ -370,6 +374,8 @@ public class OpsUser360Service {
             projectedProfile.put("walletNex", profile.walletNex());
         }
         projectedProfile.put("inviter", inviter);
+        var advisor = profileAdvisors(List.of(profile.id())).get(profile.id());
+        if (advisor != null) projectedProfile.put("supportAdvisor", advisor);
         if (full) {
             projectedProfile.put("twoFactorEnabled", profile.twoFactorEnabled());
             projectedProfile.put("riskScore", profile.riskScore());

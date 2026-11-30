@@ -243,14 +243,37 @@ public class SupportCustomerProfileService {
         }
     }
 
+    Map<Long, Map<String, Object>> listFunds(List<Long> customers) {
+        return finance.listFunds(customers);
+    }
+
+    @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Map<String,Object> fundSummary(Long customer) {
+        SupportWorkbenchService.requireSafeId(customer);
+        ownership.requireRead(customer);
+        return finance.fundSummary(customer);
+    }
+
     @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Map<String,Object> flows(Long customer,long page,int size,String currency,String status,String from,String to) {
+        return flows(customer, page, size, currency, status, from, to, null, null);
+    }
+
+    @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Map<String,Object> flows(Long customer,long page,int size,String currency,String status,String from,String to,
+            String kind, String group) {
         SupportWorkbenchService.requireSafeId(customer);SupportWorkbenchService.validatePage(page,size);ownership.requireRead(customer);
+        if (kind != null && !Set.of("DEPOSIT", "WITHDRAWAL").contains(kind)
+                || group != null && !Set.of("CREDITED", "SUCCEEDED", "UNFINISHED").contains(group)) {
+            throw new BizException(422, "SUPPORT_FLOW_FILTER_INVALID");
+        }
+        String groupKind = group == null ? kind : "CREDITED".equals(group) ? "DEPOSIT" : "WITHDRAWAL";
+        if (kind != null && !kind.equals(groupKind)) throw new BizException(422, "SUPPORT_FLOW_FILTER_INVALID");
         if(currency!=null && !currency.matches("[A-Z][A-Z0-9]{0,15}") || status!=null && !status.matches("[A-Z][A-Z0-9_]{0,63}"))
             throw new BizException(422,"SUPPORT_FLOW_FILTER_INVALID");
         LocalDateTime start=parseTime(from),end=parseTime(to);
         if(start!=null && end!=null && !start.isBefore(end))throw new BizException(422,"SUPPORT_FLOW_RANGE_INVALID");
-        return SupportWorkbenchService.wire(group(()->finance.flows(customer,page,size,currency,status,start,end)));
+        return SupportWorkbenchService.wire(group(()->finance.flows(customer,page,size,currency,status,start,end,groupKind,group)));
     }
 
     @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)

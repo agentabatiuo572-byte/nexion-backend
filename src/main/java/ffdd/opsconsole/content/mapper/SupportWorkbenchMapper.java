@@ -80,6 +80,9 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
           <when test='filter == "FIRST_CONTACT"'>AND firstContact=1 AND enabled=1</when>
           <when test='filter == "STOPPED"'>AND enabled=0</when>
           <when test='filter == "TODO"'>AND (due=1 OR waitingReply=1 OR (firstContact=1 AND enabled=1))</when>
+          <when test='filter == "WITHDRAWING"'>AND
+        """ + ffdd.opsconsole.finance.mapper.SupportListFundsSql.CUSTOMER_WITHDRAWING + """
+          </when>
         </choose>
         """;
 

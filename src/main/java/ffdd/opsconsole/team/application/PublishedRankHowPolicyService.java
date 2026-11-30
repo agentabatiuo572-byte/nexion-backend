@@ -23,8 +23,10 @@ import org.springframework.security.core.context.SecurityContextHolder;
 @RequiredArgsConstructor
 public class PublishedRankHowPolicyService {
     static final String CONFIG_KEY = "team.rank_how.published";
+    static final String B155_ARCHIVE_KEY = "team.rank_how.b155_previous";
+    private static final String B155_REASON = "按 11.23 等级规则更新等级说明";
     /** Shipped default guide; it is the published content until operations publish their own version. */
-    static final String DEFAULT_RESOURCE = "/policies/rank-how-policy-default-2026.10.29.json";
+    static final String DEFAULT_RESOURCE = "/policies/rank-how-policy-default-2026.11.30.json";
     private static final Pattern RUN_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{7,95}");
     private final PlatformConfigFacade config;
     private final Environment environment;
@@ -76,11 +78,34 @@ public class PublishedRankHowPolicyService {
             PublishedContentSnapshot.markDefaultPublic(value);
             value.put("source", "server");
             value.put("configKey", CONFIG_KEY);
+            var previous = config.activeValue(B155_ARCHIVE_KEY).map(this::parse)
+                    .map(PublishedContentSnapshot::published).orElseGet(Map::of);
+            if (!previous.isEmpty()) value.put("previousPublication", previous);
             return ApiResult.ok(value);
         } catch (Exception ex) {
             Map<String, Object> value = defaultAdminDocument();
             value.put("configKey", CONFIG_KEY);
             return ApiResult.ok(value);
+        }
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void publishRevisedDefaultOnce() {
+        if (config.activeValue(B155_ARCHIVE_KEY).isPresent()) return;
+
+        String stored = config.activeValueForUpdate(CONFIG_KEY).orElse("{}");
+        Map<String, Object> before = parse(stored);
+        if (!config.insertAdminValueIfMissing(B155_ARCHIVE_KEY, stored, "JSON", "published_content", B155_REASON)) {
+            return;
+        }
+
+        Map<String, Object> previous = PublishedContentSnapshot.published(before);
+        if (previous.isEmpty()) return;
+        String version = text(defaultPublication.get("version"));
+
+        var result = update(version, "PUBLISHED", map(defaultPublication.get("locales")), revision(before), B155_REASON);
+        if (result.getCode() != 0) {
+            throw new IllegalStateException("RANK_HOW_B155_PUBLICATION_FAILED: " + result.getMessage());
         }
     }
 
