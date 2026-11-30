@@ -106,8 +106,8 @@ public class FinanceSupportReadService {
         }
 
         var records = SupportListFundsReadService.formatFlows(deposits.supportFlows(query));
-        if (listFunds != null) listFunds.decorateWithdrawals(customer, records);
-        return Map.of("records", records, "total", deposits.supportFlowCount(query), "pageNum", page, "pageSize", size);
+        if (kind != null) listFunds.decorateWithdrawals(customer, records);
+        return SupportListFundsReadService.flowPage(query, records, deposits.supportFlowCount(query));
     }
     /** Published display totals: a completed read without an amount is a proven decimal zero. */
     private static final List<String> PROVEN_ZERO_FIELDS=List.of("creditedDepositTotal","successfulWithdrawalPrincipalTotal","processingWithdrawalPrincipalTotal");

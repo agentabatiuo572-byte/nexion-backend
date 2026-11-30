@@ -47,11 +47,12 @@ public final class SupportListFundsSql {
             + " WHEN 'PROCESSING' THEN 'PAYING' WHEN 'SENT' THEN 'PAYING' WHEN 'FROZEN' THEN 'FROZEN'"
             + " WHEN 'TX_ORPHANED' THEN 'RECONCILING' ELSE 'FAILED_UNREFUNDED' END END";
     static final String UNFINISHED = "('REVIEW','WAITING','APPROVED','PAYING','FROZEN','RECONCILING','FAILED_UNREFUNDED')";
+    private static final String OBSERVED_ACCOUNT = "u.sandbox=0 AND u.is_deleted=0";
 
     public static final String CUSTOMER_WITHDRAWING = """
-        EXISTS (SELECT 1 FROM nx_withdrawal_order w WHERE w.user_id=customers.customerId
-          AND w.is_deleted=0 AND w.asset='USDT' AND (
-        """ + STAGE + ") IN " + UNFINISHED + ") ";
+        EXISTS (SELECT 1 FROM nx_withdrawal_order w JOIN nx_user u ON u.id=w.user_id
+          WHERE w.user_id=customers.customerId AND w.is_deleted=0 AND w.asset='USDT' AND
+        """ + OBSERVED_ACCOUNT + " AND (" + STAGE + ") IN " + UNFINISHED + ") ";
 
     static final String VERIFIED_VND = """
         (SELECT MAX(settledQuote.amount_vnd)
@@ -79,8 +80,8 @@ public final class SupportListFundsSql {
              AND birth.capture_protocol='support-payment-attribution-v1'
              AND birth.birth_origin='AUTH_NEW_ACCOUNT_REGISTRATION'
              AND birth.sandbox_at_birth=0 AND birth.environment_status='PRODUCTION'
-          WHERE u.sandbox=0 AND u.is_deleted=0 AND u.id IN
-        """ + ACCOUNT_IDS + ") ";
+          WHERE
+        """ + OBSERVED_ACCOUNT + " AND u.id IN " + ACCOUNT_IDS + ") ";
 
     static final String VERIFIED_CREDITS = """
         , credits AS (

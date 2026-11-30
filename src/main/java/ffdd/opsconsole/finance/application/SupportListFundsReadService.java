@@ -67,6 +67,7 @@ public class SupportListFundsReadService {
         Map<Long, Account> accounts = new LinkedHashMap<>();
         for (var row : mapper.accounts(ids, offset)) {
             var account = accounts.computeIfAbsent(count(row, "customerId"), unused -> new Account());
+            account.withdrawalsObserved = true;
             account.historyKnown = row.get("historyStart") != null;
             account.usdt = decimal(row.get("usdtAvailable"));
             account.uvt = decimal(row.get("uvtAvailable"));
@@ -119,9 +120,18 @@ public class SupportListFundsReadService {
         boolean credited = "CREDITED".equals(query.get("group"));
         var rows = credited ? mapper.creditedFlows(query) : mapper.withdrawalFlows(query);
         long total = credited ? mapper.creditedFlowCount(query) : mapper.withdrawalFlowCount(query);
-        var result = object("records", formatFlows(rows), "total", total, "pageNum", query.get("pageNum"),
-                "pageSize", query.get("limit"), "kind", query.get("kind"), "group", query.get("group"),
-                "currency", query.get("currency"), "from", utc(query.get("from")), "to", utc(query.get("to")));
+        return flowPage(query, formatFlows(rows), total);
+    }
+
+    static Map<String, Object> flowPage(Map<String, Object> query, List<Map<String, Object>> rows, long total) {
+        var result = object("records", rows, "total", total, "pageNum", query.get("pageNum"), "pageSize", query.get("limit"));
+        if (query.get("kind") != null || query.get("group") != null) {
+            result.put("kind", query.get("kind"));
+            result.put("group", query.get("group"));
+            result.put("currency", query.get("currency"));
+            result.put("from", utc(query.get("from")));
+            result.put("to", utc(query.get("to")));
+        }
         return result;
     }
 
@@ -162,12 +172,14 @@ public class SupportListFundsReadService {
     }
 
     private static final class Account {
+        private boolean withdrawalsObserved;
         private boolean historyKnown;
         private String usdt;
         private String uvt;
         private final Map<String, Sources> currencies = new LinkedHashMap<>();
 
         CurrencyFacts currency(String asset) {
+            if (!withdrawalsObserved) return CurrencyFacts.unobserved();
             var source = currencies.getOrDefault(asset, new Sources());
             String balance = switch (asset) { case "USDT" -> usdt; case "UVT" -> uvt; default -> null; };
             return CurrencyFacts.from(historyKnown, balance, source.credits, source.withdrawals);
@@ -185,6 +197,13 @@ public class SupportListFundsReadService {
         static CurrencyFacts error() {
             Field error = new Field(null, "ERROR", READ_FAILED);
             return new CurrencyFacts(error, error, error, error, error, error, error, error, error, error, error);
+        }
+
+        static CurrencyFacts unobserved() {
+            Field history = field(null, HISTORY_UNKNOWN);
+            Field pending = field(null, STAGE_UNKNOWN);
+            return new CurrencyFacts(field(null, "WALLET_SOURCE_MISSING"), history, history, history, history,
+                    history, history, pending, pending, pending, pending);
         }
 
         static CurrencyFacts from(boolean historyKnown, String balance, Map<String, Object> deposits, Map<String, Object> withdrawals) {
