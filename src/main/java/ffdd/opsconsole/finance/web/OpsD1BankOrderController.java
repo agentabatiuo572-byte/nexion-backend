@@ -2,6 +2,7 @@ package ffdd.opsconsole.finance.web;
 
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.finance.application.D1BankOrderService;
+import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
 import ffdd.opsconsole.finance.dto.HdPayManualCreditRequest;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.audit.AuditLogService;
@@ -10,6 +11,7 @@ import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -26,6 +28,8 @@ import org.springframework.web.bind.annotation.RestController;
 public class OpsD1BankOrderController {
     private final D1BankOrderService service;
     private final AuditLogService audit;
+    @Autowired
+    private D1CustomerIdentityService d1Customers;
 
     @GetMapping
     @PreAuthorize("hasAuthority('finance_d1_read')")
@@ -33,7 +37,11 @@ public class OpsD1BankOrderController {
             @RequestParam(required = false) String status, @RequestParam(required = false) String settlementStatus,
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) Integer pageNum, @RequestParam(required = false) Integer pageSize) {
-        return service.list(paymentRail, status, settlementStatus, keyword, pageNum, pageSize);
+        var result = service.list(paymentRail, status, settlementStatus, keyword, pageNum, pageSize);
+        if (result.getCode() == 0 && result.getData().containsKey("records")) {
+            result.setData(d1Customers.page(result.getData(), "records"));
+        }
+        return result;
     }
 
     @PostMapping("/{intentNo}/manual-credit")

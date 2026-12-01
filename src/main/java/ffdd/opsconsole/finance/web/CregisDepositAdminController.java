@@ -1,6 +1,7 @@
 package ffdd.opsconsole.finance.web;
 
 import ffdd.opsconsole.common.api.OpsAdminApi;
+import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
 import ffdd.opsconsole.finance.cregis.CregisDepositService;
 import ffdd.opsconsole.finance.cregis.CregisDepositReconciliation;
 import ffdd.opsconsole.finance.cregis.CregisDepositReviewService;
@@ -33,6 +34,7 @@ import org.springframework.web.bind.annotation.RestController;
 @Slf4j
 public class CregisDepositAdminController {
     private final CregisDepositService deposits;
+    private final D1CustomerIdentityService d1Customers;
     private final CregisDepositReconciliation reconciliation;
     private final CregisDepositReviewService reviews;
     private final CregisDepositSwitchService switches;
@@ -78,7 +80,7 @@ public class CregisDepositAdminController {
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<Map<String, Object>> deposits(@RequestParam(defaultValue = "0") long beforeId,
                                                    @RequestParam(defaultValue = "20") int limit) {
-        return ApiResult.ok(deposits.adminDeposits(beforeId, limit));
+        return ApiResult.ok(d1Customers.page(deposits.adminDeposits(beforeId, limit), "items"));
     }
 
     @GetMapping("/risk-alerts/{beforeId}")

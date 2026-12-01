@@ -2,6 +2,8 @@ package ffdd.opsconsole.finance.web;
 
 
 import lombok.RequiredArgsConstructor;
+import ffdd.opsconsole.content.web.OpsSupportAdminAvatarController;
+import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.common.api.OpsAdminApi;
@@ -17,6 +19,7 @@ import ffdd.opsconsole.finance.dto.WithdrawalConfirmationRequest;
 import ffdd.opsconsole.finance.dto.WithdrawalBatchReviewRequest;
 import java.math.BigDecimal;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -34,6 +37,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class OpsFinanceController {
     private final OpsFinanceService financeService;
+    @Autowired
+    private D1CustomerIdentityService d1Customers;
 
     @GetMapping("/topup/overview")
     @PreAuthorize("hasAuthority('finance_d1_read')")
@@ -49,7 +54,17 @@ public class OpsFinanceController {
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) Integer pageNum,
             @RequestParam(required = false) Integer pageSize) {
-        return financeService.topupFlows(status, userId, keyword, pageNum, pageSize);
+        var result = financeService.topupFlows(status, userId, keyword, pageNum, pageSize);
+        if (result.getCode() == 0 && !result.getData().getRecords().isEmpty()) {
+            result.setData(d1Customers.flows(result.getData()));
+        }
+        return result;
+    }
+
+    @GetMapping("/users/{userId}/avatar")
+    @PreAuthorize("hasAuthority('finance_d1_read')")
+    public ResponseEntity<byte[]> customerAvatar(@PathVariable Long userId) {
+        return OpsSupportAdminAvatarController.image(d1Customers.avatar(userId));
     }
 
     @PatchMapping("/topup/channels/{channelCode}/enabled")

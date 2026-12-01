@@ -1,0 +1,88 @@
+package ffdd.opsconsole.finance.application;
+
+import ffdd.opsconsole.content.application.SupportAttachmentService;
+import ffdd.opsconsole.content.domain.SupportCustomerAvatar;
+import ffdd.opsconsole.content.mapper.SupportCustomerProfileMapper;
+import ffdd.opsconsole.finance.domain.D1CustomerIdentity;
+import ffdd.opsconsole.finance.domain.DepositFlowView;
+import ffdd.opsconsole.finance.mapper.D1CustomerIdentityMapper;
+import ffdd.opsconsole.finance.mapper.D1CustomerIdentityMapper.Customer;
+import ffdd.opsconsole.shared.api.PageResult;
+import ffdd.opsconsole.shared.storage.ObjectStorageService;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+
+@Service
+@RequiredArgsConstructor
+public class D1CustomerIdentityService {
+    private final D1CustomerIdentityMapper mapper;
+    private final SupportCustomerProfileMapper profiles;
+    private final ObjectStorageService storage;
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> page(Map<String, Object> page, String rowsKey) {
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) page.get(rowsKey);
+        if (rows == null || rows.isEmpty()) return page;
+        var customers = customers(rows.stream().map(D1CustomerIdentityService::userId).toList());
+        var result = new LinkedHashMap<>(page);
+        result.put(rowsKey, rows.stream().map(row -> withIdentity(row, customers)).toList());
+        return result;
+    }
+
+    public Map<String, Object> detail(Map<String, Object> row) {
+        Long id = userId(row);
+        return withIdentity(row, id == null ? Map.of() : customers(List.of(id)));
+    }
+
+    public PageResult<DepositFlowView> flows(PageResult<DepositFlowView> page) {
+        var rows = page.getRecords();
+        if (rows.isEmpty()) return page;
+        var customers = customers(rows.stream().map(DepositFlowView::userId).toList());
+        var enriched = rows.stream().map(row -> row.withD1Identity(identity(row.userId(), customers))).toList();
+        return new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), enriched);
+    }
+
+    public SupportAttachmentService.Content avatar(Long userId) {
+        return SupportAttachmentService.readCustomerAvatar(storage, userId, profiles.avatar(userId));
+    }
+
+    private Map<Long, Customer> customers(List<Long> ids) {
+        var uniqueIds = ids.stream().filter(Objects::nonNull).distinct().toList();
+        var result = new HashMap<Long, Customer>();
+        if (!uniqueIds.isEmpty()) {
+            for (var customer : mapper.customers(uniqueIds)) result.put(customer.userId(), customer);
+        }
+        return result;
+    }
+
+    private static Map<String, Object> withIdentity(Map<String, Object> row, Map<Long, Customer> customers) {
+        var identity = identity(userId(row), customers);
+        var result = new LinkedHashMap<>(row);
+        result.put("userNo", identity.userNo());
+        result.put("nickname", identity.nickname());
+        result.put("avatarRef", identity.avatarRef());
+        result.put("supportAdvisorName", identity.supportAdvisorName());
+        return result;
+    }
+
+    private static D1CustomerIdentity identity(Long userId, Map<Long, Customer> customers) {
+        if (userId == null) return new D1CustomerIdentity(null, null, null, null);
+        String id = userId.toString();
+        String userNo = "U" + "0".repeat(Math.max(0, 8 - id.length())) + id;
+        var customer = customers.get(userId);
+        if (customer == null) return new D1CustomerIdentity(userNo, null, null, null);
+        String avatarRef = SupportCustomerAvatar.owned(userId, customer.avatarObjectKey())
+                ? "/api/admin/finance/users/" + userId + "/avatar" : null;
+        return new D1CustomerIdentity(userNo, customer.nickname(), avatarRef, customer.supportAdvisorName());
+    }
+
+    private static Long userId(Map<String, Object> row) {
+        Object value = row.get("userId");
+        return value == null || value.toString().isEmpty() ? null : Long.valueOf(value.toString());
+    }
+}
