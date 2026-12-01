@@ -8,7 +8,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
-/** B80-BE-06 export tasks (one row per type under a shared request id), decisions and tokens. */
+/** B80-BE-06 export tasks (one row per type under a shared request id), frozen files and tokens. */
 @Mapper
 @SuppressWarnings("MybatisPlusBaseMapper")
 public interface SupportPerformanceExportMapper {
@@ -26,7 +26,7 @@ public interface SupportPerformanceExportMapper {
                request_reason, status, version, row_count, restricted_rows, columns_json, coverage_json,
                content_json, disclosed_customers_json, created_at, updated_at, is_deleted)
             VALUES (#{requestId}, #{requesterId}, #{taskType}, CAST(#{scopeJson} AS JSON),
-                    CAST(#{windowJson} AS JSON), #{previewVersion}, #{requestReason}, #{status}, 1,
+                    CAST(#{windowJson} AS JSON), #{previewVersion}, #{requestReason}, 'PENDING_GENERATION', 1,
                     #{rowCount}, #{restrictedRows}, CAST(#{columnsJson} AS JSON),
                     CAST(#{coverageJson} AS JSON), #{contentJson}, CAST(#{disclosedCustomersJson} AS JSON),
                     NOW(), NOW(), 0)
@@ -34,7 +34,7 @@ public interface SupportPerformanceExportMapper {
     int insertTask(@Param("requestId") String requestId, @Param("requesterId") Long requesterId,
                    @Param("taskType") String taskType, @Param("scopeJson") String scopeJson,
                    @Param("windowJson") String windowJson, @Param("previewVersion") String previewVersion,
-                   @Param("requestReason") String requestReason, @Param("status") String status,
+                   @Param("requestReason") String requestReason,
                    @Param("rowCount") Integer rowCount, @Param("restrictedRows") Integer restrictedRows,
                    @Param("columnsJson") String columnsJson, @Param("coverageJson") String coverageJson,
                    @Param("contentJson") String contentJson, @Param("disclosedCustomersJson") String disclosedCustomersJson);
@@ -78,9 +78,13 @@ public interface SupportPerformanceExportMapper {
     @Select("SELECT " + TASK_COLUMNS + " FROM nx_support_performance_export_task WHERE id=#{id} AND is_deleted=0")
     TaskRow findTask(@Param("id") Long id);
 
+    @Select("SELECT id FROM nx_support_performance_export_task"
+            + " WHERE status IN ('PENDING_APPROVAL','APPROVED') AND is_deleted=0 ORDER BY id")
+    List<Long> legacyGenerationTaskIds();
+
     @Select("SELECT " + TASK_COLUMNS + " FROM nx_support_performance_export_task"
-            + " WHERE status='APPROVED' AND is_deleted=0 ORDER BY approved_at,id LIMIT 10")
-    java.util.List<TaskRow> approvedForGeneration();
+            + " WHERE id=#{id} AND status IN ('PENDING_APPROVAL','APPROVED') AND is_deleted=0 FOR UPDATE")
+    TaskRow lockLegacyGenerationTask(@Param("id") Long id);
 
     @Select("SELECT " + TASK_COLUMNS + " FROM nx_support_performance_export_task"
             + " WHERE request_id=#{requestId} AND task_type=#{taskType} AND is_deleted=0 LIMIT 1")
@@ -102,51 +106,13 @@ public interface SupportPerformanceExportMapper {
     long countMine(@Param("requesterId") Long requesterId, @Param("types") List<String> types,
                    @Param("requestIds") List<String> requestIds);
 
-    /** Every frozen group of the task must sit inside the reviewer's current groups. */
-    String APPROVAL_FILTER = " FROM nx_support_performance_export_task"
-            + " WHERE status='PENDING_APPROVAL' AND task_type IN ('CUSTOMER_DETAIL','TRANSACTION_DETAIL')"
-            + " AND is_deleted=0"
-            + "<if test='!allScope'> AND JSON_UNQUOTE(JSON_EXTRACT(scope_json,'$.kind'))='MANAGED_GROUPS'"
-            + "<if test='groupIds == null or groupIds.isEmpty()'> AND 1=0</if>"
-            + "<if test='groupIds != null and !groupIds.isEmpty()'> AND NOT EXISTS(SELECT 1 FROM JSON_TABLE("
-            + "JSON_EXTRACT(scope_json,'$.groupIds'),'$[*]' COLUMNS(frozen VARCHAR(64) PATH '$')) frozen_groups"
-            + " WHERE frozen_groups.frozen NOT IN"
-            + "<foreach collection='groupIds' item='gid' open='(' separator=',' close=')'>#{gid}</foreach>)</if></if>";
-
-    @Select("<script>SELECT " + TASK_COLUMNS + APPROVAL_FILTER
-            + " ORDER BY id DESC LIMIT #{limit} OFFSET #{offset}</script>")
-    List<TaskRow> listApprovals(@Param("allScope") boolean allScope, @Param("groupIds") List<String> groupIds,
-                                @Param("offset") int offset, @Param("limit") int limit);
-
-    @Select("<script>SELECT COUNT(*)" + APPROVAL_FILTER + "</script>")
-    long countApprovals(@Param("allScope") boolean allScope, @Param("groupIds") List<String> groupIds);
-
-    @Update("""
-            UPDATE nx_support_performance_export_task
-               SET status=#{status}, reviewer_id=#{reviewerId}, decision_reason=#{reason},
-                   approved_at=#{approvedAt}, generation_error=NULL, version=version+1, updated_at=NOW()
-             WHERE id=#{id} AND version=#{expectedVersion} AND status='PENDING_APPROVAL' AND is_deleted=0
-            """)
-    int decide(@Param("id") Long id, @Param("expectedVersion") int expectedVersion,
-               @Param("status") String status, @Param("reviewerId") Long reviewerId,
-               @Param("reason") String reason, @Param("approvedAt") LocalDateTime approvedAt);
-
     @Update("""
             UPDATE nx_support_performance_export_task
                SET status='FAILED', generation_error=#{reason}, version=version+1, updated_at=NOW()
-             WHERE id=#{id} AND status='APPROVED' AND is_deleted=0
+             WHERE id=#{id} AND status=#{expectedStatus} AND is_deleted=0
             """)
-    int markFailed(@Param("id") Long id, @Param("reason") String reason);
-
-    @Update("""
-            UPDATE nx_support_performance_export_task
-               SET status='WITHDRAWN', decision_reason=#{reason}, version=version+1, updated_at=NOW()
-             WHERE id=#{id} AND requester_id=#{requesterId} AND version=#{expectedVersion}
-               AND status='PENDING_APPROVAL' AND task_type IN ('CUSTOMER_DETAIL','TRANSACTION_DETAIL')
-               AND is_deleted=0
-            """)
-    int withdraw(@Param("id") Long id, @Param("requesterId") Long requesterId,
-                 @Param("expectedVersion") int expectedVersion, @Param("reason") String reason);
+    int markFailed(@Param("id") Long id, @Param("expectedStatus") String expectedStatus,
+                   @Param("reason") String reason);
 
     @Update("""
             UPDATE nx_support_performance_export_task

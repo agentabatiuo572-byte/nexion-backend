@@ -451,6 +451,9 @@ public class AuditReplayBusinessPermissionGuard {
             return hasRefundMakerRole(actor) && permissions.getPermissionCodes(actor).contains(E4_REFUND_AUTHORITY)
                     ? ApiResult.ok() : ApiResult.fail(403, "E4_REFUND_MAKER_FORBIDDEN");
         }
+        if (AuditReplayDispatcher.isRetiredBiApproval(command)) {
+            return ApiResult.fail(410, "BI_REPORT_APPROVAL_RETIRED");
+        }
         if (command != null && OpsNexMarketService.isRetiredStakingReplay(command.domain(), command.op())) {
             return ApiResult.fail(OpsErrorCode.RETIRED_FEATURE.httpStatus(), OpsErrorCode.RETIRED_FEATURE.name());
         }
@@ -1021,6 +1024,9 @@ public class AuditReplayBusinessPermissionGuard {
         if (!approving) {
             return roleAllowed || H7VoucherDisposition.isOperation(command)
                     ? validateRejectionBusinessPermission(command, operation) : ApiResult.ok();
+        }
+        if (AuditReplayDispatcher.isRetiredBiApproval(command)) {
+            return ApiResult.fail(410, "BI_REPORT_APPROVAL_RETIRED");
         }
         if (ffdd.opsconsole.device.application.LegacyUnknownZeroCreditCases.OP.equals(operation))
             return "E".equals(command.domain()) && hasAuthority("device_e5_write") && hasAuthority("platform_a2_operation_approve")

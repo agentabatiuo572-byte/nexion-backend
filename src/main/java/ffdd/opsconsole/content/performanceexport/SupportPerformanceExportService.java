@@ -23,11 +23,8 @@ import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.security.AdminOperatorRoleResolver;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.Collection;
-import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,18 +32,20 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 /**
- * B80-BE-06 performance CSV exports. Tasks, decisions, frozen content and vouchers follow the
+ * Performance CSV exports. Tasks, frozen content and vouchers follow the
  * existing L5 practice; facts and aggregates arrive through {@link PerformanceExportFactSource}.
  */
 @Service
@@ -55,7 +54,6 @@ public class SupportPerformanceExportService {
     private static final Logger LOG = LoggerFactory.getLogger(SupportPerformanceExportService.class);
     static final String SUMMARY_PERMISSION = "service_performance_export_summary";
     static final String DETAIL_PERMISSION = "service_performance_export_detail";
-    static final String APPROVE_PERMISSION = "service_performance_export_approve";
     static final int SUMMARY_LIMIT = 5000;
     static final int CUSTOMER_DETAIL_LIMIT = 5000;
     static final int TRANSACTION_DETAIL_LIMIT = 100000;
@@ -149,186 +147,56 @@ public class SupportPerformanceExportService {
         }
         mapper.insertRequest(idempotencyKey, actor);
         String requestId = String.valueOf(mapper.lastInsertId());
-        List<Map<String, Object>> tasks = new ArrayList<>();
         for (var item : plan.tables()) {
             boolean summary = item.type() == Type.SUMMARY;
-            String status = summary ? "PENDING_GENERATION" : "PENDING_APPROVAL";
             mapper.insertTask(requestId, actor, item.type().name(), write(plan.scope()), write(plan.window()),
-                    plan.previewVersion(), reason, status, item.table().rows().size(),
+                    plan.previewVersion(), reason, item.table().rows().size(),
                     item.table().restrictedHistoryRows(), write(item.table().columns()),
                     write(coverageMap(item.table().coverage())), write(item.table().rows()),
                     write(item.table().disclosedCustomerIds()));
             TaskRow task = mapper.findTaskByRequestAndType(requestId, item.type().name());
-            if (summary) writeFrozenFile(task, item.table());
+            generateFrozenFile(task, item::table);
             audit(summary ? "M_PERFORMANCE_EXPORT_SUMMARY_SUBMITTED" : "M_PERFORMANCE_EXPORT_DETAIL_SUBMITTED",
                     task, actor, reason, row("rows", item.table().rows().size(), "type", item.type().name()));
-            tasks.add(taskView(mapper.findTask(task.id()), actor));
         }
-        return row("requestId", requestId, "items", tasks);
+        return row("requestId", requestId);
     }
 
     public Map<String, Object> list(String view, String requestKey, int pageNum, int pageSize) {
         Long actor = actorId();
         String normalized = view == null ? "MINE" : view.trim().toUpperCase(Locale.ROOT);
-        if (!Set.of("MINE", "APPROVALS").contains(normalized)) throw new BizException(422, "EXPORT_REQUEST_INVALID");
-        if (pageNum < 1 || pageSize < 1 || pageSize > 100 || (long) (pageNum - 1) * pageSize > Integer.MAX_VALUE
-                || requestKey != null && (!"MINE".equals(normalized) || requestKey.isBlank() || requestKey.trim().length() > 128)) {
+        if ("APPROVALS".equals(normalized)) throw new BizException(410, "EXPORT_APPROVAL_RETIRED");
+        if (!"MINE".equals(normalized) || pageNum < 1 || pageSize < 1 || pageSize > 100
+                || (long) (pageNum - 1) * pageSize > Integer.MAX_VALUE
+                || requestKey != null && (requestKey.isBlank() || requestKey.trim().length() > 128)) {
             throw new BizException(422, "EXPORT_REQUEST_INVALID");
         }
-        int page = pageNum;
-        int size = pageSize;
-        int offset = (page - 1) * size;
-        List<TaskRow> rows;
-        long total;
-        boolean allScope = platformSuperAdmin();
-        List<String> groups = groupsOf(actor).stream().map(String::valueOf).toList();
-        if ("APPROVALS".equals(normalized)) {
-            if (!readCode() || !owns(APPROVE_PERMISSION)) {
-                throw new BizException(403, "PERMISSION_DENIED");
-            }
-            rows = mapper.listApprovals(allScope, groups, offset, size);
-            total = mapper.countApprovals(allScope, groups);
-        } else {
-            if (!readCode() || !(owns(SUMMARY_PERMISSION) || owns(DETAIL_PERMISSION))) {
-                throw new BizException(403, "PERMISSION_DENIED");
-            }
-            List<String> types = laneTypes(actor);
-            List<String> requestIds = null;
-            String key = requestKey == null || requestKey.isBlank() ? null : requestKey.trim();
-            if (key != null) {
-                requestIds = mapper.requestIdsForKey(actor, key)
-                        .stream().map(String::valueOf).toList();
-                if (requestIds.isEmpty() && key.matches("[0-9]+")) {
-                    requestIds = mapper.requestIdsForBatch(actor, key).stream().map(String::valueOf).toList();
-                }
-                if (requestIds.isEmpty()) return row("records", List.of(), "total", 0, "pageNum", page, "pageSize", size);
-            }
-            rows = mapper.listMine(actor, types, requestIds, offset, size);
-            total = mapper.countMine(actor, types, requestIds);
+        if (!readCode() || !(owns(SUMMARY_PERMISSION) || owns(DETAIL_PERMISSION))) {
+            throw new BizException(403, "PERMISSION_DENIED");
         }
+        List<String> types = laneTypes();
+        List<String> requestIds = null;
+        if (requestKey != null) {
+            String key = requestKey.trim();
+            requestIds = mapper.requestIdsForKey(actor, key).stream().map(String::valueOf).toList();
+            if (requestIds.isEmpty() && key.matches("[0-9]+")) {
+                requestIds = mapper.requestIdsForBatch(actor, key).stream().map(String::valueOf).toList();
+            }
+            if (requestIds.isEmpty()) {
+                return row("records", List.of(), "total", 0, "pageNum", pageNum, "pageSize", pageSize);
+            }
+        }
+        List<TaskRow> rows = mapper.listMine(actor, types, requestIds, (pageNum - 1) * pageSize, pageSize);
+        long total = mapper.countMine(actor, types, requestIds);
         return row("records", rows.stream()
                         .filter(task -> accessLevel(actor, task) != ACCESS_NONE)
                         .map(task -> commandView(actor, task))
                         .toList(),
-                "total", total, "pageNum", page, "pageSize", size);
+                "total", total, "pageNum", pageNum, "pageSize", pageSize);
     }
 
     public Map<String, Object> detail(Long taskId) {
         return detailView(actorId(), required(taskId));
-    }
-
-    public Map<String, Object> decide(Long taskId, String idempotencyKey, Map<String, Object> request) {
-        Long actor = actorId();
-        requireKey(idempotencyKey);
-        String decision = request == null ? null : text(request.get("decision"));
-        if (!"APPROVE".equals(decision) && !"REJECT".equals(decision)) {
-            throw new BizException(422, "EXPORT_REQUEST_INVALID");
-        }
-        String reason = reasonText(request == null ? null : request.get("reason"));
-        int expectedVersion = integer(request == null ? null : request.get("expectedVersion"));
-        String hash = sha256(taskId + "|" + decision + "|" + expectedVersion + "|" + reason);
-        var task = required(taskId);
-        if (!readCode() || !owns(APPROVE_PERMISSION) || !outCapable(actor)) throw new BizException(403, "PERMISSION_DENIED");
-        if (actor.equals(task.requesterId())) throw new BizException(403, "EXPORT_SELF_APPROVAL_FORBIDDEN");
-        if (!reviewerScopeOk(actor, task)) throw new BizException(404, "EXPORT_TASK_NOT_FOUND");
-        String scope = "M_PERFORMANCE_EXPORT_DECISION:" + actor;
-        requireExactKey(scope, idempotencyKey);
-        Map<?, ?> decided = writeCommand(() -> idempotency.executeOwned(scope, idempotencyKey.trim(),
-                hash, Map.class, actor, List.of(commandTarget("DECISION", taskId)),
-                () -> applyDecision(taskId, actor, decision, reason, expectedVersion)));
-        Long decidedId = Long.valueOf(String.valueOf(decided.get("taskId")));
-        return commandView(actor, mapper.findTask(decidedId));
-    }
-
-    private Map<String, Object> applyDecision(Long taskId, Long actor, String decision, String reason,
-                                              int expectedVersion) {
-        validateReason(reason);
-        if (!readCode() || !owns(APPROVE_PERMISSION) || !outCapable(actor)) {
-            throw new BizException(403, "PERMISSION_DENIED");
-        }
-        TaskRow task = required(taskId);
-        if (task.requesterId().equals(actor)) throw new BizException(403, "EXPORT_SELF_APPROVAL_FORBIDDEN");
-        if (!reviewerScopeOk(actor, task)) throw new BizException(404, "EXPORT_TASK_NOT_FOUND");
-        if (!"PENDING_APPROVAL".equals(task.status())) throw new BizException(409, "EXPORT_INVALID_STATE");
-        if ("APPROVE".equals(decision)) {
-            if (!applicantStillEligible(task)) throw new BizException(409, "EXPORT_APPLICANT_INELIGIBLE");
-            if (!applicantScopeOk(task)) throw new BizException(409, "EXPORT_SCOPE_CHANGED");
-        }
-        int updated = mapper.decide(taskId, expectedVersion,
-                "APPROVE".equals(decision) ? "APPROVED" : "REJECTED", actor, reason,
-                "APPROVE".equals(decision) ? LocalDateTime.now() : null);
-        if (updated != 1) throw new BizException(409, "EXPORT_TASK_VERSION_CHANGED");
-        TaskRow decided = mapper.findTask(taskId);
-        audit("APPROVE".equals(decision) ? "M_PERFORMANCE_EXPORT_APPROVED" : "M_PERFORMANCE_EXPORT_REJECTED",
-                decided, actor, reason, row("requester", decided.requesterId()));
-        return row("taskId", String.valueOf(decided.id()), "action", decision, "acceptedVersion", decided.version());
-    }
-
-    public Map<String, Object> withdraw(Long taskId, String idempotencyKey, Map<String, Object> request) {
-        Long actor = actorId();
-        requireKey(idempotencyKey);
-        String reason = reasonText(request == null ? null : request.get("reason"));
-        int expectedVersion = integer(request == null ? null : request.get("expectedVersion"));
-        String hash = sha256(taskId + "|WITHDRAW|" + expectedVersion + "|" + reason);
-        if (!readCode() || !owns(DETAIL_PERMISSION)) throw new BizException(403, "PERMISSION_DENIED");
-        if (!actor.equals(required(taskId).requesterId())) throw new BizException(404, "EXPORT_TASK_NOT_FOUND");
-        String scope = "M_PERFORMANCE_EXPORT_WITHDRAW:" + actor;
-        requireExactKey(scope, idempotencyKey);
-        Map<?, ?> withdrawn = writeCommand(() -> idempotency.executeOwned(scope,
-                idempotencyKey.trim(), hash, Map.class, actor, List.of(commandTarget("WITHDRAW", taskId)),
-                () -> applyWithdraw(taskId, actor, reason, expectedVersion)));
-        return commandView(actor, mapper.findTask(Long.valueOf(String.valueOf(withdrawn.get("taskId")))));
-    }
-
-    private Map<String, Object> applyWithdraw(Long taskId, Long actor, String reason, int expectedVersion) {
-        validateReason(reason);
-        if (!readCode() || !owns(DETAIL_PERMISSION)) throw new BizException(403, "PERMISSION_DENIED");
-        if (mapper.withdraw(taskId, actor, expectedVersion, reason) != 1) {
-            TaskRow task = required(taskId);
-            if (!task.requesterId().equals(actor)) throw new BizException(404, "EXPORT_TASK_NOT_FOUND");
-            if (!"PENDING_APPROVAL".equals(task.status())) throw new BizException(409, "EXPORT_INVALID_STATE");
-            throw new BizException(409, "EXPORT_TASK_VERSION_CHANGED");
-        }
-        TaskRow task = mapper.findTask(taskId);
-        audit("M_PERFORMANCE_EXPORT_WITHDRAWN", task, actor, reason, row());
-        return row("taskId", String.valueOf(task.id()), "action", "WITHDRAW", "acceptedVersion", task.version());
-    }
-
-    public Map<String, Object> commandReceipt(Long taskId, String command, String key) {
-        Long actor = actorId();
-        requireKey(key);
-        TaskRow task = required(taskId);
-        boolean withdraw = "WITHDRAW".equals(command);
-        if (!withdraw && !"DECISION".equals(command)) throw new BizException(422, "EXPORT_REQUEST_INVALID");
-        if (accessLevel(actor, task) == ACCESS_NONE || !readCode()
-                || (withdraw ? !owns(DETAIL_PERMISSION) || !actor.equals(task.requesterId())
-                         : !owns(APPROVE_PERMISSION) || !outCapable(actor) || !reviewerScopeOk(actor, task))) {
-            throw new BizException(404, "EXPORT_TASK_NOT_FOUND");
-        }
-        String scope = "M_PERFORMANCE_EXPORT_" + command + ":" + actor;
-        var record = commandRecords.selectCurrent(scope, key.trim());
-        if (record == null || !key.trim().equals(record.getIdempotencyKey())) {
-            return row("status", "UNKNOWN", "task", null);
-        }
-        var receipt = idempotency.retainedReceipt(scope, key.trim());
-        if (receipt != null) {
-            var result = idempotency.recoveryResult(scope, key.trim(), receipt.requestHash(), Map.class);
-            Map<?, ?> response = result.response();
-            if (response != null && String.valueOf(taskId).equals(response.get("taskId"))) {
-                return row("status", "SUCCEEDED", "task", commandView(actor, task),
-                        "action", response.get("action"), "acceptedVersion", response.get("acceptedVersion"));
-            }
-        }
-        if (actor.equals(record.getOriginAdminId()) && record.getOriginTargets() != null
-                && readListOfTargets(record.getOriginTargets()).contains(commandTarget(command, taskId))) {
-            var status = idempotency.recoveryStatus(scope, key.trim(), record.getRequestHash());
-            if (Set.of(AdminIdempotencyService.RecoveryStatus.FAILED,
-                    AdminIdempotencyService.RecoveryStatus.PROCESSING,
-                    AdminIdempotencyService.RecoveryStatus.CONFIRMED_NOT_EXECUTED).contains(status)) {
-                return row("status", status.name(), "task", null);
-            }
-        }
-        return row("status", "UNKNOWN", "task", null);
     }
 
     public Map<String, Object> creationReceipt(String key) {
@@ -354,27 +222,19 @@ public class SupportPerformanceExportService {
         return row("status", status, "batch", null);
     }
 
-    private static ffdd.opsconsole.shared.idempotency.AdminCommandOrigin.Target commandTarget(String command, Long taskId) {
-        return new ffdd.opsconsole.shared.idempotency.AdminCommandOrigin.Target(command, "M",
-                "SUPPORT_PERFORMANCE_EXPORT", taskId.toString());
-    }
-
-    private List<ffdd.opsconsole.shared.idempotency.AdminCommandOrigin.Target> readListOfTargets(String jsonTargets) {
-        try {
-            return json.readValue(jsonTargets, new com.fasterxml.jackson.core.type.TypeReference<>() { });
-        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
-            return List.of();
-        }
-    }
-
     @Scheduled(fixedDelay = 60_000)
     public void expireFiles() {
         mapper.expireFiles(LocalDateTime.now().minusDays(FILE_RETENTION_DAYS));
     }
 
-    @Scheduled(fixedDelay = 60_000)
-    public void recoverApprovedFiles() {
-        for (var task : mapper.approvedForGeneration()) generateApproved(task.id(), task.reviewerId());
+    void finishLegacyTasks() {
+        TransactionTemplate transaction = new TransactionTemplate(transactions);
+        for (Long taskId : mapper.legacyGenerationTaskIds()) {
+            transaction.executeWithoutResult(status -> {
+                TaskRow task = mapper.lockLegacyGenerationTask(taskId);
+                if (task != null) generateFrozenFile(task, () -> frozenTable(task));
+            });
+        }
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -417,32 +277,6 @@ public class SupportPerformanceExportService {
         mapper.markDelivered(taskId, LocalDateTime.now());
         audit("M_PERFORMANCE_EXPORT_DOWNLOADED", task, actor, "download", row());
         return new FilePayload(task.fileName(), csv.getBytes(StandardCharsets.UTF_8));
-    }
-
-    /** Runs after the approval transaction committed; a failure keeps APPROVED and records FAILED. */
-    private void generateApproved(Long taskId, Long actor) {
-        TaskRow task = mapper.findTask(taskId);
-        if (task == null || !"APPROVED".equals(task.status())) return;
-        String outward = null;
-        try {
-            if (!applicantStillEligible(task)) {
-                outward = "EXPORT_APPLICANT_INELIGIBLE";
-            } else if (!applicantScopeOk(task)) {
-                outward = "EXPORT_SCOPE_CHANGED";
-            } else {
-                new TransactionTemplate(transactions).executeWithoutResult(status -> {
-                    TaskRow current = mapper.findTask(taskId);
-                    if (current != null && "APPROVED".equals(current.status())) writeFrozenFile(current, frozenTable(current), actor);
-                });
-                return;
-            }
-        } catch (RuntimeException ex) {
-            LOG.warn("Performance export generation failed for task {}", taskId, ex);
-            outward = "EXPORT_GENERATION_FAILED";
-        }
-        if (mapper.markFailed(taskId, outward) == 1) {
-            audit("M_PERFORMANCE_EXPORT_GENERATION_FAILED", mapper.findTask(taskId), actor, outward, row(), "FAILED");
-        }
     }
 
     public record FilePayload(String fileName, byte[] content) { }
@@ -533,7 +367,6 @@ public class SupportPerformanceExportService {
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("type", type.name());
         item.put("limit", limit(type));
-        item.put("requiresApproval", type != Type.SUMMARY);
         if (!allowed) {
             item.put("columns", List.of());
             item.put("availableRows", null);
@@ -589,25 +422,63 @@ public class SupportPerformanceExportService {
     private Table frozenTable(TaskRow task) {
         List<String> columns = readList(task.columnsJson());
         List<Map<String, String>> rows = readRows(task.contentJson());
+        if (columns.isEmpty() || rows.isEmpty() || !Integer.valueOf(rows.size()).equals(task.rowCount())) {
+            throw new IllegalStateException("EXPORT_FROZEN_CONTENT_INVALID");
+        }
         Coverage coverage = coverageFrom(readMap(task.coverageJson()));
         return new Table(Type.valueOf(task.taskType()), columns, rows, coverage, task.restrictedRows(),
                 readCustomerIds(task.disclosedCustomersJson()));
     }
 
-    private void writeFrozenFile(TaskRow task, Table table) {
-        writeFrozenFile(task, table, task.requesterId());
+    private void generateFrozenFile(TaskRow task, Supplier<Table> frozen) {
+        String error = null;
+        Map<String, Object> detail = new LinkedHashMap<>();
+        if (!applicantStillEligible(task)) {
+            error = "EXPORT_APPLICANT_INELIGIBLE";
+        } else if (!applicantScopeOk(task)) {
+            error = "EXPORT_SCOPE_CHANGED";
+        } else {
+            TransactionTemplate generation = new TransactionTemplate(transactions);
+            generation.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
+            try {
+                // Keep the task and its failure reason if the CSV write fails.
+                detail.putAll(generation.execute(status -> writeFrozenFile(task, frozen.get())));
+            } catch (RuntimeException ex) {
+                LOG.warn("Performance export generation failed for task {}", task.id(), ex);
+                error = "EXPORT_GENERATION_FAILED";
+            }
+        }
+        if (error != null) {
+            if (mapper.markFailed(task.id(), task.status(), error) != 1) {
+                throw new BizException(409, "EXPORT_INVALID_STATE");
+            }
+            detail.put("error", error);
+        }
+
+        boolean autoReleased = "PENDING_APPROVAL".equals(task.status());
+        boolean recoveringApproval = "APPROVED".equals(task.status());
+        String result = error == null ? "SUCCESS" : "FAILED";
+        if (autoReleased) {
+            detail.put("fromStatus", task.status());
+            detail.put("status", error == null ? "READY" : "FAILED");
+            detail.put("requesterId", task.requesterId());
+            writeAudit("M_PERFORMANCE_EXPORT_AUTO_RELEASED_B173", task, null, "SYSTEM",
+                    "B173 规则变更自动放行", detail, result);
+        } else {
+            Long actor = recoveringApproval ? task.reviewerId() : task.requesterId();
+            audit(error == null ? "M_PERFORMANCE_EXPORT_FILE_GENERATED" : "M_PERFORMANCE_EXPORT_GENERATION_FAILED",
+                    task, actor, error == null ? "frozen snapshot" : error, detail, result);
+        }
     }
 
-    private void writeFrozenFile(TaskRow task, Table table, Long actor) {
-        if (table == null) throw new BizException(503, "EXPORT_SOURCE_UNAVAILABLE");
+    private Map<String, Object> writeFrozenFile(TaskRow task, Table table) {
         String csv = csv(table, frozenColumnLabels(task, table.columns()));
         String fileName = "support-performance-" + task.taskType().toLowerCase(Locale.ROOT).replace('_', '-')
                 + "-" + task.requestId() + ".csv";
         if (mapper.markReady(task.id(), task.status(), csv, fileName, LocalDateTime.now()) != 1) {
             throw new BizException(409, "EXPORT_INVALID_STATE");
         }
-        audit("M_PERFORMANCE_EXPORT_FILE_GENERATED", task, actor, "frozen snapshot",
-                row("sha256", sha256(csv), "rows", table.rows().size()));
+        return row("sha256", sha256(csv), "rows", table.rows().size());
     }
 
     static String csv(Table table) {
@@ -940,22 +811,7 @@ public class SupportPerformanceExportService {
         return owned.containsAll(groupIds);
     }
 
-    private boolean reviewerScopeOk(Long actor, TaskRow task) {
-        String type = task.taskType();
-        // Reviewers need R+A plus their own reviewable scope; the detail code is not required.
-        if ("SUMMARY".equals(type) || !("CUSTOMER_DETAIL".equals(type) || "TRANSACTION_DETAIL".equals(type))) return false;
-        Map<String, Object> scope = readMap(task.scopeJson());
-        String kind = text(scope.get("kind"));
-        if (kind == null) return false;
-        if (superAdmin()) return Set.of("ALL", "SELF", "MANAGED_GROUPS").contains(kind);
-        if ("MANAGED_GROUPS".equals(kind)) {
-            Set<String> owned = groupsOf(actor).stream().map(String::valueOf).collect(java.util.stream.Collectors.toSet());
-            return owned.containsAll(strings(scope.get("groupIds")));
-        }
-        return false;
-    }
-
-    /** Approval rechecks the applicant's own codes, qualification and frozen event scope. */
+    /** Generation rechecks the original applicant's codes and employment. */
     private boolean applicantStillEligible(TaskRow task) {
         Long applicant = task.requesterId();
         Set<String> codes;
@@ -998,7 +854,7 @@ public class SupportPerformanceExportService {
         }
     }
 
-    /** The approval and the generation both recheck the original applicant's object rights. */
+    /** Generation and download both recheck the original applicant's object rights. */
     private boolean applicantCustomersReadable(TaskRow task) {
         if ("SUMMARY".equals(task.taskType())) return true;
         List<Long> ids = readCustomerIds(task.disclosedCustomersJson());
@@ -1038,15 +894,10 @@ public class SupportPerformanceExportService {
         out.put("canDownload", "READY".equals(effectiveStatus(task)) && self && readCode() && ownsType(task.taskType(), actor)
                 && employmentAllows(actor, task) && scopeStillAllowed(actor, task)
                 && disclosedCustomersAllowed(task));
-        boolean pending = "PENDING_APPROVAL".equals(task.status());
-        out.put("decisionCapabilities", Map.of(
-                "APPROVE", decisionCapability(pending, self, task),
-                "REJECT", rejectCapability(pending, self, task)));
-        out.put("canWithdraw", self && pending && readCode() && owns(DETAIL_PERMISSION));
         return out;
     }
 
-    private List<String> laneTypes(Long actor) {
+    private List<String> laneTypes() {
         List<String> types = new ArrayList<>();
         if (owns(SUMMARY_PERMISSION)) types.add("SUMMARY");
         if (owns(DETAIL_PERMISSION)) {
@@ -1066,14 +917,14 @@ public class SupportPerformanceExportService {
         if (task.requesterId().equals(actor) && ownsType(task.taskType(), actor)) {
             return employmentAllows(actor, task) && scopeStillAllowed(actor, task) ? ACCESS_FULL : ACCESS_MINIMAL;
         }
-        return owns(APPROVE_PERMISSION) && outCapable(actor) && reviewerScopeOk(actor, task) ? ACCESS_FULL : ACCESS_NONE;
+        return ACCESS_NONE;
     }
 
     private Map<String, Object> detailView(Long actor, TaskRow task) {
         int level = accessLevel(actor, task);
         if (level == ACCESS_NONE) throw new BizException(404, "EXPORT_TASK_NOT_FOUND");
         if (level == ACCESS_MINIMAL) {
-            Map<String, Object> minimal = new LinkedHashMap<>(minimalView(task, actor));
+            Map<String, Object> minimal = new LinkedHashMap<>(minimalView(task));
             minimal.put("requestReason", task.requestReason());
             minimal.put("columns", null);
             minimal.put("coverage", null);
@@ -1094,7 +945,7 @@ public class SupportPerformanceExportService {
     private Map<String, Object> commandView(Long actor, TaskRow task) {
         int level = accessLevel(actor, task);
         if (level == ACCESS_NONE) throw new BizException(404, "EXPORT_TASK_NOT_FOUND");
-        return level == ACCESS_MINIMAL ? minimalView(task, actor) : identifiedTaskView(task, actor);
+        return level == ACCESS_MINIMAL ? minimalView(task) : identifiedTaskView(task, actor);
     }
 
     private Map<String, Object> identifiedTaskView(TaskRow task, Long actor) {
@@ -1109,7 +960,7 @@ public class SupportPerformanceExportService {
         return out;
     }
 
-    private Map<String, Object> minimalView(TaskRow task, Long actor) {
+    private Map<String, Object> minimalView(TaskRow task) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("taskId", String.valueOf(task.id()));
         out.put("requestId", task.requestId());
@@ -1126,10 +977,6 @@ public class SupportPerformanceExportService {
         out.put("rowCount", null);
         out.put("restrictedHistoryRows", null);
         out.put("canDownload", false);
-        out.put("decisionCapabilities", Map.of(
-                "APPROVE", capability(false, "EXPORT_SCOPE_CHANGED"),
-                "REJECT", capability(false, "EXPORT_SCOPE_CHANGED")));
-        out.put("canWithdraw", task.requesterId().equals(actor) && "PENDING_APPROVAL".equals(task.status()));
         return out;
     }
 
@@ -1142,26 +989,6 @@ public class SupportPerformanceExportService {
         return row("requestId", requestId, "items", items);
     }
 
-    private Map<String, Object> decisionCapability(boolean pending, boolean self, TaskRow task) {
-        if (!pending) return capability(false, "EXPORT_INVALID_STATE");
-        if (!readCode() || !owns(APPROVE_PERMISSION) || !outCapable(actorId()) || !reviewerScopeOk(actorId(), task)) {
-            return capability(false, "PERMISSION_DENIED");
-        }
-        if (self) return capability(false, "EXPORT_SELF_APPROVAL_FORBIDDEN");
-        if (!applicantStillEligible(task)) return capability(false, "EXPORT_APPLICANT_INELIGIBLE");
-        if (!applicantScopeOk(task)) return capability(false, "EXPORT_SCOPE_CHANGED");
-        return capability(true, null);
-    }
-
-    private Map<String, Object> rejectCapability(boolean pending, boolean self, TaskRow task) {
-        if (!pending) return capability(false, "EXPORT_INVALID_STATE");
-        if (!readCode() || !owns(APPROVE_PERMISSION) || !outCapable(actorId()) || !reviewerScopeOk(actorId(), task)) {
-            return capability(false, "PERMISSION_DENIED");
-        }
-        if (self) return capability(false, "EXPORT_SELF_APPROVAL_FORBIDDEN");
-        return capability(true, null);
-    }
-
     private static List<String> outwardReason(String error) {
         if (error == null) return List.of();
         return switch (error) {
@@ -1169,13 +996,6 @@ public class SupportPerformanceExportService {
                  "EXPORT_APPLICANT_INELIGIBLE", "PERMISSION_DENIED" -> List.of(error);
             default -> List.of("EXPORT_GENERATION_FAILED");
         };
-    }
-
-    private static Map<String, Object> capability(boolean available, String reason) {
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("available", available);
-        out.put("reasonCode", reason);
-        return out;
     }
 
     private String scopeSummary(TaskRow task) {
@@ -1196,6 +1016,11 @@ public class SupportPerformanceExportService {
     }
 
     private void audit(String action, TaskRow task, Long actor, String reason, Map<String, Object> detail, String result) {
+        writeAudit(action, task, actor, "ADMIN", reason, detail, result);
+    }
+
+    private void writeAudit(String action, TaskRow task, Long actor, String actorType, String reason,
+                            Map<String, Object> detail, String result) {
         Map<String, Object> payload = new LinkedHashMap<>(detail);
         payload.put("reason", reason);
         payload.put("resourceId", String.valueOf(task.id()));
@@ -1206,8 +1031,9 @@ public class SupportPerformanceExportService {
                 .resourceType("SUPPORT_PERFORMANCE_EXPORT")
                 .resourceId(String.valueOf(task.id()))
                 .bizNo(task.requestId())
-                .actorType("ADMIN")
+                .actorType(actorType)
                 .actorId(actor)
+                .actorUsername("SYSTEM".equals(actorType) ? "system" : null)
                 .result(result)
                 .detail(payload)
                 .build());
@@ -1247,7 +1073,7 @@ public class SupportPerformanceExportService {
         }
     }
 
-    private static Map<?, ?> writeCommand(java.util.function.Supplier<Map<?, ?>> command) {
+    private static Map<?, ?> writeCommand(Supplier<Map<?, ?>> command) {
         try {
             return command.get();
         } catch (BizException failure) {
@@ -1332,15 +1158,6 @@ public class SupportPerformanceExportService {
 
     private static String text(Object value) {
         return value == null ? null : String.valueOf(value).trim();
-    }
-
-    private static int integer(Object value) {
-        if (value instanceof Number number) return number.intValue();
-        try {
-            return value == null ? 0 : Integer.parseInt(String.valueOf(value).trim());
-        } catch (NumberFormatException ex) {
-            throw new BizException(422, "EXPORT_REQUEST_INVALID");
-        }
     }
 
     private static List<String> strings(Object value) {

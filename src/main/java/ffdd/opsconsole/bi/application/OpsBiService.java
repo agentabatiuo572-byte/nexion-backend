@@ -12,7 +12,6 @@ import ffdd.opsconsole.shared.security.AdminActorResolver;
 import ffdd.opsconsole.shared.security.AdminPermissionCache;
 import ffdd.opsconsole.bi.domain.BiReportCreateCommand;
 import ffdd.opsconsole.bi.domain.BiReportPage;
-import ffdd.opsconsole.bi.domain.BiReportPage.ApprovalEligibility;
 import ffdd.opsconsole.bi.domain.BiReportDownloadFile;
 import ffdd.opsconsole.bi.domain.BiReportRepository;
 import ffdd.opsconsole.bi.domain.BiReportSnapshot;
@@ -28,11 +27,7 @@ import ffdd.opsconsole.bi.dto.BiReportCreateRequest;
 import ffdd.opsconsole.bi.dto.BiReportQueryRequest;
 import ffdd.opsconsole.common.api.OpsErrorCode;
 import ffdd.opsconsole.common.boundary.ApplicationService;
-import ffdd.opsconsole.platform.application.A2ReplayContext;
 import ffdd.opsconsole.platform.application.A2RuntimePolicy;
-import ffdd.opsconsole.platform.domain.AuditReplayable;
-import ffdd.opsconsole.platform.domain.AuditReplayCommand;
-import ffdd.opsconsole.platform.domain.AuditReplayContext;
 import ffdd.opsconsole.platform.mapper.AuditObjectLockMapper;
 import ffdd.opsconsole.growth.facade.GrowthRhythmFacade;
 import ffdd.opsconsole.growth.facade.GrowthRhythmSnapshot;
@@ -65,8 +60,8 @@ import org.springframework.util.StringUtils;
 
 @ApplicationService
 @RequiredArgsConstructor
-public class OpsBiService implements AuditReplayable {
-    private static final Set<String> ACTIONS = Set.of("GENERATE", "RERUN", "APPROVE", "DOWNLOAD");
+public class OpsBiService {
+    private static final Set<String> ACTIONS = Set.of("GENERATE", "RERUN", "DOWNLOAD");
     private static final Set<String> AGGREGATE_EXPORT_TYPES = Set.of(
             "KPI_SERIES", "FUNNEL_COHORT", "FINANCE_AGG", "OPERATIONS_AGG");
     private static final Set<String> DOWNLOADABLE_REPORT_TYPES = Set.of(
@@ -424,7 +419,7 @@ public class OpsBiService implements AuditReplayable {
         }
         String hash = sha256(String.join("\u001f", normalizedPeriod, String.valueOf(normalizedDepth),
                 reason.trim(), trimOrDefault(currentActorUsername(), "")));
-        return (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.execute(
+        return (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.executeRetained(
                 "L4_NETWORK_TREE_EXPORT", idempotencyKey.trim(), hash, ApiResult.class,
                 () -> exportNetworkTreeOnce(normalizedPeriod, normalizedDepth, reason.trim(), idempotencyKey.trim()));
     }
@@ -451,8 +446,8 @@ public class OpsBiService implements AuditReplayable {
                 (long) rows.size(),
                 true,
                 "PARTIAL",
-                "PENDING_CONFIRM",
-                "待另一管理员审批放行；下载链接 24 小时内有效"));
+                "READY",
+                BiExportApprovalRetirement.NETWORK_TREE_NOTE));
         reportRepository.saveSnapshotCsv(created.reportId(), networkTreeCsv(rows));
         Map<String, Object> auditDetail = linked(
                 "reportId", created.reportId(),
@@ -476,6 +471,16 @@ public class OpsBiService implements AuditReplayable {
                         "recipients", List.of(),
                         "delivery", "AUDIT_ONLY",
                         "reason", reason));
+        reportRepository.publishReportExported(created.reportId(), linked(
+                "reportId", created.reportId(),
+                "exportType", created.type(),
+                "scope", created.scope(),
+                "rowCount", created.rowCount(),
+                "containsPii", true,
+                "maskingPolicy", created.maskingPolicy(),
+                "operator", currentActorUsername(),
+                "reason", reason,
+                "format", created.format()));
         return ApiResult.ok(linked(
                 "reportId", created.reportId(),
                 "status", created.status(),
@@ -483,7 +488,7 @@ public class OpsBiService implements AuditReplayable {
                 "scope", created.scope(),
                 "maskingPolicy", created.maskingPolicy(),
                 "containsPii", true,
-                "approvalRequired", true,
+                "approvalRequired", false,
                 "downloadTtlHours", 24,
                 "downloadTokenPath", "/api/admin/bi/exports/" + created.reportId() + "/download-token",
                 // Nothing is delivered to these roles for this export; keep the field with no recipients.
@@ -532,8 +537,7 @@ public class OpsBiService implements AuditReplayable {
                 linked("code", "PII_DECRYPTION", "label", "敏感字段解密导出", "status", "BLOCKED",
                         "reason", "后台不允许导出明文敏感信息")));
         response.put("statusEnum", List.of(
-                "PENDING", "PENDING_CONFIRM", "PENDING_SPLIT_CONFIRM",
-                "GENERATING", "READY", "EXPIRED", "FAILED"));
+                "PENDING", "GENERATING", "READY", "EXPIRED", "FAILED"));
         response.put("sources", List.of(
                 "nx_admin_fourth_batch_report", "nx_audit_log", "nx_wallet_ledger",
                 "nx_admin_disclosure_jurisdiction", "nx_admin_disclosure_version"));
@@ -572,29 +576,8 @@ public class OpsBiService implements AuditReplayable {
                 normalizeStatuses(request == null ? null : request.status()),
                 pageNum,
                 pageSize);
-        Map<String, ApprovalEligibility> eligibility = new LinkedHashMap<>();
-        Map<String, String> requesterDisplayNames = new LinkedHashMap<>();
-        Long adminId = parseAdminIdFromContext();
-        java.util.Set<String> callerPermissions = adminId == null
-                ? java.util.Set.of() : permissionCache.getPermissionCodes(adminId);
-        // L4-BE-11: 申请人资格按报表真实放行权限返回;网络树看 bi_l4_export_tree,其余看 bi_l5_task_approve。
-        List<String> pendingIds = page.getRecords().stream()
-                .filter(report -> nextStatus(report, "APPROVE") != null)
-                .filter(report -> callerPermissions.contains(reportApprovePermission(report)))
-                .map(BiReportView::reportId)
-                .toList();
-        if (adminId != null && !pendingIds.isEmpty()) {
-            Map<String, AuditLogService.BiReportMakerIdentity> makers =
-                    auditLogService.findBiReportMakerIdentities(pendingIds);
-            pendingIds.forEach(id -> {
-                AuditLogService.BiReportMakerIdentity maker = makers.get(id);
-                Long makerId = maker == null ? null : maker.makerId();
-                eligibility.put(id, ApprovalEligibility.forActor(makerId, adminId));
-                requesterDisplayNames.put(id, maker == null ? null : maker.displayName());
-            });
-        }
         return ApiResult.ok(new BiReportPage(page.getTotal(), page.getPageNum(), page.getPageSize(),
-                page.getRecords(), eligibility, requesterDisplayNames));
+                page.getRecords()));
     }
 
     public ApiResult<Map<String, Object>> regulatoryTemplates() {
@@ -683,6 +666,11 @@ public class OpsBiService implements AuditReplayable {
                     "L_BI_REPORT_CREATE", idempotencyKey.trim(), reportRequestHash(request, l1Selection.grouped()), ApiResult.class,
                     "bi_l1_read", target, () -> createReportOnce(idempotencyKey.trim(), request, l1Selection));
         }
+        if (financeDetail) {
+            return (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.executeRetained(
+                    "L_BI_REPORT_CREATE", idempotencyKey.trim(), reportRequestHash(request, null), ApiResult.class,
+                    () -> createReportOnce(idempotencyKey.trim(), request, null));
+        }
         return (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.execute(
                 "L_BI_REPORT_CREATE",
                 idempotencyKey.trim(),
@@ -735,7 +723,7 @@ public class OpsBiService implements AuditReplayable {
                 preparedSnapshot == null ? estimateRowCount(request) : preparedSnapshot.rowCount(),
                 containsPii,
                 containsPii ? maskingPolicy : "NONE",
-                containsPii ? "PENDING_CONFIRM" : "READY",
+                "READY",
                 StringUtils.hasText(request.ticket()) ? "工单:" + request.ticket().trim() : "后台创建导出任务"));
         PreparedReportSnapshot snapshot = preparedSnapshot == null
                 ? prepareReportSnapshot(reportCsv(created, request), created.rowCount())
@@ -758,23 +746,21 @@ public class OpsBiService implements AuditReplayable {
                 "artifactSha256", snapshot.sha256(),
                 "artifactSizeBytes", snapshot.sizeBytes(),
                 "snapshot", "CREATION_TIME"));
-        if (!containsPii) {
-            reportRepository.publishReportExported(created.reportId(), linked(
-                    "reportId", created.reportId(),
-                    "exportType", created.type(),
-                    "scope", created.scope(),
-                    "rowCount", created.rowCount(),
-                    "containsPii", false,
-                    "maskingPolicy", created.maskingPolicy(),
-                    "operator", currentActorUsername(),
-                    "reason", request.reason().trim(),
-                    "format", created.format(),
-                    "artifactStore", "MINIO",
-                    "artifactSha256", snapshot.sha256(),
-                    "artifactSizeBytes", snapshot.sizeBytes()));
-        }
+        reportRepository.publishReportExported(created.reportId(), linked(
+                "reportId", created.reportId(),
+                "exportType", created.type(),
+                "scope", created.scope(),
+                "rowCount", created.rowCount(),
+                "containsPii", containsPii,
+                "maskingPolicy", created.maskingPolicy(),
+                "operator", currentActorUsername(),
+                "reason", request.reason().trim(),
+                "format", created.format(),
+                "artifactStore", "MINIO",
+                "artifactSha256", snapshot.sha256(),
+                "artifactSizeBytes", snapshot.sizeBytes()));
         Map<String, Object> response = exportOverview().getData();
-        response.put("created", created);
+        response.put("created", reportRepository.findReport(created.reportId()).orElseThrow());
         return ApiResult.ok(response);
     }
 
@@ -814,6 +800,9 @@ public class OpsBiService implements AuditReplayable {
     @Transactional
     @SuppressWarnings({"rawtypes", "unchecked"})
     public ApiResult<Map<String, Object>> reportAction(String reportId, String action, String idempotencyKey, BiReportActionRequest request) {
+        if ("APPROVE".equals(normalizeText(action))) {
+            return ApiResult.fail(410, "BI_REPORT_APPROVAL_RETIRED");
+        }
         ApiResult<Map<String, Object>> guard = requireCommand(idempotencyKey, request == null ? null : request.reason());
         if (guard != null) {
             return guard;
@@ -851,8 +840,7 @@ public class OpsBiService implements AuditReplayable {
 
     private ApiResult<Map<String, Object>> reportActionOnce(String reportId, String normalizedAction,
                                                              String idempotencyKey, BiReportActionRequest request) {
-        if (!A2ReplayContext.isReplaying()
-                && lockMapper.countActiveByTarget("L", "report", reportId) > 0) {
+        if (lockMapper.countActiveByTarget("L", "report", reportId) > 0) {
             return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
         }
         Long adminId = parseAdminIdFromContext();
@@ -874,22 +862,15 @@ public class OpsBiService implements AuditReplayable {
                 && !"NETWORK_TREE".equals(normalizeText(report.type()))) {
             return ApiResult.fail(OpsErrorCode.RETIRED_FEATURE.httpStatus(), "L5_EXPORT_TYPE_NOT_AVAILABLE");
         }
-        if (Set.of("GENERATE", "RERUN", "APPROVE", "DOWNLOAD").contains(normalizedAction)
-                && !reportRepository.hasSnapshot(report.reportId())) {
+        if (!reportRepository.hasSnapshot(report.reportId())) {
             return ApiResult.fail(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(), "REPORT_SNAPSHOT_NOT_AVAILABLE");
         }
-        String requiredCode = "APPROVE".equals(normalizedAction)
-                ? reportApprovePermission(report)
-                : reportAccessPermission(report);
-        var permission = reportActionPermission(adminId, requiredCode);
-        if (permission.getCode() != 0) return ApiResult.fail(permission.getCode(), permission.getMessage());
+        if (!permissionCache.getPermissionCodes(adminId).contains(reportAccessPermission(report))) {
+            return ApiResult.fail(403, "PERMISSION_DENIED");
+        }
         String nextStatus = nextStatus(report, normalizedAction);
         if (nextStatus == null) {
             return ApiResult.fail(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(), OpsErrorCode.INVALID_STATE_TRANSITION.name());
-        }
-        if ("APPROVE".equals(normalizedAction)) {
-            var identity = reportApprovalIdentity(report.reportId(), adminId);
-            if (identity.getCode() != 0) return ApiResult.fail(identity.getCode(), identity.getMessage());
         }
         if (!reportRepository.updateActionIfStatus(
                 report.reportId(), normalizedAction, normalizeText(report.status()), nextStatus, request.reason().trim())) {
@@ -914,18 +895,6 @@ public class OpsBiService implements AuditReplayable {
                 "idempotencyKey", idempotencyKey,
                 "includeSensitive", Boolean.TRUE.equals(request.includeSensitive()),
                 "includeDecrypted", false));
-        if ("APPROVE".equals(normalizedAction) && "READY".equals(nextStatus)) {
-            reportRepository.publishReportExported(report.reportId(), linked(
-                    "reportId", report.reportId(),
-                    "exportType", report.type(),
-                    "scope", report.scope(),
-                    "rowCount", report.rowCount(),
-                    "containsPii", Boolean.TRUE.equals(report.containsPii()),
-                    "maskingPolicy", report.maskingPolicy(),
-                    "operator", currentActorUsername(),
-                    "reason", request.reason().trim(),
-                    "format", report.format()));
-        }
         return ApiResult.ok(response);
     }
 
@@ -1891,10 +1860,8 @@ public class OpsBiService implements AuditReplayable {
 
     private String nextStatus(BiReportView report, String action) {
         String current = normalizeText(report.status());
-        boolean sensitive = Boolean.TRUE.equals(report.containsPii());
         return switch (action) {
-            case "GENERATE", "RERUN" -> sensitive ? "PENDING_CONFIRM" : "READY";
-            case "APPROVE" -> Set.of("PENDING_CONFIRM", "PENDING_SPLIT_CONFIRM").contains(current) ? "READY" : null;
+            case "GENERATE", "RERUN" -> "READY";
             case "DOWNLOAD" -> "READY".equals(current) ? "READY" : null;
             default -> null;
         };
@@ -2434,63 +2401,4 @@ public class OpsBiService implements AuditReplayable {
         }
     }
 
-    @Override
-    public String domain() {
-        return "L";
-    }
-
-    private String reportApprovePermission(BiReportView report) {
-        return "NETWORK_TREE".equals(normalizeText(report == null ? null : report.type()))
-                ? "bi_l4_export_tree" : "bi_l5_task_approve";
-    }
-
-    private ApiResult<Void> reportActionPermission(Long adminId, String requiredCode) {
-        if (adminId == null) return ApiResult.fail(401, "ADMIN_AUTH_REQUIRED");
-        return permissionCache.getPermissionCodes(adminId).contains(requiredCode)
-                ? ApiResult.ok() : ApiResult.fail(403, "PERMISSION_DENIED");
-    }
-
-    private ApiResult<Void> reportApprovalIdentity(String reportId, Long adminId) {
-        Long makerId = auditLogService.findBiReportMakers(List.of(reportId)).get(reportId);
-        ApprovalEligibility eligibility = ApprovalEligibility.forActor(makerId, adminId);
-        if (eligibility == ApprovalEligibility.MAKER_UNVERIFIED) return ApiResult.fail(409, "BI_TASK_MAKER_UNVERIFIED");
-        return eligibility == ApprovalEligibility.SELF ? ApiResult.fail(403, "BI_TASK_SELF_APPROVAL_FORBIDDEN") : ApiResult.ok();
-    }
-
-    @Override
-    public ApiResult<Void> validateReplayPermission(AuditReplayCommand cmd) {
-        if (!"l5_task_approve".equals(cmd.op())) return ApiResult.ok();
-        String reportId = str(cmd.params() == null ? Map.of() : cmd.params(), "reportId");
-        if (!StringUtils.hasText(reportId)) return ApiResult.fail(422, "REPORT_ID_REQUIRED");
-        BiReportView report = reportRepository.findReport(reportId.trim()).orElse(null);
-        if (report == null) return ApiResult.fail(404, "BI_REPORT_NOT_FOUND");
-        Long actor = parseAdminIdFromContext();
-        var permission = reportActionPermission(actor, reportApprovePermission(report));
-        return permission.getCode() != 0 ? permission : reportApprovalIdentity(report.reportId(), actor);
-    }
-
-    @Override
-    public ApiResult<?> replay(AuditReplayCommand cmd, AuditReplayContext ctx) {
-        Map<String, Object> p = cmd.params() == null ? Map.of() : cmd.params();
-        String operator = ctx.operator();
-        String reason = ctx.reason();
-        String idem = ctx.idempotencyKey();
-        switch (cmd.op()) {
-            // reportAction 多态端点:replay 走 APPROVE 分支(状态推进 PENDING_CONFIRM→READY,非资金,不动台账)。
-            // includeDecrypted=false 保持退役硬阻断语义;includeSensitive=false 复用脱敏口径。
-            case "l5_task_approve" -> {
-                BiReportActionRequest req = new BiReportActionRequest(reason, operator, false, false);
-                return reportAction(str(p, "reportId"), "APPROVE", idem, req);
-            }
-            default -> {
-                return ApiResult.fail(422, "UNKNOWN_REPLAY_OP:" + cmd.op());
-            }
-        }
-    }
-
-    /** 从 replay params 取字符串,null 安全。 */
-    private static String str(Map<String, Object> params, String key) {
-        Object v = params.get(key);
-        return v == null ? null : String.valueOf(v).trim();
-    }
 }

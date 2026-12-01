@@ -46,7 +46,7 @@ class OpsBiControllerTest {
 
     @Test
     void reportsReturnPageResult() {
-        when(biService.reports(any(BiReportQueryRequest.class))).thenReturn(ApiResult.ok(new BiReportPage(0, 1, 20, List.of(), Map.of())));
+        when(biService.reports(any(BiReportQueryRequest.class))).thenReturn(ApiResult.ok(new BiReportPage(0, 1, 20, List.of())));
 
         var result = controller.reports(new BiReportQueryRequest(null, "ALL", 1, 20, null));
 

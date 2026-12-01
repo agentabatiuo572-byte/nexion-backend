@@ -719,6 +719,34 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
             """)
     BiReportView findReport(@Param("reportId") String reportId);
 
+    record PendingConfirmation(String reportId, String status, boolean snapshotAvailable) {}
+
+    @Select("""
+            SELECT report_id AS reportId, status,
+                   (snapshot_csv IS NOT NULL AND LENGTH(snapshot_csv) > 0) AS snapshotAvailable
+              FROM nx_admin_fourth_batch_report
+             WHERE module_code = 'L5' AND is_deleted = 0
+               AND status IN ('PENDING_CONFIRM', 'PENDING_SPLIT_CONFIRM')
+             ORDER BY id
+            """)
+    List<PendingConfirmation> pendingConfirmations();
+
+    @Update("""
+            UPDATE nx_admin_fourth_batch_report
+               SET status = 'READY', last_action = 'AUTO_RELEASE_B173', last_action_at = NOW()
+             WHERE module_code = 'L5' AND report_id = #{reportId} AND status = #{expectedStatus}
+               AND is_deleted = 0 AND snapshot_csv IS NOT NULL AND LENGTH(snapshot_csv) > 0
+            """)
+    int retirePendingConfirmation(@Param("reportId") String reportId,
+                                  @Param("expectedStatus") String expectedStatus);
+
+    @Update("""
+            UPDATE nx_admin_fourth_batch_report SET note = #{replacement}
+             WHERE module_code = 'L5' AND report_type = 'NETWORK_TREE' AND is_deleted = 0
+               AND note = '待另一管理员审批放行；下载链接 24 小时内有效'
+            """)
+    void replaceRetiredNetworkTreeNote(@Param("replacement") String replacement);
+
     @Update("""
             UPDATE nx_admin_fourth_batch_report
                SET status = #{nextStatus},
