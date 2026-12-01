@@ -169,11 +169,25 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """;
     @Select("SELECT COUNT(*) " + FREE_POOL_ADDRESSES)
     int availableAddressCount(@Param("projectId") long projectId, @Param("chainId") String chainId);
-    @Select("SELECT p.enabled,p.target_count AS target,p.low_watermark AS lowWatermark,p.batch_size AS batchSize,p.max_concurrency AS concurrency,r.refill_active AS refillActive,UNIX_TIMESTAMP(r.retry_after)*1000 AS retryAfter,r.last_error AS lastError,p.version FROM nx_cregis_address_pool_policy p JOIN nx_cregis_address_pool_policy r ON r.id=#{network.cursorId,javaType=int} WHERE p.id=1")
+    @Select("""
+            SELECT p.enabled,p.target_count AS target,p.low_watermark AS lowWatermark,
+                   p.batch_size AS batchSize,p.max_concurrency AS concurrency,r.refill_active AS refillActive,
+                   UNIX_TIMESTAMP(r.retry_after)*1000 AS retryAfter,
+                   CASE WHEN r.id=1 AND legacy_erc20.last_error='CREGIS_ADDRESS_QUOTA_EXCEEDED'
+                        THEN legacy_erc20.last_error ELSE r.last_error END AS lastError,p.version
+              FROM nx_cregis_address_pool_policy p JOIN nx_cregis_address_pool_policy r ON r.id=#{network.cursorId,javaType=int}
+              LEFT JOIN nx_cregis_address_pool_policy legacy_erc20 ON legacy_erc20.id=2
+             WHERE p.id=1
+            """)
     Map<String,Object> poolPolicy(@Param("network") CregisNetwork network);
     @Update("UPDATE nx_cregis_address_pool_policy SET enabled=#{enabled},target_count=#{target},low_watermark=#{low},batch_size=#{batch},max_concurrency=#{concurrency},retry_after=NULL,last_error=NULL,version=version+1 WHERE id=1 AND version=#{version}")
     int updatePoolPolicy(@Param("enabled") boolean enabled,@Param("target") int target,@Param("low") int low,
             @Param("batch") int batch,@Param("concurrency") int concurrency,@Param("version") long version);
+    @Update("""
+            UPDATE nx_cregis_address_pool_policy SET retry_after=NULL,last_error=NULL
+             WHERE id<>1 AND last_error='CREGIS_ADDRESS_QUOTA_EXCEEDED'
+            """)
+    int clearAdditionalPoolQuotaPauses();
     @Update("UPDATE nx_cregis_address_pool_policy SET refill_active=#{active} WHERE id=#{network.cursorId,javaType=int}")
     int setPoolRefillActive(@Param("network") CregisNetwork network,boolean active);
     @Select("""
@@ -218,7 +232,14 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     int cancelLegacyErc20Queue(@Param("projectId") long projectId);
     @Update("UPDATE nx_cregis_deposit_address SET state='REJECTED' WHERE request_id=#{requestId} AND state='PROVISIONING'")
     int rejectPoolAttempt(String requestId);
-    @Update("UPDATE nx_cregis_address_pool_policy SET retry_after=DATE_ADD(NOW(),INTERVAL #{seconds} SECOND),last_error=#{code} WHERE id=#{network.cursorId,javaType=int}")
+    @Update("""
+            UPDATE nx_cregis_address_pool_policy
+               SET retry_after=CASE WHEN #{code}='CREGIS_ADDRESS_QUOTA_EXCEEDED' THEN NULL
+                                    ELSE DATE_ADD(NOW(),INTERVAL #{seconds} SECOND) END,
+                   last_error=#{code}
+             WHERE id=#{network.cursorId,javaType=int}
+               AND COALESCE(last_error,'')<>'CREGIS_ADDRESS_QUOTA_EXCEEDED'
+            """)
     int pausePoolSubmission(@Param("network") CregisNetwork network,@Param("code") String code,@Param("seconds") int seconds);
     @Select("SELECT id,address,creation_block AS creationBlock,COALESCE(verification_block,creation_block) AS verificationBlock FROM nx_cregis_deposit_address WHERE project_id=#{projectId} AND chain_id=#{chainId} AND state='VERIFYING' ORDER BY id LIMIT #{limit}")
     List<Map<String,Object>> verifyingCandidates(@Param("projectId") long projectId,@Param("chainId") String chainId,@Param("limit") int limit);

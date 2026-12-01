@@ -25,6 +25,7 @@ public class CregisAddressPoolPolicyService {
             db.lockProvisionGate();
             if(db.updatePoolPolicy(policy.enabled(),policy.target(),policy.lowWatermark(),policy.batchSize(),
                     policy.concurrency(),policy.version())!=1) throw new BizException(409,"CREGIS_POOL_POLICY_VERSION_CONFLICT");
+            db.clearAdditionalPoolQuotaPauses();
             audit.recordRequired(AuditLogWriteRequest.builder().action("CREGIS_ADDRESS_POOL_POLICY_UPDATE")
                     .resourceType("CREGIS_ADDRESS_POOL").resourceId("1").actorId(actor).actorType("ADMIN")
                     .actorUsername("admin:"+actor).riskLevel("MEDIUM").result("SUCCESS")
