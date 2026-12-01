@@ -1,5 +1,7 @@
 package ffdd.opsconsole.content.application;
 
+import ffdd.opsconsole.shared.i18n.AppDisplayText;
+
 import ffdd.opsconsole.common.api.OpsErrorCode;
 import ffdd.opsconsole.common.boundary.ApplicationService;
 import ffdd.opsconsole.content.domain.NotificationCampaignOverview;
@@ -607,6 +609,7 @@ public class OpsNotificationCampaignService {
         if (request.budget() != null && request.budget().compareTo(BigDecimal.ZERO) < 0) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "NOTIFICATION_BUDGET_INVALID");
         }
+        AppDisplayText.requireNoHan("ctaLabel", request.ctaLabel());
         if (!validDelivery(request.kind(), request.ctaLabel(), request.ctaHref())) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "NOTIFICATION_DELIVERY_CONFIG_INVALID");
         }
@@ -641,6 +644,7 @@ public class OpsNotificationCampaignService {
         }
         ApiResult<NotificationCampaignRow> guard = requireCampaignBodies(copy);
         if (guard != null) return guard;
+        AppDisplayText.requireNoHan("ctaLabel", request.ctaLabel());
         if (!validDelivery(request.kind(), request.ctaLabel(), request.ctaHref())) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "NOTIFICATION_DELIVERY_CONFIG_INVALID");
         }
@@ -679,8 +683,11 @@ public class OpsNotificationCampaignService {
         if (translations == null) return true;
         return translations.entrySet().stream().allMatch(entry -> {
             NotificationTranslation value = entry.getValue();
-            if ("en".equals(entry.getKey())) return value != null && value.title().isEmpty()
-                    && value.body().isEmpty() && codePointLength(value.ctaLabel()) <= 64;
+            if (value != null) AppDisplayText.requireNoHan("translations." + entry.getKey() + ".ctaLabel", value.ctaLabel());
+            if ("en".equals(entry.getKey()) || "vi".equals(entry.getKey())) {
+                return value != null && value.title().isEmpty() && value.body().isEmpty()
+                        && codePointLength(value.ctaLabel()) <= 64;
+            }
             return InterfaceLanguages.isAdditional(entry.getKey()) && value != null
                     && value.title().length() <= 160 && value.body().length() <= 4000 && codePointLength(value.ctaLabel()) <= 64
                     && !JSON_LIKE_PATTERN.matcher(value.body()).find()

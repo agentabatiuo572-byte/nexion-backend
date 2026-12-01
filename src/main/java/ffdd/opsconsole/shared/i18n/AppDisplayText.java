@@ -6,8 +6,13 @@ public final class AppDisplayText {
     private AppDisplayText() {}
 
     public static void requireNoHan(String field, String value) {
-        if (value != null && value.codePoints().anyMatch(cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN)) {
+        if (containsHan(value)) {
             throw new AppTextChineseNotAllowedException(field);
         }
+    }
+
+    public static boolean containsHan(String value) {
+        return value != null && value.codePoints()
+                .anyMatch(cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN);
     }
 }

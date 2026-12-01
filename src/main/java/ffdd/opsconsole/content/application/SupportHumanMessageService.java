@@ -168,7 +168,6 @@ public class SupportHumanMessageService {
             SupportAssignment assignment,String hash,String skuId,String skuName,String linkTargetJson,Long previousMessageId,String previousConversationNo) {
         public String content(String body) {
             if("SKU".equals(kind)) return text(body).isBlank()?skuName:text(body);
-            if("LINK".equals(kind) && text(body).isBlank()) return "打开链接";
             return text(body);
         }
     }

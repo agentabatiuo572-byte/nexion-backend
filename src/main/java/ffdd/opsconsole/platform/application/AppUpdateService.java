@@ -1,5 +1,7 @@
 package ffdd.opsconsole.platform.application;
 
+import ffdd.opsconsole.shared.i18n.AppDisplayText;
+
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -37,6 +39,7 @@ public class AppUpdateService {
     private final NativePushMapper push;
     private final AdminOperatorRoleResolver adminRoles;
     private final Environment environment;
+    private final PlatformExperienceConfigService experienceConfig;
     @Value("${nexion.app-updates.android-download-origin:}")
     private final String androidDownloadOrigin;
     @Value("${nexion.app-updates.resource-public-key:}")
@@ -157,11 +160,12 @@ public class AppUpdateService {
                     throw new BizException("构建号必须大于同类线上构建号");
                 if ("resource".equals(a.updateType) && draft.minBuild != 1) throw new BizException("日常更新只能设为推荐更新");
                 if (draft.minBuild < 1 || draft.minBuild > a.latestBuild) throw new BizException("最低支持构建号超出范围");
-                Text notes = texts(draft.notes, true);
+                List<String> operatingLanguages = experienceConfig.operatingLanguages();
+                Text notes = texts(draft.notes, true, operatingLanguages);
                 Text reasons = draft.reasons;
                 if (baseline != null && draft.minBuild <= baseline.minBuild
                         && (reasons == null || reasons.equals(new Text("", "", "")))) reasons = baseline.reasons;
-                reasons = texts(reasons, draft.minBuild > 1);
+                reasons = texts(reasons, draft.minBuild > 1, operatingLanguages);
                 state.candidate = a.policy(UUID.randomUUID().toString(), draft.minBuild, notes, reasons);
                 state.editors.add(actor);
                 state.status = "draft";
@@ -438,9 +442,15 @@ public class AppUpdateService {
         return actions;
     }
 
-    private static Text texts(Text t, boolean required) {
+    private static Text texts(Text t, boolean required, List<String> operatingLanguages) {
         if (t == null) t = new Text("", "", "");
-        return new Text(text(t.zh, required), text(t.en, required), text(t.vi, required));
+        String english = text(t.en, required);
+        String chinese = text(t.zh, required && operatingLanguages.contains("zh"));
+        String vietnamese = text(t.vi, required && operatingLanguages.contains("vi"));
+        AppDisplayText.requireNoHan("en", english);
+        AppDisplayText.requireNoHan("vi", vietnamese);
+        return new Text(chinese.isEmpty() && !operatingLanguages.contains("zh") ? english : chinese,
+                english, vietnamese.isEmpty() && !operatingLanguages.contains("vi") ? english : vietnamese);
     }
 
     private static String text(String value, boolean required) {

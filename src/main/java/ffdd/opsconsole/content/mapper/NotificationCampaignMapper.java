@@ -107,21 +107,31 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
             SELECT #{bizNo}, u.id, UPPER(#{kind}), LOWER(#{priority}),
                    LEFT(CASE
                        WHEN LOWER(u.language) LIKE 'vi%' THEN #{titleVi}
-                       WHEN LOWER(u.language) LIKE 'zh%' THEN #{titleZh}
+                       WHEN LOWER(u.language) LIKE 'zh%' AND locale_policy.chinese_enabled THEN #{titleZh}
                        ELSE COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(#{translations}, CONCAT('$.', JSON_QUOTE(LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1))), '.title'))),''), #{titleEn})
                    END, 128),
                    LEFT(CASE
                        WHEN LOWER(u.language) LIKE 'vi%' THEN #{bodyVi}
-                       WHEN LOWER(u.language) LIKE 'zh%' THEN #{bodyZh}
+                       WHEN LOWER(u.language) LIKE 'zh%' AND locale_policy.chinese_enabled THEN #{bodyZh}
                        ELSE COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(#{translations}, CONCAT('$.', JSON_QUOTE(LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1))), '.body'))),''), #{bodyEn})
                    END, 512),
                    CASE WHEN LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1)) IN ('id','ms','fil','ru','kk','uz') AND #{ctaHref} <> ''
                         THEN COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(#{translations}, CONCAT('$.', JSON_QUOTE(LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1))), '.ctaLabel'))),''), NULLIF(JSON_UNQUOTE(JSON_EXTRACT(#{translations}, '$.en.ctaLabel')),''), 'View details')
-                        WHEN LOWER(SUBSTRING_INDEX(REPLACE(TRIM(u.language),'_','-'),'-',1)) = 'en'
-                        THEN COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(#{translations}, '$.en.ctaLabel')),''), #{ctaLabel})
-                        ELSE #{ctaLabel} END, #{ctaHref},
+                        WHEN LOWER(u.language) LIKE 'zh%' AND locale_policy.chinese_enabled THEN #{ctaLabel}
+                        WHEN LOWER(u.language) LIKE 'vi%'
+                        THEN COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(#{translations}, '$.vi.ctaLabel')),''), NULLIF(JSON_UNQUOTE(JSON_EXTRACT(#{translations}, '$.en.ctaLabel')),''), #{ctaLabel})
+                        ELSE COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(#{translations}, '$.en.ctaLabel')),''), #{ctaLabel})
+                   END, #{ctaHref},
                    0, 'QUEUED', 0, #{now}, #{now}, #{now}, 0
                FROM nx_user u
+              CROSS JOIN (
+                  SELECT COALESCE((
+                      SELECT CASE WHEN JSON_VALID(config_value) THEN JSON_CONTAINS(config_value, JSON_QUOTE('zh')) ELSE 0 END
+                        FROM nx_config_item
+                       WHERE config_key = 'platform.experience.interface_languages' AND status = 1 AND is_deleted = 0
+                       LIMIT 1
+                  ), 0) AS chinese_enabled
+              ) locale_policy
               LEFT JOIN nx_user_preference pref
                 ON pref.user_id = u.id AND pref.is_deleted = 0
              WHERE u.is_deleted = 0

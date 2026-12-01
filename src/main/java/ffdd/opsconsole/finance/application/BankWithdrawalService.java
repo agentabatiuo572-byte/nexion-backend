@@ -18,6 +18,7 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
@@ -60,6 +61,7 @@ public class BankWithdrawalService {
     public ApiResult<Map<String, Object>> config(long userId) {
         requireUser(userId, true);
         Map<String, Object> intent = currentIntent(userId);
+        String bindingBlockedReason = bindingBlockedReason(userId, () -> intent != null);
         Beneficiary current = bank.beneficiary(userId);
         ApiResult<Map<String, Object>> response = d7.overview();
         Map<String, Object> data = response.getCode() == 0 ? response.getData() : Map.of();
@@ -79,7 +81,8 @@ public class BankWithdrawalService {
                 "bankNameSource", "NONE",
                 "reason", enabled ? "" : routingVerified ? "BANK_WITHDRAWAL_CHANNEL_UNAVAILABLE" : "BANK_ROUTING_IDENTITY_UNVERIFIED", "beneficiary", beneficiaryView(current),
                 "policy", data, "capacity", capacity, "source", "D7+HDPAY", "bindingDelayHours", 0, "changeCooldownDays", 0,
-                "unresolvedIntent", intent));
+                "unresolvedIntent", intent, "bindingAllowed", bindingBlockedReason == null,
+                "bindingBlockedReason", bindingBlockedReason));
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
@@ -119,8 +122,13 @@ public class BankWithdrawalService {
     }
 
     private void requireNoPendingWithdrawal(long userId) {
-        if (addresses.unsettledWithdrawalCount(userId) > 0) throw error(409, "BANK_WITHDRAWAL_IN_FLIGHT");
-        if (currentIntent(userId) != null) throw error(409, "BANK_WITHDRAWAL_UNRESOLVED_INTENT");
+        String reason = bindingBlockedReason(userId, () -> currentIntent(userId) != null);
+        if (reason != null) throw error(409, reason);
+    }
+
+    private String bindingBlockedReason(long userId, BooleanSupplier unresolvedIntent) {
+        if (addresses.unsettledWithdrawalCount(userId) > 0) return "BANK_WITHDRAWAL_IN_FLIGHT";
+        return unresolvedIntent.getAsBoolean() ? "BANK_WITHDRAWAL_UNRESOLVED_INTENT" : null;
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
