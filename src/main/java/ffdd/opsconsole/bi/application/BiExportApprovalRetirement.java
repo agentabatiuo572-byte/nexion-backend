@@ -1,8 +1,12 @@
 package ffdd.opsconsole.bi.application;
 
 import static ffdd.opsconsole.bi.domain.BiReportRepository.SNAPSHOT_STORAGE_UNAVAILABLE;
+import static ffdd.opsconsole.bi.domain.BiReportView.AUTO_RELEASE_ACTION;
 import static ffdd.opsconsole.bi.domain.BiReportView.LEGACY_SNAPSHOT_RETIRED;
 import static ffdd.opsconsole.bi.domain.BiReportView.LEGACY_SNAPSHOT_RETIREMENT_REASON;
+import static ffdd.opsconsole.bi.domain.BiReportView.ORIGINAL_SNAPSHOT_MISSING;
+import static ffdd.opsconsole.bi.domain.BiReportView.SNAPSHOT_MISSING_ACTION;
+import static ffdd.opsconsole.bi.domain.BiReportView.SNAPSHOT_RETIRED_ACTION;
 
 import ffdd.opsconsole.bi.domain.BiReportRepository;
 import ffdd.opsconsole.bi.mapper.BiReportMapper;
@@ -26,7 +30,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class BiExportApprovalRetirement implements ApplicationRunner {
     static final String NETWORK_TREE_NOTE = "下载链接 24 小时内有效";
     private static final String OLD_NETWORK_TREE_NOTE = "待另一管理员审批放行；下载链接 24 小时内有效";
-    private static final String ORIGINAL_SNAPSHOT_MISSING = "BI_REPORT_ORIGINAL_SNAPSHOT_MISSING";
     private static final int PAGE_SIZE = 100;
 
     private final BiReportMapper reports;
@@ -81,9 +84,12 @@ public class BiExportApprovalRetirement implements ApplicationRunner {
                 return;
             }
         }
+        boolean retired = LEGACY_SNAPSHOT_RETIRED.equals(failureCode);
         String nextStatus = failureCode == null ? "READY" : "FAILED";
-        String storedReason = LEGACY_SNAPSHOT_RETIRED.equals(failureCode) ? LEGACY_SNAPSHOT_RETIREMENT_REASON : failureCode;
-        if (reports.retirePendingConfirmation(pending.id(), status, nextStatus, storedReason) != 1) {
+        String action = failureCode == null ? AUTO_RELEASE_ACTION
+                : retired ? SNAPSHOT_RETIRED_ACTION : SNAPSHOT_MISSING_ACTION;
+        String storedReason = retired ? LEGACY_SNAPSHOT_RETIREMENT_REASON : failureCode;
+        if (reports.retirePendingConfirmation(pending.id(), status, nextStatus, action, storedReason) != 1) {
             return;
         }
 
@@ -93,7 +99,7 @@ public class BiExportApprovalRetirement implements ApplicationRunner {
         detail.put("reason", "B173 规则变更自动放行");
         if (failureCode != null) {
             detail.put("errorCode", failureCode);
-            detail.put("failureReason", LEGACY_SNAPSHOT_RETIRED.equals(failureCode)
+            detail.put("failureReason", retired
                     ? LEGACY_SNAPSHOT_RETIREMENT_REASON : "原导出文件缺失，需要重新导出");
         }
         auditLog.recordRequired(AuditLogWriteRequest.builder()

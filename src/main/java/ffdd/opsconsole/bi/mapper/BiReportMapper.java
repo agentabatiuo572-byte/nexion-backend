@@ -752,12 +752,13 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
 
     @Update("""
             UPDATE nx_admin_fourth_batch_report
-               SET status = #{nextStatus}, last_action = 'AUTO_RELEASE_B173', last_action_at = NOW(),
+               SET status = #{nextStatus}, last_action = #{action}, last_action_at = NOW(),
                    reason = COALESCE(#{failureReason}, reason)
              WHERE id = #{id} AND module_code = 'L5' AND status = #{expectedStatus} AND is_deleted = 0
             """)
     int retirePendingConfirmation(@Param("id") long id, @Param("expectedStatus") String expectedStatus,
-                                  @Param("nextStatus") String nextStatus, @Param("failureReason") String failureReason);
+                                  @Param("nextStatus") String nextStatus, @Param("action") String action,
+                                  @Param("failureReason") String failureReason);
 
     record NetworkTreeNoteCandidate(long id, String reportId, boolean needsReplacement) {}
 
