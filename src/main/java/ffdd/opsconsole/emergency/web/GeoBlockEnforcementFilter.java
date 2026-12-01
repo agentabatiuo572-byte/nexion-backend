@@ -235,6 +235,6 @@ public class GeoBlockEnforcementFilter extends OncePerRequestFilter {
         response.setStatus(status);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType("application/json;charset=UTF-8");
-        response.getWriter().write("{\"code\":" + status + ",\"message\":\"" + code + "\"}");
+        response.getWriter().write("{\"code\":" + status + ",\"message\":\"" + code + "\",\"data\":null}");
     }
 }

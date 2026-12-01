@@ -1,8 +1,11 @@
 package ffdd.opsconsole.treasury.domain;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Locale;
 
 public record TreasuryLedgerBillView(
@@ -20,6 +23,11 @@ public record TreasuryLedgerBillView(
         String remark,
         LocalDateTime createdAt,
         LocalDateTime updatedAt) {
+
+    public record D4Row(@JsonUnwrapped TreasuryLedgerBillView bill,
+                        @JsonInclude(JsonInclude.Include.ALWAYS) String supportAdvisorName) { }
+
+    public record D4Page(long total, long pageNum, long pageSize, List<D4Row> records, boolean advisorColumn) { }
 
     @JsonProperty("billType")
     public String billType() {

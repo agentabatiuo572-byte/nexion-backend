@@ -79,6 +79,8 @@ public class OpsUser360Service {
     private final UserOpsRepository userRepository;
     private final ffdd.opsconsole.user.mapper.UserLatestFundActivityMapper latestFundActivityMapper;
     private final AdminOperatorRoleResolver roleResolver;
+    @org.springframework.beans.factory.annotation.Value("${nexion.deployment.trusted-proxy-forwarding:false}")
+    private boolean trustedLoginIp;
     private final EventOutboxService outboxService;
     private final ffdd.opsconsole.finance.application.FinanceSupportReadService financeSupport;
     private final ffdd.opsconsole.content.application.SupportOwnershipService supportOwnership;
@@ -86,6 +88,10 @@ public class OpsUser360Service {
     private SupportInvitationReadFacade invitations = roots -> List.of();
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AdminObjectDisplayNameService adminDisplayNames;
+
+    public Map<Long, Map<String, Object>> profileFunds(List<Long> ids) {
+        return financeSupport.listFunds(ids, true);
+    }
 
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public ApiResult<Map<String, Object>> detail(String userKey) {
@@ -377,6 +383,7 @@ public class OpsUser360Service {
         var advisor = profileAdvisors(List.of(profile.id())).get(profile.id());
         if (advisor != null) projectedProfile.put("supportAdvisor", advisor);
         if (full) {
+            projectedProfile.put("lastLoginIp", trustedLoginIp ? profile.lastLoginIp() : null);
             projectedProfile.put("twoFactorEnabled", profile.twoFactorEnabled());
             projectedProfile.put("riskScore", profile.riskScore());
             projectedProfile.put("riskBand", profile.riskBand());

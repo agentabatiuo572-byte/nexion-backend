@@ -173,6 +173,14 @@ public class SupportOwnershipService {
         return result;
     }
 
+    @Transactional
+    public Set<Long> sponsorAssignmentAuditCustomers(Long actor, Collection<Long> customerIds) {
+        if (actor == null || customerIds.isEmpty() || groups.qualificationCurrent(actor, "SUPERVISOR") == null) {
+            return Set.of();
+        }
+        return Set.copyOf(mapper.readableCustomers(new ReadScope(actor, ReadMode.MANAGED, null, null), customerIds));
+    }
+
     /** Recheck frozen IDs only within the scope that authorized their disclosure. */
     @Transactional(readOnly = true)
     public boolean canReadCustomers(List<ReadScope> scopes, Collection<Long> ids) {

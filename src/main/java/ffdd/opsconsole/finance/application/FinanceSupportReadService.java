@@ -22,8 +22,16 @@ public class FinanceSupportReadService {
         return listFunds.listFunds(customers);
     }
 
+    public Map<Long, Map<String, Object>> listFunds(List<Long> customers, boolean profileWallets) {
+        return listFunds.listFunds(customers, profileWallets);
+    }
+
     public Map<String, Object> fundSummary(Long customer) {
         return listFunds.summary(customer);
+    }
+
+    public Map<String, Object> profileFundSummary(Long customer) {
+        return listFunds.summary(customer, true);
     }
     /** Bulk selection evidence: unknown stays unknown so the same customers keep being selected. */
     public Map<String,Object> totals(Long customer) { return totals(customer,false); }
@@ -83,11 +91,17 @@ public class FinanceSupportReadService {
 
     public Map<String,Object> flows(Long customer,long page,int size,String currency,String status,
             java.time.LocalDateTime from,java.time.LocalDateTime to) {
-        return flows(customer, page, size, currency, status, from, to, null, null);
+        return flows(customer, page, size, currency, status, from, to, null, null, false);
     }
 
     public Map<String,Object> flows(Long customer, long page, int size, String currency, String status,
             java.time.LocalDateTime from, java.time.LocalDateTime to, String kind, String group) {
+        return flows(customer, page, size, currency, status, from, to, kind, group, true);
+    }
+
+    private Map<String,Object> flows(Long customer, long page, int size, String currency, String status,
+            java.time.LocalDateTime from, java.time.LocalDateTime to, String kind, String group,
+            boolean includePaymentCurrency) {
         var query = new HashMap<String, Object>();
         query.put("userId", customer);
         query.put("currency", currency);
@@ -105,7 +119,7 @@ public class FinanceSupportReadService {
             return listFunds.groupedFlows(query);
         }
 
-        var records = SupportListFundsReadService.formatFlows(deposits.supportFlows(query));
+        var records = SupportListFundsReadService.formatFlows(deposits.supportFlows(query), includePaymentCurrency);
         if (kind != null) listFunds.decorateWithdrawals(customer, records);
         return SupportListFundsReadService.flowPage(query, records, deposits.supportFlowCount(query));
     }

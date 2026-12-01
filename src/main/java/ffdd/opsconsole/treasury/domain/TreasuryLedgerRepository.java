@@ -196,6 +196,12 @@ public interface TreasuryLedgerRepository {
 
     List<TreasuryLedgerBillView> userLedgerRows(Long userId, int limit);
 
+    record D4Account(Long userId, String nickname, String supportAdvisorName) { }
+
+    default List<D4Account> d4Accounts(List<Long> userIds) {
+        return List.of();
+    }
+
     record LedgerBalance(String asset, BigDecimal balanceAfter) { }
 
     default List<LedgerBalance> settledBalancesBefore(Long userId, LocalDateTime before) {

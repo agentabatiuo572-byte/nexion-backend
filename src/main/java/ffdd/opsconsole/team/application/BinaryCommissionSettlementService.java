@@ -101,6 +101,7 @@ public class BinaryCommissionSettlementService {
         if (Objects.equals(ownerUserId, memberUserId)) throw new IllegalArgumentException("BINARY_MEMBER_NOT_OWNER_L1");
         String leg = normalizeLeg(rawLeg);
         String operator = text(actorUsername, "BINARY_ASSIGNER_REQUIRED");
+        if (mapper.lockSponsorGraphForSettlement() == null) throw new IllegalStateException("SPONSOR_GRAPH_MUTEX_MISSING");
         if (mapper.lockActiveOwner(ownerUserId) == null
                 || mapper.lockDirectMember(ownerUserId, memberUserId) == null) {
             throw new IllegalArgumentException("BINARY_MEMBER_NOT_OWNER_L1");
@@ -260,6 +261,7 @@ public class BinaryCommissionSettlementService {
             BinarySettlementRow committed = mapper.findSettlementReceipt(ownerUserId, settlementDate);
             if (committed != null) return fromExisting(committed);
         }
+        if (mapper.lockSponsorGraphForSettlement() == null) throw new IllegalStateException("SPONSOR_GRAPH_MUTEX_MISSING");
         if (mapper.lockActiveOwner(ownerUserId) == null) {
             return blockedWithoutRow(ownerUserId, settlementDate, "BINARY_OWNER_NOT_ACTIVE");
         }
@@ -503,17 +505,24 @@ public class BinaryCommissionSettlementService {
             autoPlaceMissing(ownerUserId, assignments, actorId, actorUsername, actorType, planning);
             assignments = mapper.listAssignmentsForUpdate(ownerUserId);
         }
-        if (directMembers < 2 || assignments == null || assignments.size() != directMembers) {
-            return new Preparation(blockedWithoutRow(ownerUserId, settlementDate, "BINARY_LEG_ASSIGNMENT_INCOMPLETE"));
-        }
-        Long leftRoot = anchor(assignments, "A");
-        Long rightRoot = anchor(assignments, "B");
-        if (leftRoot == null || rightRoot == null) {
-            return new Preparation(blockedWithoutRow(ownerUserId, settlementDate, "BINARY_BOTH_LEGS_REQUIRED"));
-        }
-
         LocalDate month = settlementDate.withDayOfMonth(1);
         LocalDateTime monthStart = VietnamBusinessPeriod.storageBoundary(month);
+        boolean incomplete = directMembers < 2 || assignments == null || assignments.size() != directMembers;
+        var currentLegs = assignments == null ? List.<BinaryLegAssignmentRow>of() : assignments;
+        Long leftRoot = anchor(currentLegs, "A");
+        Long rightRoot = anchor(currentLegs, "B");
+        if (incomplete || leftRoot == null || rightRoot == null) {
+            var historicalLegs = mapper.historicalSponsorLegs(ownerUserId, monthStart);
+            if (historicalLegs.isEmpty()) {
+                return new Preparation(blockedWithoutRow(ownerUserId, settlementDate, incomplete
+                        ? "BINARY_LEG_ASSIGNMENT_INCOMPLETE" : "BINARY_BOTH_LEGS_REQUIRED"));
+            }
+            if (leftRoot == null) leftRoot = anchor(historicalLegs, "A");
+            if (rightRoot == null) rightRoot = anchor(historicalLegs, "B");
+            if (leftRoot == null || rightRoot == null) {
+                return new Preparation(blockedWithoutRow(ownerUserId, settlementDate, "BINARY_BOTH_LEGS_REQUIRED"));
+            }
+        }
         LocalDateTime settlementWindowEnd = VietnamBusinessPeriod.storageBoundary(settlementDate.plusDays(1));
         try {
             capturePaidOrders(ownerUserId, monthStart, settlementWindowEnd);

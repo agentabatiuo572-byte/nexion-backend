@@ -356,6 +356,19 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
     }
 
     @Transactional
+    public Map<Long, UserInviterView> navigableInviters(Collection<Long> userIds) {
+        var rows = inviters(userIds);
+        boolean scoped = supportReader();
+        Set<Long> readable = scoped ? supportOwnership.readableCustomerIds(rows.values().stream()
+                .filter(row -> row.state() == UserInviterView.State.PRESENT)
+                .map(row -> Long.parseLong(row.userNo().substring(1))).toList()) : Set.of();
+        var result = new LinkedHashMap<Long, UserInviterView>();
+        rows.forEach((id, row) -> result.put(id, row.withNavigation(row.state() == UserInviterView.State.PRESENT
+                && (!scoped || readable.contains(Long.parseLong(row.userNo().substring(1)))))));
+        return result;
+    }
+
+    @Transactional
     public ApiResult<PageResult<UserAccountView>> supportProfilePage(UserQueryRequest request) {
         return profilePage(request, true);
     }

@@ -408,13 +408,12 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
                    (SELECT COUNT(*) FROM nx_user_device d WHERE d.user_id = u.id AND d.is_deleted = 0) AS deviceCount,
                    (SELECT COUNT(*) FROM nx_user_device d WHERE d.user_id = u.id AND d.is_deleted = 0 AND d.status IN ('ONLINE','BUSY','ACTIVE','RUNNING')) AS activeDeviceCount,
                    u.created_at AS registeredAt,
-                   COALESCE(
-                       (SELECT MAX(sess.created_at)
-                          FROM nx_user_session sess
-                         WHERE sess.user_id = u.id AND sess.is_deleted = 0
-                           AND (s.last_login_at IS NULL OR sess.created_at > s.last_login_at)),
-                       s.last_login_at
-                   ) AS lastLoginAt
+                   login_session.created_at AS lastLoginAt,
+                   CASE WHEN INET6_ATON(login_session.client_ip) IS NOT NULL
+                          AND login_session.client_ip NOT LIKE '127.%'
+                          AND login_session.client_ip NOT LIKE '::ffff:127.%'
+                          AND INET6_ATON(login_session.client_ip) &lt;&gt; INET6_ATON('::1')
+                        THEN login_session.client_ip END AS lastLoginIp
             """;
     String PROFILE_JOINS = """
               LEFT JOIN nx_user_security s ON s.user_id = u.id AND s.is_deleted = 0
@@ -483,6 +482,18 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
                AND u.created_at &lt; #{joinedToBound}
              </if>
             """;
+    String PROFILE_LOGIN_JOIN = """
+              LEFT JOIN nx_user_session login_session ON login_session.id=(
+                SELECT sess.id FROM nx_user_session sess
+                WHERE sess.user_id=u.id AND sess.is_deleted=0 AND sess.session_chain_id IS NOT NULL
+                  AND sess.session_chain_id &lt;&gt; sess.refresh_token_id
+                  AND NOT EXISTS (
+                    SELECT 1 FROM nx_user_session earlier WHERE earlier.user_id=sess.user_id
+                      AND earlier.session_chain_id=sess.session_chain_id AND earlier.id&lt;sess.id
+                  )
+                ORDER BY sess.created_at DESC,sess.id DESC LIMIT 1
+              )
+            """;
     String PROFILE_FROM = " FROM nx_user u " + PROFILE_JOINS;
     String SCOPED_PROFILE_FROM = " FROM nx_user u JOIN nx_user scope_customer ON scope_customer.id=u.id " + PROFILE_JOINS;
 
@@ -505,7 +516,7 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
     long countUsersByQuery(@Param("query") UserQueryRequest query, @Param("statuses") List<String> statuses,
                           @Param("phoneKeyword") String phoneKeyword);
 
-    @Select("<script>" + PROFILE_SELECT + PROFILE_FROM + PROFILE_FILTER + " ORDER BY u.created_at DESC, u.id DESC LIMIT #{pageSize} OFFSET #{offset}</script>")
+    @Select("<script>" + PROFILE_SELECT + PROFILE_FROM + PROFILE_LOGIN_JOIN + PROFILE_FILTER + " ORDER BY u.created_at DESC, u.id DESC LIMIT #{pageSize} OFFSET #{offset}</script>")
     List<UserAccountView> pageUsers(@Param("query") UserQueryRequest query, @Param("statuses") List<String> statuses,
                                     @Param("offset") int offset, @Param("pageSize") int pageSize,
                                     @Param("phoneKeyword") String phoneKeyword);
@@ -535,7 +546,7 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
     long countScopedUsersByQuery(@Param("query") UserQueryRequest query, @Param("statuses") List<String> statuses,
                                 @Param("phoneKeyword") String phoneKeyword, @Param("scope") ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope);
 
-    @Select("<script>" + PROFILE_SELECT + SCOPED_PROFILE_FROM + PROFILE_FILTER
+    @Select("<script>" + PROFILE_SELECT + SCOPED_PROFILE_FROM + PROFILE_LOGIN_JOIN + PROFILE_FILTER
             + ffdd.opsconsole.content.mapper.SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE
             + """
              ORDER BY
@@ -550,11 +561,11 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
                                          @Param("offset") long offset, @Param("pageSize") int pageSize,
                                          @Param("phoneKeyword") String phoneKeyword, @Param("scope") ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope);
 
-    @Select("<script>" + PROFILE_SELECT + SCOPED_PROFILE_FROM + " WHERE u.id=#{userId} AND u.is_deleted=0 "
+    @Select("<script>" + PROFILE_SELECT + SCOPED_PROFILE_FROM + PROFILE_LOGIN_JOIN + " WHERE u.id=#{userId} AND u.is_deleted=0 "
             + ffdd.opsconsole.content.mapper.SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE + " LIMIT 1</script>")
     UserAccountView findScopedById(@Param("userId") Long userId, @Param("scope") ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope);
 
-    @Select("<script>" + PROFILE_SELECT + PROFILE_FROM + " WHERE u.id=#{userId} AND u.is_deleted=0 LIMIT 1</script>")
+    @Select("<script>" + PROFILE_SELECT + PROFILE_FROM + PROFILE_LOGIN_JOIN + " WHERE u.id=#{userId} AND u.is_deleted=0 LIMIT 1</script>")
     UserAccountView findById(@Param("userId") Long userId);
 
     @Select("""

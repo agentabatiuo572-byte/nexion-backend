@@ -36,11 +36,14 @@ public interface BinarySettlementScheduleMapper {
     @Select("""
             SELECT u.id
               FROM nx_user u
-              JOIN nx_team_member m ON m.user_id=u.id AND m.level=1 AND m.is_deleted=0
+              LEFT JOIN nx_team_member m ON m.user_id=u.id AND m.level=1 AND m.is_deleted=0
                AND m.member_user_id<>u.id
              WHERE u.id>#{afterOwnerId} AND u.status='ACTIVE' AND u.is_deleted=0 AND u.sandbox=0
              GROUP BY u.id
-            HAVING COUNT(DISTINCT m.member_user_id)>=2
+            HAVING COUNT(DISTINCT m.member_user_id)>=2 OR EXISTS (
+                 SELECT 1 FROM nx_sponsor_change_f3_boundary b
+                 WHERE b.owner_user_id=u.id AND b.before_root_id IS NOT NULL
+            )
              ORDER BY u.id
              LIMIT #{limit}
             """)

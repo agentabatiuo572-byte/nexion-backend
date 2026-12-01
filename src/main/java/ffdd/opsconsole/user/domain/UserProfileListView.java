@@ -1,6 +1,9 @@
 package ffdd.opsconsole.user.domain;
 
+import com.fasterxml.jackson.annotation.JsonAnyGetter;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import java.util.Collections;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import java.math.BigDecimal;
@@ -29,7 +32,19 @@ public record UserProfileListView(
         LocalDateTime registeredAt,
         LocalDateTime lastLoginAt,
         UserInviterView inviter,
-        Map<String, Object> supportAdvisor) {
+        Map<String, Object> supportAdvisor,
+        Map<String, Object> funds,
+        @JsonIgnore Map<String, Object> privateFields) {
+
+    @JsonAnyGetter
+    public Map<String, Object> authorizedProperties() {
+        return privateFields;
+    }
+
+    public static boolean canReadFunds(String roleCode) {
+        return Set.of("SUPER_ADMIN", "RISK", "AUDITOR", "FINANCE", "FINANCE_LEAD", "SUPPORT")
+                .contains(roleCode == null ? "" : roleCode.trim().toUpperCase(Locale.ROOT));
+    }
 
     public static UserProfileListView from(UserAccountView value, String roleCode) {
         return from(value, roleCode, null);
@@ -41,9 +56,14 @@ public record UserProfileListView(
 
     public static UserProfileListView from(UserAccountView value, String roleCode, UserInviterView inviter,
                                            Map<String, Object> supportAdvisor) {
+        return from(value, roleCode, inviter, supportAdvisor, null, false);
+    }
+
+    public static UserProfileListView from(UserAccountView value, String roleCode, UserInviterView inviter,
+                                           Map<String, Object> supportAdvisor, Map<String, Object> funds, boolean trustedIp) {
         String role = roleCode == null ? "" : roleCode.trim().toUpperCase(Locale.ROOT);
         boolean full = Set.of("SUPER_ADMIN", "RISK", "AUDITOR").contains(role);
-        boolean canFinance = full || Set.of("FINANCE", "FINANCE_LEAD", "SUPPORT").contains(role);
+        boolean canFinance = canReadFunds(role);
         boolean canSeeRiskBand = full || "SUPPORT".equals(role);
         boolean canSeeDevices = full || "SUPPORT".equals(role);
         return new UserProfileListView(
@@ -56,6 +76,7 @@ public record UserProfileListView(
                 canSeeRiskBand ? value.riskBand() : null,
                 canSeeDevices ? value.deviceCount() : null,
                 canSeeDevices ? value.activeDeviceCount() : null,
-                value.registeredAt(), value.lastLoginAt(), inviter, supportAdvisor);
+                value.registeredAt(), value.lastLoginAt(), inviter, supportAdvisor, canFinance ? funds : null,
+                full ? Collections.singletonMap("lastLoginIp", trustedIp ? value.lastLoginIp() : null) : Map.of());
     }
 }

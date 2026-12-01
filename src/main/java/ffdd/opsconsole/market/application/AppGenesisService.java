@@ -486,7 +486,8 @@ public class AppGenesisService {
         if (salePolicy.eligibilityEnabled() && ageDays < salePolicy.minAccountAgeDays()) {
             throw new BizException(403, "GENESIS_ACCOUNT_AGE_REQUIRED");
         }
-        if (policy.countryCode() == null || policy.countryCode().length() != 2) {
+        if (policy.countryCode() == null || policy.countryCode().length() != 2
+                || (acquiringQuantity > 0 && "--".equals(policy.countryCode()))) {
             throw new BizException(403, "GENESIS_COUNTRY_REQUIRED");
         }
         if (mapper.geoBlocked(policy.countryCode()) > 0) throw new BizException(403, "GENESIS_GEO_BLOCKED");
@@ -507,7 +508,9 @@ public class AppGenesisService {
         int ageDays = user.accountAgeDays() == null ? 0 : Math.max(0, user.accountAgeDays());
         if (!policy.available()) reasons.add("SALE_POLICY_UNAVAILABLE");
         if (policy.eligibilityEnabled() && ageDays < policy.minAccountAgeDays()) reasons.add("ACCOUNT_AGE_REQUIRED");
-        if (user.countryCode() == null || user.countryCode().length() != 2) reasons.add("COUNTRY_REQUIRED");
+        if (user.countryCode() == null || user.countryCode().length() != 2 || "--".equals(user.countryCode())) {
+            reasons.add("COUNTRY_REQUIRED");
+        }
         else if (mapper.geoBlocked(user.countryCode()) > 0) reasons.add("GEO_BLOCKED");
         if (!policy.saleOpen(clock.instant())) reasons.add("PRESALE_NOT_OPEN");
         int max = policy.effectiveMaxPerUser();

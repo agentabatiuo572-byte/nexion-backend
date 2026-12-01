@@ -130,6 +130,7 @@ final class AuditApprovalRechecks {
             return Set.of("LEARNING_COURSE_REWARD_SNAPSHOT_CHANGED", "LEARNING_REWARD_OUT_OF_RANGE").contains(reason);
         }
         return switch (command.op()) {
+            case "c1_user_sponsor_change" -> "C".equals(command.domain()) && code == 409 && "SPONSOR_CHANGE_STALE".equals(reason);
             case "e1_product_series_upsert" -> code == 409 && "E".equals(command.domain())
                     && "PRODUCT_SERIES_REVISION_CONFLICT".equals(reason);
             case "e1_sku_create", "e1_sku_update" -> "E".equals(command.domain())

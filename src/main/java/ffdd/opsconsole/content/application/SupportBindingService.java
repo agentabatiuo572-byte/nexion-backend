@@ -152,11 +152,15 @@ public class SupportBindingService {
         transferLocks(request);
     }
     private Member transferLocks(SupportBindingRequest r) {
+        return transferLocks(r, false);
+    }
+
+    private Member transferLocks(SupportBindingRequest r, boolean sponsorChange) {
         List<SupportBindingRequest.Customer> customers=r.customers().stream().sorted(Comparator.comparing(SupportBindingRequest.Customer::id)).toList();
         customers.forEach(c->ownership.lockCustomer(c.id()));
         Member target=groups.memberSnapshot(r.targetAgentAdminId());
-        if(target==null) throw new BizException(422,"SUPPORT_GROUP_MEMBER_UNPROVEN");
-        TreeSet<Long> groupLocks=new TreeSet<>();if(target.groupId()!=null)groupLocks.add(target.groupId());
+        if(target==null && !sponsorChange) throw new BizException(422,"SUPPORT_GROUP_MEMBER_UNPROVEN");
+        TreeSet<Long> groupLocks=new TreeSet<>();if(target!=null && target.groupId()!=null)groupLocks.add(target.groupId());
         TreeSet<Long> accounts=new TreeSet<>(List.of(ownership.actorId(),r.targetAgentAdminId()));
         Map<Long,Member> plannedMembers=new HashMap<>();plannedMembers.put(r.targetAgentAdminId(),target);
         for(var c:customers) {
@@ -219,6 +223,48 @@ public class SupportBindingService {
             result.add(current);
         }
         return ApiResult.ok(result);
+    }
+
+    public boolean trustedSponsorAssignment(SupportAssignment assignment) {
+        return assignment != null && trustedSegment(null, assignment);
+    }
+
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void lockSponsorChangeBindings(long agentId, List<Long> customers) {
+        var requested = customers.stream().map(id -> new SupportBindingRequest.Customer(id, null, null)).toList();
+        transferLocks(new SupportBindingRequest(agentId, requested, "Sponsor change"), true);
+        if (mapper.lockAgent(agentId) == null || mapper.eligibleAgent(agentId) != 1) {
+            throw new BizException(409, "SUPPORT_AGENT_UNAVAILABLE");
+        }
+    }
+
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public SupportAssignment inheritForSponsorChange(long customer, long agent, SupportAssignment old,
+            SupportAssignment parent, String operation, String reason) {
+        if (!ffdd.opsconsole.platform.application.A2ReplayContext.isReplaying()) {
+            throw new BizException(409, "A2_CONFIRMATION_REQUIRED");
+        }
+        production.requireAllowed(customer);
+        if (!Objects.equals(old, mapper.current(customer))
+                || old != null && mapper.endAssignment(old.id(), old.version()) != 1) {
+            throw new BizException(409, "SUPPORT_BINDING_VERSION_CONFLICT");
+        }
+        var rules = mapper.rules();
+        if (rules == null) throw new IllegalStateException("SUPPORT_RULES_MISSING");
+        long root = parent == null ? customer : parent.segmentRootId();
+        int depth = parent == null ? 0 : Math.addExact(parent.depth(), 1);
+        if (mapper.insertAssignment(agent, customer, String.valueOf(ownership.actorId()), reason.trim(),
+                "INHERITED", root, depth, parent == null ? null : parent.id(), rules.version(), operation) != 1) {
+            throw new BizException(409, "SUPPORT_BINDING_VERSION_CONFLICT");
+        }
+        mapper.leavePool(customer);
+        closeQueueRoute(customer);
+        var current = mapper.current(customer);
+        if (current == null) throw new IllegalStateException("SUPPORT_ASSIGNMENT_NOT_RECORDED");
+        events.publishEvent(new SupportAssignmentChanged(customer, old, current));
+        record("SUPPORT_ASSIGNMENT_CHANGED", String.valueOf(customer), operation, reason,
+                Map.of("before", old == null ? "UNBOUND" : old, "after", current, "sponsorChange", true));
+        return current;
     }
 
     /** Caller is the registration transaction, already holding the direct inviter's nx_user lock. */

@@ -273,6 +273,9 @@ public interface AppUserRegistrationMapper {
             """)
     UserEntity findSponsorForUpdate(@Param("sponsorCode") String sponsorCode);
 
+    @Select("SELECT id FROM nx_sponsor_graph_mutex WHERE id=1 FOR UPDATE")
+    Integer lockSponsorGraph();
+
     /**
      * Resolve the canonical sponsor chain from nx_user. The path guard makes a
      * corrupted legacy cycle fail closed, and the depth limit matches F2 L1-L7.

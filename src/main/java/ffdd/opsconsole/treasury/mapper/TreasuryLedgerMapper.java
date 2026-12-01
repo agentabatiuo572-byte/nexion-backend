@@ -1,6 +1,8 @@
 package ffdd.opsconsole.treasury.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import ffdd.opsconsole.content.mapper.SupportBindingMapper;
+import ffdd.opsconsole.treasury.domain.TreasuryLedgerRepository.D4Account;
 import ffdd.opsconsole.risk.mapper.K4ScoreAccountSql;
 import ffdd.opsconsole.shared.canonical.mapper.GenesisEmissionSql;
 import ffdd.opsconsole.treasury.domain.TreasuryLedgerBillView;
@@ -16,6 +18,20 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
 public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
+
+    @Select("""
+        <script>
+        SELECT u.id userId, u.nickname, COALESCE(NULLIF(a.nickname,''),a.username) supportAdvisorName
+        FROM nx_user u
+        LEFT JOIN nx_support_agent_user_assignment scope_binding
+          ON scope_binding.user_id=u.id AND
+        """ + SupportBindingMapper.UNIQUE_SCOPE_BINDING + """
+        LEFT JOIN nx_admin a ON a.id=scope_binding.agent_admin_id
+        WHERE u.is_deleted=0 AND u.id IN
+          <foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>
+        </script>
+        """)
+    List<D4Account> d4Accounts(@Param("ids") List<Long> ids);
 
     @Insert("""
             INSERT INTO nx_wallet_ledger (

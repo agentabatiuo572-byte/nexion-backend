@@ -1209,7 +1209,7 @@ public class OpsTrustDisclosureService implements AuditReplayable {
         Map<String, String> catalogNames = jurisdictionCatalog.stream().collect(java.util.stream.Collectors.toMap(
                 row -> row.code().toUpperCase(Locale.ROOT), DisclosureJurisdictionCatalogView::name,
                 (first, ignored) -> first, LinkedHashMap::new));
-        List<DisclosureJurisdictionView> jurisdictions = trustDisclosureRepository.listJurisdictions().stream()
+        List<DisclosureJurisdictionView> jurisdictions = trustDisclosureRepository.listJurisdictionsWithPublicationTimes().stream()
                 .map(row -> new DisclosureJurisdictionView(
                         row.code(), catalogNames.getOrDefault(row.code().toUpperCase(Locale.ROOT), row.name()),
                         row.countryCodes(), row.version(), row.status(), row.publishedAt(), row.affected(),

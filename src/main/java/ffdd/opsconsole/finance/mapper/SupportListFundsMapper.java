@@ -8,6 +8,16 @@ import org.apache.ibatis.annotations.Select;
 import static ffdd.opsconsole.finance.mapper.SupportListFundsSql.*;
 
 public interface SupportListFundsMapper {
+    @Select("""
+        <script>
+        SELECT u.id customerId,w.usdt_available usdtAvailable,w.nex_available uvtAvailable
+        FROM nx_user u LEFT JOIN nx_user_wallet w ON w.user_id=u.id AND w.is_deleted=0 AND w.sandbox=u.sandbox
+        WHERE u.is_deleted=0 AND u.sandbox IN (0,1) AND u.id IN
+          <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        </script>
+        """)
+    List<Map<String, Object>> profileWallets(@Param("ids") List<Long> ids);
+
     @Select("<script>" + SCOPED_ACCOUNTS + """
         SELECT a.customerId,a.historyStart,w.usdt_available usdtAvailable,w.nex_available uvtAvailable
         FROM accounts a LEFT JOIN nx_user_wallet w ON w.user_id=a.customerId AND w.is_deleted=0

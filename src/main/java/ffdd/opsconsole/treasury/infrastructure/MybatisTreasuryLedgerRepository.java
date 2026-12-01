@@ -491,6 +491,11 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
     }
 
     @Override
+    public List<D4Account> d4Accounts(List<Long> userIds) {
+        return userIds.isEmpty() ? List.of() : mapper.d4Accounts(userIds);
+    }
+
+    @Override
     public List<TreasuryLedgerBillView> userLedgerRows(Long userId, int limit) {
         return mapper.userLedgerRows(userId, limit);
     }

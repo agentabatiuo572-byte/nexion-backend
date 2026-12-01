@@ -160,6 +160,18 @@ public interface BinaryCommissionSettlementMapper extends BaseMapper<Object> {
                AND """ + BinaryPlacementSourceSql.AUTOMATIC)
     int countAutoPlacedMembers(@Param("ownerUserId") Long ownerUserId);
 
+    @Select("SELECT id FROM nx_sponsor_graph_mutex WHERE id=1 FOR SHARE")
+    Integer lockSponsorGraphForSettlement();
+
+    @Select("""
+            SELECT owner_user_id ownerUserId,MIN(before_root_id) memberUserId,before_leg leg
+            FROM nx_sponsor_change_f3_boundary WHERE owner_user_id=#{ownerUserId}
+              AND effective_at>#{from} AND before_root_id IS NOT NULL AND before_leg IN ('A','B')
+            GROUP BY owner_user_id,before_leg
+            """)
+    List<BinaryLegAssignmentRow> historicalSponsorLegs(@Param("ownerUserId") Long ownerUserId,
+                                                       @Param("from") LocalDateTime from);
+
     @Select("""
             SELECT a.owner_user_id ownerUserId,a.member_user_id memberUserId,a.leg
               FROM nx_binary_leg_assignment a
@@ -192,6 +204,8 @@ public interface BinaryCommissionSettlementMapper extends BaseMapper<Object> {
                      0 depth,
                      CAST(a.member_user_id AS CHAR(2048)) path
                 FROM nx_binary_leg_assignment a
+                JOIN nx_team_member direct ON direct.user_id=a.owner_user_id AND direct.member_user_id=a.member_user_id
+                   AND direct.level=1 AND direct.is_deleted=0
                WHERE a.owner_user_id=#{ownerUserId}
               UNION ALL
               SELECT t.root_member_user_id,
@@ -204,25 +218,39 @@ public interface BinaryCommissionSettlementMapper extends BaseMapper<Object> {
                   ON m.user_id=t.node_user_id AND m.level=1 AND m.is_deleted=0
                WHERE t.depth<63
                  AND FIND_IN_SET(CAST(m.member_user_id AS CHAR),t.path)=0
-            )
-            SELECT o.order_no orderNo,
-                   o.user_id orderUserId,
-                   MIN(t.root_member_user_id) rootMemberUserId,
-                   MIN(t.leg) leg,
-                   o.amount_usdt amountUsdt,
-                   COALESCE(o.paid_at,o.updated_at) paidAt,
-                   COUNT(DISTINCT t.root_member_user_id) mappedRootCount
+            ), qualified_order AS (
+              SELECT o.order_no,o.user_id,o.amount_usdt,COALESCE(o.paid_at,o.updated_at) paid_at
               FROM nx_order o
-              JOIN assigned_tree t ON t.node_user_id=o.user_id
-             WHERE o.is_deleted=0
-               AND o.amount_usdt>0
-               AND UPPER(COALESCE(o.payment_status,'')) IN ('PAID','CONFIRMED','SUCCESS')
-               AND UPPER(COALESCE(o.order_status,'')) NOT IN
-                   ('REFUNDED','CHARGEBACK','CANCELLED','FAILED','EXPIRED','REVERSED')
-               AND COALESCE(o.paid_at,o.updated_at)>=#{monthStart}
-               AND COALESCE(o.paid_at,o.updated_at)<#{monthEnd}
-             GROUP BY o.order_no,o.user_id,o.amount_usdt,COALESCE(o.paid_at,o.updated_at)
-             ORDER BY o.order_no
+              WHERE o.is_deleted=0 AND o.amount_usdt>0
+                AND UPPER(COALESCE(o.payment_status,'')) IN ('PAID','CONFIRMED','SUCCESS')
+                AND UPPER(COALESCE(o.order_status,'')) NOT IN
+                    ('REFUNDED','CHARGEBACK','CANCELLED','FAILED','EXPIRED','REVERSED')
+                AND COALESCE(o.paid_at,o.updated_at)>=#{monthStart}
+                AND COALESCE(o.paid_at,o.updated_at)<#{monthEnd}
+            ), mapped_orders AS (
+              SELECT o.order_no,o.user_id,o.amount_usdt,o.paid_at,t.root_member_user_id,t.leg
+              FROM qualified_order o JOIN assigned_tree t ON t.node_user_id=o.user_id
+              WHERE NOT EXISTS (
+                SELECT 1 FROM nx_sponsor_change_f3_boundary b WHERE b.owner_user_id=#{ownerUserId}
+                  AND b.order_user_id=o.user_id AND b.effective_at>o.paid_at
+              )
+              UNION ALL
+              SELECT o.order_no,o.user_id,o.amount_usdt,o.paid_at,b.before_root_id,COALESCE(b.before_leg,old_leg.leg)
+              FROM qualified_order o JOIN nx_sponsor_change_f3_boundary b
+                ON b.owner_user_id=#{ownerUserId} AND b.order_user_id=o.user_id AND b.effective_at>o.paid_at
+              LEFT JOIN nx_binary_leg_assignment old_leg ON old_leg.owner_user_id=b.owner_user_id
+                AND old_leg.member_user_id=b.before_root_id
+              WHERE b.before_root_id IS NOT NULL AND COALESCE(b.before_leg,old_leg.leg) IN ('A','B')
+                AND NOT EXISTS (
+                  SELECT 1 FROM nx_sponsor_change_f3_boundary next_at
+                  WHERE next_at.owner_user_id=b.owner_user_id AND next_at.order_user_id=b.order_user_id
+                    AND next_at.effective_at>o.paid_at AND next_at.effective_at<b.effective_at
+                )
+            )
+            SELECT order_no orderNo, user_id orderUserId, MIN(root_member_user_id) rootMemberUserId,
+                   MIN(leg) leg, amount_usdt amountUsdt, paid_at paidAt,
+                   COUNT(DISTINCT root_member_user_id) mappedRootCount
+              FROM mapped_orders GROUP BY order_no,user_id,amount_usdt,paid_at ORDER BY order_no
             """)
     List<PaidOrderVolumeCandidate> listPaidOrderCandidates(
             @Param("ownerUserId") Long ownerUserId,

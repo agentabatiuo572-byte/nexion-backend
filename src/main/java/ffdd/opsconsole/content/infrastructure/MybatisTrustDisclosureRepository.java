@@ -225,6 +225,13 @@ public class MybatisTrustDisclosureRepository implements TrustDisclosureReposito
     }
 
     @Override
+    public List<DisclosureJurisdictionView> listJurisdictionsWithPublicationTimes() {
+        return disclosureJurisdictionMapper.selectWithPublicationTimes().stream()
+                .map(this::toJurisdiction)
+                .toList();
+    }
+
+    @Override
     public Optional<DisclosureJurisdictionView> findJurisdiction(String jurisdiction) {
         return Optional.ofNullable(findJurisdictionEntity(jurisdiction)).map(this::toJurisdiction);
     }
@@ -490,6 +497,7 @@ public class MybatisTrustDisclosureRepository implements TrustDisclosureReposito
         }
         target.setStatus("PUBLISHED");
         target.setLastOperator(operator(request.operator()));
+        target.setPublishedAt(now);
         target.setUpdatedAt(now);
         disclosureDraftMapper.updateById(target);
     }

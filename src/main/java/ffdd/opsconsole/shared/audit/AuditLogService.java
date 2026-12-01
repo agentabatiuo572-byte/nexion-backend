@@ -47,6 +47,10 @@ public class AuditLogService {
     private final AdminMapper adminMapper;
     private final A2RuntimePolicy a2RuntimePolicy;
     private final ObjectMapper objectMapper;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.shared.security.SuperAdminAuthorization superAdmins;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.content.application.SupportOwnershipService supportScope;
 
     /** Called at the authenticated proposal/decision time, never while reading old history. */
     public String captureAdminDisplayName(Long adminId) {
@@ -326,7 +330,7 @@ public class AuditLogService {
 
     private List<AuditLogRecord> list(AuditLogQueryRequest request, int maxRows) {
         AuditLogQueryRequest query = request == null ? new AuditLogQueryRequest() : request;
-        return auditLogMapper.list(
+        List<AuditLogRecord> records = auditLogMapper.list(
                 textOrNull(query.getTraceId()),
                 textOrNull(query.getServiceName()),
                 textOrNull(query.getAction()),
@@ -345,6 +349,17 @@ public class AuditLogService {
                 query.getEndTime(),
                 query.getAllowedDomains(),
                 Math.min(maxRows, query.getLimit() == null || query.getLimit() < 1 ? maxRows : query.getLimit()));
+        var sponsorBindings = records.stream().filter(row -> "SUPPORT_ASSIGNMENT_CHANGED".equals(row.getAction())
+                && row.getDetailJson() != null && row.getDetailJson().contains("\"sponsorChange\"")).toList();
+        Authentication viewer = SecurityContextHolder.getContext().getAuthentication();
+        if (sponsorBindings.isEmpty() || superAdmins.isSuperAdmin(viewer)) return records;
+        Long actor = viewer != null && viewer.isAuthenticated() && viewer.getDetails() instanceof Map<?, ?> details
+                && "ADMIN".equals(details.get("subjectType")) ? parseLong(viewer.getName()) : null;
+        var permitted = supportScope.sponsorAssignmentAuditCustomers(actor,
+                sponsorBindings.stream().map(row -> Long.valueOf(row.getResourceId())).distinct().toList());
+        sponsorBindings.stream().filter(row -> !permitted.contains(Long.valueOf(row.getResourceId())))
+                .forEach(row -> row.setDetailJson("{\"sponsorChange\":true}"));
+        return records;
     }
 
     public long countByActionAndResourceType(String action, String resourceType) {

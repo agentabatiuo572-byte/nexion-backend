@@ -2,6 +2,7 @@ package ffdd.opsconsole.content.infrastructure;
 
 import com.baomidou.mybatisplus.annotation.TableName;
 import ffdd.opsconsole.shared.domain.BaseEntity;
+import java.time.LocalDateTime;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -22,4 +23,5 @@ public class DisclosureDraftEntity extends BaseEntity {
     private Long revision;
     private String contentHash;
     private String lastOperator;
+    private LocalDateTime publishedAt;
 }

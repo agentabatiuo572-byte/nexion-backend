@@ -30,11 +30,15 @@ public class SupportListFundsReadService {
     private final SupportListFundsMapper mapper;
 
     public Map<Long, Map<String, Object>> listFunds(List<Long> ids) {
+        return listFunds(ids, false);
+    }
+
+    public Map<Long, Map<String, Object>> listFunds(List<Long> ids, boolean profileWallets) {
         if (ids.isEmpty()) return Map.of();
         String evaluatedAt = Instant.now().toString();
         Map<Long, Map<String, Object>> result = new LinkedHashMap<>();
         try {
-            var accounts = load(ids);
+            var accounts = load(ids, profileWallets);
             for (Long id : ids) {
                 var account = accounts.getOrDefault(id, new Account());
                 var usdt = account.currency("USDT");
@@ -49,8 +53,12 @@ public class SupportListFundsReadService {
     }
 
     public Map<String, Object> summary(Long id) {
+        return summary(id, false);
+    }
+
+    public Map<String, Object> summary(Long id, boolean profileWallets) {
         try {
-            var account = load(List.of(id)).getOrDefault(id, new Account());
+            var account = load(List.of(id), profileWallets).getOrDefault(id, new Account());
             var currencies = new LinkedHashSet<>(List.of("USDT", "UVT"));
             currencies.addAll(new TreeSet<>(account.currencies.keySet()));
             return object("evaluatedAt", Instant.now().toString(),
@@ -62,7 +70,7 @@ public class SupportListFundsReadService {
         }
     }
 
-    private Map<Long, Account> load(List<Long> ids) {
+    private Map<Long, Account> load(List<Long> ids, boolean profileWallets) {
         int offset = StorageTime.offset().getTotalSeconds();
         Map<Long, Account> accounts = new LinkedHashMap<>();
         for (var row : mapper.accounts(ids, offset)) {
@@ -79,6 +87,13 @@ public class SupportListFundsReadService {
         for (var row : mapper.withdrawals(ids, offset)) {
             accounts.computeIfAbsent(count(row, "customerId"), unused -> new Account())
                     .currencies.computeIfAbsent((String) row.get("asset"), unused -> new Sources()).withdrawals = row;
+        }
+        if (profileWallets) {
+            for (var row : mapper.profileWallets(ids)) {
+                var account = accounts.computeIfAbsent(count(row, "customerId"), unused -> new Account());
+                account.usdt = decimal(row.get("usdtAvailable"));
+                account.uvt = decimal(row.get("uvtAvailable"));
+            }
         }
         return accounts;
     }
@@ -120,7 +135,7 @@ public class SupportListFundsReadService {
         boolean credited = "CREDITED".equals(query.get("group"));
         var rows = credited ? mapper.creditedFlows(query) : mapper.withdrawalFlows(query);
         long total = credited ? mapper.creditedFlowCount(query) : mapper.withdrawalFlowCount(query);
-        return flowPage(query, formatFlows(rows), total);
+        return flowPage(query, formatFlows(rows, true), total);
     }
 
     static Map<String, Object> flowPage(Map<String, Object> query, List<Map<String, Object>> rows, long total) {
@@ -154,13 +169,15 @@ public class SupportListFundsReadService {
         }
     }
 
-    static List<Map<String, Object>> formatFlows(List<Map<String, Object>> source) {
+    static List<Map<String, Object>> formatFlows(List<Map<String, Object>> source, boolean includePaymentCurrency) {
         List<Map<String, Object>> rows = new ArrayList<>();
         for (var raw : source) {
             var row = new LinkedHashMap<>(raw);
             row.remove("businessId");
             row.remove("rowId");
             row.remove("historyStart");
+            // MyBatis omits SQL NULL columns from Map rows.
+            if (includePaymentCurrency) row.putIfAbsent("paymentCurrency", null);
             for (String key : List.of("principal", "fee", "net", "paymentAmount")) row.put(key, decimal(row.get(key)));
             for (String key : List.of("createdAt", "completedAt")) row.put(key, utc(row.get(key)));
             if ("WITHDRAWAL".equals(row.get("kind")) && row.containsKey("withdrawalStage")) {
@@ -179,9 +196,9 @@ public class SupportListFundsReadService {
         private final Map<String, Sources> currencies = new LinkedHashMap<>();
 
         CurrencyFacts currency(String asset) {
-            if (!withdrawalsObserved) return CurrencyFacts.unobserved();
-            var source = currencies.getOrDefault(asset, new Sources());
             String balance = switch (asset) { case "USDT" -> usdt; case "UVT" -> uvt; default -> null; };
+            if (!withdrawalsObserved) return CurrencyFacts.unobserved(balance);
+            var source = currencies.getOrDefault(asset, new Sources());
             return CurrencyFacts.from(historyKnown, balance, source.credits, source.withdrawals);
         }
     }
@@ -199,10 +216,10 @@ public class SupportListFundsReadService {
             return new CurrencyFacts(error, error, error, error, error, error, error, error, error, error, error);
         }
 
-        static CurrencyFacts unobserved() {
+        static CurrencyFacts unobserved(String balance) {
             Field history = field(null, HISTORY_UNKNOWN);
             Field pending = field(null, STAGE_UNKNOWN);
-            return new CurrencyFacts(field(null, "WALLET_SOURCE_MISSING"), history, history, history, history,
+            return new CurrencyFacts(field(balance, balance == null ? "WALLET_SOURCE_MISSING" : null), history, history, history, history,
                     history, history, pending, pending, pending, pending);
         }
 
