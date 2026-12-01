@@ -1,11 +1,13 @@
 package ffdd.opsconsole.bi.infrastructure;
 
+import static ffdd.opsconsole.bi.domain.BiReportRepository.SNAPSHOT_STORAGE_UNAVAILABLE;
+
 import ffdd.opsconsole.bi.domain.BiReportSnapshot;
 import ffdd.opsconsole.bi.mapper.BiReportArtifactMapper;
+import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.storage.ObjectStorageService;
 import jakarta.annotation.PostConstruct;
 import java.io.ByteArrayInputStream;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -47,13 +49,26 @@ public class BiReportArtifactStore {
         }
     }
 
+    public boolean exists(String reportId) {
+        var row = mapper.findArtifact(reportId);
+        if (row == null) return false;
+        try {
+            return objectStorage.exists(row.objectKey());
+        } catch (BizException ex) {
+            throw new BizException(503, SNAPSHOT_STORAGE_UNAVAILABLE);
+        }
+    }
+
     public Optional<BiReportSnapshot> open(String reportId) {
         if (!StringUtils.hasText(reportId)) return Optional.empty();
-        BiReportArtifactMapper.ArtifactRow row = mapper.findArtifact(reportId.trim());
+        var row = mapper.findArtifact(reportId.trim());
         if (row == null) return Optional.empty();
-        InputStream stream = objectStorage.get(row.objectKey());
-        return Optional.of(new BiReportSnapshot(
-                row.objectKey(), row.contentType(), row.sizeBytes(), row.sha256(), stream));
+        try {
+            return objectStorage.getIfPresent(row.objectKey()).map(stream -> new BiReportSnapshot(
+                    row.objectKey(), row.contentType(), row.sizeBytes(), row.sha256(), stream));
+        } catch (BizException ex) {
+            throw new BizException(503, SNAPSHOT_STORAGE_UNAVAILABLE);
+        }
     }
 
     public void issueGrant(String reportId, String tokenHash, long adminId, LocalDateTime expiresAt) {

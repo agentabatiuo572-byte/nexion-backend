@@ -11,6 +11,14 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 public interface AuditOperationTicketMapper extends BaseMapper<AuditOperationTicketEntity> {
+    String PENDING_RETIRED_BI_APPROVAL = """
+            status = 'pending' AND is_deleted = 0
+              AND CASE WHEN JSON_VALID(command_json) THEN
+                    UPPER(JSON_UNQUOTE(JSON_EXTRACT(command_json, '$.domain'))) = 'L'
+                    AND LOWER(TRIM(JSON_UNQUOTE(JSON_EXTRACT(command_json, '$.op')))) = 'l5_task_approve'
+                  ELSE FALSE END
+            """;
+
     @Update("""
             CREATE TABLE IF NOT EXISTS nx_audit_operation_ticket (
               id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -52,6 +60,19 @@ public interface AuditOperationTicketMapper extends BaseMapper<AuditOperationTic
             LIMIT 1
             """)
     AuditOperationTicketEntity selectActiveByOperationId(@Param("operationId") String operationId);
+
+    record RetiredBiApprovalTicket(long id, String operationId) {}
+
+    @Select("SELECT id, operation_id AS operationId FROM nx_audit_operation_ticket WHERE id > #{afterId} AND "
+            + PENDING_RETIRED_BI_APPROVAL + " ORDER BY id LIMIT #{limit}")
+    List<RetiredBiApprovalTicket> pendingRetiredBiApprovals(@Param("afterId") long afterId, @Param("limit") int limit);
+
+    @Update("""
+            UPDATE nx_audit_operation_ticket
+               SET status = 'rejected', decision_reason = #{reason}, decided_at = NOW()
+             WHERE id = #{id} AND
+            """ + PENDING_RETIRED_BI_APPROVAL)
+    int rejectRetiredBiApproval(@Param("id") long id, @Param("reason") String reason);
 
     // A2 marks the ticket approved only after the listing command succeeds.
     @Select("""

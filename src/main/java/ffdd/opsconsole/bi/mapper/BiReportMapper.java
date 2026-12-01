@@ -12,14 +12,18 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 public interface BiReportMapper extends BaseMapper<BiReportEntity> {
-    String SNAPSHOT_AVAILABLE = """
+    String INLINE_SNAPSHOT_AVAILABLE = """
             CASE
-                WHEN EXISTS (SELECT 1 FROM nx_bi_report_artifact artifact
-                              WHERE artifact.report_id = nx_admin_fourth_batch_report.report_id) THEN TRUE
                 WHEN snapshot_csv IS NULL
                   OR CAST(LEFT(snapshot_csv, 7) AS BINARY) = CAST('@MINIO:' AS BINARY) THEN FALSE
                 ELSE REGEXP_LIKE(snapshot_csv, '[^[:space:]]')
             END
+            """;
+    String SNAPSHOT_REGISTERED = """
+            (EXISTS (SELECT 1 FROM nx_bi_report_artifact artifact
+                      WHERE artifact.report_id = nx_admin_fourth_batch_report.report_id)
+             OR (""" + INLINE_SNAPSHOT_AVAILABLE + """
+            ))
             """;
 
     @Update("""
@@ -102,9 +106,9 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
     @Select("SELECT snapshot_csv FROM nx_admin_fourth_batch_report WHERE module_code = 'L5' AND report_id = #{reportId} AND is_deleted = 0 LIMIT 1")
     String findSnapshotCsv(@Param("reportId") String reportId);
 
-    @Select("SELECT " + SNAPSHOT_AVAILABLE
+    @Select("SELECT " + INLINE_SNAPSHOT_AVAILABLE
             + " FROM nx_admin_fourth_batch_report WHERE module_code = 'L5' AND report_id = #{reportId} AND is_deleted = 0")
-    Boolean hasSnapshot(@Param("reportId") String reportId);
+    Boolean hasInlineSnapshot(@Param("reportId") String reportId);
 
     @Update("UPDATE nx_admin_fourth_batch_report SET download_token_hash = #{tokenHash}, download_token_expires_at = #{expiresAt}, updated_at = NOW() WHERE module_code = 'L5' AND report_id = #{reportId} AND status = 'READY' AND is_deleted = 0")
     int updateDownloadToken(@Param("reportId") String reportId, @Param("tokenHash") String tokenHash,
@@ -666,7 +670,7 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
                    last_action AS lastAction,
                    last_action_at AS lastActionAt,
                    reason,
-                   """ + SNAPSHOT_AVAILABLE + """
+                   """ + SNAPSHOT_REGISTERED + """
                    AS snapshotAvailable,
                    created_at AS requestedAt
               FROM nx_admin_fourth_batch_report
@@ -724,7 +728,7 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
                    last_action AS lastAction,
                    last_action_at AS lastActionAt,
                    reason,
-                   """ + SNAPSHOT_AVAILABLE + """
+                   """ + SNAPSHOT_REGISTERED + """
                    AS snapshotAvailable,
                    created_at AS requestedAt
               FROM nx_admin_fourth_batch_report
@@ -749,11 +753,11 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
     @Update("""
             UPDATE nx_admin_fourth_batch_report
                SET status = #{nextStatus}, last_action = 'AUTO_RELEASE_B173', last_action_at = NOW(),
-                   reason = COALESCE(#{failureCode}, reason)
+                   reason = COALESCE(#{failureReason}, reason)
              WHERE id = #{id} AND module_code = 'L5' AND status = #{expectedStatus} AND is_deleted = 0
             """)
     int retirePendingConfirmation(@Param("id") long id, @Param("expectedStatus") String expectedStatus,
-                                  @Param("nextStatus") String nextStatus, @Param("failureCode") String failureCode);
+                                  @Param("nextStatus") String nextStatus, @Param("failureReason") String failureReason);
 
     record NetworkTreeNoteCandidate(long id, String reportId, boolean needsReplacement) {}
 

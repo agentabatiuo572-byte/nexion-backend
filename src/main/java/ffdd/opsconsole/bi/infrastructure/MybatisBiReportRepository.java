@@ -3,6 +3,7 @@ package ffdd.opsconsole.bi.infrastructure;
 
 import lombok.RequiredArgsConstructor;
 import ffdd.opsconsole.bi.domain.BiReportCreateCommand;
+import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.bi.domain.BiReportRepository;
 import ffdd.opsconsole.bi.domain.BiReportSnapshot;
 import ffdd.opsconsole.bi.domain.BiReportView;
@@ -17,6 +18,7 @@ import ffdd.opsconsole.shared.config.BusinessCalendar;
 import ffdd.opsconsole.shared.outbox.EventOutboxService;
 import ffdd.opsconsole.platform.application.A4RuntimePolicyService;
 import jakarta.annotation.PostConstruct;
+import java.io.ByteArrayInputStream;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.io.IOException;
@@ -124,9 +126,13 @@ public class MybatisBiReportRepository implements BiReportRepository {
             try (BiReportSnapshot snapshot = artifact.get()) {
                 return Optional.of(new String(snapshot.inputStream().readAllBytes(), StandardCharsets.UTF_8));
             } catch (IOException exception) {
-                throw new IllegalStateException("BI_REPORT_ARTIFACT_READ_FAILED", exception);
+                throw new BizException(503, SNAPSHOT_STORAGE_UNAVAILABLE);
             }
         }
+        return inlineSnapshotCsv(reportId);
+    }
+
+    private Optional<String> inlineSnapshotCsv(String reportId) {
         String legacy = mapper.findSnapshotCsv(reportId);
         return legacy == null || legacy.startsWith("@MINIO:")
                 ? Optional.empty()
@@ -135,13 +141,18 @@ public class MybatisBiReportRepository implements BiReportRepository {
 
     @Override
     public boolean hasSnapshot(String reportId) {
-        return Boolean.TRUE.equals(mapper.hasSnapshot(reportId));
+        return artifactStore.exists(reportId) || Boolean.TRUE.equals(mapper.hasInlineSnapshot(reportId));
     }
 
     @Override
     public Optional<BiReportSnapshot> openSnapshot(String reportId) {
         Optional<BiReportSnapshot> artifact = artifactStore.open(reportId);
-        return artifact.isPresent() ? artifact : BiReportRepository.super.openSnapshot(reportId);
+        if (artifact.isPresent()) return artifact;
+        return inlineSnapshotCsv(reportId).filter(StringUtils::hasText).map(csv -> {
+            byte[] bytes = csv.getBytes(StandardCharsets.UTF_8);
+            return new BiReportSnapshot("legacy-db:" + reportId, "text/csv;charset=UTF-8",
+                    bytes.length, "", new ByteArrayInputStream(bytes));
+        });
     }
 
     @Override

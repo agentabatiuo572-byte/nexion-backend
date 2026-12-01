@@ -1,5 +1,6 @@
 package ffdd.opsconsole.bi.application;
 
+import static ffdd.opsconsole.bi.domain.BiReportView.LEGACY_SNAPSHOT_RETIRED;
 
 import lombok.RequiredArgsConstructor;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -502,9 +503,7 @@ public class OpsBiService {
                 .orElse(null);
         if (report == null) return ApiResult.fail(404, "BI_REPORT_NOT_FOUND");
         boolean canDownload = "READY".equals(normalizeText(report.status())) && Boolean.TRUE.equals(report.snapshotAvailable());
-        Map<String, Object> response = "FINANCE_AGG".equals(expectedType)
-                ? exportOverview().getData() : new LinkedHashMap<>();
-        response.putAll(linked(
+        return ApiResult.ok(linked(
                 "created", report,
                 "reportId", report.reportId(),
                 "status", report.status(),
@@ -519,7 +518,6 @@ public class OpsBiService {
                 "downloadTtlHours", 24,
                 "downloadTokenPath", canDownload ? "/api/admin/bi/exports/" + report.reportId() + "/download-token" : null,
                 "alertedRoles", List.of()));
-        return ApiResult.ok(response);
     }
 
     private ApiResult<Map<String, Object>> operationsSection(
@@ -739,6 +737,10 @@ public class OpsBiService {
             return ApiResult.fail(422, "L1_EXPORT_NO_AVAILABLE_KPI");
         }
         PreparedReportSnapshot preparedSnapshot = preparedL1Snapshot != null ? preparedL1Snapshot : preparedL2Snapshot;
+        long rowCount = preparedSnapshot == null ? estimateRowCount(request) : preparedSnapshot.rowCount();
+        if (containsPii && rowCount > FINANCE_DETAIL_ROW_CAP) {
+            return ApiResult.fail(422, "FINANCE_DETAIL_ROW_CAP_EXCEEDED");
+        }
         String reportId = "EXP-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
         BiReportView created = reportRepository.createReport(new BiReportCreateCommand(
                 reportId,
@@ -748,7 +750,7 @@ public class OpsBiService {
                 "REGULATORY".equals(reportType) ? "PDF" : "CSV",
                 reportScope(request, l1Selection),
                 trimOrDefault(request.fields(), "聚合指标"),
-                preparedSnapshot == null ? estimateRowCount(request) : preparedSnapshot.rowCount(),
+                rowCount,
                 containsPii,
                 containsPii ? maskingPolicy : "NONE",
                 "READY",
@@ -841,6 +843,9 @@ public class OpsBiService {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "UNSUPPORTED_L_REPORT_ACTION");
         }
         BiReportView originReport = StringUtils.hasText(reportId) ? reportRepository.findReport(reportId.trim()).orElse(null) : null;
+        if (originReport != null && originReport.legacySnapshotRetired()) {
+            return ApiResult.fail(410, LEGACY_SNAPSHOT_RETIRED);
+        }
         String originDomain = originReport == null ? null : switch (normalizeText(originReport.type())) {
             case "KPI_SERIES" -> "L1";
             case "FUNNEL_COHORT" -> "L2";
@@ -886,16 +891,19 @@ public class OpsBiService {
         if (report == null) {
             return ApiResult.fail(404, "BI_REPORT_NOT_FOUND");
         }
+        if (report.legacySnapshotRetired()) {
+            return ApiResult.fail(410, LEGACY_SNAPSHOT_RETIRED);
+        }
         if (!isSupportedAggregateReport(report)
                 && !"REGULATORY".equals(normalizeText(report.type()))
                 && !"NETWORK_TREE".equals(normalizeText(report.type()))) {
             return ApiResult.fail(OpsErrorCode.RETIRED_FEATURE.httpStatus(), "L5_EXPORT_TYPE_NOT_AVAILABLE");
         }
-        if (!reportRepository.hasSnapshot(report.reportId())) {
-            return ApiResult.fail(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(), "REPORT_SNAPSHOT_NOT_AVAILABLE");
-        }
         if (!permissionCache.getPermissionCodes(adminId).contains(reportAccessPermission(report))) {
             return ApiResult.fail(403, "PERMISSION_DENIED");
+        }
+        if (!reportRepository.hasSnapshot(report.reportId())) {
+            return ApiResult.fail(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(), "REPORT_SNAPSHOT_NOT_AVAILABLE");
         }
         String nextStatus = nextStatus(report, normalizedAction);
         if (nextStatus == null) {
@@ -938,6 +946,7 @@ public class OpsBiService {
         if (!isDownloadableReport(report)) {
             return ApiResult.fail(OpsErrorCode.RETIRED_FEATURE.httpStatus(), "L5_EXPORT_TYPE_NOT_AVAILABLE");
         }
+        if (report.legacySnapshotRetired()) return ApiResult.fail(410, LEGACY_SNAPSHOT_RETIRED);
         if (!"READY".equals(normalizeText(report.status()))) {
             return ApiResult.fail(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(), OpsErrorCode.INVALID_STATE_TRANSITION.name());
         }
@@ -980,6 +989,7 @@ public class OpsBiService {
         if (!isDownloadableReport(report)) {
             return ApiResult.fail(OpsErrorCode.RETIRED_FEATURE.httpStatus(), "L5_EXPORT_TYPE_NOT_AVAILABLE");
         }
+        if (report.legacySnapshotRetired()) return ApiResult.fail(410, LEGACY_SNAPSHOT_RETIRED);
         if (!"READY".equals(normalizeText(report.status()))) {
             return ApiResult.fail(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(), OpsErrorCode.INVALID_STATE_TRANSITION.name());
         }
@@ -1032,6 +1042,7 @@ public class OpsBiService {
         if (!isDownloadableReport(report)) {
             return ApiResult.fail(OpsErrorCode.RETIRED_FEATURE.httpStatus(), "L5_EXPORT_TYPE_NOT_AVAILABLE");
         }
+        if (report.legacySnapshotRetired()) return ApiResult.fail(410, LEGACY_SNAPSHOT_RETIRED);
         if (!"READY".equals(normalizeText(report.status()))) {
             return ApiResult.fail(
                     OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(),
@@ -1465,11 +1476,6 @@ public class OpsBiService {
         String maskingPolicy = normalizeMaskingPolicy(request.maskPolicy());
         if ("DECRYPTED".equals(maskingPolicy)) {
             return ApiResult.fail(OpsErrorCode.RETIRED_FEATURE.httpStatus(), "DECRYPTED_PII_EXPORT_BLOCKED");
-        }
-        long count = ledgerRepository.countLedgerBills(
-                null, null, null, null, null, selection.from(), selection.to());
-        if (count > FINANCE_DETAIL_ROW_CAP) {
-            return ApiResult.fail(422, "FINANCE_DETAIL_ROW_CAP_EXCEEDED");
         }
         return null;
     }

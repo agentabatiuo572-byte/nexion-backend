@@ -5,6 +5,7 @@ import ffdd.opsconsole.platform.infrastructure.AuditObjectLockEntity;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -86,6 +87,12 @@ public interface AuditObjectLockMapper extends BaseMapper<AuditObjectLockEntity>
             WHERE ticket_id = #{ticketId} AND is_deleted = 0 LIMIT 1
             """)
     AuditObjectLockEntity selectByTicketId(@Param("ticketId") String ticketId);
+
+    @Delete("""
+            DELETE FROM nx_audit_object_lock
+             WHERE ticket_id = #{ticketId} AND target_domain = 'L' AND target_type = 'report' AND is_deleted = 0
+            """)
+    void deleteBiReportLocks(@Param("ticketId") String ticketId);
 
     @Select("""
             SELECT * FROM nx_audit_object_lock

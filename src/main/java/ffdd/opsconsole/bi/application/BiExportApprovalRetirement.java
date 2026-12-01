@@ -1,13 +1,19 @@
 package ffdd.opsconsole.bi.application;
 
+import static ffdd.opsconsole.bi.domain.BiReportRepository.SNAPSHOT_STORAGE_UNAVAILABLE;
+import static ffdd.opsconsole.bi.domain.BiReportView.LEGACY_SNAPSHOT_RETIRED;
+import static ffdd.opsconsole.bi.domain.BiReportView.LEGACY_SNAPSHOT_RETIREMENT_REASON;
+
 import ffdd.opsconsole.bi.domain.BiReportRepository;
 import ffdd.opsconsole.bi.mapper.BiReportMapper;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
+import ffdd.opsconsole.shared.exception.BizException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
@@ -16,6 +22,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Component
 @RequiredArgsConstructor
+@Slf4j
 public class BiExportApprovalRetirement implements ApplicationRunner {
     static final String NETWORK_TREE_NOTE = "下载链接 24 小时内有效";
     private static final String OLD_NETWORK_TREE_NOTE = "待另一管理员审批放行；下载链接 24 小时内有效";
@@ -59,10 +66,24 @@ public class BiExportApprovalRetirement implements ApplicationRunner {
     }
 
     private void convert(BiReportMapper.PendingConfirmation pending, String status) {
-        boolean hasSnapshot = repository.hasSnapshot(pending.reportId());
-        String nextStatus = hasSnapshot ? "READY" : "FAILED";
-        if (reports.retirePendingConfirmation(pending.id(), status, nextStatus,
-                hasSnapshot ? null : ORIGINAL_SNAPSHOT_MISSING) != 1) {
+        var report = repository.findReport(pending.reportId()).orElse(null);
+        if (report == null || !status.equals(report.status())) return;
+
+        String failureCode = null;
+        if (report.legacySnapshotRetired() || !report.hasMaskedSnapshotPolicy()) {
+            failureCode = LEGACY_SNAPSHOT_RETIRED;
+        } else {
+            try {
+                if (!repository.hasSnapshot(report.reportId())) failureCode = ORIGINAL_SNAPSHOT_MISSING;
+            } catch (BizException ex) {
+                if (!SNAPSHOT_STORAGE_UNAVAILABLE.equals(ex.getMessage())) throw ex;
+                log.warn("B173 will retry report {} on next startup because snapshot storage is unavailable", report.reportId());
+                return;
+            }
+        }
+        String nextStatus = failureCode == null ? "READY" : "FAILED";
+        String storedReason = LEGACY_SNAPSHOT_RETIRED.equals(failureCode) ? LEGACY_SNAPSHOT_RETIREMENT_REASON : failureCode;
+        if (reports.retirePendingConfirmation(pending.id(), status, nextStatus, storedReason) != 1) {
             return;
         }
 
@@ -70,9 +91,10 @@ public class BiExportApprovalRetirement implements ApplicationRunner {
         detail.put("fromStatus", status);
         detail.put("status", nextStatus);
         detail.put("reason", "B173 规则变更自动放行");
-        if (!hasSnapshot) {
-            detail.put("errorCode", ORIGINAL_SNAPSHOT_MISSING);
-            detail.put("failureReason", "原导出文件缺失，需要重新导出");
+        if (failureCode != null) {
+            detail.put("errorCode", failureCode);
+            detail.put("failureReason", LEGACY_SNAPSHOT_RETIRED.equals(failureCode)
+                    ? LEGACY_SNAPSHOT_RETIREMENT_REASON : "原导出文件缺失，需要重新导出");
         }
         auditLog.recordRequired(AuditLogWriteRequest.builder()
                 .action("L_BI_REPORT_AUTO_RELEASED_B173")
@@ -81,7 +103,7 @@ public class BiExportApprovalRetirement implements ApplicationRunner {
                 .bizNo(pending.reportId())
                 .actorType("SYSTEM")
                 .actorUsername("system")
-                .result(hasSnapshot ? "SUCCESS" : "FAILED")
+                .result(failureCode == null ? "SUCCESS" : "FAILED")
                 .detail(detail)
                 .build());
     }
