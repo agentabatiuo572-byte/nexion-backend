@@ -419,9 +419,10 @@ public class OpsBiService {
         }
         String hash = sha256(String.join("\u001f", normalizedPeriod, String.valueOf(normalizedDepth),
                 reason.trim(), trimOrDefault(currentActorUsername(), "")));
-        return (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.executeRetained(
+        ApiResult<Map<String, Object>> receipt = (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.executeRetained(
                 "L4_NETWORK_TREE_EXPORT", idempotencyKey.trim(), hash, ApiResult.class,
                 () -> exportNetworkTreeOnce(normalizedPeriod, normalizedDepth, reason.trim(), idempotencyKey.trim()));
+        return projectSensitiveExportReceipt(receipt, "NETWORK_TREE");
     }
 
     private ApiResult<Map<String, Object>> exportNetworkTreeOnce(
@@ -481,18 +482,44 @@ public class OpsBiService {
                 "operator", currentActorUsername(),
                 "reason", reason,
                 "format", created.format()));
-        return ApiResult.ok(linked(
-                "reportId", created.reportId(),
-                "status", created.status(),
-                "rowCount", created.rowCount(),
-                "scope", created.scope(),
-                "maskingPolicy", created.maskingPolicy(),
-                "containsPii", true,
+        return ApiResult.ok(Map.of("reportId", created.reportId()));
+    }
+
+    private ApiResult<Map<String, Object>> projectSensitiveExportReceipt(
+            ApiResult<Map<String, Object>> receipt, String expectedType) {
+        if (receipt.getCode() != 0) return receipt;
+        Map<String, Object> data = receipt.getData();
+        Object reportId = data == null ? null : data.get("reportId");
+        if (reportId == null && data != null && data.get("created") instanceof Map<?, ?> legacyReport) {
+            reportId = legacyReport.get("reportId");
+        }
+        if (!(reportId instanceof String id) || !StringUtils.hasText(id)) {
+            return ApiResult.fail(409, "BI_EXPORT_RECEIPT_UNAVAILABLE");
+        }
+        BiReportView report = reportRepository.findReport(id)
+                .filter(found -> expectedType.equals(normalizeText(found.type()))
+                        && Boolean.TRUE.equals(found.containsPii()))
+                .orElse(null);
+        if (report == null) return ApiResult.fail(404, "BI_REPORT_NOT_FOUND");
+        boolean canDownload = "READY".equals(normalizeText(report.status())) && Boolean.TRUE.equals(report.snapshotAvailable());
+        Map<String, Object> response = "FINANCE_AGG".equals(expectedType)
+                ? exportOverview().getData() : new LinkedHashMap<>();
+        response.putAll(linked(
+                "created", report,
+                "reportId", report.reportId(),
+                "status", report.status(),
+                "reason", report.reason(),
+                "rowCount", report.rowCount(),
+                "scope", report.scope(),
+                "maskingPolicy", report.maskingPolicy(),
+                "containsPii", report.containsPii(),
+                "snapshotAvailable", report.snapshotAvailable(),
                 "approvalRequired", false,
+                "canDownload", canDownload,
                 "downloadTtlHours", 24,
-                "downloadTokenPath", "/api/admin/bi/exports/" + created.reportId() + "/download-token",
-                // Nothing is delivered to these roles for this export; keep the field with no recipients.
+                "downloadTokenPath", canDownload ? "/api/admin/bi/exports/" + report.reportId() + "/download-token" : null,
                 "alertedRoles", List.of()));
+        return ApiResult.ok(response);
     }
 
     private ApiResult<Map<String, Object>> operationsSection(
@@ -667,9 +694,10 @@ public class OpsBiService {
                     "bi_l1_read", target, () -> createReportOnce(idempotencyKey.trim(), request, l1Selection));
         }
         if (financeDetail) {
-            return (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.executeRetained(
+            ApiResult<Map<String, Object>> receipt = (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.executeRetained(
                     "L_BI_REPORT_CREATE", idempotencyKey.trim(), reportRequestHash(request, null), ApiResult.class,
                     () -> createReportOnce(idempotencyKey.trim(), request, null));
+            return projectSensitiveExportReceipt(receipt, "FINANCE_AGG");
         }
         return (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.execute(
                 "L_BI_REPORT_CREATE",
@@ -759,6 +787,7 @@ public class OpsBiService {
                 "artifactStore", "MINIO",
                 "artifactSha256", snapshot.sha256(),
                 "artifactSizeBytes", snapshot.sizeBytes()));
+        if (containsPii) return ApiResult.ok(Map.of("reportId", created.reportId()));
         Map<String, Object> response = exportOverview().getData();
         response.put("created", reportRepository.findReport(created.reportId()).orElseThrow());
         return ApiResult.ok(response);

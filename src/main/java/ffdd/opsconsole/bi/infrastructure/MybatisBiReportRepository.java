@@ -135,9 +135,7 @@ public class MybatisBiReportRepository implements BiReportRepository {
 
     @Override
     public boolean hasSnapshot(String reportId) {
-        if (artifactStore.exists(reportId)) return true;
-        String legacy = mapper.findSnapshotCsv(reportId);
-        return StringUtils.hasText(legacy) && !legacy.startsWith("@MINIO:");
+        return Boolean.TRUE.equals(mapper.hasSnapshot(reportId));
     }
 
     @Override

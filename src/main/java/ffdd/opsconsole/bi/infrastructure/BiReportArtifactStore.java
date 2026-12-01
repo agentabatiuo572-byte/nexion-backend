@@ -47,10 +47,6 @@ public class BiReportArtifactStore {
         }
     }
 
-    public boolean exists(String reportId) {
-        return StringUtils.hasText(reportId) && mapper.findArtifact(reportId.trim()) != null;
-    }
-
     public Optional<BiReportSnapshot> open(String reportId) {
         if (!StringUtils.hasText(reportId)) return Optional.empty();
         BiReportArtifactMapper.ArtifactRow row = mapper.findArtifact(reportId.trim());

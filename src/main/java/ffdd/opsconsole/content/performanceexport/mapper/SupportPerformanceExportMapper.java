@@ -78,9 +78,21 @@ public interface SupportPerformanceExportMapper {
     @Select("SELECT " + TASK_COLUMNS + " FROM nx_support_performance_export_task WHERE id=#{id} AND is_deleted=0")
     TaskRow findTask(@Param("id") Long id);
 
-    @Select("SELECT id FROM nx_support_performance_export_task"
-            + " WHERE status IN ('PENDING_APPROVAL','APPROVED') AND is_deleted=0 ORDER BY id")
-    List<Long> legacyGenerationTaskIds();
+    record LegacyGenerationTask(long id, LocalDateTime createdAt) {}
+
+    @Select("""
+            <script>
+            SELECT id, created_at AS createdAt FROM nx_support_performance_export_task
+             WHERE status = #{status} AND is_deleted = 0
+             <if test="after != null">
+               AND (created_at > #{after.createdAt} OR (created_at = #{after.createdAt} AND id > #{after.id}))
+             </if>
+             ORDER BY created_at, id LIMIT #{limit}
+            </script>
+            """)
+    List<LegacyGenerationTask> legacyGenerationTasks(@Param("status") String status,
+                                                     @Param("after") LegacyGenerationTask after,
+                                                     @Param("limit") int limit);
 
     @Select("SELECT " + TASK_COLUMNS + " FROM nx_support_performance_export_task"
             + " WHERE id=#{id} AND status IN ('PENDING_APPROVAL','APPROVED') AND is_deleted=0 FOR UPDATE")

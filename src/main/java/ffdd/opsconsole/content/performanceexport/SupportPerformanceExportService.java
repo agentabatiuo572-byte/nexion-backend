@@ -62,6 +62,7 @@ public class SupportPerformanceExportService {
     static final int MAX_REASON_CHARS = 200;
     private static final int TOKEN_HOURS = 24;
     private static final int FILE_RETENTION_DAYS = 7;
+    private static final int LEGACY_TASK_PAGE_SIZE = 100;
     private static final String COLUMN_LABELS_V2 = "v2:";
 
     private final SupportPerformanceExportMapper mapper;
@@ -229,11 +230,19 @@ public class SupportPerformanceExportService {
 
     void finishLegacyTasks() {
         TransactionTemplate transaction = new TransactionTemplate(transactions);
-        for (Long taskId : mapper.legacyGenerationTaskIds()) {
-            transaction.executeWithoutResult(status -> {
-                TaskRow task = mapper.lockLegacyGenerationTask(taskId);
-                if (task != null) generateFrozenFile(task, () -> frozenTable(task));
-            });
+        for (String status : List.of("PENDING_APPROVAL", "APPROVED")) {
+            SupportPerformanceExportMapper.LegacyGenerationTask after = null;
+            while (true) {
+                var page = mapper.legacyGenerationTasks(status, after, LEGACY_TASK_PAGE_SIZE);
+                for (var candidate : page) {
+                    transaction.executeWithoutResult(tx -> {
+                        TaskRow task = mapper.lockLegacyGenerationTask(candidate.id());
+                        if (task != null) generateFrozenFile(task, () -> frozenTable(task));
+                    });
+                }
+                if (page.size() < LEGACY_TASK_PAGE_SIZE) break;
+                after = page.get(page.size() - 1);
+            }
         }
     }
 
