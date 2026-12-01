@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
 import ffdd.opsconsole.finance.cregis.CregisFundsPreparationService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import java.util.Map;
@@ -14,8 +15,11 @@ public class CregisFundsPreparationController {
     private static final String READ = "hasAuthority('finance_d1_read')";
     private static final String WRITE = READ + " and hasAuthority('finance_d1_channel_manage') and hasAuthority('finance_d2_withdrawal_approve')";
     private final CregisFundsPreparationService service;
+    private final D1CustomerIdentityService d1Customers;
     @GetMapping("/status") @PreAuthorize(READ)
-    public ApiResult<Map<String,Object>> status(@RequestParam(defaultValue="BEP20") String network) { return ApiResult.ok(service.status(network)); }
+    public ApiResult<Map<String,Object>> status(@RequestParam(defaultValue="BEP20") String network) {
+        return ApiResult.ok(d1Customers.page(service.status(network), "sources"));
+    }
     @GetMapping("/plans") @PreAuthorize(READ)
     public ApiResult<Map<String,Object>> plans(@RequestParam(defaultValue="BEP20") String network,
             @RequestParam(defaultValue="0") long beforeId,@RequestParam(defaultValue="20") int limit) {

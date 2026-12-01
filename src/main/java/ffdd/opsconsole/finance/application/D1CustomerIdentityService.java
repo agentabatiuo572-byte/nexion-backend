@@ -25,19 +25,37 @@ public class D1CustomerIdentityService {
     private final SupportCustomerProfileMapper profiles;
     private final ObjectStorageService storage;
 
+    public Map<String, Object> page(Map<String, Object> page, String... rowsKeys) {
+        return pageBy(page, "userId", rowsKeys);
+    }
+
     @SuppressWarnings("unchecked")
-    public Map<String, Object> page(Map<String, Object> page, String rowsKey) {
-        List<Map<String, Object>> rows = (List<Map<String, Object>>) page.get(rowsKey);
-        if (rows == null || rows.isEmpty()) return page;
-        var customers = customers(rows.stream().map(D1CustomerIdentityService::userId).toList());
+    public Map<String, Object> pageBy(Map<String, Object> page, String userIdKey, String... rowsKeys) {
+        var sections = new LinkedHashMap<String, List<Map<String, Object>>>();
+        for (String key : rowsKeys) {
+            List<Map<String, Object>> rows = (List<Map<String, Object>>) page.get(key);
+            if (rows != null && !rows.isEmpty()) sections.put(key, rows);
+        }
+        if (sections.isEmpty()) return page;
+        var customers = customers(sections.values().stream().flatMap(List::stream)
+                .map(row -> userId(row, userIdKey)).toList());
         var result = new LinkedHashMap<>(page);
-        result.put(rowsKey, rows.stream().map(row -> withIdentity(row, customers)).toList());
+        sections.forEach((key, rows) -> result.put(key, withIdentities(rows, userIdKey, customers)));
         return result;
     }
 
+    public List<Map<String, Object>> rows(List<Map<String, Object>> rows) {
+        var customers = customers(rows.stream().map(row -> userId(row, "userId")).toList());
+        return withIdentities(rows, "userId", customers);
+    }
+
     public Map<String, Object> detail(Map<String, Object> row) {
-        Long id = userId(row);
-        return withIdentity(row, id == null ? Map.of() : customers(List.of(id)));
+        return detail(row, "userId");
+    }
+
+    public Map<String, Object> detail(Map<String, Object> row, String userIdKey) {
+        Long id = userId(row, userIdKey);
+        return withIdentity(row, identity(id, id == null ? Map.of() : customers(List.of(id))));
     }
 
     public PageResult<DepositFlowView> flows(PageResult<DepositFlowView> page) {
@@ -61,8 +79,12 @@ public class D1CustomerIdentityService {
         return result;
     }
 
-    private static Map<String, Object> withIdentity(Map<String, Object> row, Map<Long, Customer> customers) {
-        var identity = identity(userId(row), customers);
+    private static List<Map<String, Object>> withIdentities(List<Map<String, Object>> rows,
+            String userIdKey, Map<Long, Customer> customers) {
+        return rows.stream().map(row -> withIdentity(row, identity(userId(row, userIdKey), customers))).toList();
+    }
+
+    private static Map<String, Object> withIdentity(Map<String, Object> row, D1CustomerIdentity identity) {
         var result = new LinkedHashMap<>(row);
         result.put("userNo", identity.userNo());
         result.put("nickname", identity.nickname());
@@ -83,8 +105,8 @@ public class D1CustomerIdentityService {
         return new D1CustomerIdentity(userNo, nickname, avatarRef, customer.supportAdvisorName());
     }
 
-    private static Long userId(Map<String, Object> row) {
-        Object value = row.get("userId");
+    private static Long userId(Map<String, Object> row, String userIdKey) {
+        Object value = row.get(userIdKey);
         return value == null || value.toString().isEmpty() ? null : Long.valueOf(value.toString());
     }
 }

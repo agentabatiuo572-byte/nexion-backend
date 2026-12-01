@@ -73,7 +73,7 @@ public class CregisDepositAdminController {
     @GetMapping("/exceptions")
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<Map<String, Object>> exceptions() {
-        return ApiResult.ok(deposits.exceptions());
+        return ApiResult.ok(d1Customers.page(deposits.exceptions(), "uncertainAddresses", "heldDeposits", "reviewCases"));
     }
 
     @GetMapping("/deposits")
@@ -180,7 +180,7 @@ public class CregisDepositAdminController {
     @GetMapping("/review-cases")
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<List<Map<String, Object>>> reviewCases() {
-        return ApiResult.ok(reviews.cases());
+        return ApiResult.ok(d1Customers.rows(reviews.cases()));
     }
 
     @GetMapping("/address-resolutions/{addressId}")
@@ -215,14 +215,14 @@ public class CregisDepositAdminController {
     @GetMapping("/review-cases/before/{beforeId}")
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<List<Map<String, Object>>> reviewCasesBefore(@PathVariable long beforeId) {
-        return ApiResult.ok(reviews.casesBefore(beforeId));
+        return ApiResult.ok(d1Customers.rows(reviews.casesBefore(beforeId)));
     }
 
     @GetMapping("/review-evidence/{cid}")
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<Map<String, Object>> reviewEvidence(@PathVariable long cid,
             @RequestParam(required=false) String network) {
-        return ApiResult.ok(reviews.preview(reviewNetwork(network),cid));
+        return ApiResult.ok(d1Customers.detail(reviews.preview(reviewNetwork(network),cid)));
     }
 
     @GetMapping("/switch-cases")
