@@ -16,6 +16,7 @@ import io.minio.http.Method;
 import java.io.InputStream;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -73,16 +74,36 @@ public class ObjectStorageService {
     public InputStream get(String objectKey) {
         validateObjectKey(objectKey);
         try {
-            return minioClient.getObject(GetObjectArgs.builder()
-                    .bucket(bucket())
-                    .object(objectKey.trim())
-                    .build());
+            return readObject(objectKey);
         } catch (Exception ex) {
-            log.warn("Object storage download failed, endpoint={}, bucket={}, objectKey={}, errorType={}, error={}",
-                    properties.getEndpoint(), bucket(), objectKey,
-                    ex.getClass().getName(), ex.getMessage(), ex);
-            throw new BizException(500, storageFailureMessage("下载", ex));
+            throw downloadFailure(objectKey, ex);
         }
+    }
+
+    public Optional<InputStream> getIfPresent(String objectKey) {
+        validateObjectKey(objectKey);
+        try {
+            return Optional.of(readObject(objectKey));
+        } catch (ErrorResponseException ex) {
+            if (isMissingObject(ex)) return Optional.empty();
+            throw downloadFailure(objectKey, ex);
+        } catch (Exception ex) {
+            throw downloadFailure(objectKey, ex);
+        }
+    }
+
+    private InputStream readObject(String objectKey) throws Exception {
+        return minioClient.getObject(GetObjectArgs.builder()
+                .bucket(bucket())
+                .object(objectKey.trim())
+                .build());
+    }
+
+    private BizException downloadFailure(String objectKey, Exception ex) {
+        log.warn("Object storage download failed, endpoint={}, bucket={}, objectKey={}, errorType={}, error={}",
+                properties.getEndpoint(), bucket(), objectKey,
+                ex.getClass().getName(), ex.getMessage(), ex);
+        return new BizException(500, storageFailureMessage("下载", ex));
     }
 
     /**
@@ -98,12 +119,7 @@ public class ObjectStorageService {
                     .build());
             return true;
         } catch (ErrorResponseException ex) {
-            String code = ex.errorResponse() == null ? "" : ex.errorResponse().code();
-            if ("NoSuchKey".equalsIgnoreCase(code)
-                    || "NoSuchObject".equalsIgnoreCase(code)
-                    || "NotFound".equalsIgnoreCase(code)) {
-                return false;
-            }
+            if (isMissingObject(ex)) return false;
             log.warn("Object storage existence check failed, endpoint={}, bucket={}, objectKey={}, errorType={}, error={}",
                     properties.getEndpoint(), bucket(), objectKey,
                     ex.getClass().getName(), ex.getMessage(), ex);
@@ -114,6 +130,13 @@ public class ObjectStorageService {
                     ex.getClass().getName(), ex.getMessage(), ex);
             throw new BizException(500, storageFailureMessage("校验", ex));
         }
+    }
+
+    private static boolean isMissingObject(ErrorResponseException ex) {
+        String code = ex.errorResponse() == null ? "" : ex.errorResponse().code();
+        return "NoSuchKey".equalsIgnoreCase(code)
+                || "NoSuchObject".equalsIgnoreCase(code)
+                || "NotFound".equalsIgnoreCase(code);
     }
 
     public void remove(String objectKey) {

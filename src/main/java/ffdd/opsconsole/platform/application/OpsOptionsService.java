@@ -144,7 +144,6 @@ public class OpsOptionsService {
     private List<AdminOption> reportStatusOptions() {
         return List.of(
                 AdminOption.of("全部", "ALL", Map.of("statuses", List.of())),
-                AdminOption.of("待确认", "PENDING_CONFIRM,PENDING_SPLIT_CONFIRM", Map.of("statuses", List.of("PENDING_CONFIRM", "PENDING_SPLIT_CONFIRM"))),
                 AdminOption.of("生成中", "GENERATING", Map.of("statuses", List.of("GENERATING"))),
                 AdminOption.of("可下载", "READY", Map.of("statuses", List.of("READY"))));
     }

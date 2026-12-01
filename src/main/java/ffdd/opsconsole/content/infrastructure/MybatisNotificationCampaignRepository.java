@@ -1,5 +1,7 @@
 package ffdd.opsconsole.content.infrastructure;
 
+import ffdd.opsconsole.shared.i18n.AppDisplayText;
+
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import ffdd.opsconsole.content.domain.NotificationCampaignRepository;
 import ffdd.opsconsole.content.domain.NotificationCampaignRow;
@@ -158,8 +160,18 @@ public class MybatisNotificationCampaignRepository implements NotificationCampai
         if (!phaseMatches(target, currentPhase)) {
             return 0;
         }
-        String bodyVi = localizedBody(entity.getBodyVi(), entity.getBodyZh());
         String bodyEn = entity.getBodyEn();
+        String bodyVi = localizedBody(entity.getBodyVi(), bodyEn);
+        String ctaLabel = text(entity.getCtaLabel());
+        var translations = new java.util.HashMap<>(NotificationTranslation.read(entity.getTranslationsJson()));
+        translations.replaceAll((language, translation) -> AppDisplayText.containsHan(translation.ctaLabel())
+                ? new NotificationTranslation(translation.title(), translation.body(), "") : translation);
+        if (AppDisplayText.containsHan(ctaLabel)) {
+            var english = translations.get("en");
+            if (english == null || english.ctaLabel().isBlank()) {
+                translations.put("en", new NotificationTranslation("", "", "View details"));
+            }
+        }
         int inserted = campaignMapper.insertLocalizedCampaignNotifications(
                 bizNo,
                 entity.getKind(),
@@ -168,12 +180,12 @@ public class MybatisNotificationCampaignRepository implements NotificationCampai
                 target.registrationDaysMin(),
                 localizedTitle(entity.getBodyZh(), entity.getName()),
                 localizedContent(entity.getBodyZh()),
-                localizedTitle(bodyVi, entity.getName()),
-                localizedContent(bodyVi),
+                localizedTitle(bodyVi, "UVEL notification"),
+                localizedBody(localizedContent(bodyVi), "Open UVEL to view your notification."),
                 localizedTitle(bodyEn, "UVEL notification"),
                 localizedBody(localizedContent(bodyEn), "Open UVEL to view your notification."),
-                entity.getTranslationsJson(),
-                text(entity.getCtaLabel()),
+                NotificationTranslation.json(translations),
+                ctaLabel,
                 text(entity.getCtaHref()),
                 now);
         campaignMapper.markCampaignNotificationsDelivered(bizNo, now);

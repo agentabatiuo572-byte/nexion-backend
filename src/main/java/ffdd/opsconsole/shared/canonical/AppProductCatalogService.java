@@ -1,5 +1,7 @@
 package ffdd.opsconsole.shared.canonical;
 
+import ffdd.opsconsole.shared.i18n.AppDisplayText;
+
 import static ffdd.opsconsole.shared.canonical.StorefrontSeriesRepresentatives.canonicalProductType;
 import static ffdd.opsconsole.shared.canonical.StorefrontSeriesRepresentatives.hasValidRenderData;
 import static ffdd.opsconsole.shared.canonical.StorefrontSeriesRepresentatives.purchaseStatus;
@@ -127,7 +129,8 @@ public class AppProductCatalogService {
                     .filter(series -> series.enabled() && series.showInLadder())
                     .map(series -> {
                         var representative = representatives.get(series.code());
-                        return new LadderSeries(series.code(), series.name(), series.ruleFamily(),
+                        String name = AppDisplayText.containsHan(series.name()) ? series.code() : series.name();
+                        return new LadderSeries(series.code(), name, series.ruleFamily(),
                                 representative == null ? null : representative.productNo());
                     }).toList());
             return ApiResult.ok(response);

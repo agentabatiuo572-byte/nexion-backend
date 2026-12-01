@@ -5963,6 +5963,7 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
                 : (StringUtils.hasText(request.id()) ? request.id().trim() : "vc-" + Instant.now().toEpochMilli());
         id = normalizeVoucherId(id);
         String name = normalizePlainText(request.name(), 80);
+        AppDisplayText.requireNoHan("name", name);
         String type = requireText(request.type(), "VOUCHER_TYPE_REQUIRED").toLowerCase(Locale.ROOT);
         if (!Set.of("fixed", "percent").contains(type)) {
             throw new IllegalArgumentException("VOUCHER_TYPE_INVALID");

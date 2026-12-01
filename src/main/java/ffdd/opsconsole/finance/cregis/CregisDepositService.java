@@ -527,13 +527,15 @@ public class CregisDepositService {
             Map<String,Object> gate=db.lockProvisionGate();
             if(gate==null || !"IDLE".equals(gate.get("state")) || !on(gate,"assignEnabled") || !on(gate,"creditEnabled")
                     || !depositEnabledLocked(network)) return 0;
+            var policyNetwork = poolPolicyNetwork(network);
+            var raw=db.poolPolicy(policyNetwork);
+            if(poolSubmissionPaused(raw)) return 0;
             if (network.sharesEvmAddress()) {
                 db.cancelNetworkQueue(config.getProjectId(),network.otherEvmNetwork().chainId());
                 db.cancelLegacyErc20Queue(config.getProjectId());
             }
-            var policyNetwork = poolPolicyNetwork(network);
-            var raw=db.poolPolicy(policyNetwork);var policy=CregisAddressPoolPolicy.from(raw);
-            if((automatic && !policy.enabled()) || submissionCoolingDown(raw)) return 0;
+            var policy=CregisAddressPoolPolicy.from(raw);
+            if(automatic && !policy.enabled()) return 0;
             int available=db.availableAddressCount(config.getProjectId(),network.chainId());
             boolean active=on(raw,"refillActive") || available<policy.lowWatermark();
             if(available>=policy.target()) {db.setPoolRefillActive(policyNetwork,false);return 0;}
@@ -558,7 +560,7 @@ public class CregisDepositService {
             if (userId>0 && (userAddress(network,userId)!=null
                     || !java.util.Objects.equals(expectedSibling,userAddress(network.otherEvmNetwork(),userId)))) return;
             var raw = db.poolPolicy(poolPolicyNetwork(network));
-            if (!CregisAddressPoolPolicy.from(raw).enabled() || submissionCoolingDown(raw)
+            if (!CregisAddressPoolPolicy.from(raw).enabled() || poolSubmissionPaused(raw)
                     || db.fallbackAddressPending(config.getProjectId(),network.chainId())>0) return;
             if (db.enqueuePoolAddress(config.getProjectId(),network.chainId(),"evm-fallback-"+UUID.randomUUID())!=1)
                 throw new IllegalStateException("CREGIS_ADDRESS_QUEUE_INSERT_FAILED");
@@ -577,7 +579,7 @@ public class CregisDepositService {
 
     private boolean submitQueuedAddress(CregisNetwork network,boolean fallbackOnly) {
         var policyNetwork = poolPolicyNetwork(network);
-        if(submissionCoolingDown(db.poolPolicy(policyNetwork))) return false;
+        if(poolSubmissionPaused(db.poolPolicy(policyNetwork))) return false;
         if(db.queuedAddressCount(config.getProjectId(),network.chainId())==0) return false;
         var coins = router.provider().projectCoins();
         if(!addressAssetAvailable(network,coins)) throw new BizException(503,"CREGIS_PROJECT_COIN_UNAVAILABLE");
@@ -589,7 +591,7 @@ public class CregisDepositService {
             var gate=db.lockProvisionGate();
             if(gate==null || !"IDLE".equals(gate.get("state")) || !on(gate,"assignEnabled") || !on(gate,"creditEnabled") || !depositEnabledLocked(network)) return null;
             var raw=db.poolPolicy(policyNetwork);var policy=CregisAddressPoolPolicy.from(raw);
-            if(submissionCoolingDown(raw) || db.submittingAddressCount(config.getProjectId(),network.chainId())>=policy.concurrency()) return null;
+            if(poolSubmissionPaused(raw) || db.submittingAddressCount(config.getProjectId(),network.chainId())>=policy.concurrency()) return null;
             var row=fallbackOnly ? db.lockFallbackQueuedAddress(config.getProjectId(),network.chainId())
                     : db.lockQueuedAddress(config.getProjectId(),network.chainId());
             if(row==null || row.isEmpty()) return null;
@@ -655,8 +657,9 @@ public class CregisDepositService {
         }
     }
 
-    private boolean submissionCoolingDown(Map<String,Object> raw) {
-        return raw!=null && raw.get("retryAfter") instanceof Number until && until.longValue()>System.currentTimeMillis();
+    private boolean poolSubmissionPaused(Map<String,Object> raw) {
+        return raw != null && ("CREGIS_ADDRESS_QUOTA_EXCEEDED".equals(raw.get("lastError"))
+                || raw.get("retryAfter") instanceof Number until && until.longValue() > System.currentTimeMillis());
     }
 
     public List<Map<String, Object>> deposits(long userId) {

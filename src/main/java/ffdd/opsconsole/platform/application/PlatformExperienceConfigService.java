@@ -1,5 +1,7 @@
 package ffdd.opsconsole.platform.application;
 
+import ffdd.opsconsole.shared.i18n.AppDisplayText;
+
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -182,6 +184,9 @@ public class PlatformExperienceConfigService {
     private ApiResult<PlatformExperienceConfigView> updateOnce(
             String idempotencyKey, PlatformExperienceConfigUpdateRequest request, List<String> languages,
             List<String> operatingLanguages) {
+        for (ShareChannelRequest channel : request.channels()) {
+            AppDisplayText.requireNoHan("textTemplate", channel.textTemplate());
+        }
         long current = readVersion(true).orElse(0L);
         if (request.expectedVersion() == null || request.expectedVersion() != current) {
             return ApiResult.fail(409, "PLATFORM_EXPERIENCE_VERSION_CONFLICT");
@@ -202,18 +207,20 @@ public class PlatformExperienceConfigService {
         Map<String, String> notes = new LinkedHashMap<>();
         if ("official".equals(trim(download.source()))) {
             notes.putAll(download.releaseNotes());
-            notes.putIfAbsent("vi", "");
-            String chineseNotes = notes.get("zh");
-            boolean blankChineseNotes = isLocalizedBlank(chineseNotes);
-            if (blankChineseNotes && !nextOperatingLanguages.contains("zh")) {
-                notes.put("zh", notes.get("en"));
-            } else if (blankChineseNotes || !StringUtils.hasText(chineseNotes)) {
+            if (nextOperatingLanguages.stream().anyMatch(language -> isLocalizedBlank(notes.get(language)))) {
                 return ApiResult.fail(422, "PLATFORM_EXPERIENCE_RELEASE_METADATA_REQUIRED");
             }
+            AppDisplayText.requireNoHan("releaseNotes.en", notes.get("en"));
+            AppDisplayText.requireNoHan("releaseNotes.vi", notes.get("vi"));
         } else {
             Map<String, String> supplied = download.releaseNotes() == null ? Map.of() : download.releaseNotes();
             for (String language : OPERATING_LANGUAGE_CODES) {
                 notes.put(language, Objects.toString(supplied.get(language), ""));
+            }
+        }
+        for (String language : List.of("zh", "vi")) {
+            if (isLocalizedBlank(notes.get(language))) {
+                notes.put(language, nextOperatingLanguages.contains(language) ? "" : notes.getOrDefault("en", ""));
             }
         }
         PlatformComputeConfigView.ShareConfig next = toShare(request, download, Map.copyOf(notes));

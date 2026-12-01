@@ -72,7 +72,8 @@ public interface ConversationMessageMapper extends BaseMapper<ConversationMessag
     @Select("""
             SELECT msg.id,msg.conversation_id AS conversationId,msg.conversation_no AS conversationNo,
                    sender_id AS senderId,sender_type AS senderType,""" + SENDER_NAME + """
-              ,content,
+              ,CASE WHEN COALESCE(msg.support_kind,h.kind)='LINK' AND msg.content='打开链接'
+                    THEN '' ELSE msg.content END AS content,
                    COALESCE(receipt.receipt_status, CASE WHEN msg.sender_type IN ('agent','user') THEN 'sent' ELSE NULL END) AS receiptStatus,
                    msg.created_at AS createdAt,
               h.assignment_id AS assignmentId,COALESCE(msg.support_kind,h.kind,'TEXT') AS kind,COALESCE(h.intent,'SERVICE') AS intent,
@@ -100,7 +101,8 @@ public interface ConversationMessageMapper extends BaseMapper<ConversationMessag
             SELECT recent.id,recent.conversation_id AS conversationId,recent.conversation_no AS conversationNo,
                    recent.sender_id AS senderId,recent.sender_type AS senderType,""" + SENDER_NAME + """
               ,
-                   recent.content,
+                   CASE WHEN COALESCE(recent.support_kind,h.kind)='LINK' AND recent.content='打开链接'
+                        THEN '' ELSE recent.content END AS content,
                    COALESCE(receipt.receipt_status, CASE WHEN recent.sender_type IN ('agent','user') THEN 'sent' ELSE NULL END) AS receiptStatus,
                    recent.created_at AS createdAt,
               h.assignment_id AS assignmentId,COALESCE(recent.support_kind,h.kind,'TEXT') AS kind,COALESCE(h.intent,'SERVICE') AS intent,
@@ -137,7 +139,8 @@ public interface ConversationMessageMapper extends BaseMapper<ConversationMessag
             SELECT recent.id,recent.conversation_id AS conversationId,recent.conversation_no AS conversationNo,
                    recent.sender_id AS senderId,recent.sender_type AS senderType,""" + SENDER_NAME + """
               ,
-                   recent.content,
+                   CASE WHEN COALESCE(recent.support_kind,h.kind)='LINK' AND recent.content='打开链接'
+                        THEN '' ELSE recent.content END AS content,
                    COALESCE(receipt.receipt_status, CASE WHEN recent.sender_type IN ('agent','user') THEN 'sent' ELSE NULL END) AS receiptStatus,
                    recent.created_at AS createdAt,
               h.assignment_id AS assignmentId,COALESCE(recent.support_kind,h.kind,'TEXT') AS kind,COALESCE(h.intent,'SERVICE') AS intent,

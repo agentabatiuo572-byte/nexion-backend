@@ -6,6 +6,7 @@ import ffdd.opsconsole.content.domain.ConversationRepository;
 import ffdd.opsconsole.content.mapper.AppConversationClearMapper;
 import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.shared.i18n.AppDisplayText;
 import lombok.RequiredArgsConstructor;
 
 /** APP projections only. Staff repositories continue to return the full original transcript. */
@@ -42,10 +43,18 @@ public class AppConversationVisibilityService {
             lastId = last == null ? 0L : last.id();
             kind = last == null ? null : last.kind();
         }
+        if ("LINK".equals(kind) && "打开链接".equals(preview)) preview = "";
+        String storedOwnerId = peer.ownerAgentId();
+        boolean hasAdvisor = storedOwnerId != null && !"standby-pool".equals(storedOwnerId)
+                && !"unassigned".equals(storedOwnerId);
+        String ownerName = peer.ownerAgentName();
+        if (!hasAdvisor) ownerName = "";
+        else if (ownerName == null || ownerName.isBlank() || AppDisplayText.containsHan(ownerName)) ownerName = "Advisor";
         return new ContentConversationView(row.id(), row.conversationNo(), row.userId(), row.conversationType(),
-                row.status(), peer.ownerAgentId(), peer.ownerAgentName(), unread, preview, at,
+                row.status(), storedOwnerId, ownerName, unread, preview, at,
                 row.transferFromAgentId(), row.transferFromAgentName(), row.transferToType(), row.transferToId(),
-                row.transferToName(), row.transferReason(), row.transferredAt(), row.updatedAt(), row.version(),
+                AppDisplayText.containsHan(row.transferToName()) ? "" : row.transferToName(),
+                row.transferReason(), row.transferredAt(), row.updatedAt(), row.version(),
                 lastId, kind, row.archived(), null, null, peer.userScopeCleared() ? peer.throughMessageId() : null);
     }
 }

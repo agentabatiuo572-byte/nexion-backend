@@ -22,15 +22,13 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** B80-BE-06: M performance exports with exact codes, freeze, dual approval and vouchers. */
+/** M performance exports with exact codes, frozen files and download vouchers. */
 @RestController
 @RequestMapping(OpsAdminApi.ADMIN_PREFIX + "/content/support-workbench/performance-exports")
 @RequiredArgsConstructor
 public class SupportPerformanceExportController {
     private static final String READ_CODES =
             "hasAnyAuthority('service_performance_export_summary','service_performance_export_detail')";
-    private static final String VIEW_CODES =
-            "hasAnyAuthority('service_performance_export_summary','service_performance_export_detail','service_performance_export_approve')";
     private final SupportPerformanceExportService service;
 
     @GetMapping("/options")
@@ -59,7 +57,7 @@ public class SupportPerformanceExportController {
     }
 
     @GetMapping
-    @PreAuthorize(VIEW_CODES)
+    @PreAuthorize(READ_CODES)
     public ApiResult<Map<String, Object>> list(
             @RequestParam(required = false) String view,
             @RequestParam(required = false) String requestKey,
@@ -68,28 +66,20 @@ public class SupportPerformanceExportController {
         return ApiResult.ok(service.list(view, requestKey, pageNum, pageSize));
     }
 
+    @GetMapping(params = "view=APPROVALS")
+    public ApiResult<Void> retiredApprovalsView() {
+        throw new BizException(410, "EXPORT_APPROVAL_RETIRED");
+    }
+
     @GetMapping("/{taskId}")
-    @PreAuthorize(VIEW_CODES)
+    @PreAuthorize(READ_CODES)
     public ApiResult<Map<String, Object>> detail(@PathVariable String taskId) {
         return ApiResult.ok(service.detail(id(taskId)));
     }
 
-    @PostMapping("/{taskId}/decision")
-    @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read') and hasAuthority('service_performance_export_approve')")
-    public ApiResult<Map<String, Object>> decide(
-            @PathVariable String taskId,
-            @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
-            @RequestBody(required = false) Map<String, Object> request) {
-        return ApiResult.ok(audited(taskId, "DECISION", task -> service.decide(task, idempotencyKey, request)));
-    }
-
-    @PostMapping("/{taskId}/withdraw")
-    @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read') and hasAuthority('service_performance_export_detail')")
-    public ApiResult<Map<String, Object>> withdraw(
-            @PathVariable String taskId,
-            @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
-            @RequestBody(required = false) Map<String, Object> request) {
-        return ApiResult.ok(audited(taskId, "WITHDRAW", task -> service.withdraw(task, idempotencyKey, request)));
+    @PostMapping({"/{taskId}/decision", "/{taskId}/withdraw"})
+    public ApiResult<Void> retiredApprovalAction() {
+        throw new BizException(410, "EXPORT_APPROVAL_RETIRED");
     }
 
     @PostMapping("/{taskId}/download-token")
@@ -99,11 +89,8 @@ public class SupportPerformanceExportController {
     }
 
     @GetMapping("/{taskId}/command-receipt")
-    @PreAuthorize(VIEW_CODES)
-    public ApiResult<Map<String, Object>> commandReceipt(
-            @PathVariable String taskId, @RequestParam String command,
-            @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey) {
-        return ApiResult.ok(service.commandReceipt(id(taskId), command, idempotencyKey));
+    public ApiResult<Void> retiredApprovalReceipt() {
+        throw new BizException(410, "EXPORT_APPROVAL_RETIRED");
     }
 
     @GetMapping("/command-receipt")

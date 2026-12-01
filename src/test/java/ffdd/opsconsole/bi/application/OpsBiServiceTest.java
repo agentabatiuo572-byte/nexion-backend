@@ -26,8 +26,6 @@ import ffdd.opsconsole.bi.dto.BiReportActionRequest;
 import ffdd.opsconsole.bi.dto.BiReportCreateRequest;
 import ffdd.opsconsole.bi.dto.BiReportQueryRequest;
 import ffdd.opsconsole.common.api.OpsErrorCode;
-import ffdd.opsconsole.platform.domain.AuditReplayCommand;
-import ffdd.opsconsole.platform.domain.AuditReplayContext;
 import ffdd.opsconsole.platform.mapper.AuditObjectLockMapper;
 import ffdd.opsconsole.growth.facade.GrowthRhythmFacade;
 import ffdd.opsconsole.growth.facade.GrowthRhythmSnapshot;
@@ -556,34 +554,6 @@ class OpsBiServiceTest {
                 org.mockito.ArgumentMatchers.matches("[0-9a-f]{64}"),
                 org.mockito.ArgumentMatchers.eq(ApiResult.class),
                 org.mockito.ArgumentMatchers.any());
-        verify(auditLogService, never()).recordRequired(org.mockito.ArgumentMatchers.any(AuditLogWriteRequest.class));
-    }
-
-    @Test
-    void replayL5TaskApproveRoutesToApproveActionAndAudits() {
-        // 命令模式回放:l5_task_approve → reportAction(APPROVE) 分支,状态 PENDING_CONFIRM→READY
-        ApiResult<?> result = service.replay(
-                new AuditReplayCommand("L", "l5_task_approve", Map.of("reportId", "EXP-1")),
-                new AuditReplayContext("approver", "approve masked export via a2", "idem-replay-l5"));
-
-        assertThat(result.getCode()).isZero();
-        assertThat(result.getData())
-                .asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.MAP)
-                .containsEntry("status", "READY");
-        ArgumentCaptor<AuditLogWriteRequest> captor = ArgumentCaptor.forClass(AuditLogWriteRequest.class);
-        verify(auditLogService).recordRequired(captor.capture());
-        assertThat(captor.getValue().getAction()).isEqualTo("L_BI_REPORT_APPROVE");
-        assertThat(captor.getValue().getResourceId()).isEqualTo("EXP-1");
-    }
-
-    @Test
-    void replayUnknownOpReturns422Marker() {
-        ApiResult<?> result = service.replay(
-                new AuditReplayCommand("L", "bi_l5_unknown", Map.of()),
-                new AuditReplayContext("approver", "unknown op replay", "idem-replay-unknown"));
-
-        assertThat(result.getCode()).isEqualTo(422);
-        assertThat(result.getMessage()).contains("UNKNOWN_REPLAY_OP:bi_l5_unknown");
         verify(auditLogService, never()).recordRequired(org.mockito.ArgumentMatchers.any(AuditLogWriteRequest.class));
     }
 

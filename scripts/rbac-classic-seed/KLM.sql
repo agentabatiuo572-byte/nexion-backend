@@ -44,7 +44,7 @@ INSERT INTO nx_admin_permission (permission_code, permission_name, resource_type
   ('risk_k6_write', 'Janus C2-写(策略下发/规则热更新·高敏·amplifies·影响实时拦截)', 'API', '/risk/janus-c2', 'HIGH', 1, 1, 0),
   ('risk_k6_target_manage', 'Janus批准目标版本管理(高敏·仅允许HTTPS目标)',          'API', '/risk/janus-c2', 'HIGH', 1, 1, 0),
 
-  -- ===== L 域 · 数据与分析 BI（slug=bi）6 页 16 点 =====
+  -- ===== L 域 · 数据与分析 BI（slug=bi）6 页 14 点 =====
 
   -- L1 KPI 看板（2 点）
   ('bi_l1_read',                   'KPI看板-读(8项KPI序列/目标/环比)',                    'API', '/analytics/kpi',          'READ',  0, 1, 0),
@@ -57,20 +57,19 @@ INSERT INTO nx_admin_permission (permission_code, permission_name, resource_type
   -- L3 财务报表（3 点）
   ('bi_l3_read',                   '财务报表-读(收入/兑付/敞口/负债到期)',                 'API', '/analytics/financial',    'READ',  0, 1, 0),
   ('bi_l3_write',                  '财务报表-聚合汇总导出CSV(无用户明细)',                 'API', '/analytics/financial',    'WRITE', 0, 1, 0),
-  ('bi_l3_export_detail',          '导出含资金明细(高敏·PII敏感·操作确认·财务→超管)',     'API', '/analytics/financial',    'HIGH',  1, 1, 0),
+  ('bi_l3_export_detail',          '导出脱敏资金明细',                                   'API', '/analytics/financial',    'HIGH',  1, 1, 0),
 
   -- L4 设备/任务/网络报表（3 点）
   ('bi_l4_read',                   '运营报表-读(设备/任务/算力/网络团队)',                'API', '/analytics/operations',   'READ',  0, 1, 0),
   ('bi_l4_write',                  '运营报表-聚合导出CSV(无用户明细)',                    'API', '/analytics/operations',   'WRITE', 0, 1, 0),
-  ('bi_l4_export_tree',            '导出网络团队结构明细(高敏·PII敏感·userId维度·操作确认)', 'API', '/analytics/operations', 'HIGH',  1, 1, 0),
+  ('bi_l4_export_tree',            '导出脱敏网络团队结构明细',                           'API', '/analytics/operations',   'HIGH',  1, 1, 0),
 
-  -- L5 导出 & 监管报告（4 点）
+  -- L5 导出 & 监管报告（3 点）
   -- 明文 PII 导出由服务端永久阻断（OpsBiService 对 includeDecrypted/maskingPolicy=DECRYPTED
   -- 一律返回 RETIRED_FEATURE），因此不再登记任何「解密导出」权限点：登记一个没有可调用
   -- 服务端能力的权限会把角色设计、审计与后续实现引向一个不存在的明文出口。
   ('bi_l5_read',                   '导出监管报告-读(任务/安全参数/模板/排程/审计/脱敏规则)', 'API', '/analytics/export',     'READ',  0, 1, 0),
   ('bi_l5_write',                  '导出-常规写(发起/重试/下载/5安全参数/排程/新建模板)',  'API', '/analytics/export',       'WRITE', 0, 1, 0),
-  ('bi_l5_task_approve',           '操作确认放行/执行门槛(高敏·不可逆·数据出境·超限拆分)', 'API', '/analytics/export',       'HIGH',  1, 1, 0),
   ('bi_l5_regulatory_generate',    '生成监管报告(高敏·资金兑付/AML/辖区·风控→超管)', 'API', '/analytics/export',  'HIGH',  1, 1, 0),
 
   -- L6 用户行为热力图（1 点）

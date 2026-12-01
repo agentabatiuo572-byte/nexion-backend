@@ -9,7 +9,11 @@ import java.util.Map;
 import java.util.Optional;
 
 public interface BiReportRepository {
+    String SNAPSHOT_STORAGE_UNAVAILABLE = "BI_REPORT_SNAPSHOT_STORAGE_UNAVAILABLE";
+
     Map<String, Object> overview();
+
+    long countFailedReports();
 
     Map<String, Object> dashboard(String moduleCode);
 

@@ -178,7 +178,7 @@ public class AppSupportService {
             }
             DedicatedAdvisorBindingView advisor = supportAgentRepository.findActiveDedicatedAdvisor(userId).orElse(null);
             String ownerId = advisor == null ? null : String.valueOf(advisor.adminId());
-            String ownerName = advisor == null ? "待分配" : advisor.name();
+            String ownerName = advisor == null ? null : advisor.name();
             ContentConversationView created = conversationRepository.createUserConversation(
                     uniqueNo("CV-APP-", now), userId, type, SupportHumanMessageService.text(request.openingText()),
                     ownerId, ownerName, now);

@@ -1,5 +1,7 @@
 package ffdd.opsconsole.growth.application;
 
+import ffdd.opsconsole.shared.i18n.AppDisplayText;
+
 import ffdd.opsconsole.device.application.TestCloudActivationAdmission;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -345,11 +347,11 @@ public class AppGrowthEngagementService {
         Map<String, Object> projected = new LinkedHashMap<>(promo);
         String productType = promo.get("productType") == null ? "" : String.valueOf(promo.get("productType"));
         String targetDevice = promo.get("targetDevice") == null ? "" : String.valueOf(promo.get("targetDevice"));
-        if ("SHARE".equalsIgnoreCase(productType)
-                || (productType.isBlank() && (targetDevice.toUpperCase(Locale.ROOT).contains("CLOUD SHARE")
-                || targetDevice.toUpperCase(Locale.ROOT).contains("CLOUD-SHARE")))) {
-            projected.put("targetDaily", null);
-        }
+        String target = targetDevice.toUpperCase(Locale.ROOT);
+        boolean share = "SHARE".equalsIgnoreCase(productType)
+                || (productType.isBlank() && (target.contains("CLOUD SHARE") || target.contains("CLOUD-SHARE")));
+        if (share) projected.put("targetDaily", null);
+        if (AppDisplayText.containsHan(targetDevice)) projected.put("targetDevice", share ? "Cloud Share" : "Device");
         return projected;
     }
 

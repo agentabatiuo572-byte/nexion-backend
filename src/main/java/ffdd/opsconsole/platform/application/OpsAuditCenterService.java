@@ -2702,6 +2702,7 @@ public class OpsAuditCenterService {
 
     private boolean retiredOperation(AuditReplayCommand command) {
         if (command == null) return false;
+        if (AuditReplayDispatcher.isRetiredBiApproval(command)) return true;
         if ("H".equals(command.domain()) && "h2_trial_charge".equals(command.op())) return true;
         if ("E".equals(command.domain()) && "e2_task_delete".equals(command.op())) return true;
         if ("E".equals(command.domain()) && "e2_task_lifecycle_change".equals(command.op())

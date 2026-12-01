@@ -1,6 +1,7 @@
 package ffdd.opsconsole.device.application;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import ffdd.opsconsole.shared.i18n.AppDisplayText;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.platform.application.A2ReplayContext;
@@ -142,6 +143,7 @@ public class CatalogProductSeriesService {
                 || expected.longValue() < 0) throw new BizException(422, "PRODUCT_SERIES_INVALID");
         if (expected.longValue() != before.revision()) throw new BizException(409, "PRODUCT_SERIES_REVISION_CONFLICT");
         Series after = decodeRow(input.path("series"));
+        AppDisplayText.requireNoHan("name", after.name());
         Series original = before.series().stream().filter(r -> r.code().equals(after.code())).findFirst().orElse(null);
         if (original != null && !original.ruleFamily().equals(after.ruleFamily()))
             throw new BizException(409, "PRODUCT_SERIES_FAMILY_LOCKED");
