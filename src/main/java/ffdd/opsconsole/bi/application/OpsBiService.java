@@ -539,11 +539,17 @@ public class OpsBiService {
     }
 
     public ApiResult<Map<String, Object>> exportOverview() {
+        return exportOverview(true);
+    }
+
+    private ApiResult<Map<String, Object>> exportOverview(boolean includeFailureCount) {
         Map<String, Object> response = new LinkedHashMap<>(reportRepository.dashboard("L5"));
         response.put("module", "L5");
         response.put("domain", "L5");
         response.put("serverCanonical", true);
-        response.put("summary", reportRepository.overview());
+        Map<String, Object> summary = reportRepository.overview();
+        if (includeFailureCount) summary.put("failedReports", reportRepository.countFailedReports());
+        response.put("summary", summary);
         response.put("ledgerLive", ledgerLiveSummary());
         response.put("reports", reportRepository.reports(null, List.of(), 1, 20));
         response.put("capabilities", linked(
@@ -790,7 +796,7 @@ public class OpsBiService {
                 "artifactSha256", snapshot.sha256(),
                 "artifactSizeBytes", snapshot.sizeBytes()));
         if (containsPii) return ApiResult.ok(Map.of("reportId", created.reportId()));
-        Map<String, Object> response = exportOverview().getData();
+        Map<String, Object> response = exportOverview(false).getData();
         response.put("created", reportRepository.findReport(created.reportId()).orElseThrow());
         return ApiResult.ok(response);
     }

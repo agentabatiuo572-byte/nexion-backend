@@ -66,6 +66,11 @@ public class MybatisBiReportRepository implements BiReportRepository {
     }
 
     @Override
+    public long countFailedReports() {
+        return mapper.countReports(null, List.of("FAILED"));
+    }
+
+    @Override
     public Map<String, Object> dashboard(String moduleCode) {
         return switch (normalizeModule(moduleCode)) {
             case "L1" -> kpiDashboard();

@@ -13,6 +13,8 @@ public interface BiReportRepository {
 
     Map<String, Object> overview();
 
+    long countFailedReports();
+
     Map<String, Object> dashboard(String moduleCode);
 
     default Map<String, Object> l2Dashboard(String cohort, String phase, String locale, String ref) {
