@@ -72,8 +72,7 @@ public class AuditReplayDispatcher {
             Map.entry("K", Set.of("k1_cluster_freeze", "k1_cluster_release", "k1_cluster_cleared", "k1_cluster_flag",
                     "k1_release_param", "k1_earnings_release",
                     "k2_row_flag", "k2_row_blockgift", "k2_row_boardflag", "k2_row_freeze", "k3_rule_create",
-                    "k3_rule_toggle", "k3_rule_archive", "k4_user_override", "k4_user_recompute")),
-            Map.entry("L", Set.of("l5_task_approve")));
+                    "k3_rule_toggle", "k3_rule_archive", "k4_user_override", "k4_user_recompute")));
     private final List<AuditReplayable> replayables;
     @Autowired
     private WithdrawalConfigApproval withdrawalConfigApproval;
@@ -129,8 +128,14 @@ public class AuditReplayDispatcher {
                 && (specialized(cmd) || OPERATIONS.getOrDefault(cmd.domain(), Set.of()).contains(cmd.op()));
     }
 
+    static boolean isRetiredBiApproval(AuditReplayCommand cmd) {
+        return cmd != null && "L".equalsIgnoreCase(cmd.domain()) && cmd.op() != null
+                && "l5_task_approve".equalsIgnoreCase(cmd.op().trim());
+    }
+
     ApiResult<Void> validateReplayPermission(AuditReplayCommand cmd) {
         if (cmd == null || cmd.op() == null) return ApiResult.fail(422, "COMMAND_REQUIRED");
+        if (isRetiredBiApproval(cmd)) return ApiResult.fail(410, "BI_REPORT_APPROVAL_RETIRED");
         if (ffdd.opsconsole.market.application.OpsNexMarketService.isRetiredStakingReplay(cmd.domain(), cmd.op()))
             return ApiResult.fail(422, "RETIRED_FEATURE");
         if (specialized(cmd)) return ApiResult.ok();

@@ -1,0 +1,17 @@
+package ffdd.opsconsole.content.performanceexport;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.stereotype.Component;
+
+@Component
+@RequiredArgsConstructor
+class SupportPerformanceExportStartup implements ApplicationRunner {
+    private final SupportPerformanceExportService exports;
+
+    @Override
+    public void run(ApplicationArguments args) {
+        exports.finishLegacyTasks();
+    }
+}

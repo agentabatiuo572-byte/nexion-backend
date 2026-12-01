@@ -12,6 +12,20 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 public interface BiReportMapper extends BaseMapper<BiReportEntity> {
+    String INLINE_SNAPSHOT_AVAILABLE = """
+            CASE
+                WHEN snapshot_csv IS NULL
+                  OR CAST(LEFT(snapshot_csv, 7) AS BINARY) = CAST('@MINIO:' AS BINARY) THEN FALSE
+                ELSE REGEXP_LIKE(snapshot_csv, '[^[:space:]]')
+            END
+            """;
+    String SNAPSHOT_REGISTERED = """
+            (EXISTS (SELECT 1 FROM nx_bi_report_artifact artifact
+                      WHERE artifact.report_id = nx_admin_fourth_batch_report.report_id)
+             OR (""" + INLINE_SNAPSHOT_AVAILABLE + """
+            ))
+            """;
+
     @Update("""
             CREATE TABLE IF NOT EXISTS nx_admin_fourth_batch_report (
               id BIGINT PRIMARY KEY AUTO_INCREMENT,
@@ -91,6 +105,10 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
 
     @Select("SELECT snapshot_csv FROM nx_admin_fourth_batch_report WHERE module_code = 'L5' AND report_id = #{reportId} AND is_deleted = 0 LIMIT 1")
     String findSnapshotCsv(@Param("reportId") String reportId);
+
+    @Select("SELECT " + INLINE_SNAPSHOT_AVAILABLE
+            + " FROM nx_admin_fourth_batch_report WHERE module_code = 'L5' AND report_id = #{reportId} AND is_deleted = 0")
+    Boolean hasInlineSnapshot(@Param("reportId") String reportId);
 
     @Update("UPDATE nx_admin_fourth_batch_report SET download_token_hash = #{tokenHash}, download_token_expires_at = #{expiresAt}, updated_at = NOW() WHERE module_code = 'L5' AND report_id = #{reportId} AND status = 'READY' AND is_deleted = 0")
     int updateDownloadToken(@Param("reportId") String reportId, @Param("tokenHash") String tokenHash,
@@ -652,7 +670,8 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
                    last_action AS lastAction,
                    last_action_at AS lastActionAt,
                    reason,
-                   CASE WHEN snapshot_csv IS NOT NULL AND LENGTH(snapshot_csv) > 0 THEN TRUE ELSE FALSE END AS snapshotAvailable,
+                   """ + SNAPSHOT_REGISTERED + """
+                   AS snapshotAvailable,
                    created_at AS requestedAt
               FROM nx_admin_fourth_batch_report
              WHERE module_code = 'L5'
@@ -709,7 +728,8 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
                    last_action AS lastAction,
                    last_action_at AS lastActionAt,
                    reason,
-                   CASE WHEN snapshot_csv IS NOT NULL AND LENGTH(snapshot_csv) > 0 THEN TRUE ELSE FALSE END AS snapshotAvailable,
+                   """ + SNAPSHOT_REGISTERED + """
+                   AS snapshotAvailable,
                    created_at AS requestedAt
               FROM nx_admin_fourth_batch_report
              WHERE module_code = 'L5'
@@ -718,6 +738,51 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
              LIMIT 1
             """)
     BiReportView findReport(@Param("reportId") String reportId);
+
+    record PendingConfirmation(long id, String reportId) {}
+
+    @Select("""
+            SELECT id, report_id AS reportId
+              FROM nx_admin_fourth_batch_report
+             WHERE module_code = 'L5' AND status = #{status} AND id > #{afterId} AND is_deleted = 0
+             ORDER BY id LIMIT #{limit}
+            """)
+    List<PendingConfirmation> pendingConfirmations(@Param("status") String status,
+                                                    @Param("afterId") long afterId, @Param("limit") int limit);
+
+    @Update("""
+            UPDATE nx_admin_fourth_batch_report
+               SET status = #{nextStatus}, last_action = #{action}, last_action_at = NOW(),
+                   reason = COALESCE(#{failureReason}, reason)
+             WHERE id = #{id} AND module_code = 'L5' AND status = #{expectedStatus} AND is_deleted = 0
+            """)
+    int retirePendingConfirmation(@Param("id") long id, @Param("expectedStatus") String expectedStatus,
+                                  @Param("nextStatus") String nextStatus, @Param("action") String action,
+                                  @Param("failureReason") String failureReason);
+
+    record NetworkTreeNoteCandidate(long id, String reportId, boolean needsReplacement) {}
+
+    @Select("""
+            SELECT id, report_id AS reportId,
+                   CASE WHEN report_type = 'NETWORK_TREE' AND is_deleted = 0 AND note = #{oldNote}
+                        THEN TRUE ELSE FALSE END AS needsReplacement
+              FROM nx_admin_fourth_batch_report
+             WHERE module_code = 'L5' AND report_id > #{afterReportId}
+             ORDER BY report_id LIMIT #{limit}
+            """)
+    List<NetworkTreeNoteCandidate> networkTreeNoteCandidates(@Param("afterReportId") String afterReportId,
+                                                            @Param("oldNote") String oldNote, @Param("limit") int limit);
+
+    @Update("""
+            <script>
+            UPDATE nx_admin_fourth_batch_report SET note = #{replacement}, updated_at = updated_at
+             WHERE id IN
+             <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+               AND module_code = 'L5' AND report_type = 'NETWORK_TREE' AND is_deleted = 0 AND note = #{oldNote}
+            </script>
+            """)
+    void replaceRetiredNetworkTreeNotes(@Param("ids") List<Long> ids, @Param("oldNote") String oldNote,
+                                        @Param("replacement") String replacement);
 
     @Update("""
             UPDATE nx_admin_fourth_batch_report
