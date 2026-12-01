@@ -131,6 +131,7 @@ nexion:
       callback-source-ips: ${NEXION_CREGIS_CALLBACK_SOURCE_IPS:}
       bsc-rpc-url: ${NEXION_CREGIS_BSC_RPC_URL:}
       ethereum-rpc-url: ${NEXION_CREGIS_ETHEREUM_RPC_URL:}
+      ethereum-history-rpc-url: ${NEXION_CREGIS_ETHEREUM_HISTORY_RPC_URL:}
       tron-rpc-url: ${NEXION_CREGIS_TRON_RPC_URL:}
       tron-api-key: ${NEXION_CREGIS_TRON_API_KEY:}
       tron-request-min-interval-ms: ${NEXION_CREGIS_TRON_REQUEST_MIN_INTERVAL_MS:500}

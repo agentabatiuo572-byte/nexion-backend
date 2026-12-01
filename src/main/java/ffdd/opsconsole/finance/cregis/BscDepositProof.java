@@ -196,7 +196,7 @@ public final class BscDepositProof {
     }
 
     private record HistoryKey(CregisNetwork network, String address, long createdSecond, Long creationBlock) { }
-    private record HistoryProgress(Head anchor, long next, long searchEnd, int span) { }
+    private record HistoryProgress(Head anchor, long next, long searchEnd, long lookback, int span) { }
     private static final class LogRangeRejected extends IllegalStateException { }
 
     /** Legacy addresses without a watch row resume their timestamp search and contiguous log scan. */
@@ -208,6 +208,13 @@ public final class BscDepositProof {
         long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
         var key = new HistoryKey(network,address,createdSecond,creationBlock);
         var progress = historyProgress.get(key);
+        boolean useArchive = network == CregisNetwork.ERC20 && !properties.getEthereumHistoryRpcUrl().isBlank();
+        if (useArchive) {
+            JsonNode chainId = call(properties.historyRpcUrl(network),"eth_chainId","[]",deadline);
+            if (hexLong(chainId.asText()) != hexLong(network.rpcChainId())) throw invalid();
+            verifyHistoryAnchor(network,head,deadline);
+        }
+        long scanDeadline = useArchive ? deadline - Duration.ofMillis(300).toNanos() : deadline;
         if (progress != null && !progress.anchor().equals(head)) {
             var anchor = progress.anchor();
             if (anchor.number() > head.number()) throw new IllegalStateException("CREGIS_ALLOCATION_HEAD_CHANGED");
@@ -219,37 +226,63 @@ public final class BscDepositProof {
         long next = creationBlock == null ? 0 : creationBlock;
         long searchEnd = creationBlock == null ? head.number() : creationBlock;
         int span = progress == null ? properties.getChainScanBlocks() : progress.span();
+        long lookback = creationBlock == null && network == CregisNetwork.ERC20 ? span : 0;
         if (progress != null) {
             next = progress.next();
             searchEnd = progress.searchEnd();
+            lookback = progress.lookback();
         }
         List<String> recipients = List.of(address);
-        for (int requests=0; requests<HISTORY_REQUESTS_PER_ATTEMPT && System.nanoTime()<deadline; requests++) {
-            if (next < searchEnd) {
+        for (int requests=0; requests<HISTORY_REQUESTS_PER_ATTEMPT && System.nanoTime()<scanDeadline; requests++) {
+            if (lookback > 0) {
+                // Bracket creation from recent blocks before asking the node for older data.
+                long probe = Math.max(0,searchEnd-lookback);
+                long timestamp = hexLong(historyBlock(network,probe,scanDeadline).path("timestamp").asText());
+                if (timestamp < createdSecond || probe == 0) {
+                    next = timestamp < createdSecond ? probe+1 : 0;
+                    lookback = 0;
+                } else {
+                    searchEnd = probe;
+                    lookback = Math.min(head.number(),lookback*2);
+                }
+            } else if (next < searchEnd) {
                 long middle = next + (searchEnd-next)/2;
-                JsonNode block = historyBlock(network,middle,deadline);
+                JsonNode block = historyBlock(network,middle,scanDeadline);
                 if (hexLong(block.path("timestamp").asText()) < createdSecond) next = middle+1;
                 else searchEnd = middle;
             } else if (next <= head.number()) {
                 long end = Math.min(next + span - 1,head.number());
                 try {
-                    if (!scanEvm(network,next,end,recipients,deadline,true).isEmpty()) return false;
+                    if (!scanEvm(network,next,end,recipients,scanDeadline,true).isEmpty()) {
+                        if (useArchive) verifyHistoryAnchor(network,head,deadline);
+                        return false;
+                    }
                     next = end+1;
                 } catch (LogRangeRejected failure) {
                     if (end == next) throw new IllegalStateException("CREGIS_ADDRESS_HISTORY_PENDING");
                     span = (int) Math.max(1,(end-next+1)/2);
                 }
             } else {
-                return true;
+                break;
             }
-            historyProgress.put(key,new HistoryProgress(head,next,searchEnd,span));
+            if (!useArchive) historyProgress.put(key,new HistoryProgress(head,next,searchEnd,lookback,span));
         }
-        if (next >= searchEnd && next > head.number()) return true;
+        if (useArchive) {
+            verifyHistoryAnchor(network,head,deadline);
+            historyProgress.put(key,new HistoryProgress(head,next,searchEnd,lookback,span));
+        }
+        if (lookback == 0 && next >= searchEnd && next > head.number()) return true;
         throw new IllegalStateException("CREGIS_ADDRESS_HISTORY_PENDING");
     }
 
+    private void verifyHistoryAnchor(CregisNetwork network,Head head,long deadline) {
+        if (!head.hash().equals(hash(historyBlock(network,head.number(),deadline).path("hash").asText())))
+            throw new IllegalStateException("CREGIS_ALLOCATION_HEAD_CHANGED");
+    }
+
     private JsonNode historyBlock(CregisNetwork network,long number,long deadline) {
-        JsonNode block = call(network,"eth_getBlockByNumber","[\"" + hex(number) + "\",false]",deadline);
+        JsonNode block = call(properties.historyRpcUrl(network),"eth_getBlockByNumber",
+                "[\"" + hex(number) + "\",false]",deadline);
         if (!block.isObject() || hexLong(block.path("number").asText())!=number) throw invalid();
         return block;
     }
@@ -265,7 +298,8 @@ public final class BscDepositProof {
         String params = "[{\"fromBlock\":\"" + hex(from) + "\",\"toBlock\":\"" + hex(to)
                 + "\",\"address\":\"" + network.tokenId()
                 + "\",\"topics\":[\"" + TRANSFER_TOPIC + "\",null,[" + recipients + "]]}]";
-        JsonNode logs = call(network,"eth_getLogs",params,deadline);
+        JsonNode logs = historyOnly ? call(properties.historyRpcUrl(network),"eth_getLogs",params,deadline)
+                : call(network,"eth_getLogs",params,deadline);
         if (!logs.isArray()) throw invalid();
         List<Observation> found = new ArrayList<>();
         for (JsonNode log : logs) {
@@ -436,7 +470,10 @@ public final class BscDepositProof {
     }
 
     private JsonNode call(CregisNetwork network,String method, String params, long deadline) {
-        String configured = properties.rpcUrl(network);
+        return call(properties.rpcUrl(network),method,params,deadline);
+    }
+
+    private JsonNode call(String configured,String method,String params,long deadline) {
         if (configured == null || configured.isBlank()) throw invalid();
         URI uri;
         try { uri = URI.create(configured); }

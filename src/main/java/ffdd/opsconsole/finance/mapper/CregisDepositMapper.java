@@ -348,8 +348,16 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """)
     Map<String, Object> lockUnassignedAddress(@Param("projectId") long projectId,
                                                @Param("chainId") String chainId);
-    String POOL_CANDIDATE_FIELDS = "SELECT a.id,a.address,a.chain_id AS chainId,UNIX_TIMESTAMP(a.created_at) AS createdSecond ";
-    @Select(POOL_CANDIDATE_FIELDS + FREE_POOL_ADDRESSES + " ORDER BY a.chain_id=#{chainId} DESC,RAND() LIMIT 5")
+    String POOL_CANDIDATE_FIELDS = "SELECT a.id,a.address,a.chain_id AS chainId,a.request_id AS requestId,UNIX_TIMESTAMP(a.created_at) AS createdSecond ";
+    @Select(POOL_CANDIDATE_FIELDS + FREE_POOL_ADDRESSES + """
+            ORDER BY EXISTS (
+                SELECT 1 FROM nx_cregis_deposit_address other
+                 WHERE other.project_id=a.project_id AND other.address=a.address
+                   AND other.chain_id IN ('2510','60') AND other.chain_id<>a.chain_id
+                   AND other.state='UNASSIGNED' AND other.user_id IS NULL
+                   AND other.purpose='WALLET_TOPUP'
+            ) DESC,a.chain_id=#{chainId} DESC,RAND() LIMIT 5
+            """)
     List<Map<String,Object>> sharedPoolCandidates(@Param("projectId") long projectId,@Param("chainId") String chainId);
     @Select(POOL_CANDIDATE_FIELDS + FREE_POOL_ADDRESSES + " ORDER BY a.id LIMIT #{offset},1")
     Map<String,Object> peekUnassignedAddress(@Param("projectId") long projectId,@Param("chainId") String chainId,@Param("offset") int offset);
@@ -641,6 +649,19 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
              WHERE user_id=#{userId} AND chain_id=#{chainId}
             """)
     List<Map<String, Object>> addressForUser(@Param("userId") long userId, @Param("chainId") String chainId);
+
+    @Select("""
+            SELECT a.id,a.user_id AS userId FROM nx_cregis_deposit_address a
+             WHERE a.project_id=#{projectId} AND a.chain_id='2510' AND a.state='READY'
+               AND a.purpose='WALLET_TOPUP' AND a.user_id IS NOT NULL AND a.id>#{afterId}
+               AND NOT EXISTS (
+                   SELECT 1 FROM nx_cregis_deposit_address other
+                    WHERE other.user_id=a.user_id AND other.chain_id='60'
+               )
+             ORDER BY a.id LIMIT #{limit}
+            """)
+    List<Map<String,Object>> missingErc20Bindings(@Param("projectId") long projectId,
+            @Param("afterId") long afterId,@Param("limit") int limit);
 
     @Insert("""
             INSERT INTO nx_cregis_deposit_address

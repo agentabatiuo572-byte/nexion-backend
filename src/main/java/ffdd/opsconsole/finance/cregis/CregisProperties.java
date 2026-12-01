@@ -72,6 +72,9 @@ public class CregisProperties {
     /** Independent read-only Ethereum mainnet endpoint. No BSC fallback is permitted. */
     @ToString.Exclude
     private String ethereumRpcUrl = "";
+    /** Optional Ethereum mainnet archive endpoint for address-history proofs. */
+    @ToString.Exclude
+    private String ethereumHistoryRpcUrl = "";
     /** Independent TRON native HTTP API origin; wallet and walletsolidity reads only. */
     @ToString.Exclude
     private String tronRpcUrl = "";
@@ -86,6 +89,10 @@ public class CregisProperties {
     private int depositConfirmations = 15;
     public int confirmations(CregisNetwork network) { return getDepositConfirmations(); }
     public String rpcUrl(CregisNetwork network) { return switch(network) { case BEP20 -> bscRpcUrl; case ERC20 -> ethereumRpcUrl; case TRC20 -> tronRpcUrl; }; }
+    public String historyRpcUrl(CregisNetwork network) {
+        return network == CregisNetwork.ERC20 && !ethereumHistoryRpcUrl.isBlank()
+                ? ethereumHistoryRpcUrl : rpcUrl(network);
+    }
     public boolean networkConfigured(CregisNetwork network) { return rpcUrl(network)!=null && !rpcUrl(network).isBlank(); }
     /** Historical RPC batch includes the existing 100-block overlap. */
     private int chainScanBlocks = 500;

@@ -32,6 +32,8 @@ public class CregisDepositService {
     private final Map<CregisNetwork,Object> allocationScanLocks = Map.of(
             CregisNetwork.BEP20,new Object(),CregisNetwork.ERC20,new Object(),CregisNetwork.TRC20,new Object());
     private final java.util.concurrent.atomic.AtomicBoolean poolMaintenanceRunning = new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.atomic.AtomicBoolean erc20BackfillRunning = new java.util.concurrent.atomic.AtomicBoolean();
+    private long erc20BackfillAfterId;
     private volatile boolean closing;
     @org.springframework.context.event.EventListener(org.springframework.context.event.ContextClosedEvent.class)
     public void stopPoolMaintenance() {closing=true;}
@@ -159,9 +161,12 @@ public class CregisDepositService {
             String address = (String) existing.get("address");
             AllocationProof reuse = allocationProof(network,address,number(existing,"createdSecond"));
             if (reuse != null) {
-                return commitDepositAddress(network,userId,number(existing,"id"),true,existing,address,reuse);
+                return commitDepositAddress(network,userId,number(existing,"id"),true,existing,address,reuse,null,null);
             }
         }
+        Boolean siblingWasOpen = other != null && existing == null ? canUseNetwork(other) : null;
+        boolean requireSibling = Boolean.TRUE.equals(siblingWasOpen)
+                && addressAssetAvailable(other,router.provider().projectCoins());
         var candidates = poolCandidates(network);
         boolean crossNetworkRejected = false;
         boolean pending = false;
@@ -169,8 +174,20 @@ public class CregisDepositService {
             String address = (String) candidate.get("address");
             long createdSecond = number(candidate,"createdSecond");
             AllocationProof proof;
+            AllocationProof siblingProof = null;
             try {
                 proof = poolAllocationProof(network,candidate);
+                if (proof != null && requireSibling) {
+                    siblingProof = allocationProof(other,address,createdSecond);
+                    boolean networkFallback = network.chainId().equals(candidate.get("chainId"))
+                            && String.valueOf(candidate.get("requestId")).startsWith("evm-fallback-");
+                    if (siblingProof == null && !networkFallback) {
+                        crossNetworkRejected = true;
+                        continue;
+                    }
+                    if (siblingProof != null && !Instant.now().isBefore(proof.expiresAt()))
+                        proof = poolAllocationProof(network,candidate);
+                }
             } catch (RuntimeException failure) {
                 if (other == null || !allocationProofPending(failure)) throw failure;
                 pending = true;
@@ -180,17 +197,9 @@ public class CregisDepositService {
                 crossNetworkRejected |= !network.chainId().equals(candidate.get("chainId"));
                 continue;
             }
-            var assigned = commitDepositAddress(network,userId,number(candidate,"id"),false,existing,address,proof);
-            if (assigned != null) {
-                if (other != null && existing == null && address.equals(assigned.get("address"))) {
-                    try {
-                        poolWorkers.execute(() -> registerSibling(other,userId,address,createdSecond));
-                    } catch (java.util.concurrent.RejectedExecutionException stopping) {
-                        log.warn("Cregis {} sibling registration deferred: {}",other,safeReason(stopping));
-                    }
-                }
-                return assigned;
-            }
+            var assigned = commitDepositAddress(network,userId,number(candidate,"id"),false,existing,address,
+                    proof,siblingProof,siblingWasOpen);
+            if (assigned != null) return assigned;
             pending = true;
             if (other != null && !java.util.Objects.equals(existing,userAddress(other,userId))) return null;
         }
@@ -199,8 +208,9 @@ public class CregisDepositService {
     }
 
     private Map<String,Object> commitDepositAddress(CregisNetwork network,long userId,long sourceId,boolean reuse,
-            Map<String,Object> expectedSibling,String address,AllocationProof proof) {
-        return transactions.execute(ignored -> {
+            Map<String,Object> expectedSibling,String address,AllocationProof proof,AllocationProof siblingProof,
+            Boolean siblingWasOpen) {
+        return transactions.execute(transaction -> {
             var gate = db.lockProvisionGate();
             if (gate == null || !"IDLE".equals(gate.get("state")) || !on(gate,"assignEnabled") || !depositEnabledLocked(network))
                 throw new BizException(503,"CREGIS_ADDRESS_POOL_PAUSED");
@@ -210,9 +220,22 @@ public class CregisDepositService {
                 var currentSibling = userAddress(network.otherEvmNetwork(),userId);
                 if (!java.util.Objects.equals(currentSibling,expectedSibling)) return null;
             }
+            if ((reuse || siblingProof != null) && !on(gate,"creditEnabled")) return null;
+            if (siblingWasOpen != null) {
+                var other = network.otherEvmNetwork();
+                if ((config.networkConfigured(other) && depositEnabledLocked(other)) != siblingWasOpen) return null;
+            }
             if (!reuse && db.lockPoolCandidate(config.getProjectId(),network.chainId(),sourceId)==null) return null;
             Long id = provenAddressId(address,proof);
             if (id == null) return null;
+            if (siblingProof != null) {
+                Long siblingId = provenAddressId(address,siblingProof);
+                if (siblingId == null) {
+                    transaction.setRollbackOnly();
+                    return null;
+                }
+                assignProvenAddress(siblingId,userId,siblingProof);
+            }
             assignProvenAddress(id,userId,proof);
             return Map.of("address",address,"state","READY","projectId",config.getProjectId());
         });
@@ -279,17 +302,48 @@ public class CregisDepositService {
                         .contains(String.valueOf(failure.getMessage()));
     }
 
-    private void registerSibling(CregisNetwork network,long userId,String address,long createdSecond) {
+    @Scheduled(fixedDelayString = "${NEXION_CREGIS_POOL_MAINTENANCE_MS:10000}")
+    public void backfillErc20Bindings() {
+        if (closing || config.getMode()!=CregisProperties.Mode.PROVIDER || !config.isDepositEnabled()
+                || !config.isDepositCreditEnabled() || config.getDepositConfirmations()<15
+                || !erc20BackfillRunning.compareAndSet(false,true)) return;
         try {
-            if (closing || !canUseNetwork(network) || userAddress(network,userId) != null) return;
-            var primary = userAddress(network.otherEvmNetwork(),userId);
-            if (primary != null && address.equals(primary.get("address")) && "READY".equals(primary.get("state"))
-                    && number(primary,"projectId") == config.getProjectId()) {
-                var proof = allocationProof(network,address,createdSecond);
-                if (proof != null) commitDepositAddress(network,userId,number(primary,"id"),true,primary,address,proof);
-            }
+            poolWorkers.execute(() -> {
+                try {
+                    var gate = db.provisionGate();
+                    if (gate == null || !"IDLE".equals(gate.get("state")) || !on(gate,"assignEnabled")
+                            || !on(gate,"creditEnabled") || !canUseNetwork(CregisNetwork.ERC20)) return;
+                    var rows = db.missingErc20Bindings(config.getProjectId(),erc20BackfillAfterId,8);
+                    if (!rows.isEmpty() && addressAssetAvailable(CregisNetwork.ERC20,router.provider().projectCoins())) {
+                        for (var row : rows) {
+                            if (closing) return;
+                            registerErc20Sibling(number(row,"userId"));
+                        }
+                    }
+                    erc20BackfillAfterId = rows.size()<8 ? 0 : number(rows.get(rows.size()-1),"id");
+                } catch (RuntimeException failure) {
+                    log.warn("Cregis ERC20 address backfill deferred: {}",safeReason(failure));
+                } finally {
+                    erc20BackfillRunning.set(false);
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException stopping) {
+            erc20BackfillRunning.set(false);
+        }
+    }
+
+    private void registerErc20Sibling(long userId) {
+        try {
+            var primary = userAddress(CregisNetwork.BEP20,userId);
+            if (primary == null || !"READY".equals(primary.get("state"))
+                    || number(primary,"projectId") != config.getProjectId()
+                    || userAddress(CregisNetwork.ERC20,userId) != null) return;
+            String address = (String) primary.get("address");
+            var proof = allocationProof(CregisNetwork.ERC20,address,number(primary,"createdSecond"));
+            if (proof != null) commitDepositAddress(CregisNetwork.ERC20,userId,number(primary,"id"),
+                    true,primary,address,proof,null,null);
         } catch (RuntimeException failure) {
-            log.warn("Cregis {} sibling registration deferred: {}",network,safeReason(failure));
+            log.warn("Cregis ERC20 address backfill candidate deferred: {}",safeReason(failure));
         }
     }
 
@@ -313,6 +367,11 @@ public class CregisDepositService {
         if (network.sharesEvmAddress() && (row == null || verifying)) {
             Long start = verifying ? number(row,"creationBlock") : null;
             noHistory = chain.noUsdtHistorySince(network,address,createdSecond,start,head);
+        } else if (network.sharesEvmAddress()) {
+            int span = config.getChainScanBlocks();
+            for (long start=finalized+1; noHistory && start<=head.number(); start+=span) {
+                noHistory = chain.scan(network,start,Math.min(start+span-1,head.number()),List.of(address)).isEmpty();
+            }
         } else if (verifying) {
             long start = number(row,"creationBlock");
             noHistory = start <= head.number() && chain.scan(network,start,head.number(),List.of(address)).isEmpty();
