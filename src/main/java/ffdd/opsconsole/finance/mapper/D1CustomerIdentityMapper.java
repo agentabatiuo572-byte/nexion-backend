@@ -11,7 +11,7 @@ import org.apache.ibatis.annotations.Select;
 public interface D1CustomerIdentityMapper {
     @Select("""
             <script>
-            SELECT u.id userId, CASE WHEN TRIM(u.nickname) = '' THEN NULL ELSE u.nickname END nickname,
+            SELECT u.id userId, u.nickname,
                    u.avatar_url avatarObjectKey, COALESCE(NULLIF(a.nickname,''),a.username) supportAdvisorName
               FROM nx_user u
               LEFT JOIN nx_support_agent_user_assignment scope_binding

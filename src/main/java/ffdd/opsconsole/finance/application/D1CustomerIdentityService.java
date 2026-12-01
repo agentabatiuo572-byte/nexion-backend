@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 @Service
 @RequiredArgsConstructor
@@ -78,7 +79,8 @@ public class D1CustomerIdentityService {
         if (customer == null) return new D1CustomerIdentity(userNo, null, null, null);
         String avatarRef = SupportCustomerAvatar.owned(userId, customer.avatarObjectKey())
                 ? "/api/admin/finance/users/" + userId + "/avatar" : null;
-        return new D1CustomerIdentity(userNo, customer.nickname(), avatarRef, customer.supportAdvisorName());
+        String nickname = StringUtils.hasText(customer.nickname()) ? customer.nickname() : null;
+        return new D1CustomerIdentity(userNo, nickname, avatarRef, customer.supportAdvisorName());
     }
 
     private static Long userId(Map<String, Object> row) {
