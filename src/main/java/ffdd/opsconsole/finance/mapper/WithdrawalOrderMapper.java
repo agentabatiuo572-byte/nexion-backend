@@ -32,6 +32,16 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                      GROUP BY h.withdrawal_no
               ) hit ON (hit.withdrawal_no = w.withdrawal_no)
             """;
+    String D2_AUDIT_TRAIL_JOIN = """
+              LEFT JOIN (
+                    SELECT resource_id,
+                           GROUP_CONCAT(CONCAT(action, '@', DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s'))
+                                        ORDER BY created_at DESC, id DESC SEPARATOR ' | ') AS audit_trail
+                      FROM nx_audit_log
+                     WHERE is_deleted = 0 AND resource_type = 'WITHDRAWAL'
+                     GROUP BY resource_id
+              ) aud ON aud.resource_id = w.withdrawal_no
+            """;
     String D2_KEYWORD_FILTER = """
              <if test='keyword != null and keyword != ""'>
                AND (w.withdrawal_no LIKE CONCAT('%', #{keyword}, '%')
@@ -132,7 +142,7 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
 
     @Select("""
             <script>
-            SELECT w.id,
+            SELECT /*+ SET_VAR(group_concat_max_len = 65535) */ w.id,
                    w.user_id AS userId,
                    w.withdrawal_no AS withdrawalNo,
                    w.asset,
@@ -267,14 +277,7 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                 ON k4m.state = 'active' AND k4m.is_deleted = 0
                AND k4.model_version = CONCAT('k4-v', k4m.model_version)
               LEFT JOIN nx_admin_risk_score_override k4o ON k4o.user_no = k4.user_no AND k4o.active = 1 AND k4o.is_deleted = 0
-            """ + D2_RISK_HIT_JOIN + """
-              LEFT JOIN (
-                    SELECT resource_id,
-                           GROUP_CONCAT(CONCAT(action, '@', DATE_FORMAT(created_at, '%m-%d %H:%i')) ORDER BY created_at DESC SEPARATOR ' | ') AS audit_trail
-                      FROM nx_audit_log
-                     WHERE is_deleted = 0 AND resource_type = 'WITHDRAWAL'
-                     GROUP BY resource_id
-              ) aud ON aud.resource_id = w.withdrawal_no
+            """ + D2_RISK_HIT_JOIN + D2_AUDIT_TRAIL_JOIN + """
              WHERE w.is_deleted = 0
              <if test='status != null and status != ""'>
                AND (CASE w.status
@@ -326,7 +329,7 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
 
     @Select("""
             <script>
-            SELECT w.id,
+            SELECT /*+ SET_VAR(group_concat_max_len = 65535) */ w.id,
                    w.user_id AS userId,
                    w.withdrawal_no AS withdrawalNo,
                    w.asset,
@@ -477,13 +480,7 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                      WHERE h.is_deleted = 0
                      GROUP BY h.withdrawal_no
               ) hit ON (hit.withdrawal_no = w.withdrawal_no)
-              LEFT JOIN (
-                    SELECT resource_id,
-                           GROUP_CONCAT(CONCAT(action, '@', DATE_FORMAT(created_at, '%m-%d %H:%i')) ORDER BY created_at DESC SEPARATOR ' | ') AS audit_trail
-                      FROM nx_audit_log
-                     WHERE is_deleted = 0 AND resource_type = 'WITHDRAWAL'
-                     GROUP BY resource_id
-              ) aud ON aud.resource_id = w.withdrawal_no
+            """ + D2_AUDIT_TRAIL_JOIN + """
              WHERE w.withdrawal_no = #{withdrawalNo} AND w.is_deleted = 0
             LIMIT 1
             </script>

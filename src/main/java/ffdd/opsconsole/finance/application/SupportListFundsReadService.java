@@ -135,7 +135,7 @@ public class SupportListFundsReadService {
         boolean credited = "CREDITED".equals(query.get("group"));
         var rows = credited ? mapper.creditedFlows(query) : mapper.withdrawalFlows(query);
         long total = credited ? mapper.creditedFlowCount(query) : mapper.withdrawalFlowCount(query);
-        return flowPage(query, formatFlows(rows), total);
+        return flowPage(query, formatFlows(rows, true), total);
     }
 
     static Map<String, Object> flowPage(Map<String, Object> query, List<Map<String, Object>> rows, long total) {
@@ -169,13 +169,15 @@ public class SupportListFundsReadService {
         }
     }
 
-    static List<Map<String, Object>> formatFlows(List<Map<String, Object>> source) {
+    static List<Map<String, Object>> formatFlows(List<Map<String, Object>> source, boolean includePaymentCurrency) {
         List<Map<String, Object>> rows = new ArrayList<>();
         for (var raw : source) {
             var row = new LinkedHashMap<>(raw);
             row.remove("businessId");
             row.remove("rowId");
             row.remove("historyStart");
+            // MyBatis omits SQL NULL columns from Map rows.
+            if (includePaymentCurrency) row.putIfAbsent("paymentCurrency", null);
             for (String key : List.of("principal", "fee", "net", "paymentAmount")) row.put(key, decimal(row.get(key)));
             for (String key : List.of("createdAt", "completedAt")) row.put(key, utc(row.get(key)));
             if ("WITHDRAWAL".equals(row.get("kind")) && row.containsKey("withdrawalStage")) {

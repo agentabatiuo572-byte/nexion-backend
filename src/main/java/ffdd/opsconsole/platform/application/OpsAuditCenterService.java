@@ -12,6 +12,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import ffdd.opsconsole.common.api.OpsErrorCode;
 import ffdd.opsconsole.common.boundary.ApplicationService;
 import ffdd.opsconsole.finance.application.WithdrawalConfigApproval;
@@ -224,7 +225,10 @@ public class OpsAuditCenterService {
 
     private boolean canReadOriginalKeyProposal(AuditOperationTicketEntity ticket, AuditReplayCommand command,
             A2AccessPolicy.OriginalKeyReader reader) {
-        if (SponsorChangeService.supports(command)) return sponsorChanges.canView();
+        if (SponsorChangeService.supports(command)) {
+            return sponsorChanges.canView() || (reader.grants().contains("platform_a2_read")
+                    && accessPolicy.canAccessTicket(ticket, reader.actorId()));
+        }
         if (AuditReplayBusinessPermissionGuard.skuCreateRequestId(command) != null) {
             return accessPolicy.canRecoverOwnSkuCreate(reader)
                     || (reader.grants().contains("platform_a2_read") && canReadOwnProposal(ticket, command, reader.actorId()));
@@ -1412,8 +1416,11 @@ public class OpsAuditCenterService {
             return fail(OpsErrorCode.FORBIDDEN, OpsErrorCode.FORBIDDEN.name());
         }
         if (SponsorChangeService.supports(command)) {
-            return sponsorChanges.canView() ? ApiResult.ok(toTicket(ticket, mine))
-                    : ApiResult.fail(404, "OPERATION_RESULT_UNKNOWN");
+            if ("PROPOSE".equals(verb) && !canReadOriginalKeyProposal(ticket, command,
+                    accessPolicy.requireOriginalKeyProposalReader())) {
+                return ApiResult.fail(404, "OPERATION_RESULT_UNKNOWN");
+            }
+            return ApiResult.ok(toTicket(ticket, mine));
         }
         if ("PROPOSE".equals(verb) && approvalFailureReason(ticket) != null) return ApiResult.ok(toTicket(ticket, mine));
         var metadata = ticketMetadata(ticket, command);
@@ -2421,12 +2428,32 @@ public class OpsAuditCenterService {
         JsonNode sponsorSnapshot = null;
         JsonNode sponsorResult = null;
         JsonNode sponsorStaleReasons = null;
-        if (SponsorChangeService.supports(command) && sponsorChanges.canView()) {
+        if (SponsorChangeService.supports(command)) {
             try {
                 var stored = objectMapper.readTree(row.getCommandJson());
                 sponsorSnapshot = stored.path("params").get("sponsorChangeSnapshot");
                 sponsorResult = stored.get("sponsorChangeResult");
                 sponsorStaleReasons = stored.get("staleReasons");
+                boolean includeAdvisor = sponsorChanges.canView();
+                if (sponsorSnapshot instanceof ObjectNode snapshot) {
+                    var historicalDeleted = snapshot.path("advisor").path("skipped").get("deleted");
+                    if (!snapshot.has("deletedTraversed") && historicalDeleted != null) {
+                        snapshot.set("deletedTraversed", historicalDeleted);
+                    }
+                    if (!includeAdvisor) {
+                        snapshot.retain("subject", "oldSponsor", "newSponsor", "affected", "deletedTraversed",
+                                "completeness", "incompleteReasons", "previewVersion");
+                        for (String party : List.of("subject", "oldSponsor", "newSponsor")) {
+                            if (snapshot.get(party) instanceof ObjectNode identity) {
+                                identity.retain("userNo", "nickname", "phoneMasked", "referralCode", "status", "vRank", "sandbox");
+                            }
+                        }
+                    }
+                }
+                if (!includeAdvisor && sponsorResult instanceof ObjectNode result) {
+                    result.retain("actualTotal", "actualSkipped", "actualDeletedTraversed", "newMembersSinceSnapshot",
+                            "vRankEvaluationQueued");
+                }
             } catch (JsonProcessingException invalid) {
                 throw new IllegalStateException("SPONSOR_CHANGE_APPROVAL_SNAPSHOT_INVALID", invalid);
             }

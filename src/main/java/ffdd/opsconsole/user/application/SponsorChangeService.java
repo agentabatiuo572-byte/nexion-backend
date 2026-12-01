@@ -106,10 +106,19 @@ public class SponsorChangeService {
         Member subject = requiredSubject(userKey);
         Member target = member(newSponsor);
         validateTarget(subject, target);
+        var parties = fields("subject", basicIdentity(subject, true), "oldSponsor", null,
+                "newSponsor", basicIdentity(target, false));
+        Advisor advisor = null;
         try {
-            return projection(plan(subject, target));
+            Member old = oldSponsor(subject);
+            parties.put("oldSponsor", basicIdentity(old, false));
+            advisor = targetAdvisor(subject, target);
+            parties.put("subject", identity(subject, true));
+            parties.put("oldSponsor", identity(old, false));
+            parties.put("newSponsor", identity(target, false));
+            return projection(plan(subject, target, old, advisor), parties);
         } catch (DataAccessException unavailable) {
-            return incomplete(subject, target, List.of("READ_FAILED"));
+            return incomplete(parties, advisor, List.of("READ_FAILED"));
         }
     }
 
@@ -124,8 +133,10 @@ public class SponsorChangeService {
         Member target = member(Objects.toString(command.params().get("newSponsorUserNo"), ""));
         validateTarget(subject, target);
         Plan plan = plan(subject, target);
-        var review = projection(plan);
         if (!plan.incomplete().isEmpty()) throw problem(409, "SPONSOR_PREVIEW_INCOMPLETE");
+        var review = projection(plan, fields("subject", identity(plan.subject(), true),
+                "oldSponsor", identity(plan.oldSponsor(), false), "newSponsor", identity(plan.target(), false)));
+        review.put("deletedTraversed", plan.tree().deletedCount());
         Freeze freeze = freeze(plan);
         String version = previewVersion(plan);
         if (!version.equals(command.params().get("previewVersion"))) throw problem(409, "SPONSOR_PREVIEW_STALE");
@@ -188,7 +199,14 @@ public class SponsorChangeService {
         repository.keepRegistrationSponsor(subject.id(), subject.parent());
         repository.move(subject, target);
         updateClosure(current);
-        applyBindings(current, ticket, context.reason());
+        try {
+            applyBindings(current, ticket, context.reason());
+        } catch (BizException ex) {
+            if ("SUPPORT_BINDING_VERSION_CONFLICT".equals(ex.getMessage())) {
+                throw new Stale(List.of("INCOMPLETE"));
+            }
+            throw ex;
+        }
 
         var ancestors = new LinkedHashSet<Long>();
         for (int depth = 0; depth < 7; depth++) {
@@ -261,6 +279,14 @@ public class SponsorChangeService {
     }
 
     private Plan plan(Member subject, Member target) {
+        return plan(subject, target, oldSponsor(subject), targetAdvisor(subject, target));
+    }
+
+    private Member oldSponsor(Member subject) {
+        return subject.parent() == null ? null : repository.member(subject.parent());
+    }
+
+    private Plan plan(Member subject, Member target, Member old, Advisor advisor) {
         Tree tree = tree(subject);
         var incomplete = new LinkedHashSet<>(tree.incomplete());
         if (tree.members().stream().anyMatch(node -> node.member().id() == target.id())) {
@@ -272,7 +298,6 @@ public class SponsorChangeService {
         for (var step : ancestry(target, incomplete)) {
             newPath.add(new Ancestor(step.owner(), step.root(), step.level() + 1));
         }
-        var advisor = targetAdvisor(subject, target);
         var rows = new ArrayList<PlannedMember>();
         if (incomplete.isEmpty()) {
             for (var node : tree.members()) {
@@ -286,7 +311,6 @@ public class SponsorChangeService {
                         && assignments.poolVersion(person.id()) != null));
             }
         }
-        Member old = subject.parent() == null ? null : repository.member(subject.parent());
         return new Plan(subject, old, target, tree, oldPath, newPath, advisor, rows, List.copyOf(incomplete));
     }
 
@@ -429,8 +453,8 @@ public class SponsorChangeService {
         }
     }
 
-    private Map<String, Object> projection(Plan plan) {
-        if (!plan.incomplete().isEmpty()) return incomplete(plan.subject(), plan.target(), plan.incomplete());
+    private Map<String, Object> projection(Plan plan, Map<String, Object> parties) {
+        if (!plan.incomplete().isEmpty()) return incomplete(parties, plan.advisor(), plan.incomplete());
         var changes = new LinkedHashMap<Long, List<PlannedMember>>();
         plan.members().stream().filter(row -> row.kind() == Kind.REBIND).forEach(row ->
                 changes.computeIfAbsent(row.assignment() == null ? null : row.assignment().agentAdminId(), id -> new ArrayList<>()).add(row));
@@ -445,36 +469,45 @@ public class SponsorChangeService {
             return fields("fromAgentAdminId", group.getKey(), "fromAgentName", account == null ? null : account.name(),
                     "count", group.getValue().size(), "bySource", sources);
         }).toList();
-        return fields("subject", identity(plan.subject(), true), "oldSponsor", identity(plan.oldSponsor(), false),
-                "newSponsor", identity(plan.target(), false),
-                "affected", fields("total", plan.total(), "descendants", plan.total() - 1),
+        parties.putAll(fields("affected", fields("total", plan.total(), "descendants", plan.total() - 1),
                 "advisor", fields("targetState", plan.advisor().state(), "target", plan.advisor().wire(),
                     "rebindTotal", plan.count(Kind.REBIND), "changes", groups, "keptSameAdvisor", plan.count(Kind.KEEP_SAME),
                     "keptAll", plan.count(Kind.KEEP_ALL), "fromPool", plan.fromPool(),
                     "skipped", fields("deleted", plan.tree().deletedCount(), "deregistered", plan.count(Kind.DEREGISTERED))),
-                "completeness", "COMPLETE", "incompleteReasons", List.of(), "previewVersion", previewVersion(plan));
+                "completeness", "COMPLETE", "incompleteReasons", List.of(), "previewVersion", previewVersion(plan)));
+        return parties;
     }
 
-    private Map<String, Object> incomplete(Member subject, Member target, List<String> reasons) {
-        return fields("subject", fields("userNo", subject.userNo()), "oldSponsor", null, "newSponsor", fields("userNo", target.userNo()),
-                "affected", fields("total", null, "descendants", null), "advisor",
-                fields("targetState", null, "target", null, "rebindTotal", null, "changes", List.of(),
-                        "keptSameAdvisor", null, "keptAll", null, "fromPool", null, "skipped",
-                        fields("deleted", null, "deregistered", null)), "completeness", "INCOMPLETE",
-                "incompleteReasons", reasons, "previewVersion", null);
+    private Map<String, Object> incomplete(Map<String, Object> parties, Advisor advisor, List<String> reasons) {
+        var target = advisor == null || advisor.wire() == null ? null : new LinkedHashMap<>(advisor.wire());
+        if (target != null) target.put("boundCount", null);
+        parties.putAll(fields("affected", fields("total", null, "descendants", null), "advisor",
+                fields("targetState", advisor == null ? null : advisor.state(), "target", target,
+                        "rebindTotal", null, "changes", List.of(), "keptSameAdvisor", null, "keptAll", null,
+                        "fromPool", null, "skipped", fields("deleted", null, "deregistered", null)),
+                "completeness", "INCOMPLETE", "incompleteReasons", reasons, "previewVersion", null));
+        return parties;
     }
 
     private Map<String, Object> identity(Member member, boolean includeSource) {
         if (member == null) return null;
         var binding = Integer.valueOf(0).equals(member.sandbox()) && !member.deleted() ? assignments.current(member.id()) : null;
         var advisor = binding == null ? null : repository.advisor(binding.agentAdminId());
+        var result = basicIdentity(member, includeSource);
+        result.put("supportAdvisorName", advisor == null ? null : advisor.name());
+        if (includeSource) result.put("supportBindingSource", binding == null ? null : binding.source());
+        return result;
+    }
+
+    private Map<String, Object> basicIdentity(Member member, boolean includeSource) {
+        if (member == null) return null;
         String phone = member.phone();
         String masked = phone != null && phone.matches("[0-9]{7,15}")
                 ? phone.substring(0, 3) + "****" + phone.substring(phone.length() - 4) : null;
         var result = fields("userNo", member.userNo(), "nickname", member.nickname(), "phoneMasked", masked,
                 "referralCode", member.referralCode(), "status", member.status(), "vRank", member.rank(),
-                "sandbox", Integer.valueOf(1).equals(member.sandbox()), "supportAdvisorName", advisor == null ? null : advisor.name());
-        if (includeSource) result.put("supportBindingSource", binding == null ? null : binding.source());
+                "sandbox", Integer.valueOf(1).equals(member.sandbox()), "supportAdvisorName", null);
+        if (includeSource) result.put("supportBindingSource", null);
         return result;
     }
 
