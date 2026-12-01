@@ -467,33 +467,40 @@ public class CregisDepositService {
                 }
             }
             for (var network : CregisNetwork.values()) {
-                if (!closing && canUseNetwork(network)) maintainAddressPool(network,!network.sharesEvmAddress() || network==evm);
+                if (!closing && config.networkConfigured(network))
+                    maintainAddressPool(network,!network.sharesEvmAddress() || network==evm,depositEnabled(network));
             }
         }
         finally { poolMaintenanceRunning.set(false); }
     }
-    private void maintainAddressPool(CregisNetwork network,boolean refill) {
+    private void maintainAddressPool(CregisNetwork network,boolean refill,boolean networkEnabled) {
         if (closing) return;
         try {
-            transactions.executeWithoutResult(ignored -> {
-                if (db.lockProvisionGate() == null) return;
-                if (db.expireProvisioning(config.getProjectId(), network.chainId()) > 0
-                        || db.unknownAddressCount(config.getProjectId(), network.chainId()) > 0) db.blockProvisionGateAny();
-            });
+            if (networkEnabled) {
+                transactions.executeWithoutResult(ignored -> {
+                    if (db.lockProvisionGate() == null) return;
+                    if (db.expireProvisioning(config.getProjectId(), network.chainId()) > 0
+                            || db.unknownAddressCount(config.getProjectId(), network.chainId()) > 0) db.blockProvisionGateAny();
+                });
+            }
             Map<String,Object> gate = db.provisionGate();
-            if (gate == null || !on(gate,"assignEnabled") || !on(gate,"creditEnabled")
-                    || !java.util.Set.of("IDLE","BUSY").contains(String.valueOf(gate.get("state")))) return;
+            if (gate == null) return;
+            boolean acceptingDeposits = networkEnabled && on(gate,"assignEnabled") && on(gate,"creditEnabled")
+                    && java.util.Set.of("IDLE","BUSY").contains(String.valueOf(gate.get("state")));
             var policy=CregisAddressPoolPolicy.from(db.poolPolicy(poolPolicyNetwork(network)));
+            var rows = acceptingDeposits ? db.verifyingCandidates(config.getProjectId(),network.chainId(),policy.batchSize())
+                    : db.approvedVerifyingAddresses(config.getProjectId(),network.chainId(),policy.batchSize());
+            if (!acceptingDeposits && rows.isEmpty()) return;
             long finalized=chain.finalizedHeight(network,config.getDepositConfirmations());
-            var candidates=new java.util.concurrent.ConcurrentLinkedQueue<>(db.verifyingCandidates(config.getProjectId(),network.chainId(),policy.batchSize()));
+            var candidates=new java.util.concurrent.ConcurrentLinkedQueue<>(rows);
             parallelPoolWork(policy.concurrency(),()->{
                 Map<String,Object> candidate;
                 while(!closing && (candidate=candidates.poll())!=null) {
-                    try {verifyPoolCandidate(network,candidate,finalized);}
+                    try {verifyPoolCandidate(network,candidate,finalized,!acceptingDeposits);}
                     catch(RuntimeException failure) {log.warn("Cregis candidate verification deferred: {}",safeReason(failure));}
                 }
             });
-            if(closing) return;
+            if(closing || !acceptingDeposits) return;
             if (refill) enqueuePoolAddresses(network,true);
             dispatchQueuedAddresses(network,policy,!refill);
         } catch (RuntimeException failure) {
@@ -1028,10 +1035,11 @@ public class CregisDepositService {
     private void verifyPoolCandidate(CregisNetwork network,long finalized) {
         Map<String, Object> candidate = db.verifyingCandidate(config.getProjectId(), network.chainId());
         if (candidate == null || candidate.isEmpty()) return;
-        verifyPoolCandidate(network,candidate,finalized);
+        verifyPoolCandidate(network,candidate,finalized,false);
     }
 
-    private void verifyPoolCandidate(CregisNetwork network,Map<String,Object> candidate,long finalized) {
+    private void verifyPoolCandidate(CregisNetwork network,Map<String,Object> candidate,long finalized,
+                                     boolean approvedResolution) {
         long creation = ((Number) candidate.get("creationBlock")).longValue();
         long checkpoint = ((Number) candidate.get("verificationBlock")).longValue();
         if (finalized < creation) return;
@@ -1059,7 +1067,12 @@ public class CregisDepositService {
         }
         transactions.executeWithoutResult(ignored -> {
             Map<String,Object> gate = db.lockProvisionGate();
-            if (gate == null || !java.util.Set.of("IDLE","BUSY").contains(String.valueOf(gate.get("state")))
+            if (gate == null) return;
+            if (approvedResolution) {
+                db.readyPoolCandidate(((Number) candidate.get("id")).longValue());
+                return;
+            }
+            if (!java.util.Set.of("IDLE","BUSY").contains(String.valueOf(gate.get("state")))
                     || !on(gate,"assignEnabled")) return;
             db.readyPoolCandidate(((Number) candidate.get("id")).longValue());
             // Complete a legacy in-flight candidate after upgrading from the old BUSY workflow.

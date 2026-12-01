@@ -299,6 +299,22 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """)
     int unknownPoolAttempt(@Param("requestId") String requestId);
     @Select("""
+            SELECT a.id, a.address, a.creation_block AS creationBlock,
+                   COALESCE(a.verification_block,a.creation_block) AS verificationBlock
+              FROM nx_cregis_deposit_address a
+             WHERE a.project_id=#{projectId} AND a.chain_id=#{chainId}
+               AND a.state='VERIFYING' AND a.purpose='WALLET_TOPUP' AND a.user_id IS NULL
+               AND EXISTS (
+                   SELECT 1 FROM nx_cregis_address_resolution_case c
+                    WHERE c.project_id=a.project_id AND c.address_id=a.id AND c.chain_id=a.chain_id
+                      AND c.outcome='ADDRESS_CREATED' AND c.status='RESOLVED' AND c.confirmed_address=a.address
+               )
+             ORDER BY a.id LIMIT #{limit}
+            """)
+    List<Map<String,Object>> approvedVerifyingAddresses(@Param("projectId") long projectId,
+                                                        @Param("chainId") String chainId, @Param("limit") int limit);
+
+    @Select("""
             SELECT id,address,creation_block AS creationBlock,
                    COALESCE(verification_block,creation_block) AS verificationBlock FROM nx_cregis_deposit_address
              WHERE project_id=#{projectId} AND chain_id=#{chainId} AND state='VERIFYING'
