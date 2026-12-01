@@ -123,10 +123,14 @@ public class QuestCanonicalEventConsumer {
                 && weeklySnapshots.publishedFor(weeklyUser,message.getEventTs(),expectedWeek);
         boolean frozenDayOneBinding = false;
         if (dayOneInstanceMapper != null && objectMapper != null && message.getEventTs() != null) {
-            List<Long> userIds = snapshotCandidateUserIds(message.getPayload());
-            var bindings = userIds.isEmpty() ? List.of()
-                    : dayOneInstanceMapper.listInWindowSnapshotBindings(userIds, eventType, message.getEventTs());
-            frozenDayOneBinding = bindings != null && !bindings.isEmpty();
+            if ("H3_DAY_ONE_S1_ROI_VIEWED".equals(eventType)) {
+                frozenDayOneBinding = authoritative && !projector.matchingS1RoiSnapshot(message, payload).isEmpty();
+            } else {
+                List<Long> userIds = QuestCanonicalEventProjector.snapshotCandidateUserIds(payload);
+                var bindings = userIds.isEmpty() ? List.of()
+                        : dayOneInstanceMapper.listInWindowSnapshotBindings(userIds, eventType, message.getEventTs());
+                frozenDayOneBinding = bindings != null && !bindings.isEmpty();
+            }
         }
         if (!activeBinding && !frozenDayOneBinding && !frozenWeeklyBinding && !publishedWeeklyWindow) {
             if (!EventOutboxDispatchScheduler.H3_BINDING_WAIT_EVENT_TYPES.contains(eventType)) {
@@ -165,10 +169,6 @@ public class QuestCanonicalEventConsumer {
 
     static boolean sameIsoWeek(LocalDateTime source, LocalDateTime current) {
         return VietnamBusinessPeriod.weekKey(source).equals(VietnamBusinessPeriod.weekKey(current));
-    }
-
-    private List<Long> snapshotCandidateUserIds(String rawPayload) {
-        return QuestCanonicalEventProjector.snapshotCandidateUserIds(readPayload(rawPayload));
     }
 
     private Map<String,Object> readPayload(String rawPayload) {

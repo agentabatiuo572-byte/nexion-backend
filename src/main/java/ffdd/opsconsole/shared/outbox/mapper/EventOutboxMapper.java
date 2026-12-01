@@ -385,8 +385,8 @@ public interface EventOutboxMapper extends BaseMapper<EventOutboxEntity> {
 
     /**
      * Revives only a published H3 event whose one H3 consumer is explicitly
-     * waiting for an active binding. Expired weekly waits also get one more
-     * dispatch so their consumer can terminally skip them without a reward.
+     * waiting for an active binding or its eligible frozen S1 ROI item.
+     * Expired weekly waits get one more dispatch so their consumer can skip them without a reward.
      * user_id / inviter_user_id / instanceKey / sourceOccurredAt are top-level canonical-envelope
      * fields. Stored DATETIME windows and source local times remain +08; this
      * query selects the frozen account window, never derives an ISO week key.
@@ -428,6 +428,24 @@ public interface EventOutboxMapper extends BaseMapper<EventOutboxEntity> {
                AND ((m.id IS NOT NULL AND o.event_type NOT IN (
                        'H3_STOREFRONT_THREE_PRODUCTS_VIEWED','H3_GENESIS_SECONDARY_MARKET_VIEWED',
                        'H3_COMPUTE_COMPLETED_50','H3_REFERRAL_REGISTERED','H3_EXCHANGE_COMPLETED'))
+                 OR (BINARY o.event_type='H3_DAY_ONE_S1_ROI_VIEWED'
+                     AND o.is_server_authoritative=1
+                     AND BINARY o.aggregate_type='H3_DAY_ONE_PAGE'
+                     AND BINARY JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.surface'))='s1-roi'
+                     AND EXISTS (
+                         SELECT 1 FROM nx_growth_day_one_instance i
+                          WHERE i.id=(
+                              SELECT snapshot.id FROM nx_growth_day_one_instance snapshot
+                                JOIN nx_growth_day_one_instance_item item ON item.instance_id=snapshot.id
+                                 AND item.quest_code='view_product_roi' AND item.is_deleted=0
+                               WHERE snapshot.user_id=CASE WHEN JSON_TYPE(JSON_EXTRACT(o.payload,'$.user_id'))='INTEGER'
+                                           THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.user_id')) AS SIGNED) END
+                                 AND snapshot.snapshot_status='SNAPSHOT' AND snapshot.is_deleted=0
+                                 AND o.event_ts>=snapshot.entered_at AND o.event_ts<snapshot.eligible_until
+                               ORDER BY snapshot.id DESC LIMIT 1)
+                            AND BINARY i.instance_key=BINARY JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.instanceKey'))
+                            AND BINARY o.aggregate_id=BINARY CONCAT(i.user_id,':',i.instance_key,':s1-roi')
+                            AND NOW()<i.eligible_until))
                  OR (o.is_server_authoritative=1 AND EXISTS (
                      SELECT 1 FROM nx_growth_weekly_definition w
                        LEFT JOIN nx_growth_weekly_definition_binding wb
