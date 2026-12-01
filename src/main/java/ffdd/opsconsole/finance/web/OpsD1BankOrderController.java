@@ -11,7 +11,6 @@ import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,8 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class OpsD1BankOrderController {
     private final D1BankOrderService service;
     private final AuditLogService audit;
-    @Autowired
-    private D1CustomerIdentityService d1Customers;
+    private final D1CustomerIdentityService d1Customers;
 
     @GetMapping
     @PreAuthorize("hasAuthority('finance_d1_read')")

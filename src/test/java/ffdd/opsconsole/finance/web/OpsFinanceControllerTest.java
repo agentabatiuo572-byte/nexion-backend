@@ -8,6 +8,7 @@ import static org.mockito.Mockito.when;
 
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
+import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
 import ffdd.opsconsole.finance.application.OpsFinanceService;
 import ffdd.opsconsole.finance.domain.DepositFlowView;
 import ffdd.opsconsole.finance.domain.WithdrawalOrderView;
@@ -23,7 +24,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 
 class OpsFinanceControllerTest {
     private final OpsFinanceService financeService = mock(OpsFinanceService.class);
-    private final OpsFinanceController controller = new OpsFinanceController(financeService);
+    private final OpsFinanceController controller = new OpsFinanceController(financeService, mock(D1CustomerIdentityService.class));
 
     @Test
     void withdrawalParamsDelegatesToFinanceService() {

@@ -19,7 +19,6 @@ import ffdd.opsconsole.finance.dto.WithdrawalConfirmationRequest;
 import ffdd.opsconsole.finance.dto.WithdrawalBatchReviewRequest;
 import java.math.BigDecimal;
 import java.util.Map;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -37,8 +36,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class OpsFinanceController {
     private final OpsFinanceService financeService;
-    @Autowired
-    private D1CustomerIdentityService d1Customers;
+    private final D1CustomerIdentityService d1Customers;
 
     @GetMapping("/topup/overview")
     @PreAuthorize("hasAuthority('finance_d1_read')")
