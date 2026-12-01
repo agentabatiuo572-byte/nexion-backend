@@ -42,10 +42,6 @@ public class CommerceSandboxTrialService {
     private static final BigDecimal DISCOUNT_CAP = new BigDecimal("20.000000");
     private static final BigDecimal MAX_EXPECTED_AMOUNT = new BigDecimal("1000000.00");
     private static final boolean PHASE_OPEN = true;
-    private static final boolean AUTO_PUSH_ENABLED = true;
-    private static final int AUTO_PUSH_DELAY_MS = 1500;
-    private static final int AUTO_PUSH_COOLDOWN_HOURS = 24;
-    private static final int AUTO_PUSH_MAX_PER_SESSION = 1;
 
     private final CommerceSandboxTrialMapper trialMapper;
     private final CommerceAcceptanceSandboxMapper commerceMapper;
@@ -220,10 +216,7 @@ public class CommerceSandboxTrialService {
                 Map.entry("trialPriceUSD", (row == null ? product.price() : row.priceUsdt()).toPlainString()),
                 Map.entry("shadowDailyUSD", (row == null ? product.effectiveDailyUsdt() : row.shadowDailyUsdt()).toPlainString()),
                 Map.entry("shadowDailyNEX", (row == null ? product.dailyNex() : row.shadowDailyNex()).toPlainString()),
-                Map.entry("phaseOpen", PHASE_OPEN), Map.entry("autoPushEnabled", AUTO_PUSH_ENABLED),
-                Map.entry("autoPushDelayMs", String.valueOf(AUTO_PUSH_DELAY_MS)),
-                Map.entry("autoPushCooldownHours", String.valueOf(AUTO_PUSH_COOLDOWN_HOURS)),
-                Map.entry("autoPushMaxPerSession", String.valueOf(AUTO_PUSH_MAX_PER_SESSION))));
+                Map.entry("phaseOpen", PHASE_OPEN)));
         if (row == null) return result;
         result.put("claimNo", row.claimNo());
         result.put("deviceName", row.deviceName());

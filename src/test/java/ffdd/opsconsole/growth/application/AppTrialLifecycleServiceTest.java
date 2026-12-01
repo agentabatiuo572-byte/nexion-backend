@@ -130,14 +130,6 @@ class AppTrialLifecycleServiceTest {
         verify(mapper, never()).lockWallet(anyLong());
     }
 
-    @Test
-    void autoPushKillOverridesEnabledPolicyWithoutDisablingManualTrialEntry() {
-        when(mapper.autoPushKilled()).thenReturn("true");
-        Map<String, Object> state = service.state(7L).getData();
-        assertThat(((Map<?, ?>) state.get("config")).get("autoPushEnabled")).isEqualTo(false);
-        assertThat(state.get("trialGateEnabled")).isEqualTo(true);
-    }
-
     /**
      * zentao #78:试用 hero 报出的日收益必须与商品卡是同一个数。
      *
@@ -289,26 +281,6 @@ class AppTrialLifecycleServiceTest {
         assertThat((Map<String, String>) state.get("config")).containsEntry("seatsLeftToday", "47");
         verify(mapper, never()).ensureTrialQuotaDay(any(LocalDate.class), anyInt());
         verify(mapper, never()).consumeTrialQuota(any(LocalDate.class));
-    }
-
-    @Test
-    void missingAutoPushKillPreservesPolicySetting() {
-        Map<String, Object> state = service.state(7L).getData();
-        assertThat(((Map<?, ?>) state.get("config")).get("autoPushEnabled")).isEqualTo(true);
-    }
-
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings={"false", "0", "no", "off", "disabled", "inactive", "", " ", "garbage"})
-    void autoPushKillMatchesPcFalseAndUnknownValues(String value) {
-        when(mapper.autoPushKilled()).thenReturn(value);
-        assertThat(((Map<?, ?>) service.state(7L).getData().get("config")).get("autoPushEnabled")).isEqualTo(true);
-    }
-
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings={"true", "1", "yes", "on", "enabled", "ACTIVE"})
-    void autoPushKillMatchesEveryPcTrueAlias(String value) {
-        when(mapper.autoPushKilled()).thenReturn(value);
-        assertThat(((Map<?, ?>) service.state(7L).getData().get("config")).get("autoPushEnabled")).isEqualTo(false);
     }
 
     @Test
@@ -766,7 +738,6 @@ class AppTrialLifecycleServiceTest {
     void stateNormalizesTrialBooleanPolicyEnumsToActualBooleanDtoValues() {
         when(mapper.policies()).thenReturn(List.of(
                 new PolicyRow("phaseOpen", "开放"),
-                new PolicyRow("autoPushEnabled", "开"),
                 new PolicyRow("autoChargeAtEnd", "关")));
         when(mapper.trial(7L)).thenReturn(null);
 
@@ -775,7 +746,6 @@ class AppTrialLifecycleServiceTest {
         assertThat(result.getData().get("config"))
                 .asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.MAP)
                 .containsEntry("phaseOpen", true)
-                .containsEntry("autoPushEnabled", true)
                 .containsEntry("autoChargeAtEnd", false);
     }
 

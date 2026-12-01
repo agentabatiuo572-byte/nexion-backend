@@ -20,8 +20,7 @@ public class AppDayOnePageObservationController {
     public ApiResult<Map<String, Object>> observe(@PathVariable String surface,
             @RequestBody(required = false) ProductObservation observation, Authentication authentication) {
         Long userId = userId(authentication);
-        // Existing App and Lite builds only send this request from the original S1 detail.
-        String productNo = observation == null ? "stellarbox-s1" : observation.productNo();
+        String productNo = observation == null ? null : observation.productNo();
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED") : service.observe(userId, surface, productNo);
     }
 
