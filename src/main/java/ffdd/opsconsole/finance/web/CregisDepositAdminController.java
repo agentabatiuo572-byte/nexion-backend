@@ -36,6 +36,7 @@ public class CregisDepositAdminController {
     private final CregisDepositReconciliation reconciliation;
     private final CregisDepositReviewService reviews;
     private final CregisDepositSwitchService switches;
+    private final ffdd.opsconsole.finance.cregis.CregisAddressResolutionService addressResolutions;
     private final ffdd.opsconsole.shared.idempotency.AdminIdempotencyService commands;
     private final ffdd.opsconsole.finance.cregis.CregisAddressPoolPolicyService poolPolicies;
     private final ffdd.opsconsole.finance.cregis.CregisExceptionAdminGuard admins;
@@ -131,13 +132,16 @@ public class CregisDepositAdminController {
             @RequestParam(required=false) String commandKey,Authentication auth) {
         long actor=admin(auth);
         admins.requireActive(actor);
-        if(List.of("pool-policy","ownership-challenge").contains(operation)) admins.require(true);
+        if(List.of("pool-policy","ownership-challenge","address-resolution-propose","address-resolution-decision")
+                .contains(operation)) admins.require(true);
         String scope=switch(operation) {
             case "address-provision" -> "CREGIS_ADDRESS_PROVISION:";
             case "pool-policy" -> "CREGIS_POOL_POLICY:";
             case "reconcile" -> "CREGIS_RECONCILE:";
             case "review-propose" -> "CREGIS_REVIEW:PROPOSE:";
             case "review-decision" -> "CREGIS_REVIEW:DECIDE:";
+            case "address-resolution-propose" -> "CREGIS_ADDRESS_RESOLUTION:PROPOSE:";
+            case "address-resolution-decision" -> "CREGIS_ADDRESS_RESOLUTION:DECIDE:";
             case "ownership-challenge" -> "CREGIS_OWNERSHIP_CHALLENGE:";
             default -> throw new BizException(422,"CREGIS_COMMAND_OPERATION_INVALID");
         };
@@ -161,6 +165,7 @@ public class CregisDepositAdminController {
             case "reconcile" -> List.of("runId","status","completeThrough","windowStart","windowEnd","total",
                     "fullRowHash","chainCursorBlock","chainCursorHash","bootstrap");
             case "review-propose","review-decision" -> List.of("caseId","status","version");
+            case "address-resolution-propose","address-resolution-decision" -> List.of("caseId","addressId","status","outcome");
             case "ownership-challenge" -> List.of("challengeId","message","expiresAt","evidenceHash","fromAddress",
                     "txid","logIndex","grossAmount");
             default -> throw new BizException(422,"CREGIS_COMMAND_OPERATION_INVALID");
@@ -174,6 +179,35 @@ public class CregisDepositAdminController {
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<List<Map<String, Object>>> reviewCases() {
         return ApiResult.ok(reviews.cases());
+    }
+
+    @GetMapping("/address-resolutions/{addressId}")
+    @PreAuthorize("hasAuthority('finance_d1_read')")
+    public ApiResult<Map<String,Object>> addressResolution(@PathVariable long addressId) {
+        return ApiResult.ok(addressResolutions.latest(admins.require(false), addressId));
+    }
+
+    @PostMapping("/address-resolutions/{addressId}")
+    @PreAuthorize("hasAuthority('finance_d1_channel_manage')")
+    public ApiResult<Map<String,Object>> proposeAddressResolution(@PathVariable long addressId,
+            @RequestBody AddressResolutionProposal request,
+            @RequestHeader(value="Idempotency-Key", required=false) String key) {
+        long actor = admins.require(true);
+        return ApiResult.ok(commands.executeRetained("CREGIS_ADDRESS_RESOLUTION:PROPOSE:" + actor, key,
+                hash(values("addressId",addressId,"body",request)), Map.class,
+                () -> addressResolutions.propose(actor,addressId,request.outcome(),request.confirmedAddress(),
+                        request.evidenceReference(),request.reason())));
+    }
+
+    @PostMapping("/address-resolutions/{addressId}/{caseId}/decision")
+    @PreAuthorize("hasAuthority('finance_d1_channel_manage')")
+    public ApiResult<Map<String,Object>> decideAddressResolution(@PathVariable long addressId, @PathVariable long caseId,
+            @RequestBody AddressResolutionDecision request,
+            @RequestHeader(value="Idempotency-Key", required=false) String key) {
+        long actor = admins.require(true);
+        return ApiResult.ok(commands.executeRetained("CREGIS_ADDRESS_RESOLUTION:DECIDE:" + actor, key,
+                hash(values("addressId",addressId,"caseId",caseId,"body",request)), Map.class,
+                () -> addressResolutions.decide(actor,addressId,caseId,request.decision(),request.reason())));
     }
 
     @GetMapping("/review-cases/before/{beforeId}")
@@ -331,6 +365,9 @@ public class CregisDepositAdminController {
     }
 
     public record ReviewProposal(long cid, String reason, String evidenceHash) { }
+    public record AddressResolutionProposal(String outcome, String confirmedAddress,
+                                            String evidenceReference, String reason) { }
+    public record AddressResolutionDecision(String decision, String reason) { }
     public record ReviewDecision(long expectedVersion, String decision, String reason) { }
     public record SwitchProposal(long expectedVersion, Boolean assignEnabled,
                                  Boolean creditEnabled, Boolean payoutEnabled, String reason,
