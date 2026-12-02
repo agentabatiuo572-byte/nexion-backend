@@ -117,6 +117,8 @@ The team quota response reports `soldThisMonth`, `usedThisMonth`, `pendingThisMo
 
 ## Refund closeout (BUG-549 phase 2b)
 
+`GET /api/admin/finance/purchase-payment-records/{intentNo}` requires `finance_d1_read` and returns the boolean `refundCloseoutEligible`. It is true when the stored payment has a confirmation time, its stored status is `FUNDS_CONFIRMED` or `MANUAL_REVIEW`, and it has neither a fulfilment receipt nor a refund receipt. This reports eligibility to submit the existing closeout command for verification. The command still checks reconciliation permission, version and external refund proof.
+
 `POST /api/admin/finance/purchase-payment-records/{intentNo}/refund-closeout` requires D1 reconciliation permission, the administrator's `Idempotency-Key`, the current `expectedVersion`, and a 10–300 character `reason`. Use it after finance has completed a refund for a confirmed external payment with no fulfilment receipt. The command verifies the existing refund and records it without initiating a transfer or changing the user's wallet.
 
 For bank payments the server re-queries the original HDPAY BANKQR order and requires refund status 4 with the original provider order and quoted VND amount. For USDT the request also supplies `refundTxid` and `refundLogIndex`. The server verifies the original single arrival and a later, finalized USDT transfer on the same network, from the intent's dedicated collection address back to the original token sender for the full received amount. A transfer log can close one intent. Partial refunds, multiple arrivals, and refunds sent from a different wallet require separate reconciliation.

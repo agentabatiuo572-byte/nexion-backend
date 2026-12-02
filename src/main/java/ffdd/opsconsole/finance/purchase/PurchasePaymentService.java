@@ -1305,7 +1305,24 @@ public class PurchasePaymentService {
         var rows=db.rows("SELECT * FROM nx_purchase_payment_intent"+where+" ORDER BY created_at DESC LIMIT ? OFFSET ?",s,s,m,m,limit,(number-1)*limit);
         return values("items",rows.stream().map(row->view(row,true)).toList(),"total",total.get("total"),"pageNum",number,"pageSize",limit);
     }
-    public Map<String,Object> detail(String no){var row=db.one(SELECT,no);if(row==null)throw new BizException(404,"PURCHASE_PAYMENT_INTENT_NOT_FOUND");return view(row,true);}
+    public Map<String,Object> detail(String no) {
+        var row = requireIntent(no);
+        var result = view(row, true);
+        result.put("refundCloseoutEligible", row.get("refund_receipt_json") == null && isRefundCloseoutCandidate(row));
+        return result;
+    }
+
+    private Map<String,Object> requireIntent(String no) {
+        var row = db.one(SELECT, no);
+        if (row == null) throw new BizException(404, "PURCHASE_PAYMENT_INTENT_NOT_FOUND");
+        return row;
+    }
+
+    private boolean isRefundCloseoutCandidate(Map<String,Object> row) {
+        return row.get("confirmed_at") != null
+                && row.get("receipt_json") == null
+                && Set.of("FUNDS_CONFIRMED", "MANUAL_REVIEW").contains(text(row.get("status")));
+    }
 
     /** Finance confirms an already completed external refund. The command commits no money movement. */
     public Map<String,Object> closeRefunded(String no, String key, Map<String,Object> request) {
@@ -1334,10 +1351,9 @@ public class PurchasePaymentService {
             if(row.get("refund_receipt_json")!=null)throw new BizException(409,"PURCHASE_PAYMENT_REFUND_ALREADY_CLOSED");
             if(number(row.get("version"))!=number(version))throw new BizException(409,"PURCHASE_PAYMENT_REFUND_VERSION_CONFLICT");
             boolean eligible = delivered
-                    ? row.get("receipt_json") != null && row.get("paid_at") != null
-                    : row.get("receipt_json") == null
-                        && Set.of("FUNDS_CONFIRMED","MANUAL_REVIEW").contains(text(row.get("status")));
-            if(!eligible || row.get("confirmed_at")==null)
+                    ? row.get("receipt_json") != null && row.get("paid_at") != null && row.get("confirmed_at") != null
+                    : isRefundCloseoutCandidate(row);
+            if(!eligible)
                 throw new BizException(409,"PURCHASE_PAYMENT_REFUND_NOT_ELIGIBLE");
             var proof=refundProof(row,request,delivered);
             long owner=number(row.get("user_id"));
@@ -1375,7 +1391,7 @@ public class PurchasePaymentService {
                     .resourceType("PURCHASE_PAYMENT_INTENT").resourceId(no).bizNo(no).userId(owner)
                     .actorType("ADMIN").actorId(Long.parseLong(actorId)).actorUsername(actor)
                     .riskLevel("HIGH").result("SUCCESS").detail(proof).build());
-            return detail(no);
+            return view(requireIntent(no), true);
         });
     }
 
@@ -1457,7 +1473,7 @@ public class PurchasePaymentService {
             var row=db.one(SELECT+" FOR UPDATE",no);if(row==null)throw new BizException(404,"PURCHASE_PAYMENT_INTENT_NOT_FOUND");
             if(row.get("refund_receipt_json")!=null)throw new BizException(409,"PURCHASE_PAYMENT_REFUND_ALREADY_CLOSED");
             if(number(row.get("version"))!=number(request.get("expectedVersion")))throw new BizException(409,"PURCHASE_PAYMENT_REVALIDATE_VERSION_CONFLICT");
-            refresh(row);deliver(no,true);var result=detail(no);
+            refresh(row);deliver(no,true);var result=view(requireIntent(no),true);
             audit.recordRequired(AuditLogWriteRequest.builder().action("PURCHASE_PAYMENT_REVALIDATE").resourceType("PURCHASE_PAYMENT_INTENT").resourceId(no)
                     .actorType("ADMIN").actorUsername(actor).riskLevel("HIGH").result("SUCCESS").detail(values("reason",request.get("reason"),"result",result)).build());
             return result;
