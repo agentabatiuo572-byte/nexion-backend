@@ -253,11 +253,9 @@ public class F5CommissionService {
         long written = 0L;
         Long cursor = null;
         while (written < expectedRows) {
-            List<Map<String, Object>> page = masked
-                    ? mapper.queryExportEvents(query.kind(), query.currency(), query.userId(), query.status(),
-                            query.cohort(), cursor, EXPORT_PAGE_SIZE)
-                    : mapper.queryExportEvents(query.kind(), query.currency(), query.userId(), query.status(),
-                            query.cohort(), cursor, EXPORT_PAGE_SIZE, true);
+            List<Map<String, Object>> page = mapper.queryExportEvents(
+                    query.kind(), query.currency(), query.userId(), query.status(), query.cohort(),
+                    cursor, EXPORT_PAGE_SIZE);
             if (page == null || page.isEmpty()) {
                 throw new BizException(409, "F5_EXPORT_SOURCE_CHANGED_RETRY");
             }
@@ -286,11 +284,11 @@ public class F5CommissionService {
                 writeCsvLine(output, List.of(
                         commissionId,
                         eventId.toString(),
-                        masked ? redactUserId(userId) : text(row.get("userNo")),
+                        exportUserNo(userId, masked),
                         kind,
                         currency,
                         decimal(row.get("amount")).stripTrailingZeros().toPlainString(),
-                        masked ? redactUserId(longValue(row.get("sourceUserId"))) : text(row.get("sourceUserNo")),
+                        exportUserNo(longValue(row.get("sourceUserId")), masked),
                         Objects.toString(row.get("layer"), ""),
                         status,
                         text(row.get("settledAt")), text(row.get("orderNo")), text(row.get("settlementNo")),
@@ -354,10 +352,11 @@ public class F5CommissionService {
         return "\"" + safe.replace("\"", "\"\"") + "\"";
     }
 
-    private String redactUserId(Long value) {
+    private String exportUserNo(Long value, boolean masked) {
         if (value == null) return "";
         String raw = value.toString();
-        return "U***" + raw.substring(Math.max(0, raw.length() - 4));
+        return masked ? "U***" + raw.substring(Math.max(0, raw.length() - 4))
+                : "U" + "0".repeat(Math.max(0, 8 - raw.length())) + raw;
     }
 
     private Long exportUserId(String value) {

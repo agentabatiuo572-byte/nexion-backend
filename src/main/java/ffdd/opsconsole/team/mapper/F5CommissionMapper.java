@@ -151,7 +151,7 @@ public interface F5CommissionMapper {
             @Param("eventId") Long eventId);
 
     /**
-     * Bounded export with canonical business source/group references.
+     * Bounded export with redacted identities and canonical business source/group references.
      */
     @Select("""
             <script>
@@ -162,10 +162,6 @@ public interface F5CommissionMapper {
                    UPPER(e.currency) AS currency,
                    CASE WHEN UPPER(e.currency) = 'UVT' THEN e.amount_nex ELSE e.amount_usdt END AS amount,
                    e.source_user_id AS sourceUserId,
-             <if test="includeUserNos">
-                   u.user_no AS userNo,
-                   source_user.user_no AS sourceUserNo,
-             </if>
                    e.layer_no AS layer,
                    e.order_no AS orderNo,
                    (SELECT s.settlement_no FROM nx_direct_referral_settlement s WHERE s.usdt_event_id=e.id OR s.nex_event_id=e.id LIMIT 1) AS settlementNo,
@@ -187,13 +183,7 @@ public interface F5CommissionMapper {
                      ELSE 'unknown'
                    END AS status
               FROM nx_commission_event e
-              LEFT JOIN nx_user u ON u.id = e.user_id
-             <if test="!includeUserNos">
-                AND u.is_deleted = 0
-             </if>
-             <if test="includeUserNos">
-              LEFT JOIN nx_user source_user ON source_user.id = e.source_user_id
-             </if>
+              LEFT JOIN nx_user u ON u.id = e.user_id AND u.is_deleted = 0
               LEFT JOIN nx_v_rank_salary_claim salary
                 ON salary.commission_event_id = e.id AND LOWER(e.commission_type) = 'vrank_salary'
              WHERE e.is_deleted = 0
@@ -209,7 +199,7 @@ public interface F5CommissionMapper {
                AND e.user_id = #{userId}
              </if>
              <if test="cohort != null and cohort != ''">
-               AND u.is_deleted = 0 AND DATE_FORMAT(u.created_at, '%Y-%m') = #{cohort}
+               AND DATE_FORMAT(u.created_at, '%Y-%m') = #{cohort}
              </if>
              <if test="status != null and status != ''">
                AND (
@@ -243,13 +233,7 @@ public interface F5CommissionMapper {
             @Param("status") String status,
             @Param("cohort") String cohort,
             @Param("cursor") Long cursor,
-            @Param("limit") int limit,
-            @Param("includeUserNos") boolean includeUserNos);
-
-    default List<Map<String, Object>> queryExportEvents(
-            String kind, String currency, Long userId, String status, String cohort, Long cursor, int limit) {
-        return queryExportEvents(kind, currency, userId, status, cohort, cursor, limit, false);
-    }
+            @Param("limit") int limit);
 
     @Select("""
             <script>
