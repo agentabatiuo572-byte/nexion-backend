@@ -57,6 +57,7 @@ public class CregisExceptionRefundService {
         return command(actor,key,map("version",version,"mode",mode,"fee",amount,"reason",reason),()->{
             db.ensurePolicy(project()); var current=db.lockPolicy(project());
             if (number(current,"version")!=version) throw conflict();
+            if(db.hasPendingPolicyCase(project())) throw new BizException(409,"CREGIS_REFUND_POLICY_CASE_PENDING");
             if(db.proposePolicy(project(),version,mode,amount,actor,reason.trim())!=1) throw conflict();
             long id=db.lastId(); record("FEE_PROPOSED",Long.toString(id),actor,map("mode",mode,"fee",amount,"reason",reason));
             return map("id",Long.toString(id),"state","MAKER_DONE","version",0L);

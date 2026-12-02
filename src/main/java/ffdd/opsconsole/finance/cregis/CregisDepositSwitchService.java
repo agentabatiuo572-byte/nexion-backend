@@ -32,6 +32,7 @@ public class CregisDepositSwitchService {
             var gate=db.lockProvisionGate();var current=db.lockNetworkSwitch(network);
             if(gate==null || current==null || number(gate,"version")!=version || number(current,"version")!=networkVersion)
                 throw fail("CREGIS_SWITCH_VERSION_CHANGED");
+            if(db.hasPendingSwitchCase(config.getProjectId(),network.network()))throw fail("CREGIS_SWITCH_CASE_PENDING");
             if(deposit==on(current.get("depositEnabled")) && "IDLE".equals(gate.get("state")) && on(gate.get("assignEnabled")) && on(gate.get("creditEnabled")))throw fail("CREGIS_SWITCH_UNCHANGED");
             if(db.createNetworkSwitchCase(config.getProjectId(),version,network,networkVersion,on(current.get("depositEnabled"))?1:0,
                     deposit?1:0,on(gate.get("payoutEnabled"))?1:0,reason.trim(),actor)!=1)throw new IllegalStateException("CREGIS_SWITCH_CASE_INSERT_FAILED");
@@ -47,6 +48,7 @@ public class CregisDepositSwitchService {
         return new TransactionTemplate(txManager).execute(ignored->{
             var gate=db.lockProvisionGate();
             if(gate==null || number(gate,"version")!=version)throw fail("CREGIS_SWITCH_VERSION_CHANGED");
+            if(db.hasPendingSwitchCase(config.getProjectId(),null))throw fail("CREGIS_SWITCH_CASE_PENDING");
             if(payout==on(gate.get("payoutEnabled")) && "IDLE".equals(gate.get("state")))throw fail("CREGIS_SWITCH_UNCHANGED");
             if(db.createSwitchCase(config.getProjectId(),version,on(gate.get("assignEnabled"))?1:0,on(gate.get("creditEnabled"))?1:0,
                     payout?1:0,reason.trim(),actor)!=1)throw new IllegalStateException("CREGIS_SWITCH_CASE_INSERT_FAILED");

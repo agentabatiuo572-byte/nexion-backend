@@ -1268,6 +1268,11 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     @Select("SELECT LAST_INSERT_ID()")
     Long lastInsertId();
     @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_cregis_switch_case
+                           WHERE project_id=#{projectId} AND status='MAKER_DONE' AND network <=> #{network,jdbcType=VARCHAR})
+            """)
+    boolean hasPendingSwitchCase(@Param("projectId") long projectId,@Param("network") String network);
+    @Select("""
             SELECT id,project_id AS projectId,expected_version AS expectedVersion,
               assign_enabled AS assignEnabled,credit_enabled AS creditEnabled,payout_enabled AS payoutEnabled,
               network,expected_network_version AS expectedNetworkVersion,
