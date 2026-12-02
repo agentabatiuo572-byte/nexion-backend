@@ -5,6 +5,7 @@ import ffdd.opsconsole.content.application.*;
 import ffdd.opsconsole.content.domain.*;
 import ffdd.opsconsole.content.dto.*;
 import ffdd.opsconsole.shared.api.ApiResult;
+import ffdd.opsconsole.shared.audit.A2ReasonRequired;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -51,6 +52,7 @@ public class OpsSupportBindingController {
     }
 
     @PostMapping("/assignments/random") @PreAuthorize("hasAuthority('service_m1_write')")
+    @A2ReasonRequired(checkedByService = true)
     public ApiResult<SupportRandom.Result> random(@RequestHeader("Idempotency-Key") String key,@RequestBody SupportRandomRequest.Confirm request) {
         production.requireOpsWriteAllowed();return random.confirm(key,request);
     }

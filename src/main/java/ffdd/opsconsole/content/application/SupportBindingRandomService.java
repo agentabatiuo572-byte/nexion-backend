@@ -7,6 +7,7 @@ import ffdd.opsconsole.content.domain.SupportGroupFacts.*;
 import ffdd.opsconsole.content.dto.SupportRandomRequest;
 import ffdd.opsconsole.content.mapper.SupportBindingMapper;
 import ffdd.opsconsole.content.mapper.SupportRandomMapper;
+import ffdd.opsconsole.platform.application.A2RuntimePolicy;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
@@ -35,6 +36,7 @@ public class SupportBindingRandomService {
     private final ObjectMapper json;
     private final PlatformTransactionManager transactions;
     private final ProductionSupportPathGuard production;
+    private final A2RuntimePolicy reasonPolicy;
     @Value("${nexion.support.binding.preview-ttl-seconds:300}") private final long previewTtlSeconds;
 
     public Preview preview(SupportRandomRequest.Preview request) {
@@ -45,7 +47,7 @@ public class SupportBindingRandomService {
         if(all && request.customers()!=null && !request.customers().isEmpty()) throw new BizException(422,"SUPPORT_RANDOM_SELECTION_INVALID");
         ReadScope scope=service.managementScope(null,null);
         List<Customer> selected;
-        if(all) selected=mapper.scopedPool(scope,blank(request.keyword()),blank(request.reason())).stream()
+        if(all) selected=mapper.scopedPool(scope,blank(request.keyword()),blank(request.poolReason())).stream()
             .map(row->new Customer(((Number)row.get("id")).longValue(),((Number)row.get("poolVersion")).longValue())).toList();
         else selected=request.customers();
         if(selected==null || selected.isEmpty()) throw new BizException(422,"SUPPORT_RANDOM_SELECTION_REQUIRED");
@@ -77,17 +79,19 @@ public class SupportBindingRandomService {
         production.requireOpsWriteAllowed();
         if(request==null || request.previewId()==null || !request.previewId().matches("[a-fA-F0-9-]{36}") || !safeId(request.expectedRulesVersion()))
             throw new BizException(422,"SUPPORT_RANDOM_CONFIRM_INVALID");
-        SupportBindingService.validateCommand(key,request.reason());
+        SupportBindingService.validateCommandKey(key);
         Long actor=ownership.actorId();String digest=hash(encode(request));
         var recovery=idempotency.recoveryResult("SUPPORT_RANDOM:"+actor,key,digest,ApiResult.class);
         if(recovery.status()==AdminIdempotencyService.RecoveryStatus.MISMATCH) throw new BizException(409,"IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
         if(recovery.status()==AdminIdempotencyService.RecoveryStatus.SUCCEEDED) return authorizedResult((ApiResult<Result>)recovery.response());
         try {service.managementScope(null,null);}catch(BizException ex){abortKnown(actor,key,digest,ex);throw ex;}
+        var operation=mapper.loadOperation(actor,key.trim());
+        boolean resuming=operation!=null && digest.equals(operation.get("requestHash"));
         if(recovery.status()==AdminIdempotencyService.RecoveryStatus.UNKNOWN) {
-            var operation=mapper.loadOperation(actor,key.trim());
-            if(operation==null || !digest.equals(operation.get("requestHash"))) throw new BizException(409,"IDEMPOTENCY_RESULT_UNKNOWN");
+            if(!resuming) throw new BizException(409,"IDEMPOTENCY_RESULT_UNKNOWN");
             return authorizedResult(execute(key,request,actor,digest));
         }
+        if(!resuming) reasonPolicy.validateReason(request.reason());
         return authorizedResult((ApiResult<Result>)idempotency.executeRetained("SUPPORT_RANDOM:"+actor,key,digest,ApiResult.class,
             ()->execute(key,request,actor,digest)));
     }
@@ -111,6 +115,8 @@ public class SupportBindingRandomService {
             return found;
         });
         List<FrozenCustomer> customers=decode(String.valueOf(preview.get("customers")));
+        String reason=A2RuntimePolicy.compactOversizedReason(request.reason().trim(),255);
+        String assignmentReason=A2RuntimePolicy.reasonExcerpt(reason,255);
         List<Recipient> results=new ArrayList<>();
         for(FrozenCustomer frozen:customers) results.add(tx.execute(status-> {
                 Customer customer=frozen.customer();
@@ -125,7 +131,7 @@ public class SupportBindingRandomService {
                 Recipient result;
                 if(excluded!=null) {result=new Recipient(customer.id(),"CONFLICT",null,null,excluded);}
                 else {
-                    var assignment=service.randomUnbound(customer.id(),rules,key.trim(),String.valueOf(actor),request.reason().trim(),actor,frozen);
+                    var assignment=service.randomUnbound(customer.id(),rules,key.trim(),String.valueOf(actor),assignmentReason,actor,frozen);
                     result=assignment==null?new Recipient(customer.id(),"NO_CANDIDATE",null,null,"NO_CANDIDATE")
                         :new Recipient(customer.id(),"ASSIGNED",assignment.id(),assignment.agentAdminId(),"ASSIGNED");
                 }
@@ -133,7 +139,7 @@ public class SupportBindingRandomService {
                 audit.recordRequired(AuditLogWriteRequest.builder().action("SUPPORT_RANDOM_ASSIGNED").resourceType("SUPPORT_ASSIGNMENT")
                     .resourceId(String.valueOf(customer.id())).bizNo(String.valueOf(customer.id())).actorType("ADMIN")
                     .actorUsername(String.valueOf(actor)).result("SUCCESS").riskLevel("HIGH")
-                    .detail(Map.of("result",result,"commandKey",key.trim(),"reason",request.reason().trim())).build());
+                    .detail(Map.of("result",result,"commandKey",key.trim(),"reason",A2RuntimePolicy.reasonForAudit(reason))).build());
                 return result;
         }));
         tx.executeWithoutResult(status->mapper.complete(actor,key.trim()));
