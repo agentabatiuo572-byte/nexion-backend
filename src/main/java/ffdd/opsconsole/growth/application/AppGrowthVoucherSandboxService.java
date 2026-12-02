@@ -99,16 +99,25 @@ public class AppGrowthVoucherSandboxService {
             return ApiResult.fail(422, "VOUCHER_SURFACE_INVALID");
         }
         String key = idempotencyReference(idempotencyKey);
+        AppGrowthEngagementMapper.SandboxVoucherClaim receipt = mapper.findSandboxVoucherClaim(
+                scope.runId(), userId, code);
+        if (isClaimReplay(receipt, key)) {
+            return claimResponse(scope.runId(), code, receipt.grantId(), true);
+        }
+
         AppGrowthEngagementMapper.VoucherClaimDefinition definition =
                 mapper.lockSandboxClaimableVoucher(
                         scope.runId(), userId, code, normalizedSurface, System.currentTimeMillis());
+        AppGrowthEngagementMapper.SandboxVoucherClaim existing = mapper.lockSandboxVoucherClaim(
+                scope.runId(), userId, code);
+        if (isClaimReplay(existing, key)) {
+            return claimResponse(scope.runId(), code, existing.grantId(), true);
+        }
         if (definition == null) return ApiResult.fail(409, "VOUCHER_NOT_CLAIMABLE_FROM_SURFACE");
         if ("new".equalsIgnoreCase(definition.audience())) {
             return ApiResult.fail(409, "VOUCHER_AUDIENCE_NOT_ELIGIBLE");
         }
 
-        AppGrowthEngagementMapper.SandboxVoucherClaim existing = mapper.lockSandboxVoucherClaim(
-                scope.runId(), userId, code);
         if (existing != null) {
             if (isUnclaimed(existing)) {
                 String grantId = newGrantId();
@@ -158,14 +167,17 @@ public class AppGrowthVoucherSandboxService {
     private ApiResult<Map<String, Object>> resolveExistingClaim(
             String runId, String voucherId, String idempotencyKey,
             AppGrowthEngagementMapper.SandboxVoucherClaim existing) {
-        if (StringUtils.hasText(existing.idempotencyKey())
-                && existing.idempotencyKey().equals(idempotencyKey)) {
+        if (isClaimReplay(existing, idempotencyKey)) {
             return claimResponse(runId, voucherId, existing.grantId(), true);
         }
         if ("AVAILABLE".equalsIgnoreCase(existing.grantStatus())) {
             return ApiResult.fail(409, "VOUCHER_ALREADY_CLAIMED");
         }
         return ApiResult.fail(409, "VOUCHER_CLAIM_CONFLICT");
+    }
+
+    private boolean isClaimReplay(AppGrowthEngagementMapper.SandboxVoucherClaim claim, String key) {
+        return claim != null && !isUnclaimed(claim) && key.equals(claim.idempotencyKey());
     }
 
     private ApiResult<Map<String, Object>> claimResponse(
