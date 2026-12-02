@@ -51,7 +51,7 @@ public class OpsBiExportQueryService {
             Integer limit) {
         int boundedLimit = limit == null ? 50 : Math.max(1, Math.min(limit, 100));
         Map<Long, AuditLogRecord> records = new LinkedHashMap<>();
-        for (String action : List.of("ADMIN.REPORT_EXPORTED", "ADMIN.USER_LIST_EXPORTED")) {
+        for (String action : List.of("ADMIN.REPORT_EXPORTED", "ADMIN.USER_LIST_EXPORTED", "L_BI_REPORT_CREATE")) {
             AuditLogQueryRequest query = new AuditLogQueryRequest();
             query.setAction(action);
             query.setOperator(operator);
@@ -79,9 +79,11 @@ public class OpsBiExportQueryService {
                     "what", "用户列表 / " + scope, "rows", number(detail, "rowCount", 0),
                     // Masking is not anonymization: the CSV still contains user identifiers and financial data.
                     "pii", true, "mask", bool(detail, "masked", false) ? "masked" : "—",
+                    "maskingPolicy", bool(detail, "masked", false) ? "MASKED" : "NONE",
                     "chain", "服务端权限 → 理由确认 → 强制审计", "dl", "已记录");
         }
         String exportType = text(detail, "exportType");
+        if (!StringUtils.hasText(exportType)) exportType = text(detail, "reportType");
         BiReportView report = reportRepository.findReport(audit.getResourceId()).orElse(null);
         if (!StringUtils.hasText(exportType) && report != null) exportType = report.type();
         String scope = text(detail, "scope");
@@ -93,6 +95,11 @@ public class OpsBiExportQueryService {
                 : "";
         String maskingPolicy = text(detail, "maskingPolicy");
         if (!StringUtils.hasText(maskingPolicy) && report != null) maskingPolicy = report.maskingPolicy();
+        maskingPolicy = maskingPolicy == null ? "" : maskingPolicy.trim().toUpperCase(Locale.ROOT);
+        maskingPolicy = switch (maskingPolicy) {
+            case "MASKED", "PARTIAL", "NONE", "DECRYPTED" -> maskingPolicy;
+            default -> report != null && report.legacySnapshotRetired() ? "DECRYPTED" : "NONE";
+        };
         boolean containsPii = bool(detail, "containsPii", report != null && Boolean.TRUE.equals(report.containsPii()));
         long rowCount = number(detail, "rowCount", report == null || report.rowCount() == null ? 0L : report.rowCount());
         return linked(
@@ -103,6 +110,7 @@ public class OpsBiExportQueryService {
                 "pii", containsPii,
                 "mask", "MASKED".equalsIgnoreCase(maskingPolicy) ? "masked"
                         : "PARTIAL".equalsIgnoreCase(maskingPolicy) ? "partial" : "—",
+                "maskingPolicy", maskingPolicy,
                 "chain", StringUtils.hasText(jurisdiction)
                         ? "服务端权限 → 理由确认 → I5 当前披露校验 → 强制审计"
                         : "服务端权限 → 理由确认 → 强制审计",

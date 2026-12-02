@@ -11,6 +11,7 @@ import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
 import ffdd.opsconsole.shared.security.AdminPermissionCache;
+import ffdd.opsconsole.shared.security.ExportMaskingAuthorization;
 import ffdd.opsconsole.bi.domain.BiReportCreateCommand;
 import ffdd.opsconsole.bi.domain.BiReportPage;
 import ffdd.opsconsole.bi.domain.BiReportDownloadFile;
@@ -54,6 +55,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.annotation.Transactional;
@@ -88,6 +90,8 @@ public class OpsBiService {
     private final AuditObjectLockMapper lockMapper;
     private final AdminIdempotencyService idempotencyService;
     private final A2RuntimePolicy a2RuntimePolicy;
+    @Autowired
+    private ExportMaskingAuthorization exportMaskingAuthorization;
 
     public ApiResult<Map<String, Object>> overview() {
         Long adminId = parseAdminIdFromContext();
@@ -397,9 +401,15 @@ public class OpsBiService {
     }
 
     @Transactional
-    @SuppressWarnings({"rawtypes", "unchecked"})
     public ApiResult<Map<String, Object>> exportNetworkTree(
             String period, String detail, Integer depth, String reason, String idempotencyKey) {
+        return exportNetworkTree(period, detail, depth, reason, idempotencyKey, null);
+    }
+
+    @Transactional
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public ApiResult<Map<String, Object>> exportNetworkTree(
+            String period, String detail, Integer depth, String reason, String idempotencyKey, Boolean requestedMasked) {
         ApiResult<Map<String, Object>> guard = requireNetworkTreeCommand(idempotencyKey, reason);
         if (guard != null) return guard;
         if (!"tree".equalsIgnoreCase(trimOrDefault(detail, ""))) {
@@ -418,16 +428,19 @@ public class OpsBiService {
         if (!permissionCache.getPermissionCodes(adminId).contains("bi_l4_export_tree")) {
             return ApiResult.fail(403, "PERMISSION_DENIED");
         }
-        String hash = sha256(String.join("\u001f", normalizedPeriod, String.valueOf(normalizedDepth),
-                reason.trim(), trimOrDefault(currentActorUsername(), "")));
+        boolean masked = !Boolean.FALSE.equals(requestedMasked);
+        if (!masked) exportMaskingAuthorization.requireComplete();
+        String requestIdentity = String.join("\u001f", normalizedPeriod, String.valueOf(normalizedDepth),
+                reason.trim(), trimOrDefault(currentActorUsername(), ""));
+        String hash = sha256(masked ? requestIdentity : requestIdentity + "\u001fNONE");
         ApiResult<Map<String, Object>> receipt = (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.executeRetained(
                 "L4_NETWORK_TREE_EXPORT", idempotencyKey.trim(), hash, ApiResult.class,
-                () -> exportNetworkTreeOnce(normalizedPeriod, normalizedDepth, reason.trim(), idempotencyKey.trim()));
-        return projectSensitiveExportReceipt(receipt, "NETWORK_TREE");
+                () -> exportNetworkTreeOnce(normalizedPeriod, normalizedDepth, reason.trim(), idempotencyKey.trim(), masked));
+        return projectSensitiveExportReceipt(receipt, "NETWORK_TREE", masked);
     }
 
     private ApiResult<Map<String, Object>> exportNetworkTreeOnce(
-            String period, int depth, String reason, String idempotencyKey) {
+            String period, int depth, String reason, String idempotencyKey, boolean masked) {
         List<Map<String, Object>> rows = reportRepository.networkTreeRows(period, depth, NETWORK_TREE_ROW_CAP + 1);
         if (rows.isEmpty()) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "NETWORK_TREE_SCOPE_EMPTY");
@@ -444,13 +457,13 @@ public class OpsBiService {
                 scope,
                 "CSV",
                 scope,
-                "成员用户编码（部分脱敏）、邀请人用户编码（部分脱敏）、关系深度、V-Rank、团队GMV、加入时间",
+                String.join("、", networkTreeColumns(masked)),
                 (long) rows.size(),
                 true,
-                "PARTIAL",
+                masked ? "PARTIAL" : "NONE",
                 "READY",
                 BiExportApprovalRetirement.NETWORK_TREE_NOTE));
-        reportRepository.saveSnapshotCsv(created.reportId(), networkTreeCsv(rows));
+        reportRepository.saveSnapshotCsv(created.reportId(), networkTreeCsv(rows, masked));
         Map<String, Object> auditDetail = linked(
                 "reportId", created.reportId(),
                 "reportType", created.type(),
@@ -458,6 +471,7 @@ public class OpsBiService {
                 "fields", created.fields(),
                 "rowCount", created.rowCount(),
                 "maskingPolicy", created.maskingPolicy(),
+                "masked", masked,
                 "operator", trimOrDefault(currentActorUsername(), "unknown"),
                 "reason", reason,
                 "format", created.format(),
@@ -487,7 +501,7 @@ public class OpsBiService {
     }
 
     private ApiResult<Map<String, Object>> projectSensitiveExportReceipt(
-            ApiResult<Map<String, Object>> receipt, String expectedType) {
+            ApiResult<Map<String, Object>> receipt, String expectedType, boolean masked) {
         if (receipt.getCode() != 0) return receipt;
         Map<String, Object> data = receipt.getData();
         Object reportId = data == null ? null : data.get("reportId");
@@ -502,6 +516,9 @@ public class OpsBiService {
                         && Boolean.TRUE.equals(found.containsPii()))
                 .orElse(null);
         if (report == null) return ApiResult.fail(404, "BI_REPORT_NOT_FOUND");
+        if (report.hasCompleteSnapshotPolicy() == masked) {
+            return ApiResult.fail(409, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
+        }
         boolean canDownload = "READY".equals(normalizeText(report.status())) && Boolean.TRUE.equals(report.snapshotAvailable());
         return ApiResult.ok(linked(
                 "created", report,
@@ -681,6 +698,7 @@ public class OpsBiService {
             return ApiResult.fail(403, "PERMISSION_DENIED");
         }
         if (financeDetail) {
+            if (Boolean.FALSE.equals(request.masked())) exportMaskingAuthorization.requireComplete();
             ApiResult<Map<String, Object>> detailGuard = validateFinanceDetailRequest(request);
             if (detailGuard != null) return detailGuard;
         }
@@ -698,10 +716,11 @@ public class OpsBiService {
                     "bi_l1_read", target, () -> createReportOnce(idempotencyKey.trim(), request, l1Selection));
         }
         if (financeDetail) {
+            boolean masked = !Boolean.FALSE.equals(request.masked());
             ApiResult<Map<String, Object>> receipt = (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.executeRetained(
-                    "L_BI_REPORT_CREATE", idempotencyKey.trim(), reportRequestHash(request, null), ApiResult.class,
+                    "L_BI_REPORT_CREATE", idempotencyKey.trim(), financeDetailRequestHash(request, idempotencyKey.trim(), masked), ApiResult.class,
                     () -> createReportOnce(idempotencyKey.trim(), request, null));
-            return projectSensitiveExportReceipt(receipt, "FINANCE_AGG");
+            return projectSensitiveExportReceipt(receipt, "FINANCE_AGG", masked);
         }
         return (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.execute(
                 "L_BI_REPORT_CREATE",
@@ -720,6 +739,9 @@ public class OpsBiService {
             return ApiResult.fail(OpsErrorCode.RETIRED_FEATURE.httpStatus(), "DECRYPTED_PII_EXPORT_BLOCKED");
         }
         boolean containsPii = containsSensitiveFields(request);
+        if (containsPii && "FINANCE_AGG".equals(reportType)) {
+            maskingPolicy = Boolean.FALSE.equals(request.masked()) ? "NONE" : "MASKED";
+        }
         PreparedReportSnapshot preparedL2Snapshot = "FUNNEL_COHORT".equals(reportType)
                 ? prepareL2ReportSnapshot(request)
                 : null;
@@ -755,7 +777,7 @@ public class OpsBiService {
                 trimOrDefault(request.timeRange(), "ON_DEMAND"),
                 "REGULATORY".equals(reportType) ? "PDF" : "CSV",
                 reportScope(request, l1Selection),
-                trimOrDefault(request.fields(), "聚合指标"),
+                containsPii ? request.fields() : trimOrDefault(request.fields(), "聚合指标"),
                 rowCount,
                 containsPii,
                 containsPii ? maskingPolicy : "NONE",
@@ -765,7 +787,7 @@ public class OpsBiService {
                 ? prepareReportSnapshot(reportCsv(created, request), created.rowCount())
                 : preparedSnapshot;
         reportRepository.saveSnapshotCsv(created.reportId(), snapshot.csv());
-        audit(containsPii ? "L_BI_REPORT_CREATE" : "admin.report_exported", created, currentActorUsername(), linked(
+        Map<String, Object> auditDetail = linked(
                 "reportId", created.reportId(),
                 "reason", request.reason().trim(),
                 "idempotencyKey", idempotencyKey,
@@ -781,7 +803,9 @@ public class OpsBiService {
                 "artifactStore", "MINIO",
                 "artifactSha256", snapshot.sha256(),
                 "artifactSizeBytes", snapshot.sizeBytes(),
-                "snapshot", "CREATION_TIME"));
+                "snapshot", "CREATION_TIME");
+        if (containsPii) auditDetail.put("masked", created.hasMaskedSnapshotPolicy());
+        audit(containsPii ? "L_BI_REPORT_CREATE" : "admin.report_exported", created, currentActorUsername(), auditDetail);
         reportRepository.publishReportExported(created.reportId(), linked(
                 "reportId", created.reportId(),
                 "exportType", created.type(),
@@ -851,6 +875,10 @@ public class OpsBiService {
         BiReportView originReport = StringUtils.hasText(reportId) ? reportRepository.findReport(reportId.trim()).orElse(null) : null;
         if (originReport != null && originReport.legacySnapshotRetired()) {
             return ApiResult.fail(410, LEGACY_SNAPSHOT_RETIRED);
+        }
+        if (originReport != null && originReport.hasCompleteSnapshotPolicy()) {
+            ApiResult<Map<String, Object>> permissionFailure = requireReportAccess(originReport);
+            if (permissionFailure != null) return permissionFailure;
         }
         String originDomain = originReport == null ? null : switch (normalizeText(originReport.type())) {
             case "KPI_SERIES" -> "L1";
@@ -930,14 +958,17 @@ public class OpsBiService {
             response.put("downloadTtlHours", 24);
             response.put("downloadPath", "/api/admin/bi/exports/" + report.reportId() + "/download-token");
         }
-        audit("L_BI_REPORT_" + normalizedAction, report, currentActorUsername(), Map.of(
+        Map<String, Object> detail = linked(
                 "reportId", report.reportId(),
                 "action", normalizedAction,
                 "status", nextStatus,
                 "reason", request.reason().trim(),
                 "idempotencyKey", idempotencyKey,
                 "includeSensitive", Boolean.TRUE.equals(request.includeSensitive()),
-                "includeDecrypted", false));
+                "includeDecrypted", false);
+        detail.put("maskingPolicy", report.maskingPolicy());
+        if (Boolean.TRUE.equals(report.containsPii())) detail.put("masked", report.hasMaskedSnapshotPolicy());
+        audit("L_BI_REPORT_" + normalizedAction, report, currentActorUsername(), detail);
         return ApiResult.ok(response);
     }
 
@@ -999,7 +1030,7 @@ public class OpsBiService {
         if (!"READY".equals(normalizeText(report.status()))) {
             return ApiResult.fail(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(), OpsErrorCode.INVALID_STATE_TRANSITION.name());
         }
-        ApiResult<BiReportDownloadFile> permissionFailure = requireReportFileAccess(report);
+        ApiResult<BiReportDownloadFile> permissionFailure = requireReportAccess(report);
         if (permissionFailure != null) {
             return permissionFailure;
         }
@@ -1015,8 +1046,18 @@ public class OpsBiService {
         }
         String body = "\ufeff" + snapshot.get();
         String fileName = report.reportId().toLowerCase(Locale.ROOT) + ".csv";
-        auditResource("L_BI_REPORT_DOWNLOAD_FILE", "BI_REPORT", report.reportId(), currentActorUsername(),
-                Boolean.TRUE.equals(report.containsPii()) ? "HIGH" : "MEDIUM", Map.of(
+        String content = switch (normalizeText(report.type())) {
+            case "KPI_SERIES" -> "L1_KPI_FACTS";
+            case "FUNNEL_COHORT" -> "L2_LIFECYCLE_FACTS";
+            case "FINANCE_AGG" -> {
+                if (report.hasCompleteSnapshotPolicy()) yield "L3_FINANCE_DETAIL";
+                yield Boolean.TRUE.equals(report.containsPii()) ? "L3_FINANCE_MASKED_DETAIL" : "L3_FINANCE_FACTS";
+            }
+            case "OPERATIONS_AGG" -> "L4_OPERATIONS_FACTS";
+            case "NETWORK_TREE" -> report.hasCompleteSnapshotPolicy() ? "L4_NETWORK_TREE" : "L4_NETWORK_TREE_PARTIAL";
+            default -> "REPORT_METADATA";
+        };
+        Map<String, Object> detail = linked(
                 "reportId", report.reportId(),
                 "type", report.type(),
                 "ledgerBillCount", ledgerRepository.countLedgerBills(null, null, null),
@@ -1026,13 +1067,10 @@ public class OpsBiService {
                 "rowCount", report.rowCount(),
                 "format", report.format(),
                 "snapshot", snapshot.isPresent() ? "CREATION_TIME" : "LEGACY_LIVE_FALLBACK",
-                 "content", "KPI_SERIES".equals(normalizeText(report.type())) ? "L1_KPI_FACTS"
-                         : "FUNNEL_COHORT".equals(normalizeText(report.type())) ? "L2_LIFECYCLE_FACTS"
-                         : "FINANCE_AGG".equals(normalizeText(report.type())) && Boolean.TRUE.equals(report.containsPii())
-                                 ? "L3_FINANCE_MASKED_DETAIL"
-                         : "FINANCE_AGG".equals(normalizeText(report.type())) ? "L3_FINANCE_FACTS"
-                         : "OPERATIONS_AGG".equals(normalizeText(report.type())) ? "L4_OPERATIONS_FACTS"
-                         : "NETWORK_TREE".equals(normalizeText(report.type())) ? "L4_NETWORK_TREE_PARTIAL" : "REPORT_METADATA"));
+                "content", content);
+        if (Boolean.TRUE.equals(report.containsPii())) detail.put("masked", report.hasMaskedSnapshotPolicy());
+        auditResource("L_BI_REPORT_DOWNLOAD_FILE", "BI_REPORT", report.reportId(), currentActorUsername(),
+                Boolean.TRUE.equals(report.containsPii()) ? "HIGH" : "MEDIUM", detail);
         return ApiResult.ok(new BiReportDownloadFile(fileName, "text/csv;charset=UTF-8", body.getBytes(StandardCharsets.UTF_8)));
     }
 
@@ -1054,7 +1092,7 @@ public class OpsBiService {
                     OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(),
                     OpsErrorCode.INVALID_STATE_TRANSITION.name());
         }
-        ApiResult<BiReportStreamDownload> permissionFailure = requireReportStreamAccess(report);
+        ApiResult<BiReportStreamDownload> permissionFailure = requireReportAccess(report);
         if (permissionFailure != null) return permissionFailure;
         Long adminId = parseAdminIdFromContext();
         if (adminId == null) return ApiResult.fail(401, "ADMIN_AUTH_REQUIRED");
@@ -1073,9 +1111,7 @@ public class OpsBiService {
         SequenceInputStream stream = new SequenceInputStream(
                 new ByteArrayInputStream(bom), artifact.inputStream());
         String actor = currentActorUsername();
-        Runnable onComplete = () -> auditResource(
-                "L_BI_REPORT_DOWNLOAD_FILE", "BI_REPORT", report.reportId(), actor,
-                Boolean.TRUE.equals(report.containsPii()) ? "HIGH" : "MEDIUM", Map.of(
+        Map<String, Object> detail = linked(
                 "reportId", report.reportId(),
                 "type", report.type(),
                 "maskingPolicy", report.maskingPolicy(),
@@ -1085,7 +1121,11 @@ public class OpsBiService {
                 "format", report.format(),
                 "snapshot", artifact.objectKey().startsWith("legacy-db:")
                         ? "LEGACY_DATABASE" : "MINIO_CREATION_TIME",
-                "artifactSha256", artifact.sha256()));
+                "artifactSha256", artifact.sha256());
+        if (Boolean.TRUE.equals(report.containsPii())) detail.put("masked", report.hasMaskedSnapshotPolicy());
+        Runnable onComplete = () -> auditResource(
+                "L_BI_REPORT_DOWNLOAD_FILE", "BI_REPORT", report.reportId(), actor,
+                Boolean.TRUE.equals(report.containsPii()) ? "HIGH" : "MEDIUM", detail);
         return ApiResult.ok(new BiReportStreamDownload(
                 report.reportId().toLowerCase(Locale.ROOT) + ".csv",
                 artifact.contentType(),
@@ -1098,7 +1138,7 @@ public class OpsBiService {
         return switch (normalizeText(report.type())) {
             case "FUNNEL_COHORT" -> funnelReportCsv(request);
             case "FINANCE_AGG" -> Boolean.TRUE.equals(report.containsPii())
-                    ? financeDetailReportCsv(request)
+                    ? financeDetailReportCsv(request, !report.hasCompleteSnapshotPolicy())
                     : financeReportCsv();
             case "OPERATIONS_AGG" -> operationsReportCsv(report);
             case "NETWORK_TREE" -> networkTreeReportCsv(report);
@@ -1486,7 +1526,7 @@ public class OpsBiService {
         return null;
     }
 
-    private String financeDetailReportCsv(BiReportCreateRequest request) {
+    private String financeDetailReportCsv(BiReportCreateRequest request, boolean masked) {
         FinanceDetailSelection selection = financeDetailSelection(request);
         if (selection == null) {
             throw new IllegalStateException("FINANCE_DETAIL_SCOPE_INVALID_AFTER_VALIDATION");
@@ -1494,20 +1534,22 @@ public class OpsBiService {
         List<TreasuryLedgerBillView> rows = ledgerRepository.pageLedgerBills(
                 null, null, null, null, null, selection.from(), selection.to(),
                 FINANCE_DETAIL_ROW_CAP, 0);
-        StringBuilder csv = new StringBuilder(csvRow(selection.fields()));
+        List<String> columns = masked ? selection.fields() : selection.fields().stream()
+                .map(field -> "用户编码（脱敏）".equals(field) ? "用户编码" : field).toList();
+        StringBuilder csv = new StringBuilder(csvRow(columns));
         for (TreasuryLedgerBillView row : rows) {
             List<String> values = selection.fields().stream()
-                    .map(field -> financeDetailValue(field, row))
+                    .map(field -> financeDetailValue(field, row, masked))
                     .toList();
             csv.append(csvRow(values));
         }
         return csv.toString();
     }
 
-    private String financeDetailValue(String field, TreasuryLedgerBillView row) {
+    private String financeDetailValue(String field, TreasuryLedgerBillView row, boolean masked) {
         return safeFinanceCsvValue(switch (field) {
             case "交易时间" -> stringValue(row.createdAt());
-            case "用户编码（脱敏）" -> maskFinanceUser(row.userNo(), row.userId());
+            case "用户编码（脱敏）" -> masked ? maskFinanceUser(row.userNo(), row.userId()) : stringValue(row.userNo());
             case "业务编号" -> stringValue(row.bizNo());
             case "账单类型" -> stringValue(row.billType());
             case "资产" -> stringValue(row.asset());
@@ -1527,6 +1569,10 @@ public class OpsBiService {
     private String maskFinanceUser(String userNo, Long userId) {
         String raw = StringUtils.hasText(userNo) ? userNo.trim()
                 : userId == null ? "" : "U" + userId;
+        return partiallyMaskUserCode(raw);
+    }
+
+    private String partiallyMaskUserCode(String raw) {
         if (raw.length() <= 4) return "***";
         return raw.substring(0, 2) + "***" + raw.substring(raw.length() - 2);
     }
@@ -1642,16 +1688,23 @@ public class OpsBiService {
         } catch (NumberFormatException ignored) {
             depth = 3;
         }
-        return networkTreeCsv(reportRepository.networkTreeRows(period, Math.max(1, Math.min(10, depth)), NETWORK_TREE_ROW_CAP));
+        return networkTreeCsv(reportRepository.networkTreeRows(period, Math.max(1, Math.min(10, depth)), NETWORK_TREE_ROW_CAP),
+                report == null || !report.hasCompleteSnapshotPolicy());
     }
 
-    private String networkTreeCsv(List<Map<String, Object>> rows) {
-        StringBuilder csv = new StringBuilder(csvRow(List.of(
-                "成员用户编码（部分脱敏）", "根节点用户编码（部分脱敏）", "关系深度", "V-Rank", "关系表累计量 USDT", "加入时间")));
+    private List<String> networkTreeColumns(boolean masked) {
+        String suffix = masked ? "（部分脱敏）" : "";
+        return List.of("成员用户编码" + suffix, "根节点用户编码" + suffix, "关系深度", "V-Rank", "关系表累计量 USDT", "加入时间");
+    }
+
+    private String networkTreeCsv(List<Map<String, Object>> rows, boolean masked) {
+        StringBuilder csv = new StringBuilder(csvRow(networkTreeColumns(masked)));
         for (Map<String, Object> row : rows) {
+            String member = stringValue(row.get("memberUserNo"));
+            String root = stringValue(row.get("rootUserNo"));
             csv.append(csvRow(List.of(
-                    safeNetworkCsvValue(row.get("memberUserIdPartial")),
-                    safeNetworkCsvValue(row.get("sponsorUserIdPartial")),
+                    safeNetworkCsvValue(masked ? partiallyMaskUserCode(member) : member),
+                    safeNetworkCsvValue(masked ? partiallyMaskUserCode(root) : root),
                     safeNetworkCsvValue(row.get("treeDepth")),
                     safeNetworkCsvValue(row.get("vRank")),
                     safeNetworkCsvValue(row.get("teamVolumeUsdt")),
@@ -2068,11 +2121,13 @@ public class OpsBiService {
         if (request == null) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "BI_REPORT_REQUIRED_FIELD_MISSING");
         }
+        boolean financeDetail = "FINANCE_AGG".equals(normalizeReportType(request.exportType()))
+                && containsSensitiveFields(request);
         if (!StringUtils.hasText(request.exportType())
                 || !StringUtils.hasText(request.timeRange())
                 || !StringUtils.hasText(request.fields())
                 || !StringUtils.hasText(request.piiLevel())
-                || !StringUtils.hasText(request.maskPolicy())
+                || (!financeDetail && !StringUtils.hasText(request.maskPolicy()))
                 || !StringUtils.hasText(request.recipient())
                 || !StringUtils.hasText(request.ticket())) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "BI_REPORT_REQUIRED_FIELD_MISSING");
@@ -2201,28 +2256,14 @@ public class OpsBiService {
         return report != null && DOWNLOADABLE_REPORT_TYPES.contains(normalizeText(report.type()));
     }
 
-    private ApiResult<Map<String, Object>> requireReportAccess(BiReportView report) {
+    private <T> ApiResult<T> requireReportAccess(BiReportView report) {
         Long adminId = parseAdminIdFromContext();
         if (adminId == null) return ApiResult.fail(401, "ADMIN_AUTH_REQUIRED");
-        return permissionCache.getPermissionCodes(adminId).contains(reportAccessPermission(report))
-                ? null
-                : ApiResult.fail(403, "PERMISSION_DENIED");
-    }
-
-    private ApiResult<BiReportDownloadFile> requireReportFileAccess(BiReportView report) {
-        Long adminId = parseAdminIdFromContext();
-        if (adminId == null) return ApiResult.fail(401, "ADMIN_AUTH_REQUIRED");
-        return permissionCache.getPermissionCodes(adminId).contains(reportAccessPermission(report))
-                ? null
-                : ApiResult.fail(403, "PERMISSION_DENIED");
-    }
-
-    private ApiResult<BiReportStreamDownload> requireReportStreamAccess(BiReportView report) {
-        Long adminId = parseAdminIdFromContext();
-        if (adminId == null) return ApiResult.fail(401, "ADMIN_AUTH_REQUIRED");
-        return permissionCache.getPermissionCodes(adminId).contains(reportAccessPermission(report))
-                ? null
-                : ApiResult.fail(403, "PERMISSION_DENIED");
+        if (!permissionCache.getPermissionCodes(adminId).contains(reportAccessPermission(report))) {
+            return ApiResult.fail(403, "PERMISSION_DENIED");
+        }
+        if (report.hasCompleteSnapshotPolicy()) exportMaskingAuthorization.requireComplete();
+        return null;
     }
 
     private String normalizeMaskingPolicy(String value) {
@@ -2397,13 +2438,30 @@ public class OpsBiService {
     }
 
     private String reportRequestHash(BiReportCreateRequest request, L1RegistrationCohortQuery query) {
+        return reportRequestHash(request, query, trimOrDefault(request.maskPolicy(), ""), "");
+    }
+
+    private String financeDetailRequestHash(BiReportCreateRequest request, String idempotencyKey, boolean masked) {
+        if (!masked) return reportRequestHash(request, null, "NONE", "\u001fB186:NONE");
+        String hash = reportRequestHash(request, null, "MASKED", "");
+        String retained = idempotencyService.retainedRequestHash("L_BI_REPORT_CREATE", idempotencyKey);
+        // The previous digest hashed the raw maskPolicy, including blank or the legacy NONE alias.
+        if (retained != null && !retained.equals(hash)
+                && (retained.equals(reportRequestHash(request, null))
+                || retained.equals(reportRequestHash(request, null, "", ""))
+                || retained.equals(reportRequestHash(request, null, "NONE", "")))) return retained;
+        return hash;
+    }
+
+    private String reportRequestHash(
+            BiReportCreateRequest request, L1RegistrationCohortQuery query, String maskPolicy, String modeSuffix) {
         String canonical = String.join("\u001f",
                 trimOrDefault(request.reason(), ""),
                 trimOrDefault(request.exportType(), ""),
                 trimOrDefault(request.timeRange(), ""),
                 trimOrDefault(request.fields(), ""),
                 trimOrDefault(request.piiLevel(), ""),
-                trimOrDefault(request.maskPolicy(), ""),
+                maskPolicy,
                 trimOrDefault(request.recipient(), ""),
                 trimOrDefault(request.ticket(), ""),
                 trimOrDefault(request.cohort(), ""),
@@ -2420,7 +2478,7 @@ public class OpsBiService {
             canonical += "\u001f" + L1RegistrationCohortQuery.CONTRACT_VERSION
                     + "\u001f" + query.granularity() + "\u001f" + query.asOf();
         }
-        return sha256(canonical);
+        return sha256(canonical + modeSuffix);
     }
 
     private String reportActionRequestHash(String reportId, String action, BiReportActionRequest request) {

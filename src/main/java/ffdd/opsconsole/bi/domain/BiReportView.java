@@ -29,6 +29,11 @@ public record BiReportView(
     public static final String SNAPSHOT_RETIRED_ACTION = "B173_SNAPSHOT_RETIRED";
 
     public BiReportView {
+        // Earlier L3 snapshots used the same masking function under both names.
+        if ("FINANCE_AGG".equalsIgnoreCase(type) && Boolean.TRUE.equals(containsPii)
+                && "PARTIAL".equalsIgnoreCase(maskingPolicy)) {
+            maskingPolicy = "MASKED";
+        }
         if (snapshotFailure(status, lastAction, reason) != null
                 || isLegacySnapshotRetired(type, containsPii, maskingPolicy, status)) {
             snapshotAvailable = false;
@@ -37,6 +42,10 @@ public record BiReportView(
 
     public boolean hasMaskedSnapshotPolicy() {
         return isMasked(maskingPolicy);
+    }
+
+    public boolean hasCompleteSnapshotPolicy() {
+        return isComplete(type, containsPii, maskingPolicy);
     }
 
     public boolean legacySnapshotRetired() {
@@ -60,7 +69,13 @@ public record BiReportView(
         String policy = maskingPolicy == null ? "" : maskingPolicy.trim().toUpperCase(Locale.ROOT);
         if (policy.contains("DECRYPTED") || policy.contains("RAW") || policy.contains("UNMASKED")
                 || policy.startsWith("PLAIN") || policy.contains("明文") || policy.contains("解密")) return true;
-        return (Boolean.TRUE.equals(containsPii) || "NETWORK_TREE".equalsIgnoreCase(type)) && !isMasked(maskingPolicy);
+        return (Boolean.TRUE.equals(containsPii) || "NETWORK_TREE".equalsIgnoreCase(type))
+                && !isMasked(maskingPolicy) && !isComplete(type, containsPii, maskingPolicy);
+    }
+
+    private static boolean isComplete(String type, Boolean containsPii, String policy) {
+        return "NONE".equals(policy) && Boolean.TRUE.equals(containsPii)
+                && ("FINANCE_AGG".equalsIgnoreCase(type) || "NETWORK_TREE".equalsIgnoreCase(type));
     }
 
     private static boolean isMasked(String policy) {
