@@ -272,6 +272,8 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     private SimulatedTaskWakeService simulationWakes;
     @org.springframework.beans.factory.annotation.Autowired
     private ffdd.opsconsole.platform.mapper.AuditOperationTicketMapper auditTickets;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.finance.application.D1CustomerIdentityService customerIdentities;
 
     public OpsDeviceService(SupportPaymentAttributionFacade paymentAttribution,
             DeviceOpsRepository deviceRepository, DeviceCatalogRepository catalogRepository,
@@ -1836,7 +1838,26 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         return ApiResult.ok(catalogRepository.pageOrders(request));
     }
 
+    public ApiResult<PageResult<DeviceOrderView>> ordersWithCustomers(DeviceOrderQueryRequest request) {
+        var page = catalogRepository.pageOrders(request);
+        var ids = page.getRecords().stream().map(row -> Long.valueOf(row.userNo().substring(1))).toList();
+        var customers = customerIdentities.customers(ids);
+        var records = new java.util.ArrayList<DeviceOrderView>(ids.size());
+        for (int i = 0; i < ids.size(); i++) {
+            records.add(orderCustomer(page.getRecords().get(i), customers.get(ids.get(i))));
+        }
+        return ApiResult.ok(new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), records));
+    }
+
     public ApiResult<DeviceOrderDetailView> order(String orderNo) {
+        return orderDetails(orderNo, false);
+    }
+
+    public ApiResult<DeviceOrderDetailView> orderWithCustomer(String orderNo) {
+        return orderDetails(orderNo, true);
+    }
+
+    private ApiResult<DeviceOrderDetailView> orderDetails(String orderNo, boolean includeCustomer) {
         String normalizedOrderNo = normalizeId(orderNo);
         DeviceOrderView order = catalogRepository.findOrder(normalizedOrderNo).orElse(null);
         DeviceOrderFacts facts = catalogRepository.findOrderFacts(normalizedOrderNo).orElse(null);
@@ -1854,7 +1875,9 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         List<String> channels = List.of("WALLET");
         var devices=catalogRepository.listOrderDevices(normalizedOrderNo);
         return ApiResult.ok(new DeviceOrderDetailView(
-                order,
+                includeCustomer
+                        ? orderCustomer(order, customerIdentities.customers(List.of(facts.userId())).get(facts.userId()))
+                        : order,
                 facts.userId(),
                 facts.quantity(),
                 facts.orderType(),
@@ -1877,6 +1900,14 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
                 channels,
                 devices,
                 refundImpacts.read(normalizedOrderNo,facts.userId(),facts.orderType(),devices)));
+    }
+
+    private static DeviceOrderView orderCustomer(DeviceOrderView order,
+            ffdd.opsconsole.finance.mapper.D1CustomerIdentityMapper.Customer customer) {
+        return customer == null ? order.withCustomerIdentity(null, null, null)
+                : order.withCustomerIdentity(StringUtils.hasText(customer.nickname()) ? customer.nickname() : null,
+                        customer.supportAdvisorName(),
+                        customer.supportAdvisorAccount());
     }
 
     @Transactional(rollbackFor = Exception.class)

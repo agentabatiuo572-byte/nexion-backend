@@ -26,6 +26,16 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 public interface UserOpsMapper extends BaseMapper<UserEntity> {
+    @Select("""
+            <script>
+            SELECT id, phone FROM nx_user WHERE is_deleted=0 AND id IN
+            <foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>
+            </script>
+            """)
+    List<ExportPhone> exportPhones(@Param("ids") Collection<Long> ids);
+
+    record ExportPhone(Long id, String phone) {}
+
     @Select("SELECT COUNT(*) > 0 FROM nx_user WHERE nickname = #{nickname}")
     boolean nicknameTaken(@Param("nickname") String nickname);
 

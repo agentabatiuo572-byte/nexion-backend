@@ -22,7 +22,8 @@ public record UserProfileExportRequest(
         BigDecimal walletNexMax,
         String riskBand,
         String joinedFrom,
-        String joinedTo) {
+        String joinedTo,
+        Boolean masked) {
 
     public static UserProfileExportRequest basic(
             String keyword,
@@ -32,6 +33,6 @@ public record UserProfileExportRequest(
             String operator) {
         return new UserProfileExportRequest(keyword, status, riskMin, reason, operator,
                 null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null);
     }
 }

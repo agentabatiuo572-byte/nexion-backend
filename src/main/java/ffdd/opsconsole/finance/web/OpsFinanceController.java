@@ -186,9 +186,10 @@ public class OpsFinanceController {
             @RequestParam(required = false) String sortDirection,
             @RequestParam(required = false) String createdFrom,
             @RequestParam(required = false) String createdTo) {
-        return financeService.withdrawalsForReview(new WithdrawalQueryRequest(
+        var result = financeService.withdrawalsForReview(new WithdrawalQueryRequest(
                 status, userId, keyword, pageNum, pageSize, minAmount, maxAmount, minRiskScore,
                 ipSegment, sortBy, sortDirection, createdFrom, createdTo));
+        return result.getCode() == 0 ? ApiResult.ok(d1Customers.withdrawals(result.getData())) : result;
     }
 
     /** Compatibility entry used by existing controller-level tests and internal callers. */
@@ -208,7 +209,8 @@ public class OpsFinanceController {
     @GetMapping("/withdrawals/{withdrawalNo}")
     @PreAuthorize("hasAuthority('finance_d2_read')")
     public ApiResult<WithdrawalReviewView> withdrawalDetail(@PathVariable String withdrawalNo) {
-        return financeService.withdrawalDetail(withdrawalNo);
+        var result = financeService.withdrawalDetail(withdrawalNo);
+        return result.getCode() == 0 ? ApiResult.ok(d1Customers.withdrawal(result.getData())) : result;
     }
 
     @PostMapping("/withdrawals/{withdrawalNo}/review")

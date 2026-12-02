@@ -29,8 +29,14 @@ public interface C1AuditEvidenceMapper extends BaseMapper<AuditLogEntity> {
                AND result = 'SUCCESS' AND is_deleted = 0
                AND BINARY JSON_UNQUOTE(JSON_EXTRACT(detail_json, '$.filterHash')) = BINARY #{filterHash}
                AND JSON_EXTRACT(detail_json, '$.rowCount') = #{rowCount}
-               AND JSON_EXTRACT(detail_json, '$.masked') = TRUE
+               AND JSON_TYPE(JSON_EXTRACT(detail_json, '$.masked')) = 'BOOLEAN'
+               AND JSON_UNQUOTE(JSON_EXTRACT(detail_json, '$.masked')) = IF(#{masked}, 'true', 'false')
             """)
     int countExportEvidence(@Param("jobNo") String jobNo, @Param("actor") String actor,
-                            @Param("filterHash") String filterHash, @Param("rowCount") long rowCount);
+                            @Param("filterHash") String filterHash, @Param("rowCount") long rowCount,
+                            @Param("masked") boolean masked);
+
+    default int countExportEvidence(String jobNo, String actor, String filterHash, long rowCount) {
+        return countExportEvidence(jobNo, actor, filterHash, rowCount, true);
+    }
 }

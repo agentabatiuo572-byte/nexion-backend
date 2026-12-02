@@ -72,7 +72,8 @@ public interface SupportBindingMapper extends BaseMapper<SupportAgentAssignmentE
 
     @Select("""
         <script>SELECT scope_customer.id customerId, scope_binding.agent_admin_id agentAdminId,
-                         COALESCE(ad.nickname,ad.username) agentName, scope_binding.source
+                         COALESCE(NULLIF(TRIM(ad.nickname),''),ad.username) agentName,
+                         ad.username agentAccount, scope_binding.source
           FROM nx_user scope_customer
           LEFT JOIN nx_support_agent_user_assignment scope_binding
             ON scope_binding.user_id=scope_customer.id AND

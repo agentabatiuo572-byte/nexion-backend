@@ -5,6 +5,7 @@ import ffdd.opsconsole.content.domain.SupportCustomerAvatar;
 import ffdd.opsconsole.content.mapper.SupportCustomerProfileMapper;
 import ffdd.opsconsole.finance.domain.D1CustomerIdentity;
 import ffdd.opsconsole.finance.domain.DepositFlowView;
+import ffdd.opsconsole.finance.dto.WithdrawalReviewView;
 import ffdd.opsconsole.finance.mapper.D1CustomerIdentityMapper;
 import ffdd.opsconsole.finance.mapper.D1CustomerIdentityMapper.Customer;
 import ffdd.opsconsole.shared.api.PageResult;
@@ -66,11 +67,28 @@ public class D1CustomerIdentityService {
         return new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), enriched);
     }
 
+    public PageResult<WithdrawalReviewView> withdrawals(PageResult<WithdrawalReviewView> page) {
+        var rows = page.getRecords();
+        if (rows.isEmpty()) return page;
+        var customers = customers(rows.stream().map(row -> row.order().userId()).toList());
+        var enriched = rows.stream().map(row -> withAdvisor(row, customers.get(row.order().userId()))).toList();
+        return new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), enriched);
+    }
+
+    public WithdrawalReviewView withdrawal(WithdrawalReviewView row) {
+        return withAdvisor(row, customers(List.of(row.order().userId())).get(row.order().userId()));
+    }
+
+    private static WithdrawalReviewView withAdvisor(WithdrawalReviewView row, Customer customer) {
+        return row.withAdvisor(customer == null ? null : customer.supportAdvisorName(),
+                customer == null ? null : customer.supportAdvisorAccount());
+    }
+
     public SupportAttachmentService.Content avatar(Long userId) {
         return SupportAttachmentService.readCustomerAvatar(storage, userId, profiles.avatar(userId));
     }
 
-    private Map<Long, Customer> customers(List<Long> ids) {
+    public Map<Long, Customer> customers(List<Long> ids) {
         var uniqueIds = ids.stream().filter(Objects::nonNull).distinct().toList();
         var result = new HashMap<Long, Customer>();
         if (!uniqueIds.isEmpty()) {
@@ -90,19 +108,21 @@ public class D1CustomerIdentityService {
         result.put("nickname", identity.nickname());
         result.put("avatarRef", identity.avatarRef());
         result.put("supportAdvisorName", identity.supportAdvisorName());
+        result.put("supportAdvisorAccount", identity.supportAdvisorAccount());
         return result;
     }
 
     private static D1CustomerIdentity identity(Long userId, Map<Long, Customer> customers) {
-        if (userId == null) return new D1CustomerIdentity(null, null, null, null);
+        if (userId == null) return new D1CustomerIdentity(null, null, null, null, null);
         String id = userId.toString();
         String userNo = "U" + "0".repeat(Math.max(0, 8 - id.length())) + id;
         var customer = customers.get(userId);
-        if (customer == null) return new D1CustomerIdentity(userNo, null, null, null);
+        if (customer == null) return new D1CustomerIdentity(userNo, null, null, null, null);
         String avatarRef = SupportCustomerAvatar.owned(userId, customer.avatarObjectKey())
                 ? "/api/admin/finance/users/" + userId + "/avatar" : null;
         String nickname = StringUtils.hasText(customer.nickname()) ? customer.nickname() : null;
-        return new D1CustomerIdentity(userNo, nickname, avatarRef, customer.supportAdvisorName());
+        return new D1CustomerIdentity(userNo, nickname, avatarRef, customer.supportAdvisorName(),
+                customer.supportAdvisorAccount());
     }
 
     private static Long userId(Map<String, Object> row, String userIdKey) {

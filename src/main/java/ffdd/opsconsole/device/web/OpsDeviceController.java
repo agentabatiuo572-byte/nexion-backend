@@ -302,7 +302,7 @@ public class OpsDeviceController {
     @GetMapping("/orders")
     @PreAuthorize("hasAuthority('device_e4_read')")
     public ApiResult<PageResult<PendingOrderView>> orders(DeviceOrderQueryRequest request) {
-        var result = deviceService.orders(request);
+        var result = deviceService.ordersWithCustomers(request);
         if (result.getCode() != 0) return ApiResult.fail(result.getCode(), result.getMessage());
         PageResult<DeviceOrderView> page = result.getData();
         var approvals = page.getRecords().isEmpty() ? Map.<String, PendingApproval>of()
@@ -316,7 +316,7 @@ public class OpsDeviceController {
     @GetMapping("/orders/{orderNo}")
     @PreAuthorize("hasAuthority('device_e4_read')")
     public ApiResult<PendingOrderDetailView> order(@PathVariable String orderNo) {
-        var result = deviceService.order(orderNo);
+        var result = deviceService.orderWithCustomer(orderNo);
         if (result.getCode() != 0) return ApiResult.fail(result.getCode(), result.getMessage());
         var detail = result.getData();
         String targetId = detail.order().orderNo();

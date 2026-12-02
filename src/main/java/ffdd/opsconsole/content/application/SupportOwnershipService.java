@@ -166,6 +166,7 @@ public class SupportOwnershipService {
                 view.put("state", "BOUND");
                 view.put("agentAdminId", advisor);
                 view.put("agentName", row.get("agentName"));
+                view.put("agentAccount", row.get("agentAccount"));
                 view.put("source", row.get("source"));
                 result.put(id, view);
             }
