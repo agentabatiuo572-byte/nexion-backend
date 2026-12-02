@@ -214,12 +214,12 @@ public class CregisDepositService {
     private Map<String,Object> commitDepositAddress(CregisNetwork network,long userId,long sourceId,boolean reuse,
             Map<String,Object> expectedSibling,String address,AllocationProof proof,AllocationProof siblingProof,
             Boolean siblingWasOpen) {
-        return transactions.execute(transaction -> {
+        CommittedAddress committed = transactions.execute(transaction -> {
             var gate = db.lockProvisionGate();
             if (gate == null || !"IDLE".equals(gate.get("state")) || !on(gate,"assignEnabled") || !depositEnabledLocked(network))
                 throw new BizException(503,"CREGIS_ADDRESS_POOL_PAUSED");
             var current = userAddress(network,userId);
-            if (current != null) return current;
+            if (current != null) return new CommittedAddress(current,false);
             if (network.sharesEvmAddress()) {
                 var currentSibling = userAddress(network.otherEvmNetwork(),userId);
                 if (!java.util.Objects.equals(currentSibling,expectedSibling)) return null;
@@ -241,9 +241,17 @@ public class CregisDepositService {
                 assignProvenAddress(siblingId,userId,siblingProof);
             }
             assignProvenAddress(id,userId,proof);
-            return Map.of("address",address,"state","READY","projectId",config.getProjectId());
+            return new CommittedAddress(Map.of("address",address,"state","READY","projectId",config.getProjectId()),true);
         });
+        if (committed == null) return null;
+        if (committed.newBinding()) {
+            log.info("Cregis deposit address binding committed traceId={} network={} siblingBound={}",
+                    ffdd.opsconsole.shared.audit.AuditTraceContext.currentTraceId(),network,siblingProof != null);
+        }
+        return committed.row();
     }
+
+    private record CommittedAddress(Map<String,Object> row,boolean newBinding) {}
 
     private Map<String,Object> userAddress(CregisNetwork network,long userId) {
         var rows = db.addressForUser(userId,network.chainId());

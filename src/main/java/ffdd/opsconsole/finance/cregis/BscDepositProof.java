@@ -2,13 +2,21 @@ package ffdd.opsconsole.finance.cregis;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import ffdd.opsconsole.shared.audit.AuditTraceContext;
+import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.channels.UnresolvedAddressException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Locale;
@@ -17,7 +25,11 @@ import java.util.List;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
+import javax.net.ssl.SSLException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -225,7 +237,7 @@ public final class BscDepositProof {
         var progress = historyProgress.get(key);
         boolean useArchive = network == CregisNetwork.ERC20 && !properties.getEthereumHistoryRpcUrl().isBlank();
         if (useArchive) {
-            JsonNode chainId = call(properties.historyRpcUrl(network),"eth_chainId","[]",deadline);
+            JsonNode chainId = callHistory(network,"eth_chainId","[]",deadline);
             if (hexLong(chainId.asText()) != hexLong(network.rpcChainId())) throw invalid();
             verifyHistoryAnchor(network,head,deadline);
         }
@@ -297,7 +309,7 @@ public final class BscDepositProof {
     }
 
     private JsonNode historyBlock(CregisNetwork network,long number,long deadline) {
-        JsonNode block = call(properties.historyRpcUrl(network),"eth_getBlockByNumber",
+        JsonNode block = callHistory(network,"eth_getBlockByNumber",
                 "[\"" + hex(number) + "\",false]",deadline);
         if (!block.isObject() || hexLong(block.path("number").asText())!=number) throw invalid();
         return block;
@@ -314,7 +326,7 @@ public final class BscDepositProof {
         String params = "[{\"fromBlock\":\"" + hex(from) + "\",\"toBlock\":\"" + hex(to)
                 + "\",\"address\":\"" + network.tokenId()
                 + "\",\"topics\":[\"" + TRANSFER_TOPIC + "\",null,[" + recipients + "]]}]";
-        JsonNode logs = historyOnly ? call(properties.historyRpcUrl(network),"eth_getLogs",params,deadline)
+        JsonNode logs = historyOnly ? callHistory(network,"eth_getLogs",params,deadline)
                 : call(network,"eth_getLogs",params,deadline);
         if (!logs.isArray()) throw invalid();
         List<Observation> found = new ArrayList<>();
@@ -486,10 +498,16 @@ public final class BscDepositProof {
     }
 
     private JsonNode call(CregisNetwork network,String method, String params, long deadline) {
-        return call(properties.rpcUrl(network),method,params,deadline);
+        return call(network,properties.rpcUrl(network),"primary",method,params,deadline);
     }
 
-    private JsonNode call(String configured,String method,String params,long deadline) {
+    private JsonNode callHistory(CregisNetwork network,String method,String params,long deadline) {
+        String configured = properties.historyRpcUrl(network);
+        String node = Objects.equals(configured,properties.rpcUrl(network)) ? "primary" : "history";
+        return call(network,configured,node,method,params,deadline);
+    }
+
+    private JsonNode call(CregisNetwork network,String configured,String node,String method,String params,long deadline) {
         if (configured == null || configured.isBlank()) throw invalid();
         URI uri;
         try { uri = URI.create(configured); }
@@ -505,53 +523,100 @@ public final class BscDepositProof {
                 .header("Content-Type", "application/json")
                 .header("User-Agent", "NexGrid-Cregis-ReadOnly/1.0")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
-        Exception lastFailure = null;
+        String traceId = AuditTraceContext.currentTraceId();
+        long started = System.nanoTime();
+        String lastCause = "UNKNOWN";
+        String lastStage = "UNKNOWN";
+        int lastStatus = 0;
+        int attemptsMade = 0;
         int attempts = deadline == 0 ? 2 : 1;
         for (int attempt = 0; attempt < attempts; attempt++) {
+            attemptsMade++;
+            long attemptStarted = System.nanoTime();
+            AtomicInteger httpStatus = new AtomicInteger();
+            boolean bodyRead = false;
+            boolean rpcError = false;
             try {
                 byte[] bytes;
-                int status = 200;
                 if (deadline == 0) {
                     HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                    httpStatus.set(response.statusCode());
                     try (InputStream stream = response.body()) {
                         if (response.statusCode() != 200) throw invalid();
                         bytes = stream.readNBytes(1_048_577);
                     }
                 } else {
-                    HttpResponse<byte[]> response = http.send(request, ignored -> new HttpCregisGateway.BoundedBodySubscriber(
-                            1_048_576, (int) Math.max(1, Duration.ofNanos(deadline - System.nanoTime()).toMillis())));
-                    status = response.statusCode();
-                    if (status == 413 && "eth_getLogs".equals(method)) throw new LogRangeRejected();
+                    HttpResponse<byte[]> response = http.send(request, headers -> {
+                        httpStatus.set(headers.statusCode());
+                        return new HttpCregisGateway.BoundedBodySubscriber(
+                                1_048_576, (int) Math.max(1, Duration.ofNanos(deadline - System.nanoTime()).toMillis()));
+                    });
+                    httpStatus.set(response.statusCode());
+                    if (response.statusCode() == 413 && "eth_getLogs".equals(method)) throw new LogRangeRejected();
                     bytes = response.body();
                 }
+                bodyRead = true;
+                int status = httpStatus.get();
                 if (bytes.length > 1_048_576) {
                     if (deadline != 0 && status == 200 && "eth_getLogs".equals(method)) throw new LogRangeRejected();
                     throw invalid();
                 }
                 JsonNode root = json.readTree(new String(bytes, StandardCharsets.UTF_8));
-                if (deadline != 0 && "eth_getLogs".equals(method) && root != null && root.hasNonNull("error")) {
+                rpcError = root != null && root.hasNonNull("error");
+                if (deadline != 0 && "eth_getLogs".equals(method) && rpcError) {
                     String message = root.path("error").path("message").asText().toLowerCase(Locale.ROOT);
                     if (message.contains("range") && (message.contains("limit") || message.contains("max")
                             || message.contains("too wide") || message.contains("too large") || message.contains("ranges over"))
                             || message.contains("query returned more than") || message.contains("response size"))
                         throw new LogRangeRejected();
                 }
-                if (status != 200 || root == null || root.hasNonNull("error") || root.path("id").asInt(-1) != 1
+                if (status != 200 || root == null || rpcError || root.path("id").asInt(-1) != 1
                         || !root.has("result")) throw invalid();
+                log.debug("Cregis RPC read completed traceId={} network={} node={} method={} attempt={} elapsedMs={}",
+                        traceId,network,node,method,attemptsMade,elapsedMs(attemptStarted));
                 return root.get("result");
             } catch (LogRangeRejected rejected) {
+                log.debug("Cregis RPC log range rejected traceId={} network={} node={} method={} httpStatus={} elapsedMs={}",
+                        traceId,network,node,method,httpStatus.get(),elapsedMs(attemptStarted));
                 throw rejected;
             } catch (Exception unavailable) {
-                lastFailure = unavailable;
+                lastCause = unavailable.getClass().getSimpleName();
+                lastStatus = httpStatus.get();
+                lastStage = lastStatus == 200 && rpcError ? "RPC_ERROR" : failureStage(unavailable,lastStatus,bodyRead);
+                log.debug("Cregis RPC attempt failed traceId={} network={} node={} method={} attempt={} stage={} cause={} httpStatus={} elapsedMs={}",
+                        traceId,network,node,method,attemptsMade,lastStage,lastCause,lastStatus,elapsedMs(attemptStarted));
                 if (unavailable instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
                     break;
                 }
             }
         }
-        log.warn("BSC RPC read unavailable method={} cause={}", method,
-                lastFailure == null ? "UNKNOWN" : lastFailure.getClass().getSimpleName());
+        log.warn("BSC RPC read unavailable method={} cause={} traceId={} network={} node={} stage={} httpStatus={} attempts={} elapsedMs={}",
+                method,lastCause,traceId,network,node,lastStage,lastStatus,attemptsMade,elapsedMs(started));
         throw new IllegalStateException("CREGIS_BSC_PROOF_UNAVAILABLE");
+    }
+
+    private static String failureStage(Exception failure,int httpStatus,boolean bodyRead) {
+        if (failure instanceof InterruptedException) return "INTERRUPTED";
+        if (httpStatus != 0 && httpStatus != 200) return "HTTP_STATUS";
+        if (bodyRead) return "INVALID_RESPONSE";
+        boolean connectionFailed = false;
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof HttpConnectTimeoutException) return "CONNECT_TIMEOUT";
+            if (cause instanceof UnknownHostException || cause instanceof UnresolvedAddressException) return "DNS";
+            if (cause instanceof SSLException) return "TLS";
+            if (cause instanceof HttpTimeoutException || cause instanceof SocketTimeoutException
+                    || "CREGIS_RESPONSE_READ_TIMEOUT".equals(cause.getMessage()))
+                return httpStatus == 0 ? "REQUEST_TIMEOUT" : "RESPONSE_BODY_TIMEOUT";
+            if (cause instanceof ConnectException) connectionFailed = true;
+        }
+        if (connectionFailed) return "CONNECT";
+        if (httpStatus != 0) return "RESPONSE_BODY";
+        return failure instanceof IOException ? "REQUEST_IO" : "REQUEST_FAILED";
+    }
+
+    private static long elapsedMs(long started) {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started);
     }
 
     private static long hexLong(String value) {
