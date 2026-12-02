@@ -3,10 +3,13 @@ package ffdd.opsconsole.finance.web;
 import ffdd.opsconsole.finance.cregis.CregisDepositService;
 import ffdd.opsconsole.finance.cregis.CregisNetwork;
 import ffdd.opsconsole.shared.api.ApiResult;
+import ffdd.opsconsole.shared.audit.AuditTraceContext;
 import ffdd.opsconsole.shared.exception.BizException;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -18,6 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/deposits")
 @RequiredArgsConstructor
+@Slf4j
 public class CregisDepositController {
     private final CregisDepositService service;
 
@@ -29,10 +33,27 @@ public class CregisDepositController {
 
     @GetMapping("/address")
     public ApiResult<Map<String, Object>> address(@RequestParam String network, Authentication auth) {
+        String traceId = AuditTraceContext.currentTraceId();
+        long started = System.nanoTime();
         CregisNetwork selected;
         try { selected=CregisNetwork.fromNetwork(network); }
-        catch(IllegalArgumentException unsupported) { return ApiResult.fail(422,"DEPOSIT_NETWORK_UNAVAILABLE"); }
-        return ApiResult.ok(service.address(selected,user(auth)));
+        catch(IllegalArgumentException unsupported) {
+            log.info("Cregis deposit address result traceId={} outcome=FAILED apiCode=422 reason=DEPOSIT_NETWORK_UNAVAILABLE elapsedMs={}",
+                    traceId,TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));
+            return ApiResult.fail(422,"DEPOSIT_NETWORK_UNAVAILABLE");
+        }
+        try {
+            var result = service.address(selected,user(auth));
+            String outcome = result.containsKey("address") ? "ADDRESS_READY" : "NO_ADDRESS";
+            log.info("Cregis deposit address result traceId={} network={} outcome={} reason={} elapsedMs={}",
+                    traceId,selected,outcome,result.get("reason"),TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));
+            return ApiResult.ok(result);
+        } catch (RuntimeException failure) {
+            int code = failure instanceof BizException rejected ? rejected.getCode() : 500;
+            log.warn("Cregis deposit address result traceId={} network={} outcome=FAILED apiCode={} cause={} elapsedMs={}",
+                    traceId,selected,code,failure.getClass().getSimpleName(),TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));
+            throw failure;
+        }
     }
 
     @GetMapping
