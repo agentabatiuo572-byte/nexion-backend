@@ -356,9 +356,26 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                    AND other.chain_id IN ('2510','60') AND other.chain_id<>a.chain_id
                    AND other.state='UNASSIGNED' AND other.user_id IS NULL
                    AND other.purpose='WALLET_TOPUP'
-            ) DESC,a.chain_id=#{chainId} DESC,RAND() LIMIT 5
+             ) DESC,FIND_IN_SET(a.address,#{checkedAddresses})>0 DESC,a.chain_id=#{chainId} DESC,RAND() LIMIT 5
             """)
-    List<Map<String,Object>> sharedPoolCandidates(@Param("projectId") long projectId,@Param("chainId") String chainId);
+    List<Map<String,Object>> prioritizedSharedPoolCandidates(@Param("projectId") long projectId,
+            @Param("chainId") String chainId,@Param("checkedAddresses") String checkedAddresses);
+    default List<Map<String,Object>> sharedPoolCandidates(long projectId,String chainId) {
+        return prioritizedSharedPoolCandidates(projectId,chainId,"");
+    }
+    @Select(POOL_CANDIDATE_FIELDS + """
+            FROM nx_cregis_deposit_address a
+            WHERE a.project_id=#{projectId} AND a.chain_id IN ('2510','60') AND a.id>#{afterId}
+              AND a.address IS NOT NULL AND a.state='UNASSIGNED' AND a.user_id IS NULL
+              AND a.purpose='WALLET_TOPUP' AND a.request_id NOT LIKE 'evm-fallback-%'
+              AND NOT EXISTS (
+                SELECT 1 FROM nx_cregis_deposit_address other
+                 WHERE other.project_id=a.project_id AND other.address=a.address
+                   AND other.chain_id IN ('2510','60') AND other.chain_id<>a.chain_id
+              )
+            ORDER BY a.id LIMIT 1
+            """)
+    Map<String,Object> unpairedPoolCandidate(@Param("projectId") long projectId,@Param("afterId") long afterId);
     @Select(POOL_CANDIDATE_FIELDS + FREE_POOL_ADDRESSES + " ORDER BY a.id LIMIT #{offset},1")
     Map<String,Object> peekUnassignedAddress(@Param("projectId") long projectId,@Param("chainId") String chainId,@Param("offset") int offset);
     @Select("SELECT a.id,a.address " + FREE_POOL_ADDRESSES + " AND a.id=#{id} FOR UPDATE SKIP LOCKED")

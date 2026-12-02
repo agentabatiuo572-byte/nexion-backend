@@ -33,7 +33,11 @@ public class CregisDepositService {
             CregisNetwork.BEP20,new Object(),CregisNetwork.ERC20,new Object(),CregisNetwork.TRC20,new Object());
     private final java.util.concurrent.atomic.AtomicBoolean poolMaintenanceRunning = new java.util.concurrent.atomic.AtomicBoolean();
     private final java.util.concurrent.atomic.AtomicBoolean erc20BackfillRunning = new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.atomic.AtomicBoolean poolPrecheckRunning = new java.util.concurrent.atomic.AtomicBoolean();
     private long erc20BackfillAfterId;
+    private long poolPrecheckAfterId;
+    private long poolPrecheckRetryId;
+    private int poolPrecheckRetries;
     private volatile boolean closing;
     @org.springframework.context.event.EventListener(org.springframework.context.event.ContextClosedEvent.class)
     public void stopPoolMaintenance() {closing=true;}
@@ -251,7 +255,12 @@ public class CregisDepositService {
     }
 
     private List<Map<String,Object>> poolCandidates(CregisNetwork network) {
-        if (network.sharesEvmAddress()) return db.sharedPoolCandidates(config.getProjectId(),network.chainId());
+        if (network.sharesEvmAddress()) {
+            String checked = chain.addressesWithCheckedHistory();
+            if (org.springframework.util.StringUtils.hasText(checked))
+                return db.prioritizedSharedPoolCandidates(config.getProjectId(),network.chainId(),checked);
+            return db.sharedPoolCandidates(config.getProjectId(),network.chainId());
+        }
         int available = db.availableAddressCount(config.getProjectId(),network.chainId());
         if (available == 0) return List.of();
         var candidate = db.peekUnassignedAddress(config.getProjectId(),network.chainId(),
@@ -280,8 +289,7 @@ public class CregisDepositService {
         return config.networkConfigured(network) && depositEnabled(network);
     }
 
-    private CregisNetwork evmProvisioningNetwork() {
-        var coins = router.provider().projectCoins();
+    private CregisNetwork evmProvisioningNetwork(List<CregisGateway.Coin> coins) {
         for (var network : List.of(CregisNetwork.BEP20,CregisNetwork.ERC20)) {
             if (canUseNetwork(network) && addressAssetAvailable(network,coins) && optionalCreationBlock(network)!=null)
                 return network;
@@ -348,6 +356,10 @@ public class CregisDepositService {
     }
 
     private AllocationProof allocationProof(CregisNetwork network,String address,long createdSecond) {
+        return allocationProof(network,address,createdSecond,true);
+    }
+
+    private AllocationProof allocationProof(CregisNetwork network,String address,long createdSecond,boolean scanTracked) {
         long projectId = config.getProjectId();
         var row = db.addressOnNetwork(projectId,network.chainId(),address);
         boolean verifying = row != null && "VERIFYING".equals(row.get("state"));
@@ -355,9 +367,11 @@ public class CregisDepositService {
         if (network.sharesEvmAddress() && db.hasAddressActivity(network,projectId,address)) return null;
         long finalized = chain.finalizedHeight(network,config.getDepositConfirmations());
         if (finalized < 0) throw new IllegalStateException("CREGIS_ALLOCATION_HEAD_CHANGED");
-        synchronized (allocationScanLocks.get(network)) {
-            Long cursor = db.cursor(network);
-            if (cursor == null || cursor <= finalized) scanTrackedAddresses(network,finalized);
+        if (scanTracked) {
+            synchronized (allocationScanLocks.get(network)) {
+                Long cursor = db.cursor(network);
+                if (cursor == null || cursor <= finalized) scanTrackedAddresses(network,finalized);
+            }
         }
         if (!router.provider().addressBelongs(network.chainId(),address)
                 || !router.provider().zeroAddressBalance(network.currency(),address)
@@ -517,10 +531,16 @@ public class CregisDepositService {
             if (config.getMode()!=CregisProperties.Mode.PROVIDER || !config.isDepositEnabled()
                     || !config.isDepositCreditEnabled() || config.getDepositConfirmations()<15) return;
             CregisNetwork evm = null;
+            boolean precheckShared = false;
             var gate = db.provisionGate();
             if (gate != null && "IDLE".equals(gate.get("state")) && on(gate,"assignEnabled") && on(gate,"creditEnabled")
                     && (canUseNetwork(CregisNetwork.BEP20) || canUseNetwork(CregisNetwork.ERC20))) {
-                try { evm = evmProvisioningNetwork(); }
+                try {
+                    var coins = router.provider().projectCoins();
+                    evm = evmProvisioningNetwork(coins);
+                    precheckShared = evm != null && canUseNetwork(evm.otherEvmNetwork())
+                            && addressAssetAvailable(evm.otherEvmNetwork(),coins);
+                }
                 catch (CregisGatewayException unavailable) {
                     log.warn("Cregis shared pool submission deferred: {}",safeReason(unavailable));
                 }
@@ -529,8 +549,46 @@ public class CregisDepositService {
                 if (!closing && config.networkConfigured(network))
                     maintainAddressPool(network,!network.sharesEvmAddress() || network==evm,depositEnabled(network));
             }
+            if (precheckShared && !closing && poolPrecheckRunning.compareAndSet(false,true)) {
+                try {
+                    poolWorkers.execute(() -> {
+                        try { precheckSharedPoolAddress(); }
+                        finally { poolPrecheckRunning.set(false); }
+                    });
+                } catch (java.util.concurrent.RejectedExecutionException stopping) {
+                    poolPrecheckRunning.set(false);
+                }
+            }
         }
         finally { poolMaintenanceRunning.set(false); }
+    }
+
+    private void precheckSharedPoolAddress() {
+        long projectId = config.getProjectId();
+        var gate = db.provisionGate();
+        if (closing || gate == null || !"IDLE".equals(gate.get("state")) || !on(gate,"assignEnabled")
+                || !on(gate,"creditEnabled") || !canUseNetwork(CregisNetwork.BEP20) || !canUseNetwork(CregisNetwork.ERC20)) return;
+        var candidate = db.unpairedPoolCandidate(projectId,poolPrecheckAfterId);
+        if (candidate == null) {
+            poolPrecheckAfterId = 0;
+            return;
+        }
+        long id = number(candidate,"id");
+        if (poolPrecheckRetryId != id) {
+            poolPrecheckRetryId = id;
+            poolPrecheckRetries = 0;
+        }
+        var source = CregisNetwork.fromChainId((String) candidate.get("chainId"));
+        var sibling = source.otherEvmNetwork();
+        String address = (String) candidate.get("address");
+        try {
+            // Prove the missing chain without taking the foreground allocation scan lock.
+            allocationProof(sibling,address,number(candidate,"createdSecond"),false);
+        } catch (RuntimeException failure) {
+            if (allocationProofPending(failure) && ++poolPrecheckRetries < 4) return;
+            log.warn("Cregis {} shared pool precheck deferred: {}",sibling,safeReason(failure));
+        }
+        poolPrecheckAfterId = id;
     }
     private void maintainAddressPool(CregisNetwork network,boolean refill,boolean networkEnabled) {
         if (closing) return;
@@ -579,7 +637,7 @@ public class CregisDepositService {
         var gate = db.provisionGate();
         if (gate == null || !"IDLE".equals(gate.get("state")) || !on(gate,"assignEnabled") || !on(gate,"creditEnabled"))
             throw new BizException(409,"CREGIS_PROVISION_GATE_BLOCKED");
-        CregisNetwork source = network.sharesEvmAddress() ? evmProvisioningNetwork() : network;
+        CregisNetwork source = network.sharesEvmAddress() ? evmProvisioningNetwork(router.provider().projectCoins()) : network;
         if (source == null) throw new BizException(503,"CREGIS_PROVISION_NOT_CONFIGURED");
         int added=enqueuePoolAddresses(source,false);
         if(added==0) throw new BizException(409,"CREGIS_PROVISION_GATE_BLOCKED");
