@@ -11,6 +11,7 @@ import ffdd.opsconsole.shared.config.StorageTime;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.outbox.EventOutboxService;
 import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.shared.security.AdminActorResolver;
 import ffdd.opsconsole.shared.security.ExportMaskingAuthorization;
 import ffdd.opsconsole.team.dto.F5CommissionAnomalyConfigRequest;
 import ffdd.opsconsole.team.dto.F5CommissionExportPayload;
@@ -218,7 +219,7 @@ public class F5CommissionService {
         // identity aligned with the PC retry key so an uncertain response can replay its exact
         // artifact even if the operator clarifies the displayed reason before retrying.
         String requestHash = requestHash(
-                masked ? "export" : "export:unmasked",
+                masked ? "export" : "export:unmasked:" + AdminActorResolver.subjectId(),
                 Objects.toString(query.kind(), ""), Objects.toString(query.currency(), ""),
                 Objects.toString(query.userId(), ""), Objects.toString(query.status(), ""),
                 Objects.toString(query.cohort(), ""));

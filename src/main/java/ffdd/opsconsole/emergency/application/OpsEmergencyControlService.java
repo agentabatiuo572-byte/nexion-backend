@@ -1046,7 +1046,8 @@ public class OpsEmergencyControlService implements ffdd.opsconsole.platform.doma
                     idempotencyKey, request.reason());
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "TAMPER_WINDOW_INVALID");
         }
-        String hash = requestHash(masked ? window : "unmasked:" + window, request.reason().trim());
+        String hash = requestHash(masked ? window : "unmasked:" + AdminActorResolver.subjectId() + ":" + window,
+                request.reason().trim());
         ApiResult<Map<String, Object>> result = idempotentJ3("J3_REPORT", idempotencyKey.trim(), hash, () -> {
             String reportId = "J3-RPT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
             int threshold = intValue(tamperAlertConfig().get("threshold"));

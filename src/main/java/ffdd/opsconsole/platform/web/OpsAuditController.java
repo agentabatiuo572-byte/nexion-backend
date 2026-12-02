@@ -243,7 +243,7 @@ public class OpsAuditController {
         try {
             // Preserve the masked receipt format, including omission of an explicit true.
             Object payload = masked ? new AuditExportRequest(request.reason(), request.filter()) : request;
-            String requestHash = exportHash(actor, payload, !masked);
+            String requestHash = exportHash(masked ? actor : AdminActorResolver.subjectId(), payload, !masked);
             AuditLogQueryRequest query = auditExportQuery(request);
             AuditExportScope currentScope = AuditExportScope.from(query);
             if (reasonError == null) {
