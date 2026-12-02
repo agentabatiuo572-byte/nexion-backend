@@ -1119,7 +1119,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                 return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "K3_CURRENT_ROUTE_REQUIRES_DELAY");
             }
         }
-        ApiResult<WithdrawalOrderView> formGuard = validateD2ActionFields(action, request, strongReview);
+        ApiResult<WithdrawalOrderView> formGuard = validateD2ActionFields(action, request, strongReview, order.chain());
         if (formGuard != null) {
             return formGuard;
         }
@@ -1877,7 +1877,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
     }
 
     private ApiResult<WithdrawalOrderView> validateD2ActionFields(
-            String action, WithdrawalReviewRequest request, boolean strongReview) {
+            String action, WithdrawalReviewRequest request, boolean strongReview, String chain) {
         if ("REJECT".equals(action) && !D2_REASON_CODES.contains(
                 trimToEmpty(request.reasonCode()).toUpperCase(Locale.ROOT))) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "WITHDRAWAL_REASON_CODE_REQUIRED");
@@ -1890,18 +1890,16 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         }
         if ("FREEZE".equals(action)) {
             String period = trimToEmpty(request.period()).toUpperCase(Locale.ROOT);
-            int expectedDays = switch (period) {
-                case "7D" -> 7;
-                case "14D" -> 14;
-                case "30D" -> 30;
-                case "45D" -> 45;
-                case "LONG_TERM" -> 0;
-                default -> -1;
+            boolean reviewValid = switch (period) {
+                case "7D" -> validReviewAt(request.reviewAt(), 7, 1);
+                case "14D" -> validReviewAt(request.reviewAt(), 14, 1);
+                case "30D" -> validReviewAt(request.reviewAt(), 30, 1);
+                case "45D" -> validReviewAt(request.reviewAt(), 45, 1);
+                case "LONG_TERM" -> validReviewAt(request.reviewAt(), 365, 2);
+                case "INDEFINITE" -> WithdrawalCompliancePolicy.supports(chain) && !StringUtils.hasText(request.reviewAt());
+                default -> false;
             };
-            boolean reviewValid = expectedDays == 0
-                    ? validReviewAt(request.reviewAt(), 365, 2)
-                    : validReviewAt(request.reviewAt(), expectedDays, 1);
-            if (expectedDays < 0 || !StringUtils.hasText(request.owner()) || !reviewValid) {
+            if (!StringUtils.hasText(request.owner()) || !reviewValid) {
                 return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "WITHDRAWAL_FREEZE_LIFECYCLE_REQUIRED");
             }
         }
