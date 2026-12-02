@@ -200,6 +200,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                 "nx_deposit_order",
                 "nx_payment_record",
                 "nx_topup_provider_statement",
+                "nx_cregis_deposit_event",
                 "nx_wallet_ledger",
                 "nx_topup_fee_buffer_account/nx_topup_fee_buffer_ledger",
                 "nx_topup_chargeback_recovery",

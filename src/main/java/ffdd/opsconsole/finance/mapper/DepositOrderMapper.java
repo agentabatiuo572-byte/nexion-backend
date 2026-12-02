@@ -120,14 +120,40 @@ public interface DepositOrderMapper extends BaseMapper<DepositOrderEntity> {
     void createReconciliationWriteoffTable();
 
     @Select("WITH " + D1HdPayReadSql.CTES + """
-            , provider_facts AS (
-                SELECT channel_code AS channel, COUNT(1) AS provider_count,
-                       COALESCE(SUM(amount_usdt), 0) AS provider_amount
-                 FROM nx_topup_provider_statement
-                 WHERE is_deleted = 0 AND ingestion_event_id IS NOT NULL AND payload_hash IS NOT NULL
-                   AND observed_at >= """ + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.DAY_START + """
-                   AND statement_status IN ('PAID', 'CONFIRMED', 'SETTLED')
-                 GROUP BY channel_code
+            , cregis_receipts AS (
+                SELECT CASE e.chain_id WHEN '2510' THEN 'USDT-BEP20' WHEN '60' THEN 'USDT-ERC20' END AS channel,
+                       e.txid, e.user_id, e.gross_amount
+                  FROM nx_cregis_deposit_event e
+                 WHERE e.chain_id IN ('2510', '60')
+                   AND e.status IN ('CREDITED', 'DUST_HOLD', 'REVIEW_HOLD', 'REFUNDED')
+                   AND e.created_at >= """ + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.DAY_START + """
+                   AND e.created_at < """ + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.DAY_END + """
+                   AND (e.status IN ('CREDITED', 'REFUNDED') OR NOT EXISTS (
+                       SELECT 1 FROM nx_cregis_deposit_delivery d
+                        WHERE d.cid = e.cid AND d.chain_id = e.chain_id AND d.accepted = 1
+                          AND d.reason IN ('PROVIDER_FAILED_HOLD', 'PROVIDER_MISMATCH_HOLD',
+                                           'CHAIN_MISMATCH_HOLD', 'PROVIDER_CONFLICT_HOLD')
+                   ))
+            ), provider_facts AS (
+                SELECT s.channel_code AS channel, COUNT(1) AS provider_count,
+                       COALESCE(SUM(s.amount_usdt), 0) AS provider_amount
+                  FROM nx_topup_provider_statement s
+                 WHERE s.is_deleted = 0 AND s.ingestion_event_id IS NOT NULL AND s.payload_hash IS NOT NULL
+                   AND s.observed_at >= """ + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.DAY_START + """
+                   AND s.statement_status IN ('PAID', 'CONFIRMED', 'SETTLED')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM cregis_receipts c
+                        WHERE s.observed_at < """ + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.DAY_END + """
+                          AND c.channel = s.channel_code
+                          AND c.user_id = s.user_id AND c.gross_amount = s.amount_usdt
+                          AND (c.txid = s.provider_reference
+                               OR c.txid = CONCAT('0x', s.provider_reference)
+                               OR CONCAT('0x', c.txid) = s.provider_reference)
+                   )
+                 GROUP BY s.channel_code
+                 UNION ALL
+                SELECT channel, COUNT(1), SUM(gross_amount)
+                  FROM cregis_receipts GROUP BY channel
                 UNION ALL
                 SELECT 'HDPAY', COUNT(1), COALESCE(SUM(requested_usdt), 0)
                   FROM hdpay_wallet_orders
