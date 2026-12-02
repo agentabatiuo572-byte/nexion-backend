@@ -12,6 +12,7 @@ import ffdd.opsconsole.shared.audit.AuditStatsQueryRequest;
 import ffdd.opsconsole.shared.audit.AuditStatsSummaryResponse;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
 import ffdd.opsconsole.shared.security.AdminOperatorRoleResolver;
+import ffdd.opsconsole.shared.security.ExportMaskingAuthorization;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.common.api.OpsErrorCode;
 import ffdd.opsconsole.platform.application.OpsAuditCenterService;
@@ -21,6 +22,7 @@ import ffdd.opsconsole.shared.audit.AuditRetentionService;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.exception.BizException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import java.security.MessageDigest;
 import ffdd.opsconsole.platform.dto.AuditCenterOverview;
 import ffdd.opsconsole.platform.dto.AuditExportRequest;
@@ -34,8 +36,12 @@ import ffdd.opsconsole.platform.dto.RetentionPreviewView;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -57,6 +63,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class OpsAuditController {
     private static final int MAX_EXPORT_ROWS = 5000;
+    private static final List<String> EXPORT_FILTER_KEYS = List.of("action", "resourceType", "result",
+            "riskLevel", "domain", "operator", "object", "startTime", "endTime");
     private final AuditLogService auditLogService;
     private final OpsAuditCenterService auditCenterService;
     private final AdminOperatorRoleResolver operatorRoleResolver;
@@ -65,6 +73,8 @@ public class OpsAuditController {
     private final ObjectMapper objectMapper;
     private final A2RuntimePolicy a2RuntimePolicy;
     private final AuditRetentionService auditRetentionService;
+    @Autowired
+    private ExportMaskingAuthorization exportMaskingAuthorization;
 
     @GetMapping("/reason-policy")
     @PreAuthorize("isAuthenticated()")
@@ -215,6 +225,8 @@ public class OpsAuditController {
     public ResponseEntity<?> export(
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody(required = false) AuditExportRequest request) {
+        boolean masked = request == null || !Boolean.FALSE.equals(request.masked());
+        if (!masked) exportMaskingAuthorization.requireComplete();
         if (!StringUtils.hasText(idempotencyKey)) {
             return jsonFailure(OpsErrorCode.IDEMPOTENCY_KEY_REQUIRED);
         }
@@ -229,26 +241,30 @@ public class OpsAuditController {
         String actor = AdminActorResolver.resolve(null);
         AuditExportResult export;
         try {
-            String requestHash = exportHash(actor, request);
+            // Preserve the masked receipt format, including omission of an explicit true.
+            Object payload = masked ? new AuditExportRequest(request.reason(), request.filter()) : request;
+            String requestHash = exportHash(actor, payload, !masked);
             AuditLogQueryRequest query = auditExportQuery(request);
             AuditExportScope currentScope = AuditExportScope.from(query);
             if (reasonError == null) {
-                export = idempotencyService.execute("A2_COMMAND", normalizedKey, requestHash, AuditExportResult.class,
-                        () -> createExport(normalizedKey, actor, request, query, currentScope));
+                try {
+                    export = idempotencyService.execute("A2_COMMAND", normalizedKey, requestHash, AuditExportResult.class,
+                            () -> createExport(normalizedKey, actor, request, query, currentScope, masked));
+                } catch (BizException ex) {
+                    if (!masked || !"IDEMPOTENCY_KEY_PAYLOAD_MISMATCH".equals(ex.getMessage())) throw ex;
+                    export = replayExistingExport(normalizedKey, requestHash, actor, request, true);
+                    if (export == null) throw ex;
+                }
             } else {
                 // Only an active original receipt can bypass new reason validation, without claiming the key.
-                var saved = idempotencyService.activeRequest("A2_COMMAND", normalizedKey);
-                if (saved == null || !saved.hasReceipt() || !requestHash.equals(saved.requestHash())) {
-                    return jsonFailure(reasonError);
-                }
-                var recovered = idempotencyService.recoveryResult("A2_COMMAND", normalizedKey, requestHash,
-                        AuditExportResult.class);
-                if (recovered.status() != AdminIdempotencyService.RecoveryStatus.SUCCEEDED
-                        || recovered.response() == null) return jsonFailure(reasonError);
-                export = recovered.response();
+                export = replayExistingExport(normalizedKey, requestHash, actor, request, masked);
+                if (export == null) return jsonFailure(reasonError);
             }
             if (!currentScope.canRecover(export.scope(), query.getDomain())) {
                 throw new BizException(403, "A2_EXPORT_SCOPE_CHANGED");
+            }
+            if (masked != !Boolean.FALSE.equals(export.masked())) {
+                throw new BizException(409, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
             }
         } catch (BizException ex) {
             return ResponseEntity.status(ex.getCode()).contentType(MediaType.APPLICATION_JSON)
@@ -264,14 +280,15 @@ public class OpsAuditController {
                 .contentLength(export.body().length)
                 .header(HttpHeaders.CONTENT_DISPOSITION,
                         ContentDisposition.attachment().filename(export.jobNo() + extension, StandardCharsets.UTF_8).build().toString())
+                .header("X-Export-Masking", Boolean.FALSE.equals(export.masked()) ? "NONE" : "MASKED")
                 .body(export.body());
     }
 
     private AuditExportResult createExport(String idempotencyKey, String actor, AuditExportRequest request,
-                                           AuditLogQueryRequest query, AuditExportScope scope) {
+                                           AuditLogQueryRequest query, AuditExportScope scope, boolean masked) {
         LocalDateTime createdAt = LocalDateTime.now();
         String jobNo = "A2-AUD-EXP-" + DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS").format(createdAt);
-        AuditExportCsv csv = auditExportCsv(query);
+        AuditExportCsv csv = auditExportCsv(query, masked);
         if (csv.rowCount() == 0) {
             throw new BizException(422, "A2_EXPORT_EMPTY_RESULT");
         }
@@ -279,20 +296,66 @@ public class OpsAuditController {
                 .action("A2_AUDIT_EXPORTED").resourceType("A2_AUDIT_EXPORT")
                 .resourceId(jobNo).bizNo(jobNo).actorType("ADMIN").actorUsername(actor)
                 .result("SUCCESS").riskLevel("MEDIUM")
-                .detail(Map.of("jobNo", jobNo, "filter", request.filter(),
+                .detail(Map.of("jobNo", jobNo, "filter", auditExportFilter(request.filter()), "masked", masked,
                         "reason", A2RuntimePolicy.reasonForAudit(request.reason()),
                         "idempotencyKey", idempotencyKey, "rowCount", csv.rowCount()))
                 .build());
-        return new AuditExportResult(jobNo, createdAt, csv.body(), true, scope);
+        return new AuditExportResult(jobNo, createdAt, csv.body(), true, scope, masked);
     }
 
-    private String exportHash(String actor, AuditExportRequest request) {
+    private Map<String, Object> auditExportFilter(Map<String, Object> filter) {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        for (String key : EXPORT_FILTER_KEYS) {
+            if (filter.get(key) instanceof String value) {
+                summary.put(key, "operator".equals(key) || "object".equals(key) ? maskAuditIdentifier(value) : value);
+            }
+        }
+        return summary;
+    }
+
+    private AuditExportResult replayExistingExport(String key, String requestHash, String actor,
+                                                   AuditExportRequest request, boolean masked) {
+        var saved = idempotencyService.activeRequest("A2_COMMAND", key);
+        if (saved == null || !saved.hasReceipt()) return null;
+        String savedHash = saved.requestHash();
+        if (!requestHash.equals(savedHash)
+                && (!masked || !matchesLegacyMaskedHash(actor, request, savedHash))) return null;
+        var recovered = idempotencyService.recoveryResult("A2_COMMAND", key, savedHash, AuditExportResult.class);
+        return recovered.status() == AdminIdempotencyService.RecoveryStatus.SUCCEEDED ? recovered.response() : null;
+    }
+
+    private boolean matchesLegacyMaskedHash(String actor, AuditExportRequest request, String savedHash) {
+        Map<String, Object> filter = request.filter();
+        if (filter.size() < 2 || filter.size() > EXPORT_FILTER_KEYS.size()) return false;
+
+        // The old Java 17 Map.copyOf iteration started at a JVM-specific position and direction.
+        // Change only key order and require the exact stored digest before returning the old file.
+        List<String> keys = new ArrayList<>(filter.keySet());
+        Map<String, Object> orderedFilter = new LinkedHashMap<>();
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("reason", request.reason());
+        payload.put("filter", orderedFilter);
+        for (int direction = 0; direction < 2; direction++) {
+            for (int start = 0; start < keys.size(); start++) {
+                orderedFilter.clear();
+                for (String key : keys) orderedFilter.put(key, filter.get(key));
+                if (savedHash.equals(exportHash(actor, payload, false))) return true;
+                Collections.rotate(keys, 1);
+            }
+            Collections.reverse(keys);
+        }
+        return false;
+    }
+
+    private String exportHash(String actor, Object payload, boolean sortMaps) {
         try {
-            Map<String, Object> envelope = new java.util.LinkedHashMap<>();
+            Map<String, Object> envelope = new LinkedHashMap<>();
             envelope.put("actor", actor == null ? "unknown" : actor);
             envelope.put("operation", "EXPORT");
-            envelope.put("payload", request);
-            byte[] bytes = objectMapper.writeValueAsBytes(envelope);
+            envelope.put("payload", payload);
+            var writer = objectMapper.writer();
+            if (sortMaps) writer = writer.with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
+            byte[] bytes = writer.writeValueAsBytes(envelope);
             return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (Exception ex) {
             throw new BizException(422, "A2_EXPORT_HASH_FAILED");
@@ -312,7 +375,7 @@ public class OpsAuditController {
         return accessPolicy.constrain(query);
     }
 
-    private AuditExportCsv auditExportCsv(AuditLogQueryRequest query) {
+    private AuditExportCsv auditExportCsv(AuditLogQueryRequest query, boolean masked) {
         long total = auditLogService.count(query);
         if (total > MAX_EXPORT_ROWS) {
             throw new BizException(422, "A2_EXPORT_TOO_LARGE_REFINE_FILTER");
@@ -325,9 +388,9 @@ public class OpsAuditController {
         appendCsvRow(csv, "时间", "操作者", "动作", "资源类型", "资源编号",
                 "业务编号", "结果", "风险级别", "Schema 版本");
         for (AuditLogRecord row : rows) {
-            appendCsvRow(csv, row.getCreatedAt(), maskAuditIdentifier(row.getActorUsername()),
-                    row.getAction(), row.getResourceType(), maskAuditIdentifier(row.getResourceId()),
-                    maskAuditIdentifier(row.getBizNo()), row.getResult(), row.getRiskLevel(),
+            appendCsvRow(csv, row.getCreatedAt(), masked ? maskAuditIdentifier(row.getActorUsername()) : row.getActorUsername(),
+                    row.getAction(), row.getResourceType(), masked ? maskAuditIdentifier(row.getResourceId()) : row.getResourceId(),
+                    masked ? maskAuditIdentifier(row.getBizNo()) : row.getBizNo(), row.getResult(), row.getRiskLevel(),
                     row.getSchemaVersion() == null ? "legacy" : row.getSchemaVersion());
         }
         return new AuditExportCsv(csv.toString().getBytes(StandardCharsets.UTF_8), rows.size());
@@ -535,7 +598,12 @@ public class OpsAuditController {
     }
 
     public record AuditExportResult(String jobNo, LocalDateTime createdAt, byte[] body, boolean csv,
-                                    AuditExportScope scope) {}
+                                    AuditExportScope scope, Boolean masked) {
+        public AuditExportResult(String jobNo, LocalDateTime createdAt, byte[] body, boolean csv,
+                                 AuditExportScope scope) {
+            this(jobNo, createdAt, body, csv, scope, null);
+        }
+    }
 
     public record AuditExportScope(List<String> domains, String actor) {
         static AuditExportScope from(AuditLogQueryRequest query) {

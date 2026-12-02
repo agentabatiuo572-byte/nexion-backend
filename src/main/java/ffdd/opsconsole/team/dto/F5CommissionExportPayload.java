@@ -7,5 +7,10 @@ public record F5CommissionExportPayload(
         long rowCount,
         int byteSize,
         String sha256,
-        byte[] content) {
+        byte[] content,
+        Boolean masked) {
+    public F5CommissionExportPayload(String exportId, String filename, long rowCount, int byteSize,
+                                     String sha256, byte[] content) {
+        this(exportId, filename, rowCount, byteSize, sha256, content, null);
+    }
 }

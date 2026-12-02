@@ -21,6 +21,7 @@ import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.outbox.EventOutboxService;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
+import ffdd.opsconsole.shared.security.ExportMaskingAuthorization;
 import ffdd.opsconsole.growth.facade.GrowthRhythmSnapshot;
 import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.platform.mapper.AuditObjectLockMapper;
@@ -64,6 +65,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.annotation.Isolation;
@@ -75,6 +77,9 @@ import org.springframework.dao.DuplicateKeyException;
 @ApplicationService
 @RequiredArgsConstructor
 public class OpsTreasuryService {
+    @Autowired
+    private ExportMaskingAuthorization exportMaskingAuthorization;
+
     private static final int DEFAULT_DAYS = 7;
     private static final int MAX_DAYS = 90;
     private static final String REDLINE_CONFIG_KEY = "wallet.dual-ledger.redline-pct";
@@ -1559,6 +1564,12 @@ public class OpsTreasuryService {
     }
 
     public byte[] ledgerBillsCsv(TreasuryLedgerQueryRequest request, String reason) {
+        return ledgerBillsCsv(request, reason, true);
+    }
+
+    public byte[] ledgerBillsCsv(TreasuryLedgerQueryRequest request, String reason, boolean masked) {
+        if (!masked) exportMaskingAuthorization.requireComplete();
+        String maskingPolicy = masked ? "MASKED" : "NONE";
         String exportReason = trimToNull(reason);
         try {
             a2RuntimePolicy.validateReason(exportReason);
@@ -1579,10 +1590,12 @@ public class OpsTreasuryService {
         if (total > D4_MAX_AUDIT_ROWS) throw new BizException(422, "D4_EXPORT_TOO_LARGE_REFINE_RANGE");
         List<TreasuryLedgerBillView> rows = ledgerRepository.pageLedgerBills(
                 type, userId, keyword, bizNo, status, from, to, D4_MAX_AUDIT_ROWS, 0);
-        StringBuilder csv = new StringBuilder("\uFEFFbill_id,user_masked,bill_type,subtype,asset,direction,amount,balance_after,status,ref,created_at\r\n");
+        String fields = "bill_id," + (masked ? "user_masked" : "user_no")
+                + ",bill_type,subtype,asset,direction,amount,balance_after,status,ref,created_at";
+        StringBuilder csv = new StringBuilder("\uFEFF").append(fields).append("\r\n");
         for (TreasuryLedgerBillView row : rows) {
             csv.append(csvCell(row.id())).append(',')
-                    .append(csvCell(maskUserNo(row.userNo()))).append(',')
+                    .append(csvCell(masked ? maskUserNo(row.userNo()) : row.userNo())).append(',')
                     .append(csvCell(row.billType())).append(',')
                     .append(csvCell(row.subtype())).append(',')
                     .append(csvCell(row.asset())).append(',')
@@ -1590,7 +1603,7 @@ public class OpsTreasuryService {
                     .append(csvCell(row.amount())).append(',')
                     .append(csvCell(row.balanceAfter())).append(',')
                     .append(csvCell(row.status())).append(',')
-                    .append(csvCell(maskBillReference(row))).append(',')
+                    .append(csvCell(masked ? maskBillReference(row) : row.bizNo())).append(',')
                     .append(csvCell(row.createdAt())).append("\r\n");
         }
         auditRequired("admin.report_exported", "D4_BILLS", type == null ? "all" : type,
@@ -1599,13 +1612,14 @@ public class OpsTreasuryService {
                         "scope", userId == null ? "platform" : "user",
                         "userId", userId == null ? "" : userId,
                         "billType", type == null ? "all" : type,
-                        "fields", "bill_id,user_masked,bill_type,subtype,asset,direction,amount,balance_after,status,ref,created_at",
+                        "fields", fields,
                         "rowCount", rows.size(),
                         "containsPii", true,
-                        "maskingPolicy", "MASKED",
+                        "maskingPolicy", maskingPolicy,
+                        "masked", masked,
                         "format", "CSV",
                         "reason", exportReason,
-                        "masking", "forced"));
+                        "masking", masked ? "forced" : "none"));
         String exportId = "D4-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
         eventOutboxService.publish("BI_REPORT", exportId, "admin.report_exported", section(
                 "reportId", exportId,
@@ -1613,7 +1627,8 @@ public class OpsTreasuryService {
                 "scope", userId == null ? "platform" : "user",
                 "rowCount", rows.size(),
                 "containsPii", true,
-                "maskingPolicy", "MASKED",
+                "maskingPolicy", maskingPolicy,
+                "masked", masked,
                 "operator", AdminActorResolver.resolve(null),
                 "reason", exportReason,
                 "format", "CSV"));

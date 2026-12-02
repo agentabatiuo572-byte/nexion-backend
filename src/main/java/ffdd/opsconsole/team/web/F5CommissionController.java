@@ -73,7 +73,9 @@ public class F5CommissionController {
         headers.set("X-Export-Row-Count", Long.toString(payload.rowCount()));
         headers.set("X-Export-Byte-Size", Integer.toString(payload.byteSize()));
         headers.set("X-Export-Sha256", payload.sha256());
-        headers.set("X-Export-Redacted", "true");
+        boolean masked = !Boolean.FALSE.equals(payload.masked());
+        headers.set("X-Export-Redacted", Boolean.toString(masked));
+        headers.set("X-Export-Masking", masked ? "MASKED" : "NONE");
         return ResponseEntity.ok().headers(headers).body(payload.content());
     }
 

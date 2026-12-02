@@ -7,5 +7,10 @@ public record F5CommissionExportRequest(
         String userId,
         String status,
         String cohort,
-        String reason) {
+        String reason,
+        Boolean masked) {
+    public F5CommissionExportRequest(String kind, String currency, String userId, String status,
+                                     String cohort, String reason) {
+        this(kind, currency, userId, status, cohort, reason, null);
+    }
 }

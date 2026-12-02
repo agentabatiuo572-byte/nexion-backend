@@ -66,11 +66,18 @@ public class OpsBillsController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String from,
             @RequestParam(required = false) String to,
-            @RequestParam String reason) {
+            @RequestParam String reason,
+            @RequestParam(defaultValue = "true") boolean masked) {
         byte[] body = treasuryService.ledgerBillsCsv(
-                query(type, userId, keyword, bizNo, status, from, to, 1, 100), reason);
+                query(type, userId, keyword, bizNo, status, from, to, 1, 100), reason, masked);
+        return billExportResponse(body, masked);
+    }
+
+    static ResponseEntity<byte[]> billExportResponse(byte[] body, boolean masked) {
+        String filename = masked ? "d4-bills-masked.csv" : "d4-bills.csv";
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"d4-bills-masked.csv\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .header("X-Export-Masking", masked ? "MASKED" : "NONE")
                 .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
                 .body(body);
     }

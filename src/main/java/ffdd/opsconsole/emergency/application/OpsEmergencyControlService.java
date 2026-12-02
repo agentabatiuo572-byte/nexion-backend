@@ -40,6 +40,7 @@ import ffdd.opsconsole.shared.outbox.EventConsumerDelivery;
 import ffdd.opsconsole.shared.outbox.EventConsumerDeliveryService;
 import ffdd.opsconsole.shared.seed.OpsReadTimeSeedPolicy;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
+import ffdd.opsconsole.shared.security.ExportMaskingAuthorization;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
@@ -63,6 +64,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
@@ -72,6 +74,9 @@ import org.springframework.util.StringUtils;
 @ApplicationService
 @RequiredArgsConstructor
 public class OpsEmergencyControlService implements ffdd.opsconsole.platform.domain.AuditReplayable {
+    @Autowired
+    private ExportMaskingAuthorization exportMaskingAuthorization;
+
     private static final Pattern ISO_COUNTRY = Pattern.compile("^[A-Z]{2}$");
     private static final Pattern SOP_SLA_MINUTES = Pattern.compile("^(\\d{1,4})\\s*分钟$");
     private static final Pattern SOP_SLA_HOURS = Pattern.compile("^(?:≤|<=)?\\s*(\\d{1,2})\\s*h$", Pattern.CASE_INSENSITIVE);
@@ -1004,13 +1009,15 @@ public class OpsEmergencyControlService implements ffdd.opsconsole.platform.doma
 
     @Transactional
     public ApiResult<Map<String, Object>> createTamperReport(String idempotencyKey, TamperReportRequest request) {
+        boolean masked = request == null || !Boolean.FALSE.equals(request.masked());
+        if (!masked) exportMaskingAuthorization.requireComplete();
         String operator = authenticatedOperator(request == null ? null : request.operator());
         String requestedWindow = request == null ? null : request.window();
         String resourceId = StringUtils.hasText(requestedWindow) ? requestedWindow.trim() : "24h";
         Object attempted = map("window", requestedWindow);
         String reason = request == null ? null : request.reason();
         try {
-            return createTamperReportInternal(idempotencyKey, request, operator, attempted);
+            return createTamperReportInternal(idempotencyKey, request, operator, attempted, masked);
         } catch (RuntimeException failure) {
             auditFailedJ3("J3_TAMPER_REPORT_FAILED", "TAMPER_REPORT", resourceId,
                     operator, idempotencyKey, reason, attempted, failure);
@@ -1022,7 +1029,8 @@ public class OpsEmergencyControlService implements ffdd.opsconsole.platform.doma
             String idempotencyKey,
             TamperReportRequest request,
             String operator,
-            Object attempted) {
+            Object attempted,
+            boolean masked) {
         ApiResult<Map<String, Object>> guard = requireCommand(idempotencyKey, request == null ? null : request.reason());
         if (guard != null) {
             auditRejectedJ3("J3_TAMPER_REPORT_REJECTED", "TAMPER_REPORT", "precondition", operator,
@@ -1038,7 +1046,8 @@ public class OpsEmergencyControlService implements ffdd.opsconsole.platform.doma
                     idempotencyKey, request.reason());
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "TAMPER_WINDOW_INVALID");
         }
-        return idempotentJ3("J3_REPORT", idempotencyKey.trim(), requestHash(window, request.reason().trim()), () -> {
+        String hash = requestHash(masked ? window : "unmasked:" + window, request.reason().trim());
+        ApiResult<Map<String, Object>> result = idempotentJ3("J3_REPORT", idempotencyKey.trim(), hash, () -> {
             String reportId = "J3-RPT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
             int threshold = intValue(tamperAlertConfig().get("threshold"));
             List<Map<String, Object>> paths = tamperPaths(range);
@@ -1059,8 +1068,8 @@ public class OpsEmergencyControlService implements ffdd.opsconsole.platform.doma
                         idempotencyKey, request.reason());
                 return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "TAMPER_REPORT_TOO_LARGE");
             }
-            List<Map<String, Object>> accounts = tamperAccounts(range, effectiveThreshold);
-            String csv = tamperReportCsv(window, paths, accounts);
+            List<Map<String, Object>> accounts = tamperAccounts(range, effectiveThreshold, masked);
+            String csv = tamperReportCsv(window, paths, accounts, masked);
             String filename = "j3-tamper-" + window + "-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".csv";
             Map<String, Object> payload = map(
                     "paths", paths,
@@ -1069,20 +1078,20 @@ public class OpsEmergencyControlService implements ffdd.opsconsole.platform.doma
                     "accountCount", accounts.size(),
                     "sources", List.of("nx_emergency_tamper_event"));
             emergencyRepository.createTamperReport(
-                    reportId, window, true, "READY", payload, operator, request.reason().trim());
+                    reportId, window, masked, "READY", payload, operator, request.reason().trim());
             auditRequired("J3_TAMPER_REPORT_EXPORTED", "TAMPER_REPORT", reportId, operator, "MEDIUM", map(
                     "reportId", reportId,
                     "window", window,
                     "eventCount", eventCount,
                     "accountCount", accounts.size(),
                     "source", "nx_emergency_tamper_report",
-                    "masked", true,
+                    "masked", masked,
                     "reason", request.reason().trim(),
                     "idempotencyKey", idempotencyKey.trim()));
             return ApiResult.ok(map(
                     "reportId", reportId,
                     "window", window,
-                    "masked", true,
+                    "masked", masked,
                     "status", "READY",
                     "filename", filename,
                     "contentType", "text/csv;charset=UTF-8",
@@ -1092,6 +1101,10 @@ public class OpsEmergencyControlService implements ffdd.opsconsole.platform.doma
                     "source", "nx_emergency_tamper_report"));
         }, "J3_TAMPER_REPORT_REJECTED", "TAMPER_REPORT", window, operator,
                 map("window", window), request.reason());
+        if (result.getCode() == 0 && masked != !Boolean.FALSE.equals(result.getData().get("masked"))) {
+            throw new BizException(409, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
+        }
+        return result;
     }
 
     public ApiResult<Map<String, Object>> sopOverview() {
@@ -3373,9 +3386,9 @@ public class OpsEmergencyControlService implements ffdd.opsconsole.platform.doma
         return emergencyRepository.tamperPaths(range.startAt(), range.endAt());
     }
 
-    private List<Map<String, Object>> tamperAccounts(TamperRange range, int threshold) {
+    private List<Map<String, Object>> tamperAccounts(TamperRange range, int threshold, boolean masked) {
         return emergencyRepository.tamperAccounts(range.startAt(), range.endAt(), threshold).stream()
-                .map(this::tamperAccountView)
+                .map(row -> tamperAccountView(row, masked))
                 .toList();
     }
 
@@ -3395,9 +3408,8 @@ public class OpsEmergencyControlService implements ffdd.opsconsole.platform.doma
         return preview;
     }
 
-    private Map<String, Object> tamperAccountView(Map<String, Object> row) {
+    private Map<String, Object> tamperAccountView(Map<String, Object> row, boolean normalizeUserCode) {
         String userCode = firstText(row.get("userCode"), row.get("userNo"), row.get("uid"));
-        userCode = toUserCode(userCode);
         boolean fedToK4 = boolValue(row.get("fedToK4"));
         boolean b5Triggered = boolValue(row.get("b5Triggered"));
         int count = intValue(row.get("count"));
@@ -3407,6 +3419,10 @@ public class OpsEmergencyControlService implements ffdd.opsconsole.platform.doma
                 stringValue(row.get("last"), ""),
                 stringList(row.get("paths")),
                 stringValue(row.get("cluster"), ""));
+        if (!normalizeUserCode) {
+            account.put("userCode", userCode);
+            account.put("userNo", userCode);
+        }
         account.put("fedToK4", fedToK4);
         account.put("b5Triggered", b5Triggered);
         account.put("alertState", firstText(row.get("alertState"), fedToK4 && b5Triggered ? "escalated" : "flagged"));
@@ -3415,7 +3431,7 @@ public class OpsEmergencyControlService implements ffdd.opsconsole.platform.doma
 
     /** Overview projection, including the config-save receipt: keep the old last field and add the same event MAX's full stored time. */
     private Map<String, Object> tamperAccountReadView(Map<String, Object> row) {
-        Map<String, Object> account = tamperAccountView(row);
+        Map<String, Object> account = tamperAccountView(row, true);
         account.put("lastOccurredAt", row.get("lastOccurredAt"));
         return account;
     }
@@ -4018,7 +4034,8 @@ public class OpsEmergencyControlService implements ffdd.opsconsole.platform.doma
         return masked;
     }
 
-    private String tamperReportCsv(String window, List<Map<String, Object>> paths, List<Map<String, Object>> accounts) {
+    private String tamperReportCsv(String window, List<Map<String, Object>> paths, List<Map<String, Object>> accounts,
+                                  boolean masked) {
         List<String> lines = new ArrayList<>();
         lines.add("记录类型,时间窗,用户编码,篡改路径,拦截数,涉及账户数,K4状态,B5状态,告警状态,最近拦截");
         for (Map<String, Object> row : paths) {
@@ -4027,8 +4044,9 @@ public class OpsEmergencyControlService implements ffdd.opsconsole.platform.doma
                     csv(row.get("count")), csv(row.get("accounts")), "", "", "", ""));
         }
         for (Map<String, Object> row : accounts) {
+            String userCode = stringValue(row.get("userCode"), "");
             lines.add(String.join(",",
-                    "账户告警", csv(window), csv(maskUserCode(stringValue(row.get("userCode"), ""))),
+                    "账户告警", csv(window), csv(masked ? maskUserCode(userCode) : userCode),
                     csv(String.join("|", stringList(row.get("paths")))), csv(row.get("count")), "",
                     csv(boolValue(row.get("fedToK4")) ? "已喂送" : "未喂送"),
                     csv(boolValue(row.get("b5Triggered")) ? "已触发" : "未触发"),

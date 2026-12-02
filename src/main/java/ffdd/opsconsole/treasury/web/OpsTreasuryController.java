@@ -255,10 +255,11 @@ public class OpsTreasuryController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String from,
             @RequestParam(required = false) String to,
-            @RequestParam String reason) {
+            @RequestParam String reason,
+            @RequestParam(defaultValue = "true") boolean masked) {
         byte[] body = treasuryService.ledgerBillsCsv(new TreasuryLedgerQueryRequest(
-                type, userId, keyword, bizNo, status, from, to, 1, 100), reason);
-        return csv("d4-bills-masked.csv", body);
+                type, userId, keyword, bizNo, status, from, to, 1, 100), reason, masked);
+        return OpsBillsController.billExportResponse(body, masked);
     }
 
 }
