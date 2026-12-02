@@ -325,8 +325,9 @@ public class F5CommissionService {
                 "rowCount", written,
                 "byteSize", content.length,
                 "sha256", digest,
-                "redacted", masked,
-                "masked", masked);
+                "redacted", masked);
+        Map<String, Object> auditDetail = new LinkedHashMap<>(detail);
+        auditDetail.put("masked", masked);
         auditLogService.recordRequired(AuditLogWriteRequest.builder()
                 .action("F5_COMMISSION_CSV_EXPORTED")
                 .resourceType("COMMISSION_EXPORT")
@@ -336,7 +337,7 @@ public class F5CommissionService {
                 .actorUsername(operator)
                 .result("SUCCESS")
                 .riskLevel("HIGH")
-                .detail(detail)
+                .detail(auditDetail)
                 .build());
         eventOutboxService.publish("ADMIN_COMMISSION_EXPORT", exportId, "admin.commission_exported", detail);
         return new F5CommissionExportPayload(exportId, filename, written, content.length, digest, content, masked);

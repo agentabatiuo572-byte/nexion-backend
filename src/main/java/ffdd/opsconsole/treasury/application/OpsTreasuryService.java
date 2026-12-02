@@ -1628,7 +1628,6 @@ public class OpsTreasuryService {
                 "rowCount", rows.size(),
                 "containsPii", true,
                 "maskingPolicy", maskingPolicy,
-                "masked", masked,
                 "operator", AdminActorResolver.resolve(null),
                 "reason", exportReason,
                 "format", "CSV"));
