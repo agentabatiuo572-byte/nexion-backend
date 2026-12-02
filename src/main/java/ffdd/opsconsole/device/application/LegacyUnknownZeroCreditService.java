@@ -40,6 +40,8 @@ public class LegacyUnknownZeroCreditService {
     private final EventOutboxService outbox;
     @org.springframework.beans.factory.annotation.Autowired
     private DeviceSlotReplacementCompletion slotReplacement;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.content.application.SupportOwnershipService supportOwnership;
     private final ObjectMapper json;
     private final Environment environment;
     private final Clock clock;
@@ -60,11 +62,16 @@ public class LegacyUnknownZeroCreditService {
         return Map.of("registered",true,"proofSha",sha,"backendInstanceId",verifier.backendInstanceId(),
                 "caseSetSha256",LegacyUnknownZeroCreditCases.MANIFEST_SHA,"expiresAt",observation.expiresAt());
     }
+    @Transactional
     public Map<String,Object> candidate(long deviceId) {
         requireScope();
         if (!LegacyUnknownZeroCreditCases.contains(deviceId))
             return Map.of("eligible",false,"reason","LEGACY_UNKNOWN_CASE_NOT_AUTHORIZED","deviceId",deviceId);
-        var c=LegacyUnknownZeroCreditCases.require(deviceId);var result=new LinkedHashMap<String,Object>();
+        var c=LegacyUnknownZeroCreditCases.require(deviceId);
+        if (supportOwnership.currentSupportReader()
+                && !supportOwnership.canReadInScope(supportOwnership.defaultQueryScope(null, null), c.ownerId()))
+            throw new BizException(404, "DEVICE_NOT_FOUND");
+        var result=new LinkedHashMap<String,Object>();
         result.put("caseId",c.caseId());result.put("taskNo",c.taskNo());result.put("ownerId",c.ownerId());
         result.put("deviceId",deviceId);result.put("instanceNo",c.instanceNo());result.put("requestGeneration",c.requestGeneration());
         result.put("requestKeyHash",c.requestKeyHash());result.put("requestBodyHash",c.requestBodyHash());

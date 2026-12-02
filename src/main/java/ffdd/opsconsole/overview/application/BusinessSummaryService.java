@@ -37,6 +37,7 @@ public class BusinessSummaryService {
             + "'bi_l3_read','user_c1_read','bi_l1_read','overview_b0_sales_read')";
     private final BusinessSummaryMapper mapper;
     private final Clock clock;
+    private final ffdd.opsconsole.content.application.SupportOwnershipService supportOwnership;
 
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public ApiResult<Map<String,Object>> summary(String period,String registrationGranularity,Authentication authentication) {
@@ -46,7 +47,8 @@ public class BusinessSummaryService {
         boolean deposits=grants.contains("finance_d1_read");
         boolean withdrawals=grants.contains("finance_d2_read");
         boolean salesDetail=grants.contains("bi_l3_read");
-        boolean sales=salesDetail||grants.contains("device_e4_read")||grants.contains("overview_b0_sales_read");
+        boolean sales=salesDetail||grants.contains("overview_b0_sales_read")
+                ||(grants.contains("device_e4_read")&&!supportOwnership.currentSupportReaderSnapshot());
         boolean users=grants.contains("user_c1_read");
         boolean active=grants.contains("bi_l1_read");
         if(!(deposits||withdrawals||sales||users||active))throw new BizException(403,"ADMIN_PERMISSION_DENIED");

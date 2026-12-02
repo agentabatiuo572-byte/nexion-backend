@@ -274,6 +274,8 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     private ffdd.opsconsole.platform.mapper.AuditOperationTicketMapper auditTickets;
     @org.springframework.beans.factory.annotation.Autowired
     private ffdd.opsconsole.finance.application.D1CustomerIdentityService customerIdentities;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.content.application.SupportOwnershipService supportOwnership;
 
     public OpsDeviceService(SupportPaymentAttributionFacade paymentAttribution,
             DeviceOpsRepository deviceRepository, DeviceCatalogRepository catalogRepository,
@@ -326,12 +328,14 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     @org.springframework.beans.factory.annotation.Value("${nexion.simulated-tasks.enabled:false}")
     private boolean simulatedTasksEnabled;
 
+    @Transactional
     public ApiResult<Map<String, Object>> overview() {
-        return ApiResult.ok(deviceRepository.overviewCounters());
+        return ApiResult.ok(deviceRepository.overviewCounters(deviceReadScope()));
     }
 
+    @Transactional
     public ApiResult<PageResult<StoreDeviceView>> devices(DeviceOpsQueryRequest request) {
-        var page = deviceRepository.pageDevices(request, false);
+        var page = deviceRepository.pageDevices(request, false, deviceReadScope());
         Set<Long> legacyPending = simulatedTasksEnabled
                 ? deviceRepository.legacyPendingDeviceIds(page.getRecords().stream()
                     .filter(device -> "WAITING_INIT".equals(device.simState())).map(DeviceOpsView::id).toList())
@@ -341,8 +345,9 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         return ApiResult.ok(new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), records));
     }
 
+    @Transactional
     public ApiResult<PageResult<DeviceOpsView>> phones(DeviceOpsQueryRequest request) {
-        var page = deviceRepository.pageDevices(request, true);
+        var page = deviceRepository.pageDevices(request, true, deviceReadScope());
         return ApiResult.ok(new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(),
                 monthlyTargetReads.enrich(page.getRecords())));
     }
@@ -1145,8 +1150,9 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         return "COMPUTE_PARAM_KEY_INVALID";
     }
 
+    @Transactional
     public ApiResult<Map<String, Object>> e5Observability() {
-        return ApiResult.ok(deviceRepository.e5Observability());
+        return ApiResult.ok(deviceRepository.e5Observability(deviceReadScope()));
     }
 
     private String sanitizeComputeDownloadUrl(String value) {
@@ -1838,8 +1844,9 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         return ApiResult.ok(catalogRepository.pageOrders(request));
     }
 
-    public ApiResult<PageResult<DeviceOrderView>> ordersWithCustomers(DeviceOrderQueryRequest request) {
-        var page = catalogRepository.pageOrders(request);
+    @Transactional
+    public ApiResult<PageResult<DeviceOrderView>> ordersWithCustomers(DeviceOrderQueryRequest request, Long userId) {
+        var page = catalogRepository.pageOrders(request, userId, deviceReadScope());
         var ids = page.getRecords().stream().map(row -> Long.valueOf(row.userNo().substring(1))).toList();
         var customers = customerIdentities.customers(ids);
         var records = new java.util.ArrayList<DeviceOrderView>(ids.size());
@@ -1853,6 +1860,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         return orderDetails(orderNo, false);
     }
 
+    @Transactional
     public ApiResult<DeviceOrderDetailView> orderWithCustomer(String orderNo) {
         return orderDetails(orderNo, true);
     }
@@ -1864,6 +1872,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         if (order == null || facts == null) {
             return ApiResult.fail(404, "ORDER_NOT_FOUND");
         }
+        if (includeCustomer) requireDeviceCustomer(deviceReadScope(), facts.userId(), "ORDER_NOT_FOUND");
         TreasuryCoverageSnapshot coverage = coverageFacade.snapshot();
         BigDecimal current = coverage == null ? null : coverage.coverageRatio();
         BigDecimal redline = coverage == null ? null : coverage.redlinePct();
@@ -1910,8 +1919,53 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
                         customer.supportAdvisorAccount());
     }
 
+    private ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope deviceReadScope() {
+        return supportOwnership.currentSupportReader() ? supportOwnership.defaultQueryScope(null, null) : null;
+    }
+
+    private void requireDeviceCustomer(ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope,
+            Long customerId, String missingCode) {
+        if (scope != null && !supportOwnership.canReadInScope(scope, customerId)) {
+            throw new BizException(404, missingCode);
+        }
+    }
+
+    private void requireOrderScope(ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope, String orderNo) {
+        if (scope == null) return;
+        var facts = catalogRepository.findOrderFacts(normalizeId(orderNo)).orElse(null);
+        requireDeviceCustomer(scope, facts == null ? null : facts.userId(), "ORDER_NOT_FOUND");
+    }
+
+    private void requireDeviceScope(ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope, Long deviceId) {
+        if (scope == null) return;
+        var device = deviceRepository.findDevice(deviceId).orElse(null);
+        requireDeviceCustomer(scope, device == null ? null : device.userId(), "DEVICE_NOT_FOUND");
+    }
+
+    public void requireScopedCommandTarget(AuditReplayCommand command, Long actorId) {
+        if (command == null || actorId == null || !"E".equalsIgnoreCase(command.domain())) return;
+        String operation = command.op();
+        if (operation == null) return;
+        if (!Set.of("e4_order_refund", "e4_order_cancel", "e4_order_terminal", "e4_order_state",
+                "e3_restore", "e5_device_activate", "e5_device_force_activate", "e5_device_deactivate",
+                "e5_device_unbind", "e5_device_batch_pause", "e5_device_batch_resume",
+                LegacyUnknownZeroCreditCases.OP).contains(operation)
+                || !supportOwnership.supportReader(actorId)) return;
+        if (Set.of("e3_restore", "e5_device_activate", "e5_device_force_activate",
+                LegacyUnknownZeroCreditCases.OP).contains(operation)) testCloudAdmission.lock();
+        var scope = supportOwnership.defaultQueryScopeForActor(actorId);
+        if (operation.startsWith("e4_order_")) {
+            requireOrderScope(scope, str(command.params(), "orderNo"));
+        } else if (operation.startsWith("e5_device_batch_")) {
+            requireDeviceCustomer(scope, longVal(command.params(), "userId"), "DEVICE_NOT_FOUND");
+        } else {
+            requireDeviceScope(scope, longVal(command.params(), "deviceId"));
+        }
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public ApiResult<DeviceOrderView> refundOrder(String orderNo, String idempotencyKey, DeviceOrderActionRequest request) {
+        requireOrderScope(deviceReadScope(), orderNo);
         if (!A2ReplayContext.isReplaying() || !StringUtils.hasText(A2ReplayContext.operationId())) {
             return ApiResult.fail(409, "E4_REFUND_APPROVAL_REQUIRED");
         }
@@ -1976,6 +2030,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
 
     @Transactional(rollbackFor = Exception.class)
     public ApiResult<DeviceOrderView> cancelOrder(String orderNo, String idempotencyKey, DeviceOrderActionRequest request) {
+        requireOrderScope(deviceReadScope(), orderNo);
         if (!A2ReplayContext.isReplaying()
                 && lockMapper.countActiveByTarget("E", "device_order", orderNo) > 0) {
             return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
@@ -1996,6 +2051,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
 
     @Transactional(rollbackFor = Exception.class)
     public ApiResult<DeviceOrderView> terminalOrder(String orderNo, String idempotencyKey, DeviceOrderActionRequest request) {
+        requireOrderScope(deviceReadScope(), orderNo);
         ApiResult<Map<String, Object>> command = requireE1Command(idempotencyKey, request == null ? null : request.reason());
         if (command != null) {
             return ApiResult.fail(command.getCode(), command.getMessage());
@@ -2034,6 +2090,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
 
     @Transactional(rollbackFor = Exception.class)
     public ApiResult<DeviceOrderView> updateOrderState(String orderNo, String idempotencyKey, DeviceOrderStateRequest request) {
+        requireOrderScope(deviceReadScope(), orderNo);
         ApiResult<Map<String, Object>> command = requireE1Command(idempotencyKey, request == null ? null : request.reason());
         if (command != null) {
             return ApiResult.fail(command.getCode(), command.getMessage());
@@ -3490,6 +3547,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     @Transactional(rollbackFor = Exception.class)
     public ApiResult<DeviceOpsView> restoreDevice(Long deviceId, String idempotencyKey, DeviceRestoreRequest request) {
         testCloudAdmission.lock();
+        requireDeviceScope(deviceReadScope(), deviceId);
         ApiResult<DeviceOpsView> guard = requireDeviceCommand(deviceId, idempotencyKey, request);
         if (guard != null) {
             return guard;
@@ -3582,6 +3640,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     public ApiResult<DeviceOpsView> activateE5Device(
             Long deviceId, boolean force, String idempotencyKey, DeviceE5ActionRequest request) {
         testCloudAdmission.lock();
+        requireDeviceScope(deviceReadScope(), deviceId);
         ApiResult<DeviceOpsView> guard = requireE5DeviceCommand(deviceId, idempotencyKey, request);
         if (guard != null) {
             return guard;
@@ -3644,6 +3703,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     @Transactional(rollbackFor = Exception.class)
     public ApiResult<DeviceOpsView> deactivateE5Device(
             Long deviceId, boolean unbind, String idempotencyKey, DeviceE5ActionRequest request) {
+        requireDeviceScope(deviceReadScope(), deviceId);
         ApiResult<DeviceOpsView> guard = requireE5DeviceCommand(deviceId, idempotencyKey, request);
         if (guard != null) {
             return guard;
@@ -3694,6 +3754,8 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         if (guard != null) {
             return guard;
         }
+        requireDeviceCustomer(deviceReadScope(), request.userId(),
+                pause ? "ACTIVE_USER_DEVICES_NOT_FOUND" : "PAUSED_USER_DEVICES_NOT_FOUND");
         String trustedOperator = operator(request.operator());
         DeviceE5BatchRequest trusted = new DeviceE5BatchRequest(
                 request.userId(), request.reason().trim(), trustedOperator);

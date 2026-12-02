@@ -112,6 +112,12 @@ public interface DeviceCatalogRepository {
 
     PageResult<DeviceOrderView> pageOrders(DeviceOrderQueryRequest request);
 
+    default PageResult<DeviceOrderView> pageOrders(DeviceOrderQueryRequest request, Long userId,
+            ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope) {
+        if (scope != null || userId != null) throw new UnsupportedOperationException("Filtered device orders are unavailable");
+        return pageOrders(request);
+    }
+
     Optional<DeviceOrderView> findOrder(String orderNo);
 
     Optional<DeviceOrderFacts> findOrderFacts(String orderNo);

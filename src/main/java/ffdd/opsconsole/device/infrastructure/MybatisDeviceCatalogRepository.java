@@ -413,13 +413,21 @@ public class MybatisDeviceCatalogRepository implements DeviceCatalogRepository {
 
     @Override
     public PageResult<DeviceOrderView> pageOrders(DeviceOrderQueryRequest request) {
+        return pageOrders(request, null, null);
+    }
+
+    @Override
+    public PageResult<DeviceOrderView> pageOrders(DeviceOrderQueryRequest request, Long userId,
+            ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope) {
         String state = request == null ? null : normalizeLower(request.state());
         String keyword = request == null ? null : normalize(request.keyword());
+        if (userId != null && userId <= 0)
+            throw new ffdd.opsconsole.shared.exception.BizException(422, "E4_USER_ID_INVALID");
         long pageNum = normalizePage(request == null ? null : request.pageNum());
         long pageSize = normalizeSize(request == null ? null : request.pageSize());
         long offset = (pageNum - 1) * pageSize;
-        long total = mapper.countOrders(state, keyword);
-        List<DeviceOrderView> records = mapper.pageOrders(state, keyword, pageSize, offset);
+        long total = mapper.countOrders(state, keyword, userId, scope);
+        List<DeviceOrderView> records = mapper.pageOrders(state, keyword, userId, scope, pageSize, offset);
         return new PageResult<>(total, pageNum, pageSize, records);
     }
 

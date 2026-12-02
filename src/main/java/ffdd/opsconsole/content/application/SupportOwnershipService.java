@@ -28,7 +28,20 @@ public class SupportOwnershipService {
     /** Support customer reads narrow this domain only; other domains retain their existing RBAC. */
     @Transactional
     public boolean currentSupportReader() {
-        List<String> roles=mapper.roles(actorId());
+        return supportReader(actorId());
+    }
+
+    @Transactional
+    public boolean supportReader(Long actor) {
+        return supportReaderRoles(mapper.roles(actor));
+    }
+
+    @Transactional(readOnly = true)
+    public boolean currentSupportReaderSnapshot() {
+        return supportReaderRoles(mapper.rolesSnapshot(actorId()));
+    }
+
+    private static boolean supportReaderRoles(List<String> roles) {
         if(roles.isEmpty()) throw new BizException(403,"SUPPORT_ACCOUNT_UNAVAILABLE");
         return roles.stream().anyMatch("SUPPORT"::equalsIgnoreCase)
                 && roles.stream().noneMatch(SupportOwnershipService::superRole);
@@ -74,10 +87,24 @@ public class SupportOwnershipService {
 
     @Transactional
     public ReadScope defaultQueryScope(Long groupId, Long agentId) {
-        Long actor=actorId();
-        ReadMode mode=mapper.roles(actor).stream().anyMatch(SupportOwnershipService::superRole)?ReadMode.ALL
-                :groups.qualificationCurrent(actor,"SUPERVISOR")!=null?ReadMode.MANAGED:ReadMode.PERSONAL;
-        return queryScope(mode,groupId,agentId);
+        return queryScope(defaultReadMode(actorId()),groupId,agentId);
+    }
+
+    @Transactional
+    public ReadScope defaultQueryScopeForActor(Long actor) {
+        ReadMode mode = defaultReadMode(actor);
+        if (!allowsMode(actor, mode)) throw new BizException(403, "SUPPORT_SCOPE_FORBIDDEN");
+        return new ReadScope(actor, mode, null, null);
+    }
+
+    private ReadMode defaultReadMode(Long actor) {
+        return mapper.roles(actor).stream().anyMatch(SupportOwnershipService::superRole) ? ReadMode.ALL
+                : groups.qualificationCurrent(actor,"SUPERVISOR") != null ? ReadMode.MANAGED : ReadMode.PERSONAL;
+    }
+
+    @Transactional
+    public boolean canReadInScope(ReadScope scope, Long customer) {
+        return validScopeId(customer) && mapper.readableCustomer(scope, customer) == 1;
     }
 
     /** Mutating callers invoke this after their ordered customer/admin/group locks. */
