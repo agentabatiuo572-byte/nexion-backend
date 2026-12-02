@@ -1,6 +1,7 @@
 package ffdd.opsconsole.finance.web;
 
 import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
+import ffdd.opsconsole.finance.application.D1MakerNameService;
 import ffdd.opsconsole.finance.cregis.CregisFundsPreparationService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import java.util.Map;
@@ -16,6 +17,7 @@ public class CregisFundsPreparationController {
     private static final String WRITE = READ + " and hasAuthority('finance_d1_channel_manage') and hasAuthority('finance_d2_withdrawal_approve')";
     private final CregisFundsPreparationService service;
     private final D1CustomerIdentityService d1Customers;
+    private final D1MakerNameService makerNames;
     @GetMapping("/status") @PreAuthorize(READ)
     public ApiResult<Map<String,Object>> status(@RequestParam(defaultValue="BEP20") String network) {
         return ApiResult.ok(d1Customers.page(service.status(network), "sources"));
@@ -23,7 +25,7 @@ public class CregisFundsPreparationController {
     @GetMapping("/plans") @PreAuthorize(READ)
     public ApiResult<Map<String,Object>> plans(@RequestParam(defaultValue="BEP20") String network,
             @RequestParam(defaultValue="0") long beforeId,@RequestParam(defaultValue="20") int limit) {
-        return ApiResult.ok(service.plans(network,beforeId,limit));
+        return ApiResult.ok(makerNames.page(service.plans(network,beforeId,limit), "records"));
     }
     @PostMapping("/preflight") @PreAuthorize(WRITE)
     public ApiResult<Map<String,Object>> preflight(@RequestBody Preparation request) {

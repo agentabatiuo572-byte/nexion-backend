@@ -2,6 +2,7 @@ package ffdd.opsconsole.finance.web;
 
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
+import ffdd.opsconsole.finance.application.D1MakerNameService;
 import ffdd.opsconsole.finance.cregis.CregisReorgResolutionService;
 import ffdd.opsconsole.finance.cregis.CregisReorgResolutionService.*;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -16,12 +17,14 @@ import org.springframework.web.bind.annotation.*;
 public class OpsCregisReorgController {
     private final CregisReorgResolutionService service;
     private final D1CustomerIdentityService d1Customers;
+    private final D1MakerNameService makerNames;
     @GetMapping("/incidents") @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<Map<String,Object>> incidents(@RequestParam(defaultValue="0") long beforeId,@RequestParam(defaultValue="20") int limit){
         return ApiResult.ok(d1Customers.page(service.incidents(beforeId,limit), "records"));}
     @GetMapping("/proposals") @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<Map<String,Object>> proposals(@RequestParam(defaultValue="0") long beforeId,@RequestParam(defaultValue="20") int limit){
-        return ApiResult.ok(d1Customers.page(service.proposals(beforeId,limit), "records"));}
+        var page = d1Customers.page(service.proposals(beforeId,limit), "records");
+        return ApiResult.ok(makerNames.page(page, "records"));}
     @GetMapping("/incidents/{id}/evidence") @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<Map<String,Object>> evidence(@PathVariable long id,@RequestParam Action action){return ApiResult.ok(service.evidence(id,action));}
     @PostMapping("/incidents/{id}/proposals") @PreAuthorize("hasAuthority('finance_d1_channel_manage')")

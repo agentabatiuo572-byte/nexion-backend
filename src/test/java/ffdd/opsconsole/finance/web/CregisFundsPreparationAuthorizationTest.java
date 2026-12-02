@@ -1,6 +1,7 @@
 package ffdd.opsconsole.finance.web;
 
 import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
+import ffdd.opsconsole.finance.application.D1MakerNameService;
 import ffdd.opsconsole.finance.cregis.CregisFundsPreparationService;
 import java.util.List;
 import org.junit.jupiter.api.*;
@@ -21,7 +22,7 @@ class CregisFundsPreparationAuthorizationTest {
         try(var context=new AnnotationConfigApplicationContext()) {
             context.register(Guards.class);
             context.registerBean(CregisFundsPreparationController.class,
-                    ()->new CregisFundsPreparationController(service,mock(D1CustomerIdentityService.class)));context.refresh();
+                    ()->new CregisFundsPreparationController(service,mock(D1CustomerIdentityService.class),mock(D1MakerNameService.class)));context.refresh();
             var controller=context.getBean(CregisFundsPreparationController.class);
             var request=new CregisFundsPreparationController.Preparation("BEP20","COLLECTION","address","20","ref","evidence checked");
             for(var grants:List.of(List.of("finance_d1_read"),List.of("finance_d1_read","finance_d1_channel_manage"),List.of("finance_d1_read","finance_d2_withdrawal_approve"))) {
