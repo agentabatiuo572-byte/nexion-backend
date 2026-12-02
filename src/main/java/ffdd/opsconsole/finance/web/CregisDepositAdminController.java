@@ -1,6 +1,7 @@
 package ffdd.opsconsole.finance.web;
 
 import ffdd.opsconsole.common.api.OpsAdminApi;
+import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
 import ffdd.opsconsole.finance.cregis.CregisDepositService;
 import ffdd.opsconsole.finance.cregis.CregisDepositReconciliation;
 import ffdd.opsconsole.finance.cregis.CregisDepositReviewService;
@@ -33,6 +34,7 @@ import org.springframework.web.bind.annotation.RestController;
 @Slf4j
 public class CregisDepositAdminController {
     private final CregisDepositService deposits;
+    private final D1CustomerIdentityService d1Customers;
     private final CregisDepositReconciliation reconciliation;
     private final CregisDepositReviewService reviews;
     private final CregisDepositSwitchService switches;
@@ -71,14 +73,14 @@ public class CregisDepositAdminController {
     @GetMapping("/exceptions")
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<Map<String, Object>> exceptions() {
-        return ApiResult.ok(deposits.exceptions());
+        return ApiResult.ok(d1Customers.page(deposits.exceptions(), "uncertainAddresses", "heldDeposits", "reviewCases"));
     }
 
     @GetMapping("/deposits")
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<Map<String, Object>> deposits(@RequestParam(defaultValue = "0") long beforeId,
                                                    @RequestParam(defaultValue = "20") int limit) {
-        return ApiResult.ok(deposits.adminDeposits(beforeId, limit));
+        return ApiResult.ok(d1Customers.page(deposits.adminDeposits(beforeId, limit), "items"));
     }
 
     @GetMapping("/risk-alerts/{beforeId}")
@@ -178,7 +180,7 @@ public class CregisDepositAdminController {
     @GetMapping("/review-cases")
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<List<Map<String, Object>>> reviewCases() {
-        return ApiResult.ok(reviews.cases());
+        return ApiResult.ok(d1Customers.rows(reviews.cases()));
     }
 
     @GetMapping("/address-resolutions/{addressId}")
@@ -213,14 +215,14 @@ public class CregisDepositAdminController {
     @GetMapping("/review-cases/before/{beforeId}")
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<List<Map<String, Object>>> reviewCasesBefore(@PathVariable long beforeId) {
-        return ApiResult.ok(reviews.casesBefore(beforeId));
+        return ApiResult.ok(d1Customers.rows(reviews.casesBefore(beforeId)));
     }
 
     @GetMapping("/review-evidence/{cid}")
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<Map<String, Object>> reviewEvidence(@PathVariable long cid,
             @RequestParam(required=false) String network) {
-        return ApiResult.ok(reviews.preview(reviewNetwork(network),cid));
+        return ApiResult.ok(d1Customers.detail(reviews.preview(reviewNetwork(network),cid)));
     }
 
     @GetMapping("/switch-cases")

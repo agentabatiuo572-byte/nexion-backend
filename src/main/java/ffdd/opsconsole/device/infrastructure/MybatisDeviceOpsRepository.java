@@ -82,12 +82,17 @@ public class MybatisDeviceOpsRepository implements DeviceOpsRepository {
 
     @Override
     public Map<String, Object> overviewCounters() {
+        return overviewCounters(null);
+    }
+
+    @Override
+    public Map<String, Object> overviewCounters(ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope) {
         // 原四数只读旧口径 legacyState,与改动前完全一致:总数=在售范围全部;运行中=RUNNING;已停用=STOPPED;
         // 等待启动=WAITING_ACTIVATION/WAITING_INIT/LEGACY_PENDING(显式三态)。stale ERROR 等一律按旧运行态归属。
         // 新增三数只读 resolvedState(与列表状态筛选同一有效状态解析):出错重试=ERROR、旧任务未结清=LEGACY_PENDING、
         // 等待配置=WAITING_CONFIG;它们仍计入总数,不重复也不改动原四数。simEnabled=false 时 resolvedState 全为 SIM_OFF,新三数为 0。
         long total = 0, running = 0, waiting = 0, stopped = 0, errorRetry = 0, legacyPending = 0, waitingConfig = 0;
-        for (var row : mapper.storeStateCounts(simEnabled)) {
+        for (var row : mapper.storeStateCounts(simEnabled, scope)) {
             long count = row.deviceCount();
             total += count;
             switch (row.legacyState()) {
@@ -116,7 +121,12 @@ public class MybatisDeviceOpsRepository implements DeviceOpsRepository {
 
     @Override
     public Map<String, Object> e5Observability() {
-        List<Map<String, Object>> activity = mapper.e5Activity24h().stream().map(event -> {
+        return e5Observability(null);
+    }
+
+    @Override
+    public Map<String, Object> e5Observability(ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope) {
+        List<Map<String, Object>> activity = mapper.e5Activity24h(scope).stream().map(event -> {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("eventType", event.eventType());
             item.put("aggregateType", event.aggregateType());
@@ -129,6 +139,12 @@ public class MybatisDeviceOpsRepository implements DeviceOpsRepository {
 
     @Override
     public PageResult<DeviceOpsView> pageDevices(DeviceOpsQueryRequest request, boolean phones) {
+        return pageDevices(request, phones, null);
+    }
+
+    @Override
+    public PageResult<DeviceOpsView> pageDevices(DeviceOpsQueryRequest request, boolean phones,
+            ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope) {
         String state = normalizeUpper(request.simState());
         if (state != null && !Set.of("WAITING_ACTIVATION", "WAITING_INIT", "LEGACY_PENDING", "RUNNING", "WAITING_CONFIG", "PAUSED", "CLOSING",
                 "STOPPED", "UNBOUND", "ERROR", "SIM_OFF").contains(state))
@@ -149,8 +165,9 @@ public class MybatisDeviceOpsRepository implements DeviceOpsRepository {
         } catch (ArithmeticException invalidOffset) {
             throw new BizException(422, "E5_PAGE_NUM_INVALID");
         }
-        long total = mapper.countDevices(phones, simEnabled, state, source, productCode, keyword, userId);
-        var records = mapper.pageDevices(phones, simEnabled, state, source, productCode, keyword, userId, pageSize, offset);
+        long total = mapper.countDevices(phones, simEnabled, state, source, productCode, keyword, userId, scope);
+        var records = mapper.pageDevices(phones, simEnabled, state, source, productCode, keyword, userId, scope,
+                pageSize, offset);
         return new PageResult<>(total, pageNum, pageSize, records);
     }
 

@@ -226,9 +226,18 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
     String OVERVIEW_STATE = " CAST(" + OVERVIEW_SIM_STATE + " AS CHAR) AS legacyState, "
             + " CAST(" + VISIBLE_SIM_STATE + " AS CHAR) AS resolvedState ";
 
-    @Select("SELECT " + OVERVIEW_STATE + ", COUNT(*) AS deviceCount "
-            + RUNTIME_FROM + " WHERE " + STORE_SCOPE + OVERVIEW_GROUP_BY)
-    List<SimStateCount> storeStateCounts(@Param("simEnabled") boolean simEnabled);
+    String CUSTOMER_DEVICE_SCOPE = """
+            <if test="scope != null">
+              AND EXISTS (SELECT 1 FROM nx_user scope_customer WHERE scope_customer.id=d.user_id
+            """ + ffdd.opsconsole.content.mapper.SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE + """
+              )
+            </if>
+            """;
+
+    @Select("<script>SELECT " + OVERVIEW_STATE + ", COUNT(*) AS deviceCount "
+            + RUNTIME_FROM + " WHERE " + STORE_SCOPE + CUSTOMER_DEVICE_SCOPE + OVERVIEW_GROUP_BY + "</script>")
+    List<SimStateCount> storeStateCounts(@Param("simEnabled") boolean simEnabled,
+            @Param("scope") ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope);
 
     record SimStateCount(String legacyState, String resolvedState, long deviceCount) { }
 
@@ -244,26 +253,40 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
     java.util.Set<Long> legacyPendingDeviceIds(@Param("deviceIds") List<Long> deviceIds);
 
     @Select("""
-            SELECT event_type AS eventType, aggregate_type AS aggregateType,
-                   aggregate_id AS aggregateId, created_at AS createdAt
-              FROM nx_event_outbox
-             WHERE is_deleted = 0
-               AND created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)
-               AND aggregate_type IN ('E5_DEVICE','E5_DEVICE_BATCH')
-             ORDER BY created_at DESC, id DESC
+            <script>
+            SELECT event.event_type AS eventType, event.aggregate_type AS aggregateType,
+                   event.aggregate_id AS aggregateId, event.created_at AS createdAt
+              FROM nx_event_outbox event
+             WHERE event.is_deleted = 0
+               AND event.created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)
+               AND event.aggregate_type IN ('E5_DEVICE','E5_DEVICE_BATCH')
+             <if test="scope != null">
+               AND EXISTS (SELECT 1 FROM nx_user scope_customer
+                 WHERE scope_customer.id=CASE WHEN event.aggregate_type='E5_DEVICE_BATCH'
+                     THEN CAST(event.aggregate_id AS UNSIGNED)
+                     ELSE (SELECT d.user_id FROM nx_user_device d
+                           WHERE d.id=CAST(event.aggregate_id AS UNSIGNED) AND d.is_deleted=0)
+                     END
+            """ + ffdd.opsconsole.content.mapper.SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE + """
+               )
+             </if>
+             ORDER BY event.created_at DESC, event.id DESC
              LIMIT 50
+            </script>
             """)
-    List<E5ActivityRow> e5Activity24h();
+    List<E5ActivityRow> e5Activity24h(@Param("scope") ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope);
 
-    @Select("<script>SELECT COUNT(*) " + RUNTIME_FROM + " WHERE " + LIST_SCOPE + DEVICE_FILTERS + "</script>")
+    @Select("<script>SELECT COUNT(*) " + RUNTIME_FROM + " WHERE " + LIST_SCOPE + DEVICE_FILTERS
+            + CUSTOMER_DEVICE_SCOPE + "</script>")
     long countDevices(@Param("phones") boolean phones, @Param("simEnabled") boolean simEnabled,
                       @Param("simState") String simState, @Param("source") String source,
                       @Param("productCode") String productCode, @Param("keyword") String keyword,
-                      @Param("userId") Long userId);
+                      @Param("userId") Long userId,
+                      @Param("scope") ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope);
 
     @Select("<script>SELECT " + DEVICE_COLUMNS + LIST_FROM + """
               LEFT JOIN nx_admin_device_sku sku ON sku.sku_id = d.product_code AND sku.is_deleted = 0
-             WHERE """ + LIST_SCOPE + DEVICE_FILTERS + """
+             WHERE """ + LIST_SCOPE + DEVICE_FILTERS + CUSTOMER_DEVICE_SCOPE + """
              ORDER BY d.id DESC LIMIT #{limit} OFFSET #{offset}
             </script>
             """)
@@ -271,6 +294,7 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
                                     @Param("simState") String simState, @Param("source") String source,
                                     @Param("productCode") String productCode, @Param("keyword") String keyword,
                                     @Param("userId") Long userId,
+                                    @Param("scope") ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope,
                                     @Param("limit") long limit, @Param("offset") long offset);
 
     @Select("""

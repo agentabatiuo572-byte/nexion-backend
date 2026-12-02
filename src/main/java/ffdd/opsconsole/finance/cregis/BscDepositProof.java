@@ -199,6 +199,21 @@ public final class BscDepositProof {
     private record HistoryProgress(Head anchor, long next, long searchEnd, long lookback, int span) { }
     private static final class LogRangeRejected extends IllegalStateException { }
 
+    String addressesWithCheckedHistory() {
+        synchronized (historyProgress) {
+            var addresses = historyProgress.entrySet().stream()
+                    .filter(entry -> entry.getKey().creationBlock() == null)
+                    .filter(entry -> {
+                        var progress = entry.getValue();
+                        return progress.lookback() == 0 && progress.next() >= progress.searchEnd()
+                                && progress.next() > progress.anchor().number();
+                    })
+                    .map(entry -> entry.getKey().address()).distinct().toList();
+            // Keep three of the five candidate slots available to the ordinary pool selection.
+            return String.join(",",addresses.subList(Math.max(0,addresses.size()-2),addresses.size()));
+        }
+    }
+
     /** Legacy addresses without a watch row resume their timestamp search and contiguous log scan. */
     boolean noUsdtHistorySince(CregisNetwork network,String address,long createdSecond,Long creationBlock,Head head) {
         if (creationBlock == null ? createdSecond <= 0 : creationBlock < 0)
@@ -255,6 +270,7 @@ public final class BscDepositProof {
                 try {
                     if (!scanEvm(network,next,end,recipients,scanDeadline,true).isEmpty()) {
                         if (useArchive) verifyHistoryAnchor(network,head,deadline);
+                        historyProgress.remove(key);
                         return false;
                     }
                     next = end+1;

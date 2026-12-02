@@ -56,7 +56,10 @@ public class C1AuditEvidenceConsumer {
             long rows = integer(payload, "row_count");
             String hash = text(payload, "filter_hash");
             require(rows >= 0 && hash.matches("[a-fA-F0-9]{64}"), "C1_AUDIT_SOURCE_INVALID");
-            matches = evidence.countExportEvidence(message.getAggregateId(), text(payload, "exporter_operator"), hash, rows);
+            JsonNode masked = payload.path("masked");
+            require(masked.isMissingNode() || masked.isBoolean(), "C1_AUDIT_PAYLOAD_INVALID");
+            matches = evidence.countExportEvidence(message.getAggregateId(), text(payload, "exporter_operator"),
+                    hash, rows, masked.isMissingNode() || masked.booleanValue());
         }
         require(matches == 1, "C1_AUDIT_EVIDENCE_NOT_UNIQUE");
         var claim = deliveries.claim(message, CONSUMER_GROUP, "spring-local-c1-audit-evidence", message.getEventId(), 0);

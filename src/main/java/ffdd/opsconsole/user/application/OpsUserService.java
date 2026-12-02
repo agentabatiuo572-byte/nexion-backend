@@ -289,6 +289,8 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
     private final JwtTokenProvider tokenProvider;
     private final Clock clock;
     private final ffdd.opsconsole.content.application.SupportOwnershipService supportOwnership;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.user.mapper.UserOpsMapper profileExportMapper;
 
     @Transactional(readOnly = true)
     public ApiResult<Map<String, Object>> activeSummary() {
@@ -413,6 +415,16 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
     }
 
     @Transactional
+    public Map<String, Boolean> profileExportOptions() {
+        if (!ffdd.opsconsole.content.application.SupportOwnershipService.hasAuthority("user_c1_export")) return null;
+        boolean scoped = supportReader();
+        boolean superAdmin = !scoped && "SUPER_ADMIN".equalsIgnoreCase(roleResolver.resolveCode());
+        boolean advisorColumns = superAdmin || (scoped && supportOwnership.defaultQueryScope(null, null).mode()
+                == ffdd.opsconsole.content.domain.SupportGroupFacts.ReadMode.MANAGED);
+        return Map.of("advisorColumns", advisorColumns, "maskingSelectable", superAdmin);
+    }
+
+    @Transactional
     public UserProfileExportFile exportProfileExcel(String idempotencyKey, UserProfileExportRequest request) {
         String normalizedKey = requireText(idempotencyKey, "IDEMPOTENCY_KEY_REQUIRED");
         String exportReason = request == null ? "" : text(request.reason()).trim();
@@ -433,17 +445,29 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
         }
         String role = scope == null ? text(roleResolver.resolveCode()).trim().toUpperCase(Locale.ROOT) : "SUPPORT";
         boolean full = Set.of("SUPER_ADMIN", "RISK", "AUDITOR").contains(role);
+        boolean masked = !Boolean.FALSE.equals(request.masked());
+        boolean superAdmin = "SUPER_ADMIN".equals(role);
+        boolean advisorColumns = superAdmin || (scope != null
+                && scope.mode() == ffdd.opsconsole.content.domain.SupportGroupFacts.ReadMode.MANAGED);
+        if (!masked && !superAdmin) {
+            throw new BizException(403, "C1_EXPORT_UNMASKED_FORBIDDEN");
+        }
         String receiptScope = scope == null
                 ? "C1_USER_LIST_EXPORT:ADMIN:" + authentication.getName() + (full ? ":FULL" : ":MASKED")
                 : "C1_USER_LIST_EXPORT:" + scope.actorId();
         UserProfileExportFile file=idempotencyService.execute(
                 receiptScope,
                 normalizedKey,
-                // Idempotency persistence is CHAR(64): hash the complete semantic request
-                // (filter + reason) instead of storing the concatenated material itself.
-                filterHash(filterHash(query) + "|reason=" + exportReason),
+                // Keep the exact digest for existing masked files and explicit masked retries.
+                filterHash((masked ? "" : "masked=false|") + filterHash(query) + "|reason=" + exportReason),
                 UserProfileExportFile.class,
-                () -> buildProfileExport(normalizedKey, request, scope, role, full));
+                () -> buildProfileExport(normalizedKey, request, scope, role, full, masked, advisorColumns));
+        if (Boolean.FALSE.equals(file.masked()) == masked) {
+            throw new BizException(409, "C1_EXPORT_MASKING_MISMATCH");
+        }
+        if (Boolean.TRUE.equals(file.advisorColumns()) && !advisorColumns) {
+            throw new BizException(403, "C1_EXPORT_ADVISORS_FORBIDDEN");
+        }
         if(scope!=null) {
             List<Long> ids=file.customerIds();
             if(ids==null || ids.size()!=file.rowCount() || ids.stream().distinct().count()!=ids.size()
@@ -455,7 +479,8 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
     }
 
     private UserProfileExportFile buildProfileExport(String idempotencyKey, UserProfileExportRequest request,
-            ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope, String role, boolean full) {
+            ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope, String role, boolean full,
+            boolean masked, boolean advisorColumns) {
         int pageSize = 200;
         UserQueryRequest firstQuery = exportQuery(request, 1, pageSize);
         PageResult<UserAccountView> first = scope==null?userRepository.pageProfiles(firstQuery):userRepository.pageSupportProfiles(firstQuery,scope);
@@ -489,55 +514,65 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
                         "filterHash", exportFilterHash,
                         "reason", request.reason().trim(),
                         "idempotencyKey", idempotencyKey,
-                        "masked", true));
+                        "masked", masked));
         outboxService.publish("USER_PROFILE_EXPORT", jobNo, "ADMIN_USER_LIST_EXPORTED", Map.of(
                 "filter_hash", exportFilterHash,
                 "row_count", rows.size(),
                 "exporter_operator", AdminActorResolver.resolve("SYSTEM"),
                 "exporter_role", role,
+                "masked", masked,
                 "occurred_at", Instant.now().toString()));
         return new UserProfileExportFile(
                 jobNo + ".csv",
-                profileExportCsv(rows, full),
-                rows.size(),scope==null?null:rows.stream().map(UserAccountView::id).toList());
+                profileExportCsv(rows, pageSize, full, masked, advisorColumns),
+                rows.size(), scope == null ? null : rows.stream().map(UserAccountView::id).toList(),
+                masked, advisorColumns);
     }
 
-    private byte[] profileExportCsv(List<UserAccountView> rows, boolean full) {
+    private byte[] profileExportCsv(List<UserAccountView> rows, int pageSize, boolean full, boolean masked,
+            boolean advisorColumns) {
         StringBuilder csv = new StringBuilder(4096 + rows.size() * 320);
-        if (!full) {
-            csv.append('\ufeff')
-                    .append("用户编码,昵称,手机号(脱敏),国家/地区,生命周期,V-Rank,状态,注册时间,最近登录\r\n");
-            for (UserAccountView row : rows) {
+        csv.append('\ufeff').append("用户编码,昵称,").append(masked ? "手机号(脱敏)" : "手机号")
+                .append(",国家/地区,生命周期,V-Rank,状态");
+        if (full) csv.append(",风险分,风险等级,设备数,活跃设备数,USDT余额,UVT余额");
+        csv.append(",注册时间,最近登录");
+        if (advisorColumns) csv.append(",专属客服昵称,专属客服账号");
+        csv.append("\r\n");
+        for (int offset = 0; offset < rows.size(); offset += pageSize) {
+            var batch = rows.subList(offset, Math.min(offset + pageSize, rows.size()));
+            var ids = batch.stream().map(UserAccountView::id).toList();
+            Map<Long, Map<String, Object>> advisors = advisorColumns ? supportOwnership.profileAdvisors(ids) : Map.of();
+            Map<Long, String> phones = new LinkedHashMap<>();
+            if (!masked) {
+                for (var phone : profileExportMapper.exportPhones(ids)) phones.put(phone.id(), phone.phone());
+            }
+            for (UserAccountView row : batch) {
                 csv.append(csvCell(row.userNo())).append(',')
                         .append(csvCell(row.nickname())).append(',')
-                        .append(csvCell(row.phoneMasked())).append(',')
+                        .append(csvCell(masked ? row.phoneMasked() : phones.get(row.id()))).append(',')
                         .append(csvCell(row.countryCode())).append(',')
                         .append(csvCell(row.userLevel())).append(',')
                         .append(csvCell(row.vRank())).append(',')
-                        .append(csvCell(row.status())).append(',')
-                        .append(csvCell(dateText(row.registeredAt()))).append(',')
-                        .append(csvCell(dateText(row.lastLoginAt()))).append("\r\n");
+                        .append(csvCell(row.status()));
+                if (full) {
+                    csv.append(',').append(csvCell(row.riskScore())).append(',')
+                            .append(csvCell(row.riskBand())).append(',')
+                            .append(csvCell(row.deviceCount())).append(',')
+                            .append(csvCell(row.activeDeviceCount())).append(',')
+                            .append(csvCell(row.walletUsdt())).append(',')
+                            .append(csvCell(row.walletNex()));
+                }
+                csv.append(',').append(csvCell(dateText(row.registeredAt()))).append(',')
+                        .append(csvCell(dateText(row.lastLoginAt())));
+                if (advisorColumns) {
+                    var advisor = advisors.get(row.id());
+                    boolean bound = advisor != null && "BOUND".equals(advisor.get("state"));
+                    Object name = bound ? advisor.get("agentName") : advisor == null ? "—" : "暂无专属客服";
+                    csv.append(',').append(csvCell(name)).append(',');
+                    csv.append(bound ? csvCell(advisor.get("agentAccount")) : advisor == null ? csvCell("—") : "\"\"");
+                }
+                csv.append("\r\n");
             }
-            return csv.toString().getBytes(StandardCharsets.UTF_8);
-        }
-        csv.append('\ufeff')
-                .append("用户编码,昵称,手机号(脱敏),国家/地区,生命周期,V-Rank,状态,风险分,风险等级,设备数,活跃设备数,USDT余额,UVT余额,注册时间,最近登录\r\n");
-        for (UserAccountView row : rows) {
-            csv.append(csvCell(row.userNo())).append(',')
-                    .append(csvCell(row.nickname())).append(',')
-                    .append(csvCell(row.phoneMasked())).append(',')
-                    .append(csvCell(row.countryCode())).append(',')
-                    .append(csvCell(row.userLevel())).append(',')
-                    .append(csvCell(row.vRank())).append(',')
-                    .append(csvCell(row.status())).append(',')
-                    .append(csvCell(row.riskScore())).append(',')
-                    .append(csvCell(row.riskBand())).append(',')
-                    .append(csvCell(row.deviceCount())).append(',')
-                    .append(csvCell(row.activeDeviceCount())).append(',')
-                    .append(csvCell(row.walletUsdt())).append(',')
-                    .append(csvCell(row.walletNex())).append(',')
-                    .append(csvCell(dateText(row.registeredAt()))).append(',')
-                    .append(csvCell(dateText(row.lastLoginAt()))).append("\r\n");
         }
         return csv.toString().getBytes(StandardCharsets.UTF_8);
     }

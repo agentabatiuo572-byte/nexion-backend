@@ -2,6 +2,7 @@ package ffdd.opsconsole.device.domain;
 
 import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.device.dto.DeviceOpsQueryRequest;
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -11,12 +12,27 @@ import java.util.Set;
 public interface DeviceOpsRepository {
     Map<String, Object> overviewCounters();
 
+    default Map<String, Object> overviewCounters(ReadScope scope) {
+        if (scope != null) throw new UnsupportedOperationException("Scoped device overview is unavailable");
+        return overviewCounters();
+    }
+
     /** Durable device operator events, latest 50 within the last 24 hours. */
     default Map<String, Object> e5Observability() {
         return Map.of();
     }
 
+    default Map<String, Object> e5Observability(ReadScope scope) {
+        if (scope != null) throw new UnsupportedOperationException("Scoped device activity is unavailable");
+        return e5Observability();
+    }
+
     PageResult<DeviceOpsView> pageDevices(DeviceOpsQueryRequest request, boolean phones);
+
+    default PageResult<DeviceOpsView> pageDevices(DeviceOpsQueryRequest request, boolean phones, ReadScope scope) {
+        if (scope != null) throw new UnsupportedOperationException("Scoped devices are unavailable");
+        return pageDevices(request, phones);
+    }
 
     Set<Long> legacyPendingDeviceIds(List<Long> deviceIds);
 

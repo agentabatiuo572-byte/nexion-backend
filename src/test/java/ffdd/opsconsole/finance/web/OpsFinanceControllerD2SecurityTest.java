@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
 import ffdd.opsconsole.finance.application.D2WithdrawalAuthorization;
 import ffdd.opsconsole.finance.application.OpsFinanceService;
 import ffdd.opsconsole.shared.security.AdminRbacAuthorizationFilter;
@@ -37,6 +38,9 @@ class OpsFinanceControllerD2SecurityTest {
 
     @MockBean
     private OpsFinanceService financeService;
+
+    @MockBean
+    private D1CustomerIdentityService d1Customers;
 
     @MockBean
     private JwtAuthenticationFilter jwtAuthenticationFilter;

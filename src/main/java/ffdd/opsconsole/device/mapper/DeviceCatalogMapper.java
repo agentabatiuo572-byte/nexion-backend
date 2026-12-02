@@ -1571,10 +1571,8 @@ public interface DeviceCatalogMapper extends BaseMapper<DeviceSkuEntity> {
     int bindOnboardingYieldSku(@Param("key") String key, @Param("productNo") String productNo,
                               @Param("version") long version, @Param("now") LocalDateTime now);
 
-    @Select("""
-            <script>
-            SELECT COUNT(*) FROM nx_order o
-             WHERE o.is_deleted = 0
+    String ORDER_LIST_FILTERS = """
+             <if test='userId != null'>AND o.user_id=#{userId}</if>
              <if test='state != null and state != ""'>AND (
             """ + ORDER_STATE_SQL + """
              ) = #{state}</if>
@@ -1586,9 +1584,16 @@ public interface DeviceCatalogMapper extends BaseMapper<DeviceSkuEntity> {
                                 AND (oi.product_no LIKE CONCAT('%',#{keyword},'%')
                                      OR oi.product_name LIKE CONCAT('%',#{keyword},'%'))))
              </if>
-            </script>
-            """)
-    long countOrders(@Param("state") String state, @Param("keyword") String keyword);
+             <if test="scope != null">
+               AND EXISTS (SELECT 1 FROM nx_user scope_customer WHERE scope_customer.id=o.user_id
+            """ + ffdd.opsconsole.content.mapper.SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE + """
+               )
+             </if>
+            """;
+
+    @Select("<script>SELECT COUNT(*) FROM nx_order o WHERE o.is_deleted=0 " + ORDER_LIST_FILTERS + "</script>")
+    long countOrders(@Param("state") String state, @Param("keyword") String keyword, @Param("userId") Long userId,
+                     @Param("scope") ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope);
 
     @Select("""
             <script>
@@ -1597,23 +1602,14 @@ public interface DeviceCatalogMapper extends BaseMapper<DeviceSkuEntity> {
               FROM nx_order o
               LEFT JOIN nx_product p ON p.id=o.product_id AND p.is_deleted=0
              WHERE o.is_deleted = 0
-             <if test='state != null and state != ""'>AND (
-            """ + ORDER_STATE_SQL + """
-             ) = #{state}</if>
-             <if test='keyword != null and keyword != ""'>
-               AND (o.order_no LIKE CONCAT('%', #{keyword}, '%')
-                    OR CONCAT('U',o.user_id) LIKE CONCAT('%', #{keyword}, '%')
-                    OR CAST(o.product_id AS CHAR) LIKE CONCAT('%', #{keyword}, '%')
-                    OR EXISTS (SELECT 1 FROM nx_order_item oi WHERE oi.order_no=o.order_no AND oi.is_deleted=0
-                                AND (oi.product_no LIKE CONCAT('%',#{keyword},'%')
-                                     OR oi.product_name LIKE CONCAT('%',#{keyword},'%'))))
-             </if>
+            """ + ORDER_LIST_FILTERS + """
              ORDER BY o.created_at DESC, o.id DESC
              LIMIT #{limit} OFFSET #{offset}
             </script>
             """)
     List<DeviceOrderView> pageOrders(@Param("state") String state, @Param("keyword") String keyword,
-                                     @Param("limit") long limit, @Param("offset") long offset);
+            @Param("userId") Long userId, @Param("scope") ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope,
+            @Param("limit") long limit, @Param("offset") long offset);
 
     @Select("""
             SELECT

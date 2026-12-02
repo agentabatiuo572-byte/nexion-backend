@@ -69,7 +69,7 @@ public interface CregisReorgResolutionMapper extends BaseMapper<Object> {
         +"FROM nx_cregis_reorg_proposal WHERE id=#{id} FOR UPDATE")
     @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE)
     Map<String,Object> lockProposal(long id);
-    @Select("SELECT p.id,p.incident_id incidentId,p.action,p.maker_id makerId,p.checker_id checkerId,p.status,p.version,p.evidence_hash evidenceHash,p.reason "
+    @Select("SELECT p.id,p.incident_id incidentId,r.user_id userId,p.action,p.maker_id makerId,p.checker_id checkerId,p.status,p.version,p.evidence_hash evidenceHash,p.reason "
         +"FROM nx_cregis_reorg_proposal p JOIN nx_cregis_reorg_resolution r ON r.incident_id=p.incident_id "
         +"WHERE r.project_id=#{project} AND (#{before}=0 OR p.id<#{before}) ORDER BY p.id DESC LIMIT #{limit}")
     List<Map<String,Object>> proposals(@Param("project") long project,@Param("before") long before,@Param("limit") int limit);

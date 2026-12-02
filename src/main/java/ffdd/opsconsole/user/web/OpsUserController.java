@@ -127,7 +127,24 @@ public class OpsUserController {
                         UserInviterView.unknown(UserInviterView.Reason.SOURCE_READ_FAILED).withNavigation(false)),
                         advisors.get(record.id()), funds.get(record.id()), trustedLoginIp))
                 .toList();
-        return ApiResult.ok(new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), records));
+        var exportOptions = userService.profileExportOptions();
+        return ApiResult.ok(exportOptions == null
+                ? new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), records)
+                : new UserProfilePage(page, records, exportOptions));
+    }
+
+    public static final class UserProfilePage extends PageResult<UserProfileListView> {
+        private final Map<String, Boolean> exportOptions;
+
+        private UserProfilePage(PageResult<UserAccountView> page, List<UserProfileListView> records,
+                                Map<String, Boolean> exportOptions) {
+            super(page.getTotal(), page.getPageNum(), page.getPageSize(), records);
+            this.exportOptions = exportOptions;
+        }
+
+        public Map<String, Boolean> getExportOptions() {
+            return exportOptions;
+        }
     }
 
     ApiResult<PageResult<UserProfileListView>> profiles(UserQueryRequest request) {
@@ -153,6 +170,7 @@ public class OpsUserController {
             return ResponseEntity.ok()
                     .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
                     .contentLength(file.body().length)
+                    .header("X-Export-Masking", Boolean.FALSE.equals(file.masked()) ? "NONE" : "MASKED")
                     .header(HttpHeaders.CONTENT_DISPOSITION,
                             ContentDisposition.attachment().filename(file.fileName(), StandardCharsets.UTF_8).build().toString())
                     .body(file.body());

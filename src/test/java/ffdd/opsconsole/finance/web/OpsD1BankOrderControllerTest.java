@@ -12,6 +12,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
 import ffdd.opsconsole.finance.application.D1BankOrderService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.audit.AuditLogService;
@@ -101,7 +102,7 @@ class OpsD1BankOrderControllerTest {
         @Bean D1BankOrderService service() { return mock(D1BankOrderService.class); }
         @Bean AuditLogService audit() { return mock(AuditLogService.class); }
         @Bean OpsD1BankOrderController controller(D1BankOrderService service, AuditLogService audit) {
-            return new OpsD1BankOrderController(service, audit);
+            return new OpsD1BankOrderController(service, audit, mock(D1CustomerIdentityService.class));
         }
     }
 }

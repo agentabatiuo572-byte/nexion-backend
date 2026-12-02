@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
 import ffdd.opsconsole.finance.cregis.CregisExceptionRefundService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import java.util.List;
@@ -14,6 +15,7 @@ public class CregisExceptionRefundController {
     private static final String READ="hasAuthority('finance_d1_read')";
     private static final String WRITE=READ+" and hasAuthority('finance_d1_channel_manage') and hasAuthority('finance_d2_withdrawal_approve')";
     private final CregisExceptionRefundService service;
+    private final D1CustomerIdentityService d1Customers;
     @GetMapping("/fee-policy") @PreAuthorize(READ)
     public ApiResult<Map<String,Object>> policy(){return ApiResult.ok(service.policy());}
     @GetMapping("/fee-policy/cases") @PreAuthorize(READ)
@@ -28,9 +30,10 @@ public class CregisExceptionRefundController {
     public ApiResult<Map<String,Object>> preview(@RequestBody Ownership r){return ApiResult.ok(service.preview(r.challengeId(),r.signature()));}
     @GetMapping("/cases") @PreAuthorize(READ)
     public ApiResult<Map<String,Object>> cases(@RequestParam(defaultValue="0")long beforeId,@RequestParam(defaultValue="20")int limit){
-        return ApiResult.ok(service.cases(beforeId,limit));}
+        return ApiResult.ok(d1Customers.pageBy(service.cases(beforeId,limit), "claimantUserId", "records"));}
     @GetMapping("/cases/{id}") @PreAuthorize(READ)
-    public ApiResult<Map<String,Object>> detail(@PathVariable long id){return ApiResult.ok(service.detail(id));}
+    public ApiResult<Map<String,Object>> detail(@PathVariable long id){
+        return ApiResult.ok(d1Customers.detail(service.detail(id), "claimantUserId"));}
     @PostMapping("/cases") @PreAuthorize(WRITE)
     public ApiResult<Map<String,Object>> propose(@RequestHeader("Idempotency-Key")String key,@RequestBody Proposal r){
         return ApiResult.ok(service.propose(key,r.challengeId(),r.signature(),r.evidenceHash(),r.reason()));}

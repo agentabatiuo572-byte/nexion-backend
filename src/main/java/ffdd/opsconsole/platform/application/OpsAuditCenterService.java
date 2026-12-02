@@ -461,6 +461,7 @@ public class OpsAuditCenterService {
         if (businessPermission.getCode() != 0) {
             return ApiResult.fail(businessPermission.getCode(), businessPermission.getMessage());
         }
+        devices.requireScopedCommandTarget(command, A2ReplayContext.authenticatedAdminId());
         if (AuditReplayBusinessPermissionGuard.isSkuCreate(command)) {
             if (createDraft == null) return fail(OpsErrorCode.VALIDATION_FAILED, "SKU_CREATE_REQUEST_ID_REQUIRED");
             String requestId = createDraft.createRequestId();
@@ -1228,6 +1229,8 @@ public class OpsAuditCenterService {
             }
             if (recovery.status() == AdminIdempotencyService.RecoveryStatus.SUCCEEDED) {
                 if (catalogProposal) return proposalByIdempotencyKey(idempotencyKey);
+                if (request instanceof AuditOperationProposalRequest proposed)
+                    devices.requireScopedCommandTarget(proposed.command(), actorId);
                 if (proposal && !Objects.equals(recovery.response().id(),
                         auditLogService.findA2ProposalId(actorId, idempotencyKey))) {
                     return ApiResult.fail(409, "IDEMPOTENCY_RESULT_UNKNOWN");
@@ -1674,6 +1677,8 @@ public class OpsAuditCenterService {
                 ? boundMakerId(ticket.getCommandJson(), "avatarMakerAdminId") : null;
         // Refund participants were locked before the ticket; qualifications only read this locked transaction.
         if (STATUS_APPROVED.equals(nextStatus)) {
+            devices.requireScopedCommandTarget(cmd, makerId);
+            if (!Objects.equals(makerId, actorId)) devices.requireScopedCommandTarget(cmd, actorId);
             ApiResult<Void> preconditions = replayBusinessPermissionGuard.validateApprovalPreconditions(cmd);
             if (preconditions.getCode() != 0) {
                 if (AuditApprovalRechecks.confirmed(cmd, preconditions.getCode(), preconditions.getMessage())) {

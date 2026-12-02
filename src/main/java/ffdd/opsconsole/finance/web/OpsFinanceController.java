@@ -2,6 +2,8 @@ package ffdd.opsconsole.finance.web;
 
 
 import lombok.RequiredArgsConstructor;
+import ffdd.opsconsole.content.web.OpsSupportAdminAvatarController;
+import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.common.api.OpsAdminApi;
@@ -34,6 +36,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class OpsFinanceController {
     private final OpsFinanceService financeService;
+    private final D1CustomerIdentityService d1Customers;
 
     @GetMapping("/topup/overview")
     @PreAuthorize("hasAuthority('finance_d1_read')")
@@ -49,7 +52,17 @@ public class OpsFinanceController {
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) Integer pageNum,
             @RequestParam(required = false) Integer pageSize) {
-        return financeService.topupFlows(status, userId, keyword, pageNum, pageSize);
+        var result = financeService.topupFlows(status, userId, keyword, pageNum, pageSize);
+        if (result.getCode() == 0 && !result.getData().getRecords().isEmpty()) {
+            result.setData(d1Customers.flows(result.getData()));
+        }
+        return result;
+    }
+
+    @GetMapping("/users/{userId}/avatar")
+    @PreAuthorize("hasAuthority('finance_d1_read')")
+    public ResponseEntity<byte[]> customerAvatar(@PathVariable Long userId) {
+        return OpsSupportAdminAvatarController.image(d1Customers.avatar(userId));
     }
 
     @PatchMapping("/topup/channels/{channelCode}/enabled")
@@ -173,9 +186,10 @@ public class OpsFinanceController {
             @RequestParam(required = false) String sortDirection,
             @RequestParam(required = false) String createdFrom,
             @RequestParam(required = false) String createdTo) {
-        return financeService.withdrawalsForReview(new WithdrawalQueryRequest(
+        var result = financeService.withdrawalsForReview(new WithdrawalQueryRequest(
                 status, userId, keyword, pageNum, pageSize, minAmount, maxAmount, minRiskScore,
                 ipSegment, sortBy, sortDirection, createdFrom, createdTo));
+        return result.getCode() == 0 ? ApiResult.ok(d1Customers.withdrawals(result.getData())) : result;
     }
 
     /** Compatibility entry used by existing controller-level tests and internal callers. */
@@ -195,7 +209,8 @@ public class OpsFinanceController {
     @GetMapping("/withdrawals/{withdrawalNo}")
     @PreAuthorize("hasAuthority('finance_d2_read')")
     public ApiResult<WithdrawalReviewView> withdrawalDetail(@PathVariable String withdrawalNo) {
-        return financeService.withdrawalDetail(withdrawalNo);
+        var result = financeService.withdrawalDetail(withdrawalNo);
+        return result.getCode() == 0 ? ApiResult.ok(d1Customers.withdrawal(result.getData())) : result;
     }
 
     @PostMapping("/withdrawals/{withdrawalNo}/review")

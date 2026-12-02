@@ -314,13 +314,8 @@ public class SupportCustomerProfileService {
     }
     @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public SupportAttachmentService.Content avatar(Long customer) {
-        ownership.requireRead(customer);String key=mapper.avatar(customer);if(!ffdd.opsconsole.content.domain.SupportCustomerAvatar.owned(customer,key))throw new BizException(404,"CUSTOMER_AVATAR_NOT_FOUND");
-        // Existing customer-upload contract caps stored avatar bytes at 2 MiB.
-        try(var stream=storage.get(key)) {
-            byte[] bytes=stream.readNBytes(2*1024*1024+1);if(bytes.length>2*1024*1024)throw new java.io.IOException();
-            String mime=bytes.length>=8 && bytes[0]==(byte)0x89?"image/png":bytes.length>=3 && bytes[0]==(byte)0xff?"image/jpeg":bytes.length>=12 && bytes[0]=='R' && bytes[8]=='W'?"image/webp":null;
-            if(mime==null)throw new java.io.IOException();return new SupportAttachmentService.Content(mime,bytes);
-        }catch(java.io.IOException|RuntimeException ex){throw new BizException(503,"CUSTOMER_AVATAR_UNAVAILABLE");}
+        ownership.requireRead(customer);
+        return SupportAttachmentService.readCustomerAvatar(storage, customer, mapper.avatar(customer));
     }
     private static String businessUtc(LocalDateTime at){return at==null?null:at.atZone(ffdd.opsconsole.shared.config.DateTimeFormatConfig.BUSINESS_ZONE).toInstant().toString();}
     @SuppressWarnings("unchecked") private static List<ConversationCustomerProfile.LedgerEntry> legacyLedger(Map<String,Object> finance) {
