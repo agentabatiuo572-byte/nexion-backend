@@ -882,7 +882,7 @@ public class CregisDepositService {
         status.put("addressPools",addressPools);
         status.put("provisionGate", gate == null ? Map.of("state", "MISSING") : gate);
         status.put("unresolvedExposureUsdt", db.unresolvedExposure(config.getProjectId()));
-        status.put("riskAlerts", db.riskAlerts(config.getProjectId()));
+        status.put("riskAlerts", withRiskAlertChainFields(db.riskAlerts(config.getProjectId())));
         status.put("openRiskAlertCount", db.openRiskAlertCount(config.getProjectId()));
         status.put("reconcileRuns", db.reconcileRuns(config.getProjectId()));
         status.put("reviewCases", db.reviewCases(config.getProjectId(), 0));
@@ -901,7 +901,16 @@ public class CregisDepositService {
     public List<Map<String, Object>> riskAlertsBefore(long beforeId) {
         if (beforeId <= 0) throw new BizException(400, "CREGIS_ALERT_CURSOR_INVALID");
         return config.getMode() == CregisProperties.Mode.PROVIDER
-                ? db.riskAlertsBefore(config.getProjectId(), beforeId) : List.of();
+                ? withRiskAlertChainFields(db.riskAlertsBefore(config.getProjectId(), beforeId)) : List.of();
+    }
+
+    private static List<Map<String, Object>> withRiskAlertChainFields(List<Map<String, Object>> alerts) {
+        for (var alert : alerts) {
+            alert.putIfAbsent("txid", null);
+            alert.putIfAbsent("address", null);
+            alert.putIfAbsent("network", null);
+        }
+        return alerts;
     }
 
     /** Return the provider's literal acknowledgement only after a durable signed delivery. */
@@ -1316,8 +1325,9 @@ public class CregisDepositService {
         policies.discover(network,config.getProjectId(), row.txid());
         List<Map<String, Object>> owners = db.addressOwner(config.getProjectId(), network.chainId(), row.address());
         if (owners.size() != 1) {
-            db.insertRiskAlert(config.getProjectId(), "orphan-cid-" + row.cid(), "P0",
-                    "PROVIDER_ORPHAN", "cid=" + row.cid() + ",txid=" + row.txid());
+            db.insertChainRiskAlert(config.getProjectId(), "orphan-cid-" + row.cid(), "P0",
+                    "PROVIDER_ORPHAN", "cid=" + row.cid() + ",txid=" + row.txid(),
+                    row.txid(), row.address(), network.network());
             db.blockProvisionGateAny();
             return false;
         }
@@ -1372,8 +1382,8 @@ public class CregisDepositService {
                     && trades.get(0).amount().compareTo((BigDecimal) event.get("grossAmount")) == 0;
             if (exact) continue;
             String key = "credited-provider-missing-" + cid;
-            if (db.insertRiskAlert(config.getProjectId(), key, "P0", "PLATFORM_ORPHAN",
-                    "cid=" + cid + ",txid=" + txid) == 0) {
+            if (db.insertChainRiskAlert(config.getProjectId(), key, "P0", "PLATFORM_ORPHAN",
+                    "cid=" + cid + ",txid=" + txid, txid, (String) event.get("address"), network.network()) == 0) {
                 Long age = db.riskAlertAgeSeconds(config.getProjectId(), key);
                 if (age != null && age >= 300) creditedIncident(network,Map.of("cid", cid), "PROVIDER_CONFLICT_HOLD");
             }
