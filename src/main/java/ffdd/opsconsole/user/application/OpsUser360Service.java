@@ -171,15 +171,13 @@ public class OpsUser360Service {
         Read<PageResult<RiskCaseView>> riskCaseRead = full
                 ? read(() -> riskService.cases(new RiskCaseQueryRequest(userId, null, null, 1, 20, null)))
                 : Read.hiddenRead();
-        List<RiskCaseView> riskCases = pageOrEmpty(riskCaseRead.value(), 1, 20)
-                .getRecords();
         Read<RiskScoreUserView> riskScoreRead = full
                 ? read(() -> riskService.currentScoreUser(profile.userNo()))
                 : Read.hiddenRead();
         RiskScoreUserView riskScore = riskScoreRead.value();
         List<AuditLogRecord> audit = full ? safeList(() -> auditLogs(userId)) : List.of();
 
-        Map<String, Object> risk = risk(profile, riskScore, riskCases);
+        Map<String, Object> risk = risk(profile, riskScore, riskCaseRead);
         risk.put("sourceStatus", riskScoreRead.hidden()
                 ? "HIDDEN"
                 : riskScoreRead.ready() && riskScore != null ? "READY" : "UNAVAILABLE");
@@ -403,7 +401,10 @@ public class OpsUser360Service {
                     "riskBand", "SUPPORT".equals(role) ? profile.riskBand() : null,
                     "sourceStatus", "READY"));
             if ("SUPPORT".equals(role)) {
-                response.put("risk", section("bandLabel", profile.riskBand(), "sourceStatus", "READY"));
+                response.put("risk", section(
+                        "bandLabel", profile.riskBand(),
+                        "sourceStatus", "READY",
+                        "casesSourceStatus", "HIDDEN"));
             } else {
                 response.remove("risk");
             }
@@ -825,20 +826,26 @@ public class OpsUser360Service {
                 "sourceStatus", "READY");
     }
 
-    private Map<String, Object> risk(UserAccountView profile, RiskScoreUserView score, List<RiskCaseView> cases) {
+    private Map<String, Object> risk(
+            UserAccountView profile, RiskScoreUserView score, Read<PageResult<RiskCaseView>> casesRead) {
         Integer effectiveScore = score == null ? null : score.effectiveScore();
         String bandLabel = score == null ? null : score.bandLabel();
         List<String> flags = new ArrayList<>();
         if (!"ACTIVE".equalsIgnoreCase(profile.status())) {
             flags.add(profile.status());
         }
-        long openCases = cases.stream().filter(riskCase -> !"FINALIZED".equalsIgnoreCase(riskCase.status())).count();
-        if (openCases > 0) {
+        PageResult<RiskCaseView> casePage = casesRead.value();
+        List<RiskCaseView> cases = casePage == null ? null : casePage.getRecords();
+        Long openCases = cases == null ? null : cases.stream()
+                .filter(riskCase -> !"FINALIZED".equalsIgnoreCase(riskCase.status()))
+                .count();
+        if (openCases != null && openCases > 0) {
             flags.add("OPEN_RISK_CASES:" + openCases);
         }
         return section(
                 "score", score,
-                "cases", cases,
+                "cases", listOrEmpty(cases),
+                "casesSourceStatus", casesRead.hidden() ? "HIDDEN" : openCases == null ? "UNAVAILABLE" : "READY",
                 "effectiveScore", effectiveScore,
                 "bandLabel", bandLabel,
                 "flags", flags,
