@@ -2,6 +2,7 @@ package ffdd.opsconsole.treasury.facade;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 
 public record TreasuryCoverageSnapshot(
         BigDecimal coverageRatio,
@@ -59,5 +60,26 @@ public record TreasuryCoverageSnapshot(
 
     public TreasuryCoverageSnapshot(BigDecimal coverageRatio, BigDecimal redlinePct, boolean reliable) {
         this(coverageRatio, redlinePct, reliable, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
+    }
+
+    public static BigDecimal pct(BigDecimal numerator, BigDecimal denominator) {
+        if (denominator == null || denominator.signum() == 0) {
+            return numerator.signum() > 0 ? BigDecimal.valueOf(100) : BigDecimal.ZERO;
+        }
+        return numerator.multiply(BigDecimal.valueOf(100)).divide(denominator, 6, RoundingMode.HALF_UP);
+    }
+
+    public static BigDecimal pctScale(BigDecimal value) {
+        return (value == null ? BigDecimal.ZERO : value).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    public record Projection(BigDecimal currentPct, BigDecimal reserveBeforeFloorUsd, BigDecimal liabilitiesUsd) {
+        public static final Projection UNAVAILABLE = new Projection(null, null, null);
+
+        public BigDecimal after(BigDecimal reserveDeltaUsd, BigDecimal liabilityDeltaUsd) {
+            if (currentPct == null) return null;
+            return pctScale(pct(reserveBeforeFloorUsd.add(reserveDeltaUsd).max(BigDecimal.ZERO),
+                    liabilitiesUsd.add(liabilityDeltaUsd)));
+        }
     }
 }

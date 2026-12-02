@@ -1,5 +1,8 @@
 package ffdd.opsconsole.treasury.application;
 
+import static ffdd.opsconsole.treasury.facade.TreasuryCoverageSnapshot.pct;
+import static ffdd.opsconsole.treasury.facade.TreasuryCoverageSnapshot.pctScale;
+
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -37,6 +40,7 @@ import ffdd.opsconsole.treasury.dto.TreasuryLedgerQueryRequest;
 import ffdd.opsconsole.treasury.dto.TreasuryScopeRequest;
 import ffdd.opsconsole.treasury.dto.TreasuryThresholdRequest;
 import ffdd.opsconsole.treasury.dto.BankRunThresholdRequest;
+import ffdd.opsconsole.treasury.facade.TreasuryCoverageSnapshot.Projection;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
@@ -60,6 +64,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataAccessException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
@@ -181,6 +186,11 @@ public class OpsTreasuryService {
     @Transactional(readOnly = true)
     public Map<String, Object> dualLedgerCoverageSnapshot(BigDecimal proposedPrice) {
         return dualLedgerSnapshot(proposedPrice, false);
+    }
+
+    @Transactional(readOnly = true, noRollbackFor = DataAccessException.class)
+    public Projection coverageProjection() {
+        return readDualLedgerSnapshot(null, false).projection();
     }
 
     /** B1 canonical coverage read reused by L3; no BI-side recomputation. */
@@ -683,7 +693,8 @@ public class OpsTreasuryService {
     private DualLedgerSnapshot readDualLedgerSnapshot(BigDecimal proposedNexPrice, boolean fullView) {
         LocalDateTime now = LocalDateTime.now(clock);
         // B1 coverage needs the reserve balance, without the D3 forecast promotion used by the reserve panel.
-        BigDecimal reserveUsd = treasuryReserveBalance().availableUsd();
+        TreasuryReserveBalance reserve = treasuryReserveBalance();
+        BigDecimal reserveUsd = reserve.availableUsd();
         BigDecimal currentNexPrice = ledgerRepository.latestNexUsdtPrice().map(this::safe).orElse(BigDecimal.ZERO);
         BigDecimal nexUsdRate = proposedNexPrice == null ? currentNexPrice : proposedNexPrice;
         // A concurrent change after this read can only make this version stale.
@@ -723,7 +734,10 @@ public class OpsTreasuryService {
                 "healthyPct", pctScale(healthyPct),
                 "redlineBreached", redlineBreached);
         if (!fullView) {
-            return new DualLedgerSnapshot(section("snapshot", snapshot), healthyForAlert);
+            Projection projection = valuationReliable
+                    ? new Projection(pctScale(coverageRatio), reserve.beforeFloorUsd(), liabilitiesUsd)
+                    : Projection.UNAVAILABLE;
+            return new DualLedgerSnapshot(section("snapshot", snapshot), healthyForAlert, projection);
         }
         LocalDateTime current24hStart = now.minusHours(24);
         LocalDateTime prev24hStart = now.minusHours(48);
@@ -771,10 +785,10 @@ public class OpsTreasuryService {
         response.put("prev", section(
                 "reserveUsd", money(reserveUsd.subtract(netFlow24hUsd)),
                 "netFlow24hUsd", money(prevNetFlow24hUsd)));
-        return new DualLedgerSnapshot(response, healthyForAlert);
+        return new DualLedgerSnapshot(response, healthyForAlert, Projection.UNAVAILABLE);
     }
 
-    private record DualLedgerSnapshot(Map<String, Object> data, boolean healthyForAlert) {}
+    private record DualLedgerSnapshot(Map<String, Object> data, boolean healthyForAlert, Projection projection) {}
 
     private Map<String, Object> bRhythmSummary() {
         Map<String, Object> summary = new LinkedHashMap<>(GrowthRhythmSnapshot.from(configFacade, readTimeSeedPolicy).summary());
@@ -2275,10 +2289,14 @@ public class OpsTreasuryService {
     private TreasuryReserveBalance treasuryReserveBalance() {
         BigDecimal ledgerReserve = currentReserveWithVietQr();
         BigDecimal lockedPrincipal = safe(ledgerRepository.sumActiveStakingPrincipalUsdt());
-        return new TreasuryReserveBalance(ledgerReserve.subtract(lockedPrincipal).max(BigDecimal.ZERO), lockedPrincipal);
+        return new TreasuryReserveBalance(ledgerReserve.subtract(lockedPrincipal), lockedPrincipal);
     }
 
-    private record TreasuryReserveBalance(BigDecimal availableUsd, BigDecimal lockedStakingPrincipal) {}
+    private record TreasuryReserveBalance(BigDecimal beforeFloorUsd, BigDecimal lockedStakingPrincipal) {
+        private BigDecimal availableUsd() {
+            return beforeFloorUsd.max(BigDecimal.ZERO);
+        }
+    }
 
     private int d3WindowDays(String window, Set<Integer> allowed) {
         String normalized = StringUtils.hasText(window) ? window.trim().toLowerCase(Locale.ROOT) : "7d";
@@ -2836,13 +2854,6 @@ public class OpsTreasuryService {
         }
     }
 
-    private BigDecimal pct(BigDecimal numerator, BigDecimal denominator) {
-        if (denominator == null || denominator.compareTo(BigDecimal.ZERO) == 0) {
-            return numerator.compareTo(BigDecimal.ZERO) > 0 ? BigDecimal.valueOf(100) : BigDecimal.ZERO;
-        }
-        return numerator.multiply(BigDecimal.valueOf(100)).divide(denominator, 6, RoundingMode.HALF_UP);
-    }
-
     private List<Map<String, Object>> coverageSeriesPoints(LocalDateTime now, BigDecimal reserveUsd, BigDecimal liabilitiesUsd) {
         List<Map<String, Object>> series = new ArrayList<>();
         for (int i = 0; i < 8; i++) {
@@ -2879,10 +2890,6 @@ public class OpsTreasuryService {
     }
 
     private BigDecimal money(BigDecimal value) {
-        return safe(value).setScale(2, RoundingMode.HALF_UP);
-    }
-
-    private BigDecimal pctScale(BigDecimal value) {
         return safe(value).setScale(2, RoundingMode.HALF_UP);
     }
 

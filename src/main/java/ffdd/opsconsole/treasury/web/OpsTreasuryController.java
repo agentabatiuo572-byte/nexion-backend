@@ -5,6 +5,7 @@ import lombok.RequiredArgsConstructor;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.shared.security.TreasuryCoverageAccess;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.common.api.OpsErrorCode;
 import ffdd.opsconsole.treasury.application.OpsTreasuryService;
@@ -54,7 +55,7 @@ public class OpsTreasuryController {
     }
 
     @GetMapping("/coverage")
-    @PreAuthorize("hasAnyAuthority('overview_b1_read', 'finance_d3_read', 'bi_l3_read')")
+    @PreAuthorize(TreasuryCoverageAccess.READ_EXPRESSION)
     public ApiResult<Map<String, Object>> coverage() {
         return treasuryService.coverage();
     }
