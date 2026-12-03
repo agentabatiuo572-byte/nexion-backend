@@ -505,6 +505,7 @@ public class PurchasePaymentService {
             return db.one("""
                     SELECT 1 FROM nx_purchase_payment_intent
                      WHERE intent_no=? AND paid_at>=created_at AND confirmed_bank_amount_vnd>0
+                       AND (bank_provider IS NULL OR bank_provider <> 'ALLPAY')
                        AND confirmed_bank_amount_vnd=CAST(JSON_UNQUOTE(JSON_EXTRACT(quote_json,'$.amountVnd')) AS DECIMAL(20,0))
                     """, intentNo) != null;
         }
@@ -1012,6 +1013,7 @@ public class PurchasePaymentService {
     }
     public String settleAllPay(AllPayPayInGateway.Payment payment) {
         String no = payment.merchantOrderNo();
+        Instant observedAt = now();
         tx(() -> {
             var row = db.one(SELECT + " FOR UPDATE", no);
             if (row == null) throw new BizException(404, "PURCHASE_PAYMENT_INTENT_NOT_FOUND");
@@ -1034,17 +1036,20 @@ public class PurchasePaymentService {
                 }
                 return null;
             }
-            // Allpay reports creation time, so the first verified notification is the arrival evidence.
-            Instant observedAt = now();
-            String reason = amountMatches
-                    ? arrivalReason(paymentDeadline(row), graceEnd(row.get("payment_method"), deadline(row)), observedAt, observedAt)
-                    : "PAYMENT_AMOUNT_MISMATCH";
+            // An on-time notification proves payment occurred by the deadline without supplying its exact time.
+            boolean receivedBeforeDeadline = observedAt.isBefore(paymentDeadline(row));
+            String reason = "PAYMENT_AMOUNT_MISMATCH";
+            if (amountMatches) {
+                reason = receivedBeforeDeadline ? "" : "PAYMENT_TIME_UNVERIFIED";
+            }
             var proof = values("originalAmount", payment.originalAmount().toPlainString(),
                     "paidAmount", payment.paidAmount().toPlainString(), "receivedAt", observedAt.toString(),
                     "signatureHash", hash(payment.signature()));
             db.write("UPDATE nx_purchase_payment_intent SET bank_callback_json=?,confirmed_bank_amount_vnd=? WHERE intent_no=?",
                     json(proof), amountMatches ? payment.paidAmount() : null, no);
-            confirm(no, payment.orderNo(), arrivalReasonAfterQuotaRelease(row, reason), observedAt, observedAt);
+            // Preserve the accounting timestamp for on-time confirmations only.
+            confirm(no, payment.orderNo(), arrivalReasonAfterQuotaRelease(row, reason),
+                    receivedBeforeDeadline ? observedAt : null, observedAt);
             return null;
         });
         var current = db.one(SELECT, no);
