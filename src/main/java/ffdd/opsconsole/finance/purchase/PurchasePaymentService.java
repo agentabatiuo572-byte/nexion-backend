@@ -1289,7 +1289,7 @@ public class PurchasePaymentService {
                     ||current.blockNumber()!=number(arrival.get("block_number"))||!current.blockHash().equalsIgnoreCase(text(arrival.get("block_hash"))));
             if(!changed)continue;
             // Positive chain evidence closes the existing financial risk gate; RPC failure alone never does.
-            db.write("UPDATE nx_cregis_provision_gate SET state='BLOCKED',assign_enabled=0,credit_enabled=0,payout_enabled=0,version=version+1,switch_reason='PURCHASE_PAYMENT_REORG' WHERE id=1");
+            db.write("UPDATE nx_cregis_provision_gate SET state='BLOCKED',assign_enabled=0,credit_enabled=0,payout_enabled=0,version=version+1,switch_reason='PURCHASE_PAYMENT_REORG',risk_pause_reason='PURCHASE_PAYMENT_REORG' WHERE id=1");
             tx(()->{
                 db.write("UPDATE nx_purchase_payment_intent SET status='MANUAL_REVIEW',reason='PAYMENT_REORG_REVIEW',version=version+1,updated_at=NOW(6) WHERE intent_no=? AND receipt_json IS NOT NULL",intent.get("intent_no"));
                 db.write("UPDATE nx_purchase_payment_arrival SET status='MANUAL_REVIEW' WHERE id=?",arrival.get("id"));

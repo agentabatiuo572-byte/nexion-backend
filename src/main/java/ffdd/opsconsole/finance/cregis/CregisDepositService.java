@@ -558,6 +558,10 @@ public class CregisDepositService {
                 var version = business.get("version");
                 operatorSwitch = value == null || version == null ? Map.of("state", "READ_FAILED")
                         : Map.of("state", "KNOWN", "value", on(business,"depositEnabled"), "version", version);
+                if (value != null && version != null && business.get("emergencyReason") != null) {
+                    operatorSwitch = new LinkedHashMap<>(operatorSwitch);
+                    operatorSwitch.put("emergencyReason", business.get("emergencyReason"));
+                }
             }
             rows.add(new DepositNetworkStatus(network.network(), operatorSwitch,
                     unknown ? "UNKNOWN" : reason == null ? "AVAILABLE" : "UNAVAILABLE", reason));

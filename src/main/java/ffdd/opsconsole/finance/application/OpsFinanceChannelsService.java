@@ -95,10 +95,12 @@ public class OpsFinanceChannelsService {
                     auditProposals.getOrDefault(name, auditDefault)) : hiddenCell();
             rows.add(row(name, depositCell, withdrawCell, orderCell));
         }
-        var payoutSwitch = d1 ? read(() -> {
+        var cregisGate = d1 ? read(() -> {
             var gate = cregisMapper.provisionGate();
-            return gate == null ? NOT_PROVIDED : knownSwitch(gate.get("payoutEnabled"), gate.get("version"));
+            return gate == null ? NOT_PROVIDED : gate;
         }) : NO_ACCESS;
+        var payoutSwitch = cregisGate.containsKey("version") || cregisGate.containsKey("payoutEnabled")
+                ? knownSwitch(cregisGate.get("payoutEnabled"), cregisGate.get("version")) : cregisGate;
         var publicPayout = d1 ? cell(payoutSwitch, payoutCapability(payout), payoutCapability(payout),
                 pending(cregisProposals, "GLOBAL_PAYOUT")) : hiddenCell();
         var deployment = Map.of("orderUsdtTopupEnabled", d1 ? known(orderTopup) : NO_ACCESS,
@@ -107,6 +109,7 @@ public class OpsFinanceChannelsService {
                 "cregisMode", d1 ? known(cregis.getMode().name()) : NO_ACCESS,
                 "hdPayMode", d1 ? known(hdPay.getMode().name()) : NO_ACCESS);
         return Map.of("rows", rows, "j1", j1, "publicPayout", publicPayout, "deployment", deployment,
+                "cregisProvisionGate", cregisGate,
                 "usdtOrderPaymentBasis", d1 ? known("FOLLOWS_USDT_DEPOSIT") : NO_ACCESS);
     }
 

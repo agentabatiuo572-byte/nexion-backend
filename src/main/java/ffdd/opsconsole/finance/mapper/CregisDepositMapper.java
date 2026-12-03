@@ -86,7 +86,8 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     @Select("""
             SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()
               AND TABLE_NAME='nx_cregis_provision_gate'
-              AND COLUMN_NAME IN ('assign_enabled','credit_enabled','payout_enabled','version','switch_reason')
+              AND COLUMN_NAME IN ('assign_enabled','credit_enabled','payout_enabled','version','switch_reason',
+                                  'assign_emergency_reason','credit_emergency_reason','payout_emergency_reason','risk_pause_reason')
             """)
     int controlColumnCount();
     @Select("""
@@ -271,15 +272,17 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     @Update("""
             UPDATE nx_cregis_provision_gate
                SET state='BLOCKED',assign_enabled=0,credit_enabled=0,payout_enabled=0,
-                   version=version+1,switch_reason='CREGIS_PROVISION_UNKNOWN'
+                   version=version+1,switch_reason='CREGIS_PROVISION_UNKNOWN',risk_pause_reason='CREGIS_PROVISION_UNKNOWN'
              WHERE id=1 AND state='BUSY'
             """)
     int blockProvisionGate();
     @Update("""
             UPDATE nx_cregis_provision_gate
-               SET state='BLOCKED',assign_enabled=0,credit_enabled=0,payout_enabled=0,
-                   version=version+1,switch_reason='CREGIS_DEPOSIT_INCIDENT'
-             WHERE id=1 AND (state<>'BLOCKED' OR assign_enabled<>0 OR credit_enabled<>0 OR payout_enabled<>0)
+               SET switch_reason=IF(state='BLOCKED' AND assign_enabled=0 AND credit_enabled=0 AND payout_enabled=0,
+                                    switch_reason,'CREGIS_DEPOSIT_INCIDENT'),
+                   state='BLOCKED',assign_enabled=0,credit_enabled=0,payout_enabled=0,
+                   version=version+1,risk_pause_reason='CREGIS_DEPOSIT_INCIDENT'
+             WHERE id=1 AND (state<>'BLOCKED' OR assign_enabled<>0 OR credit_enabled<>0 OR payout_enabled<>0 OR risk_pause_reason IS NULL)
             """)
     int blockProvisionGateAny();
 
@@ -440,6 +443,8 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     @Select("""
             SELECT state,assign_enabled AS assignEnabled,credit_enabled AS creditEnabled,
                    payout_enabled AS payoutEnabled,version,switch_reason AS switchReason,
+                   assign_emergency_reason AS assignEmergencyReason,credit_emergency_reason AS creditEmergencyReason,
+                   payout_emergency_reason AS payoutEmergencyReason,risk_pause_reason AS riskPauseReason,
                    updated_at AS updatedAt FROM nx_cregis_provision_gate WHERE id=1
             """)
     Map<String, Object> provisionGate();
@@ -520,7 +525,8 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     @Update("""
             UPDATE nx_cregis_provision_gate
                SET assign_enabled=0,credit_enabled=0,payout_enabled=0,
-                   state='BLOCKED',switch_reason=#{reason},version=version+1
+                   assign_emergency_reason=SUBSTRING(#{reason},11),credit_emergency_reason=SUBSTRING(#{reason},11),
+                   payout_emergency_reason=SUBSTRING(#{reason},11),state='BLOCKED',switch_reason=#{reason},version=version+1
              WHERE id=1 AND version=#{expectedVersion}
             """)
     int forceEmergencyOff(@Param("reason") String reason,
@@ -528,6 +534,10 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     @Update("""
             UPDATE nx_cregis_provision_gate
                SET assign_enabled=#{assign},credit_enabled=#{credit},payout_enabled=#{payout},
+                   assign_emergency_reason=IF(#{assign}=1,NULL,assign_emergency_reason),
+                   credit_emergency_reason=IF(#{credit}=1,NULL,credit_emergency_reason),
+                   payout_emergency_reason=IF(#{payout}=1,NULL,payout_emergency_reason),
+                   risk_pause_reason=IF(#{assign}=1 OR #{credit}=1 OR #{payout}=1,NULL,risk_pause_reason),
                    state=IF(#{assign}=1 OR #{credit}=1 OR #{payout}=1,'IDLE','BLOCKED'),
                    switch_reason=#{reason},version=version+1
              WHERE id=1 AND version=#{expectedVersion}
@@ -1262,7 +1272,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     int createSwitchCase(@Param("projectId") long projectId, @Param("version") long version,
                          @Param("assign") int assign, @Param("credit") int credit, @Param("payout") int payout,
                          @Param("reason") String reason, @Param("makerId") long makerId);
-    @Select("SELECT network,deposit_enabled AS depositEnabled,version,updated_at AS updatedAt FROM nx_cregis_network_switch WHERE network=#{network.network,javaType=java.lang.String}")
+    @Select("SELECT network,deposit_enabled AS depositEnabled,emergency_reason AS emergencyReason,version,updated_at AS updatedAt FROM nx_cregis_network_switch WHERE network=#{network.network,javaType=java.lang.String}")
     Map<String,Object> networkSwitch(@Param("network") CregisNetwork network);
 
     @Select("SELECT network,deposit_enabled AS depositEnabled,version,updated_at AS updatedAt FROM nx_cregis_network_switch WHERE network=#{network.network,javaType=java.lang.String} FOR UPDATE")
@@ -1287,18 +1297,21 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
 
     @Select("""
             SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()
-              AND ((TABLE_NAME='nx_cregis_network_switch' AND COLUMN_NAME IN ('network','deposit_enabled','version','updated_at'))
+              AND ((TABLE_NAME='nx_cregis_network_switch' AND COLUMN_NAME IN ('network','deposit_enabled','version','updated_at','emergency_reason'))
                 OR (TABLE_NAME='nx_cregis_switch_case' AND COLUMN_NAME IN ('network','expected_network_version','before_deposit_enabled')))
             """)
     int networkSwitchSchemaCount();
 
-    @Update("UPDATE nx_cregis_network_switch SET deposit_enabled=#{deposit},version=version+1 WHERE network=#{network.network,javaType=java.lang.String} AND version=#{version}")
+    @Update("UPDATE nx_cregis_network_switch SET deposit_enabled=#{deposit},emergency_reason=IF(#{deposit}=1,NULL,emergency_reason),version=version+1 WHERE network=#{network.network,javaType=java.lang.String} AND version=#{version}")
     int setNetworkSwitch(@Param("network") CregisNetwork network,@Param("deposit") int deposit,@Param("version") long version);
 
     @Update("UPDATE nx_cregis_network_switch SET deposit_enabled=0,version=version+1 WHERE network<>#{network.network,javaType=java.lang.String} AND deposit_enabled<>0")
     int keepOtherNetworksPaused(@Param("network") CregisNetwork network);
 
-    @Update("UPDATE nx_cregis_network_switch SET deposit_enabled=0,version=version+1")
+    @Update("""
+            UPDATE nx_cregis_network_switch n JOIN nx_cregis_provision_gate g ON g.id=1
+               SET n.deposit_enabled=0,n.emergency_reason=g.assign_emergency_reason,n.version=n.version+1
+            """)
     int emergencyOffNetworks();
 
     @Insert("""
