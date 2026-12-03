@@ -1382,6 +1382,16 @@ public class CregisDepositService {
         }
     }
 
+    enum ReviewAction {
+        CREDIT_REVIEW_HOLD("REVIEW_HOLD"), CREDIT_DUST_HOLD("DUST_HOLD");
+
+        final String holdStatus;
+
+        ReviewAction(String holdStatus) {
+            this.holdStatus = holdStatus;
+        }
+    }
+
     record ReviewProof(long eventId, long cid, long userId, String txid, String address,
                        BigDecimal amount, long blockNumber, String blockHash, int logIndex,
                        int confirmations, long allocationBlock, String allocationHash,
@@ -1393,7 +1403,11 @@ public class CregisDepositService {
             this(eventId,cid,userId,txid,address,amount,blockNumber,blockHash,logIndex,confirmations,allocationBlock,allocationHash,checkedAt,policyVersion,feeAmount,requiredConfirmations,CregisNetwork.BEP20);
         }
         String evidenceHash() {
-            return sha256(String.join("|", "CREGIS_REVIEW_V2", network.network(),Long.toString(eventId),
+            return evidenceHash(ReviewAction.CREDIT_REVIEW_HOLD);
+        }
+        String evidenceHash(ReviewAction action) {
+            String domain = action == ReviewAction.CREDIT_DUST_HOLD ? "CREGIS_DUST_REVIEW_V1" : "CREGIS_REVIEW_V2";
+            return sha256(String.join("|", domain, network.network(),Long.toString(eventId),
                     Long.toString(cid), Long.toString(userId), txid.toLowerCase(Locale.ROOT),
                     network.normalizeAddress(address), amount.stripTrailingZeros().toPlainString(),
                     Long.toString(blockNumber), blockHash.toLowerCase(Locale.ROOT),
@@ -1401,7 +1415,7 @@ public class CregisDepositService {
                     allocationHash.toLowerCase(Locale.ROOT), Long.toString(policyVersion), feeAmount.stripTrailingZeros().toPlainString(), Integer.toString(requiredConfirmations)));
         }
 
-        Map<String, Object> summary() {
+        Map<String, Object> summary(ReviewAction action) {
             return Map.ofEntries(Map.entry("network",network.network()),Map.entry("eventId", eventId), Map.entry("cid", Long.toString(cid)),
                     Map.entry("userId", userId), Map.entry("txid", txid),
                     Map.entry("address", address), Map.entry("grossAmount", amount),
@@ -1412,7 +1426,8 @@ public class CregisDepositService {
                     Map.entry("allocationBlock", allocationBlock),
                     Map.entry("allocationHash", allocationHash),
                     Map.entry("providerMatched", true), Map.entry("chainMatched", true),
-                    Map.entry("evidenceHash", evidenceHash()), Map.entry("checkedAt", checkedAt));
+                    Map.entry("action", action.name()), Map.entry("evidenceHash", evidenceHash(action)),
+                    Map.entry("checkedAt", checkedAt));
         }
     }
 
@@ -1423,8 +1438,12 @@ public class CregisDepositService {
 
     /** Network checks run before taking the global risk gate and wallet locks. */
     ReviewProof preflightReviewedHold(long eventId) {
+        return preflightReviewedHold(eventId, ReviewAction.CREDIT_REVIEW_HOLD, false);
+    }
+
+    ReviewProof preflightReviewedHold(long eventId, ReviewAction action, boolean readOnly) {
         Map<String, Object> event = db.reviewEventSnapshot(eventId);
-        if (event == null || !"REVIEW_HOLD".equals(event.get("status")))
+        if (event == null || !action.holdStatus.equals(event.get("status")))
             throw new IllegalStateException("CREGIS_REVIEW_EVENT_CHANGED");
         CregisNetwork network=networkOf(event);
         long cid = ((Number) event.get("cid")).longValue();
@@ -1435,7 +1454,7 @@ public class CregisDepositService {
         if (owners.size() != 1 || ((Number) owners.get(0).get("userId")).longValue() != userId)
             throw new IllegalStateException("CREGIS_REVIEW_OWNER_MISMATCH");
         Map<String, Object> owner = owners.get(0);
-        requireAllocationAnchor(network,owner);
+        requireAllocationAnchor(network, owner, !readOnly);
         List<CregisGateway.DepositTrade> trades = router.provider().depositsByTxid(network,txid);
         if (trades.size() != 1 || !network.chainId().equals(trades.get(0).chainId()) || !network.tokenMatches(trades.get(0).tokenId()) || trades.get(0).cid() != cid || trades.get(0).status() != 1
                 || !network.addressEquals(trades.get(0).address(),address)
@@ -1448,6 +1467,9 @@ public class CregisDepositService {
             throw new IllegalStateException("CREGIS_REVIEW_CHAIN_MISMATCH");
         var policy = policies.snapshot(network,config.getProjectId(),txid);
         if (chainProof.confirmations() < policy.confirmations()) throw new IllegalStateException("CREGIS_REVIEW_CHAIN_NOT_FINAL");
+        if (action == ReviewAction.CREDIT_DUST_HOLD
+                && (amount.compareTo(policy.minDepositUsdt()) >= 0 || amount.compareTo(policy.feeUsdt()) <= 0))
+            throw new BizException(409, "CREGIS_LOW_AMOUNT_REVIEW_INELIGIBLE");
         return new ReviewProof(eventId, cid, userId, txid, address, amount, blockNumber,
                 chainProof.blockHash(), chainProof.logIndex(), chainProof.confirmations(),
                 ((Number) owner.get("allocationBlock")).longValue(), (String) owner.get("allocationHash"),
@@ -1456,13 +1478,38 @@ public class CregisDepositService {
 
     /** Called only inside a checked review-case transaction with a fresh external proof. */
     void creditReviewedHold(long cid, ReviewProof proof) {
+        creditReviewedHold(cid, proof, ReviewAction.CREDIT_REVIEW_HOLD);
+    }
+
+    void reserveLowAmountReview(Map<String, Object> event) {
+        var source = reviewSource(event);
+        exceptionSources.reserve(source, "REVIEW", reviewSourceRef(source.cid()));
+    }
+
+    void releaseLowAmountReview(Map<String, Object> event) {
+        var source = reviewSource(event);
+        exceptionSources.release(source, "REVIEW", reviewSourceRef(source.cid()));
+    }
+
+    private CregisExceptionSourceService.Source reviewSource(Map<String, Object> event) {
+        return new CregisExceptionSourceService.Source(config.getProjectId(), ((Number) event.get("cid")).longValue(),
+                (String) event.get("txid"), ((Number) event.get("logIndex")).intValue(),
+                (String) event.get("address"), (BigDecimal) event.get("grossAmount"), networkOf(event));
+    }
+
+    private static String reviewSourceRef(long cid) {
+        return "CR-" + cid + ":REVIEW";
+    }
+
+    void creditReviewedHold(long cid, ReviewProof proof, ReviewAction action) {
+        boolean lowAmount = action == ReviewAction.CREDIT_DUST_HOLD;
         if (config.getMode() != CregisProperties.Mode.PROVIDER || !config.isDepositCreditEnabled())
             throw new IllegalStateException("CREGIS_CREDIT_DISABLED");
         requireReviewProofFresh(proof);
         CregisNetwork network=proof.network();
         if(!depositEnabledLocked(network)) throw new IllegalStateException("CREGIS_CREDIT_DISABLED");
         List<Map<String, Object>> matches = db.lockEvent(network,config.getProjectId(), cid);
-        if (matches.size() != 1 || !"REVIEW_HOLD".equals(matches.get(0).get("status")))
+        if (matches.size() != 1 || !action.holdStatus.equals(matches.get(0).get("status")))
             throw new IllegalStateException("CREGIS_REVIEW_EVENT_CHANGED");
         Map<String, Object> event = matches.get(0);
         if (proof.cid() != cid || ((Number) event.get("id")).longValue() != proof.eventId()
@@ -1486,8 +1533,9 @@ public class CregisDepositService {
             throw new IllegalStateException("CREGIS_DEPOSIT_RISK_GATE_BLOCKED");
         var exceptionSource = new CregisExceptionSourceService.Source(config.getProjectId(), cid,
                 (String) event.get("txid"), ((Number) event.get("logIndex")).intValue(),
-                (String) event.get("address"), (BigDecimal) event.get("grossAmount"),network);
-        exceptionSources.reserve(exceptionSource, "REVIEW", "CR-" + cid + ":REVIEW");
+                (String) event.get("address"), (BigDecimal) event.get("grossAmount"), network);
+        if (lowAmount) exceptionSources.ensureReserved(exceptionSource, "REVIEW", reviewSourceRef(cid));
+        else exceptionSources.reserve(exceptionSource, "REVIEW", reviewSourceRef(cid));
         long userId = ((Number) event.get("userId")).longValue();
         if (!Long.valueOf(userId).equals(db.lockActiveUser(userId)))
             throw new IllegalStateException("CREGIS_DEPOSIT_USER_FROZEN");
@@ -1502,14 +1550,19 @@ public class CregisDepositService {
         requireReviewProofFresh(proof);
         var policy = policies.snapshot(network,config.getProjectId(),txid);
         if (policy.version()!=proof.policyVersion() || policy.feeUsdt().compareTo(proof.feeAmount()) != 0 || proof.confirmations() < policy.confirmations()) throw new IllegalStateException("CREGIS_REVIEW_POLICY_CHANGED");
-        if (amount.compareTo(policy.minDepositUsdt()) < 0)
+        if (lowAmount && amount.compareTo(policy.minDepositUsdt()) >= 0)
+            throw new BizException(409, "CREGIS_LOW_AMOUNT_REVIEW_INELIGIBLE");
+        if (!lowAmount && amount.compareTo(policy.minDepositUsdt()) < 0)
             throw new BizException(409,"CREGIS_TOPUP_PRINCIPAL_REQUIRES_EXCEPTION");
         BigDecimal net = amount.subtract(policy.feeUsdt());
         if (net.signum()<=0) throw new IllegalStateException("CREGIS_REVIEW_NET_INVALID");
         long eventId = ((Number) event.get("id")).longValue();
         var prepared = paymentAttribution.prepare(userId, Source.DEPOSIT_ORDER, "CR-" + cid,
                 String.valueOf(config.getProjectId()));
-        if (db.releaseReviewedEvent(eventId, policy.feeUsdt(), net, proof.confirmations()) != 1)
+        int released = lowAmount
+                ? db.releaseHeldEvent(eventId, action.holdStatus, policy.feeUsdt(), net, proof.confirmations())
+                : db.releaseReviewedEvent(eventId, policy.feeUsdt(), net, proof.confirmations());
+        if (released != 1)
             throw new IllegalStateException("CREGIS_REVIEW_EVENT_CONFLICT");
         Map<String, Object> wallet = db.lockWallet(userId);
         if (wallet == null) throw new IllegalStateException("CREGIS_WALLET_MISSING");
@@ -1528,7 +1581,7 @@ public class CregisDepositService {
                         proof.confirmations(), ledgerId) != 1)
             throw new IllegalStateException("CREGIS_REVIEW_LEDGER_LINK_FAILED");
         paymentAttribution.record(prepared);
-        exceptionSources.complete(exceptionSource, "REVIEW", "CR-" + cid + ":REVIEW", "CREDITED");
+        exceptionSources.complete(exceptionSource, "REVIEW", reviewSourceRef(cid), "CREDITED");
     }
 
     private boolean settleOrHold(CregisNetwork network,long deliveryId, long userId, long cid, String txid, String address,
@@ -1658,10 +1711,14 @@ public class CregisDepositService {
     }
 
     private void requireAllocationAnchor(CregisNetwork network,Map<String, Object> owner) {
+        requireAllocationAnchor(network, owner, true);
+    }
+
+    private void requireAllocationAnchor(CregisNetwork network, Map<String, Object> owner, boolean blockOnMismatch) {
         Number block = (Number) owner.get("allocationBlock");
         String hash = (String) owner.get("allocationHash");
         if (block == null || hash == null || !hash.equalsIgnoreCase(chain.blockHash(network,block.longValue()))) {
-            db.blockProvisionGateAny();
+            if (blockOnMismatch) db.blockProvisionGateAny();
             throw new IllegalStateException("CREGIS_ALLOCATION_ANCHOR_MISMATCH");
         }
     }

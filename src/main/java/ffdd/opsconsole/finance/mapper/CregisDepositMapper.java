@@ -882,7 +882,8 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """)
     List<Map<String, Object>> lockEvent(@Param("network") CregisNetwork network,@Param("projectId") long projectId, @Param("cid") long cid);
     @Select("""
-            SELECT id,cid,status FROM nx_cregis_deposit_event WHERE id=#{eventId} FOR UPDATE
+            SELECT id,cid,status,chain_id AS chainId,txid,log_index AS logIndex,address,
+                   gross_amount AS grossAmount FROM nx_cregis_deposit_event WHERE id=#{eventId} FOR UPDATE
             """)
     List<Map<String, Object>> lockReviewEvent(@Param("eventId") long eventId);
 
@@ -915,6 +916,14 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
              WHERE project_id=#{projectId} AND cid=#{cid} AND chain_id IN ('2510','60')
             """)
     Long reviewEventIdByCid(@Param("projectId") long projectId,@Param("cid") long cid);
+
+    @Select("""
+            SELECT id,chain_id AS chainId,user_id AS userId,CAST(cid AS CHAR) AS cid,
+                   gross_amount AS grossAmount,status
+              FROM nx_cregis_deposit_event
+             WHERE project_id=#{projectId} AND cid=#{cid} AND status='DUST_HOLD' AND ledger_id IS NULL
+            """)
+    Map<String, Object> lowAmountTarget(@Param("projectId") long projectId, @Param("cid") long cid);
 
     @Select("""
             SELECT usdt_available AS usdtAvailable,cregis_risk_held AS cregisRiskHeld,version FROM nx_user_wallet
@@ -954,10 +963,14 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     @Update("""
             UPDATE nx_cregis_deposit_event SET status='CREDITED',fee_amount=#{fee},
               net_amount=#{net},confirmations=#{confirmations}
-             WHERE id=#{id} AND status='REVIEW_HOLD' AND ledger_id IS NULL
+             WHERE id=#{id} AND status=#{holdStatus} AND ledger_id IS NULL
             """)
-    int releaseReviewedEvent(@Param("id") long id, @Param("fee") BigDecimal fee,
-                             @Param("net") BigDecimal net, @Param("confirmations") int confirmations);
+    int releaseHeldEvent(@Param("id") long id, @Param("holdStatus") String holdStatus, @Param("fee") BigDecimal fee,
+                         @Param("net") BigDecimal net, @Param("confirmations") int confirmations);
+
+    default int releaseReviewedEvent(long id, BigDecimal fee, BigDecimal net, int confirmations) {
+        return releaseHeldEvent(id, "REVIEW_HOLD", fee, net, confirmations);
+    }
 
     @Select("""
             SELECT id,chain_id AS chainId,user_id AS userId,cid,txid,address,gross_amount AS grossAmount,
@@ -1143,15 +1156,16 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     @Insert("""
             INSERT INTO nx_cregis_review_case
               (project_id,event_id,action,reason,evidence_hash,maker_id,status)
-            VALUES(#{projectId},#{eventId},'CREDIT_REVIEW_HOLD',#{reason},#{evidenceHash},
+            VALUES(#{projectId},#{eventId},#{action},#{reason},#{evidenceHash},
                    #{makerId},'MAKER_DONE')
             """)
     int createReviewCase(@Param("projectId") long projectId, @Param("eventId") long eventId,
+                         @Param("action") String action,
                          @Param("reason") String reason, @Param("evidenceHash") String evidenceHash,
                          @Param("makerId") long makerId);
     @Select("""
             SELECT COUNT(*) FROM nx_cregis_review_case WHERE project_id=#{projectId}
-              AND event_id=#{eventId} AND action='CREDIT_REVIEW_HOLD' AND status='MAKER_DONE'
+              AND event_id=#{eventId} AND status='MAKER_DONE'
             """)
     int pendingReviewCaseCount(@Param("projectId") long projectId, @Param("eventId") long eventId);
     @Select("""
@@ -1166,7 +1180,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """)
     Map<String, Object> lockReviewCase(@Param("id") long id);
     @Select("""
-            SELECT id,project_id AS projectId,event_id AS eventId,maker_id AS makerId,
+            SELECT id,project_id AS projectId,event_id AS eventId,maker_id AS makerId,action,
                    evidence_hash AS evidenceHash,status,version
               FROM nx_cregis_review_case WHERE id=#{id}
             """)

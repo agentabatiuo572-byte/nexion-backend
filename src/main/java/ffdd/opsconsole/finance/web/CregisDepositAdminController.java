@@ -221,8 +221,18 @@ public class CregisDepositAdminController {
     @GetMapping("/review-evidence/{cid}")
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<Map<String, Object>> reviewEvidence(@PathVariable long cid,
-            @RequestParam(required=false) String network) {
-        return ApiResult.ok(d1Customers.detail(reviews.preview(reviewNetwork(network),cid)));
+            @RequestParam(required=false) String network,
+            @RequestParam(defaultValue="false") boolean lowAmount) {
+        if (lowAmount) admins.require(false);
+        return ApiResult.ok(d1Customers.detail(reviews.preview(reviewNetwork(network), cid, lowAmount)));
+    }
+
+    @GetMapping("/low-amount-target/{cid}")
+    @PreAuthorize("hasAuthority('finance_d1_read')")
+    public ApiResult<Map<String, Object>> lowAmountTarget(@PathVariable long cid) {
+        admins.require(true);
+        var target = reviews.lowAmountTarget(cid);
+        return ApiResult.ok(target.isEmpty() ? target : d1Customers.detail(target));
     }
 
     @GetMapping("/switch-cases")
@@ -290,21 +300,25 @@ public class CregisDepositAdminController {
     @PreAuthorize("hasAuthority('finance_d1_channel_manage')")
     public ApiResult<Map<String, Object>> propose(@RequestBody ReviewProposal request,
             @RequestParam(required=false) String network,
+            @RequestParam(defaultValue="false") boolean lowAmount,
             @RequestHeader(value="Idempotency-Key",required=false) String key, Authentication auth) {
         long id = admin(auth);
         try {
             String scope="CREGIS_REVIEW:PROPOSE:"+id;
-            CregisNetwork selected=reviews.proposalNetwork(reviewNetwork(network),request.cid());
-            if (network==null && selected==CregisNetwork.ERC20) {
+            CregisNetwork requested = reviewNetwork(network);
+            if (lowAmount && requested == null) throw new BizException(400, "CREGIS_REVIEW_REQUEST_INVALID");
+            CregisNetwork selected = reviews.proposalNetwork(requested, request.cid());
+            if (!lowAmount && network==null && selected==CregisNetwork.ERC20) {
                 // Replay a failure written before CID-only requests could resolve ERC20.
                 var legacy=commands.recoveryResult(scope,key,hash(request),ApiResult.class).response();
                 if (legacy!=null && legacy.getCode()!=0)
                     throw new BizException(legacy.getCode(),legacy.getMessage());
             }
-            String requestHash=selected==CregisNetwork.BEP20
+            String requestHash = lowAmount ? hash(values("network", selected.network(), "lowAmount", true, "body", request))
+                    : selected==CregisNetwork.BEP20
                     ? hash(request) : hash(values("network",selected.network(),"body",request));
             return retainedIndependent(scope,key,requestHash,
-                    ()->reviews.propose(id,selected,request.cid(),request.reason(),request.evidenceHash()));
+                    ()->reviews.propose(id, selected, request.cid(), request.reason(), request.evidenceHash(), lowAmount));
         } catch (RuntimeException rejected) {
             reviews.auditRejected(id, "PROPOSE", rejected instanceof BizException
                     ? rejected.getMessage() : "CREGIS_REVIEW_FAILED");
