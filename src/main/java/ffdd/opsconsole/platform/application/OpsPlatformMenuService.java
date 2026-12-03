@@ -157,7 +157,8 @@ public class OpsPlatformMenuService {
                 || routePath != null && java.util.Set.of("/risk/janus-c2", "/service/tickets").contains(routePath)) {
             return true;
         }
-        if ("D7".equals(menuCode) || "MENU_FINANCE_D7".equals(menuCode) || "/finance/payout-vnd".equals(routePath)) {
+        boolean d7Route = routePath != null && routePath.matches("(?i)/+finance/+payout-vnd/*");
+        if ("D7".equals(menuCode) || "MENU_FINANCE_D7".equals(menuCode) || d7Route) {
             AdminMenuEntity d7 = menuMapper.selectByMenuCodeForUpdate("D7");
             return d7 != null && Integer.valueOf(1).equals(d7.getIsDeleted());
         }
