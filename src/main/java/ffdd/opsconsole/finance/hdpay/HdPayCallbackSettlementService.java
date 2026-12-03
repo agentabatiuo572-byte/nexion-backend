@@ -87,8 +87,30 @@ public class HdPayCallbackSettlementService {
     @Transactional(rollbackFor = Exception.class)
     public QueryClaim claimForProviderQuery(HdPayCallbackVerifier.VerifiedCallback callback) {
         PaidCallbackFact fact = fact(callback);
-        String claimToken = newClaimToken();
         Map<String, Object> order = lockOrder(fact.merchantOrderId());
+        requirePaymentProvider(order, "HDPAY");
+        return claimPaidCallback(fact, order);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public String settleAllPay(AllPayPayInGateway.Payment payment) {
+        PaidCallbackFact fact = new PaidCallbackFact(sha256("ALLPAY|" + payment.signature()),
+                payment.merchantOrderNo(), payment.orderNo(), HdPayCallbackService.PAID_STATUS, payment.paidAmount());
+        Map<String, Object> order = lockOrder(fact.merchantOrderId());
+        requirePaymentProvider(order, AllPayPayInGateway.PROVIDER);
+        QueryClaim claim = claimPaidCallback(fact, order);
+        if (claim.disposition() == ClaimDisposition.ACKNOWLEDGED) return SUCCESS;
+        if (claim.disposition() == ClaimDisposition.RETRY_LATER) {
+            throw new BizException(503, "ALLPAY_CALLBACK_ALREADY_CLAIMED");
+        }
+        if (decimal(order.get("amountVnd"), "ALLPAY_ORDER_AMOUNT_INVALID").compareTo(payment.originalAmount()) != 0) {
+            return manualReview(fact, claim.claimToken(), "ALLPAY_ORIGINAL_AMOUNT_MISMATCH");
+        }
+        return settleOrder(fact, claim.claimToken(), fact.orderStatus(), order, false);
+    }
+
+    private QueryClaim claimPaidCallback(PaidCallbackFact fact, Map<String, Object> order) {
+        String claimToken = newClaimToken();
         requireProviderOrderCompatible(order, fact.providerOrderId());
         int inserted = hdPayMapper.insertCallbackInbox(
                 fact.payloadHash(), fact.merchantOrderId(), fact.providerOrderId(),
@@ -164,6 +186,7 @@ public class HdPayCallbackSettlementService {
     @Transactional(rollbackFor = Exception.class)
     public String observe(HdPayCallbackVerifier.VerifiedCallback callback) {
         Map<String, Object> order = lockOrder(callback.merchantOrderId());
+        requirePaymentProvider(order, "HDPAY");
         BigDecimal expectedVnd = decimal(order.get("amountVnd"), "HDPAY_ORDER_AMOUNT_INVALID");
         String processingStatus = expectedVnd.compareTo(callback.transAmt()) == 0
                 ? "OBSERVED" : "AMOUNT_MISMATCH";
@@ -219,7 +242,7 @@ public class HdPayCallbackSettlementService {
         Map<String, Object> order = lockOrder(fact.merchantOrderId());
         requireProviderOrderCompatible(order, fact.providerOrderId());
         requireOwnedProcessing(fact.payloadHash(), claimToken);
-        return settleOrder(fact, claimToken, confirmed, order, false);
+        return settleOrder(fact, claimToken, confirmed.orderStatus(), order, false);
     }
 
     /** The authenticated provider query is the evidence; no callback is fabricated. */
@@ -261,11 +284,11 @@ public class HdPayCallbackSettlementService {
         if (confirmed.orderStatus() != HdPayCallbackService.PAID_STATUS) {
             return manualReview(fact, null, "HDPAY_ORDER_QUERY_TERMINAL_REVIEW", true);
         }
-        return settleOrder(fact, null, confirmed, order, true);
+        return settleOrder(fact, null, confirmed.orderStatus(), order, true);
     }
 
     private String settleOrder(PaidCallbackFact fact, String claimToken,
-            HdPayGateway.PayOrder confirmed, Map<String, Object> order, boolean orderQuery) {
+            int confirmedStatus, Map<String, Object> order, boolean orderQuery) {
         BigDecimal expectedVnd = decimal(order.get("amountVnd"), "HDPAY_ORDER_AMOUNT_INVALID");
         String payloadHash = fact.payloadHash();
 
@@ -331,6 +354,8 @@ public class HdPayCallbackSettlementService {
         if (!"HDPAY".equals(code(intent.get("paymentRail")))) {
             return manualReview(fact, claimToken, "VIETQR_PAYMENT_RAIL_CONFLICT", orderQuery);
         }
+        boolean allPay = AllPayPayInGateway.PROVIDER.equals(order.get("paymentProvider"));
+        String provider = allPay ? AllPayPayInGateway.PROVIDER : "HDPAY";
         var prepared = paymentAttribution.prepare(userId, Source.HDPAY, fact.merchantOrderId());
         Map<String, Object> wallet = paymentMapper.findUsdtWalletForUpdate(userId);
         if (wallet == null || wallet.isEmpty()) {
@@ -348,7 +373,7 @@ public class HdPayCallbackSettlementService {
         requireOne(paymentAttribution.insertLedger(prepared,
                 amountUsdt,
                 balanceAfter,
-                "HDPay BANKQR deposit " + fact.merchantOrderId()),
+                (allPay ? "AllPay" : "HDPay") + " BANKQR deposit " + fact.merchantOrderId()),
                 "HDPAY_LEDGER_WRITE_FAILED");
         // The locked pay-in order fences callback/query replays. The unique D3 voucher
         // and wallet credit commit together; a reserve conflict rolls back the credit.
@@ -374,7 +399,7 @@ public class HdPayCallbackSettlementService {
                 "currency", "USDT",
                 "channel", "BANKQR",
                 "topup_id", fact.merchantOrderId(),
-                "psp", "HDPAY"));
+                "psp", provider));
         audit.recordRequired(AuditLogWriteRequest.builder()
                 .action("D1_HDPAY_TOPUP_SETTLED")
                 .resourceType("HDPAY_PAYIN_ORDER")
@@ -382,7 +407,7 @@ public class HdPayCallbackSettlementService {
                 .bizNo(fact.merchantOrderId())
                 .userId(userId)
                 .actorType("PAYMENT_GATEWAY")
-                .actorUsername("payment-gateway:hdpay")
+                .actorUsername("payment-gateway:" + provider.toLowerCase(Locale.ROOT))
                 .result("SUCCESS")
                 .riskLevel("CRITICAL")
                 .detail(Map.of(
@@ -390,18 +415,19 @@ public class HdPayCallbackSettlementService {
                         "amountVnd", expectedVnd.toPlainString(),
                         "creditedUsdt", amountUsdt.toPlainString(),
                         "walletBalanceAfter", balanceAfter.toPlainString(),
-                        "confirmation", orderQuery ? "PROVIDER_ORDER_QUERY" : "SIGNED_CALLBACK_AND_PROVIDER_QUERY"))
+                        "confirmation", allPay ? "SIGNED_ALLPAY_CALLBACK"
+                                : orderQuery ? "PROVIDER_ORDER_QUERY" : "SIGNED_CALLBACK_AND_PROVIDER_QUERY"))
                 .build());
         requireOne(hdPayMapper.markSettlementCredited(
                 fact.merchantOrderId(),
                 fact.providerOrderId(),
-                confirmed.orderStatus(),
+                confirmedStatus,
                 amountUsdt,
                 ledgerBizNo),
                 "HDPAY_SETTLEMENT_STATE_CONFLICT");
         if (!orderQuery) {
             requireOne(hdPayMapper.markCallbackProcessedOwned(
-                    payloadHash, claimToken, "CREDITED", confirmed.orderStatus(), "CREDITED"),
+                    payloadHash, claimToken, "CREDITED", confirmedStatus, "CREDITED"),
                     "HDPAY_CALLBACK_INBOX_UPDATE_FAILED");
         }
         paymentAttribution.record(prepared);
@@ -490,6 +516,13 @@ public class HdPayCallbackSettlementService {
                 || fact.transAmt().compareTo(confirmed.transAmt()) != 0
                 || !"BANKQR".equalsIgnoreCase(confirmed.payType())) {
             throw new BizException(409, "HDPAY_CALLBACK_QUERY_MISMATCH");
+        }
+    }
+
+    private void requirePaymentProvider(Map<String, Object> order, String expected) {
+        String provider = code(order.get("paymentProvider"));
+        if (!(provider.isEmpty() ? "HDPAY" : provider).equals(expected)) {
+            throw new BizException(409, "BANK_CALLBACK_PROVIDER_MISMATCH");
         }
     }
 

@@ -195,6 +195,7 @@ $migrations = @(
   # Submission becomes durably unknown before any network call. Legacy
   # PENDING rows are query-only recovery candidates and are never resubmitted.
   (Join-Path $root "scripts\migrations\20260904_hdpay_submission_unknown_before_network.sql"),
+  (Join-Path $root "scripts\migrations\20261203_allpay_payin_provider.sql"),
   (Join-Path $root "scripts\migrations\20260907_hdpay_optional_manual_bank.sql"),
   # D1 orders and bank registration require the independent ADMIN confirmation fact.
   (Join-Path $root "scripts\migrations\20261004_hdpay_manual_confirmation.sql"),

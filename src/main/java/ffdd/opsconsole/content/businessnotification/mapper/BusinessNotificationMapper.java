@@ -289,7 +289,7 @@ public interface BusinessNotificationMapper {
     @Select("""
         SELECT n.biz_no FROM nx_event_outbox e JOIN nx_notification n
           ON n.biz_no=CONCAT('HDPAY:',e.aggregate_id) AND n.user_id=#{userId} AND n.is_deleted=0
-        WHERE e.event_type='wallet.topup_confirmed' AND JSON_UNQUOTE(JSON_EXTRACT(e.payload,'$.psp'))='HDPAY'
+        WHERE e.event_type='wallet.topup_confirmed' AND JSON_UNQUOTE(JSON_EXTRACT(e.payload,'$.psp')) IN ('HDPAY','ALLPAY')
           AND CONCAT('EVENT:',e.event_type,':',SHA2(e.aggregate_id,256))=#{factKey} LIMIT 1
         """)
     String existingTopup(@Param("factKey") String factKey,@Param("userId") Long userId);

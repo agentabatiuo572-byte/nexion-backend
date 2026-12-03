@@ -95,7 +95,8 @@ public class GeoBlockEnforcementFilter extends OncePerRequestFilter {
         // pay-in endpoint independently enforces mode, signature and order-query
         // reconciliation; a provider's hosting country must not strand a payment.
         if ("POST".equals(request.getMethod())
-                && ("/openapi/v1/payments/hdpay/pay-in/callback".equals(path)
+                && (ffdd.opsconsole.finance.hdpay.AllPayPayInGateway.CALLBACK_PATH.equals(path)
+                    || "/openapi/v1/payments/hdpay/pay-in/callback".equals(path)
                     || "/openapi/v1/payments/hdpay/payout/callback".equals(path)
                     || "/api/cregis/callbacks/deposit".equals(path)
                     || "/api/cregis/callbacks/payout".equals(path)

@@ -45,7 +45,7 @@ public interface HdPayOrderMapper extends BaseMapper<Object> {
     @Select("""
             SELECT merchant_order_id AS merchantOrderId, version
               FROM nx_hdpay_payin_order
-             WHERE settlement_status = 'UNSETTLED'
+             WHERE settlement_status = 'UNSETTLED' AND payment_provider = 'HDPAY'
                AND (submission_status IN ('CREATED', 'SUBMIT_UNKNOWN') OR
             """ + UNCONFIRMED_REJECTION_SQL + """
                )
@@ -60,7 +60,7 @@ public interface HdPayOrderMapper extends BaseMapper<Object> {
             UPDATE nx_hdpay_payin_order
                SET version = version + 1, updated_at = NOW()
              WHERE merchant_order_id = #{merchantOrderId} AND version = #{version}
-               AND settlement_status = 'UNSETTLED'
+               AND settlement_status = 'UNSETTLED' AND payment_provider = 'HDPAY'
                AND (submission_status IN ('CREATED', 'SUBMIT_UNKNOWN') OR
             """ + UNCONFIRMED_REJECTION_SQL + """
                )
@@ -92,6 +92,7 @@ public interface HdPayOrderMapper extends BaseMapper<Object> {
             SELECT COUNT(*) FROM information_schema.columns
              WHERE table_schema=DATABASE()
                AND CONCAT(table_name, '.', column_name) IN (
+                 'nx_hdpay_payin_order.payment_provider',
                  'nx_hdpay_payin_order.settlement_status',
                  'nx_hdpay_payin_order.settled_usdt',
                  'nx_hdpay_payin_order.wallet_ledger_biz_no',
@@ -168,6 +169,7 @@ public interface HdPayOrderMapper extends BaseMapper<Object> {
                    submission_status AS submissionStatus,
                    payment_url AS paymentUrl,
                    provider_order_id AS providerOrderId,
+                   payment_provider AS paymentProvider,
                    provider_status AS providerStatus,
                    settlement_status AS settlementStatus,
                    settled_usdt AS settledUsdt,
@@ -199,6 +201,7 @@ public interface HdPayOrderMapper extends BaseMapper<Object> {
                    submission_status AS submissionStatus,
                    payment_url AS paymentUrl,
                    provider_order_id AS providerOrderId,
+                   payment_provider AS paymentProvider,
                    provider_status AS providerStatus,
                    settlement_status AS settlementStatus,
                    settled_usdt AS settledUsdt,
@@ -230,6 +233,15 @@ public interface HdPayOrderMapper extends BaseMapper<Object> {
             @Param("amountVnd") BigDecimal amountVnd,
             @Param("requestHash") String requestHash);
 
+    @Insert("""
+            INSERT IGNORE INTO nx_hdpay_payin_order (
+                merchant_order_id, amount_vnd, submission_status, payment_provider,
+                request_hash, version, created_at, updated_at
+            ) VALUES (#{merchantOrderId}, #{amountVnd}, 'PENDING', 'ALLPAY', #{requestHash}, 0, NOW(), NOW())
+            """)
+    int insertAllPayPending(@Param("merchantOrderId") String merchantOrderId,
+            @Param("amountVnd") BigDecimal amountVnd, @Param("requestHash") String requestHash);
+
     @Update("""
             UPDATE nx_hdpay_payin_order o
               JOIN nx_vietqr_intent i
@@ -257,6 +269,19 @@ public interface HdPayOrderMapper extends BaseMapper<Object> {
     int markCreated(
             @Param("merchantOrderId") String merchantOrderId,
             @Param("paymentUrl") String paymentUrl);
+
+    @Update("""
+            UPDATE nx_hdpay_payin_order
+               SET submission_status = 'CREATED', payment_url = #{paymentUrl},
+                   provider_order_id = #{providerOrderId}, provider_status = 1,
+                   last_error_code = NULL, version = version + 1, updated_at = NOW()
+             WHERE merchant_order_id = #{merchantOrderId} AND payment_provider = 'ALLPAY'
+               AND submission_status = 'SUBMIT_UNKNOWN' AND settlement_status = 'UNSETTLED'
+               AND (provider_order_id IS NULL OR provider_order_id = #{providerOrderId})
+               AND (provider_status IS NULL OR provider_status IN (0, 1))
+            """)
+    int markAllPayCreated(@Param("merchantOrderId") String merchantOrderId,
+            @Param("paymentUrl") String paymentUrl, @Param("providerOrderId") String providerOrderId);
 
     @Update("""
             UPDATE nx_hdpay_payin_order
@@ -444,7 +469,7 @@ public interface HdPayOrderMapper extends BaseMapper<Object> {
              WHERE i.provider_status = 3
                AND i.processing_status IN ('PROCESSING', 'OBSERVED')
                AND i.updated_at <= #{staleBefore}
-               AND o.settlement_status = 'UNSETTLED'
+               AND o.settlement_status = 'UNSETTLED' AND o.payment_provider = 'HDPAY'
              ORDER BY i.updated_at ASC, i.id ASC
              LIMIT #{limit}
             """)

@@ -1,6 +1,7 @@
 package ffdd.opsconsole.finance.hdpay;
 
 import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /** Fails provider-mode startup before traffic if the expand migration is incomplete. */
@@ -8,6 +9,12 @@ import org.springframework.stereotype.Component;
 public class HdPaySchemaReadiness {
     private final HdPayProperties properties;
     private final HdPayOrderMapper mapper;
+    private AllPayPayInGateway allPay;
+
+    @Autowired
+    void useAllPay(AllPayPayInGateway allPay) {
+        this.allPay = allPay;
+    }
 
     public HdPaySchemaReadiness(HdPayProperties properties, HdPayOrderMapper mapper) {
         this.properties = properties;
@@ -16,12 +23,16 @@ public class HdPaySchemaReadiness {
 
     @PostConstruct
     void verify() {
-        if (!properties.providerMode()) return;
-        if (!properties.ready()) {
+        boolean allPaySelected = allPay != null && allPay.selected();
+        if (!properties.providerMode() && !allPaySelected) return;
+        if (allPaySelected && !allPay.ready()) {
+            throw new IllegalStateException("ALLPAY_CONFIGURATION_INCOMPLETE");
+        }
+        if (properties.providerMode() && !properties.ready()) {
             throw new IllegalStateException("HDPAY_CONFIGURATION_INCOMPLETE");
         }
         if (mapper.countRequiredSchemaTables() != 3
-                || mapper.countRequiredSchemaColumns() != 14
+                || mapper.countRequiredSchemaColumns() != 15
                 || mapper.countRequiredUniqueIndexes() != 6
                 || mapper.countSettlementTargetCheck() != 1
                 || mapper.countCallbackRecoveryIndex() != 1

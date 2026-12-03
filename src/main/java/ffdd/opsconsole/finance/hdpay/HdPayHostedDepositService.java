@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -38,13 +39,31 @@ public class HdPayHostedDepositService {
     private final HdPayOrderMapper mapper;
     private final AuditLogService audit;
     private final ObjectMapper json;
+    private AllPayPayInGateway allPay;
+
+    @Autowired
+    void useAllPay(AllPayPayInGateway allPay) {
+        this.allPay = allPay;
+    }
+
+    private boolean allPaySelected() {
+        return allPay != null && allPay.selected();
+    }
+
+    public boolean newOrderProviderReady() {
+        return allPaySelected() ? allPay.ready() : properties.ready();
+    }
+
+    private boolean hostedOrdersEnabled() {
+        return properties.providerMode() || (allPay != null && allPay.callbackConfigured());
+    }
 
     public ApiResult<Map<String, Object>> paymentConfig() {
         ApiResult<Map<String, Object>> result = legacy.hostedPaymentConfig();
         Map<String, Object> root = copy(result.getData());
         Map<String, Object> vietQr = copy(map(root.get("vietQr")));
         vietQr.put("paymentMode", "hosted");
-        vietQr.put("enabled", Boolean.TRUE.equals(vietQr.get("enabled")) && properties.ready());
+        vietQr.put("enabled", Boolean.TRUE.equals(vietQr.get("enabled")) && newOrderProviderReady());
         root.put("vietQr", vietQr);
         return ApiResult.ok(root);
     }
@@ -92,14 +111,23 @@ public class HdPayHostedDepositService {
                 }
                 throw new BizException(409, "HDPAY_ORDER_NOT_PAYABLE");
             }
-            return submitPending(view, merchantOrderId, amountVnd, clientIp);
+            return submitPending(view, merchantOrderId, amountVnd, clientIp, false);
         }
-        if (existing != null) return ApiResult.ok(resolveOrOverlay(view, existing));
+        if (existing != null) {
+            boolean waitingToSubmit = AllPayPayInGateway.PROVIDER.equals(existing.get("paymentProvider"))
+                    && "PENDING".equals(existing.get("submissionStatus"));
+            if (waitingToSubmit && allPay != null && allPay.ready()
+                    && mapper.authorizeSubmissionIfIntentPayable(merchantOrderId) == 1) {
+                return submitPending(view, merchantOrderId, amountVnd, clientIp, true);
+            }
+            return ApiResult.ok(resolveOrOverlay(view, existing));
+        }
 
-        int inserted = mapper.insertPending(
-                merchantOrderId,
-                amountVnd,
-                submissionRequestHash(merchantOrderId, amountVnd));
+        boolean useAllPay = allPaySelected();
+        String requestHash = submissionRequestHash(merchantOrderId, amountVnd);
+        int inserted = useAllPay
+                ? mapper.insertAllPayPending(merchantOrderId, amountVnd, requestHash)
+                : mapper.insertPending(merchantOrderId, amountVnd, requestHash);
         if (inserted != 1) {
             Map<String, Object> concurrent = mapper.findByMerchantOrderId(merchantOrderId);
             if (concurrent == null) throw new BizException(503, "HDPAY_ORDER_READ_AFTER_WRITE_FAILED");
@@ -110,18 +138,24 @@ public class HdPayHostedDepositService {
             if ("credited".equals(text(refreshed.get("status")))) return ApiResult.ok(refreshed);
             throw new BizException(503, "HDPAY_ORDER_SUBMISSION_STATE_CONFLICT");
         }
-        return submitPending(view, merchantOrderId, amountVnd, clientIp);
+        return submitPending(view, merchantOrderId, amountVnd, clientIp, useAllPay);
     }
 
     private ApiResult<Map<String, Object>> submitPending(
             Map<String, Object> view,
             String merchantOrderId,
             BigDecimal amountVnd,
-            String clientIp) {
+            String clientIp, boolean useAllPay) {
         try {
-            HdPayGateway.PayPage page = gateway.createPayOrder(
-                    new HdPayGateway.CreatePayOrder(merchantOrderId, amountVnd, clientIp));
-            if (mapper.markCreated(merchantOrderId, page.url()) != 1) {
+            int saved;
+            if (useAllPay) {
+                var checkout = allPay.create(merchantOrderId, amountVnd);
+                saved = mapper.markAllPayCreated(merchantOrderId, checkout.url(), checkout.orderNo());
+            } else {
+                var checkout = gateway.createPayOrder(new HdPayGateway.CreatePayOrder(merchantOrderId, amountVnd, clientIp));
+                saved = mapper.markCreated(merchantOrderId, checkout.url());
+            }
+            if (saved != 1) {
                 Map<String, Object> refreshed = refreshCredited(view, merchantOrderId);
                 if ("credited".equals(text(refreshed.get("status")))) return ApiResult.ok(refreshed);
                 throw new BizException(503, "HDPAY_ORDER_STATE_CONFLICT");
@@ -175,14 +209,14 @@ public class HdPayHostedDepositService {
 
     public ApiResult<Map<String, Object>> get(Long userId, String intentNo) {
         ApiResult<Map<String, Object>> result = legacy.get(userId, intentNo);
-        return properties.providerMode() && "hosted".equals(text(result.getData().get("paymentMode")))
+        return hostedOrdersEnabled() && "hosted".equals(text(result.getData().get("paymentMode")))
                 ? ApiResult.ok(overlay(result.getData(), mapper.findByMerchantOrderId(intentNo), false))
                 : result;
     }
 
     public ApiResult<Map<String, Object>> list(Long userId, Integer limit) {
         ApiResult<Map<String, Object>> result = legacy.list(userId, limit);
-        if (!properties.providerMode()) return result;
+        if (!hostedOrdersEnabled()) return result;
         Map<String, Object> root = copy(result.getData());
         Object rawItems = root.get("items");
         if (rawItems instanceof List<?> rows) {
@@ -203,7 +237,7 @@ public class HdPayHostedDepositService {
 
     public ApiResult<Map<String, Object>> cancel(
             Long userId, String intentNo, String idempotencyKey, Long expectedVersion) {
-        if (properties.providerMode()) {
+        if (hostedOrdersEnabled()) {
             String targetOrderNo = legacy.hostedCancellationTarget(userId, intentNo);
             Map<String, Object> provider = mapper.findByMerchantOrderId(intentNo);
             if (provider != null && (isSubmissionUnknown(provider)
@@ -250,7 +284,9 @@ public class HdPayHostedDepositService {
             if (awaitingPayment && beforeExpiry
                     && "UNSETTLED".equals(provider.get("settlementStatus"))
                     && (provider.get("providerStatus") == null || "1".equals(providerStatus))
-                    && properties.isTrustedPaymentPage(url)) {
+                    && (AllPayPayInGateway.PROVIDER.equals(provider.get("paymentProvider"))
+                            ? allPay != null && allPay.trustsCheckout(url)
+                            : properties.isTrustedPaymentPage(url))) {
                 result.put("paymentUrl", url);
                 return result;
             }
@@ -297,7 +333,7 @@ public class HdPayHostedDepositService {
             if (!"credited".equals(text(refreshed.get("status")))) throw new BizException(503, "HDPAY_ORDER_STATE_CONFLICT");
             return overlay(refreshed, provider, false);
         }
-        if (!isSubmissionUnknown(provider)) {
+        if (!isSubmissionUnknown(provider) || AllPayPayInGateway.PROVIDER.equals(provider.get("paymentProvider"))) {
             return overlay(canonical, provider, true);
         }
         if (!"UNSETTLED".equals(text(provider.get("settlementStatus")))) {
@@ -355,7 +391,7 @@ public class HdPayHostedDepositService {
     }
 
     private void requireReady() {
-        if (!properties.ready()) throw new BizException(503, "HDPAY_CONFIGURATION_INCOMPLETE");
+        if (!newOrderProviderReady()) throw new BizException(503, "HDPAY_CONFIGURATION_INCOMPLETE");
     }
 
     private void recordCreateRejection(String intentNo, String reason, Map<String, Object> provider) {

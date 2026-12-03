@@ -119,7 +119,7 @@ public class OpsFinanceChannelsService {
                     || !(deposit.get("maxDepositUsdt") instanceof BigDecimal maximum) || minimum.compareTo(maximum) > 0) {
                 return READ_FAILED;
             }
-            return known(hdPay.ready());
+            return known(hostedDeposit.newOrderProviderReady());
         });
         var result = switchResult(toggle, "VIETQR_CHANNEL_UNAVAILABLE");
         if (result == null) result = readinessResult(readiness, "HDPAY_CONFIGURATION_INCOMPLETE");

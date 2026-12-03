@@ -137,6 +137,12 @@ nexion:
       tron-request-min-interval-ms: ${NEXION_CREGIS_TRON_REQUEST_MIN_INTERVAL_MS:500}
       deposit-confirmations: ${NEXION_CREGIS_DEPOSIT_CONFIRMATIONS:15}
       chain-scan-blocks: ${NEXION_CREGIS_CHAIN_SCAN_BLOCKS:500}
+    allpay:
+      enabled: ${NEXION_ALLPAY_PAY_IN_ENABLED:false}
+      merchant-id: ${NEXION_ALLPAY_MERCHANT_ID:}
+      key: ${NEXION_ALLPAY_PAY_IN_KEY:}
+      callback-url: ${NEXION_ALLPAY_CALLBACK_URL:}
+      bank-code: ${NEXION_ALLPAY_BANK_CODE:ACB}
     hdpay:
       # DISABLED preserves the existing manual VietQR rail. PROVIDER enables
       # hosted BANKQR order creation only when every server-side field is ready.

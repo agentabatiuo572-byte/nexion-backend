@@ -35,6 +35,10 @@ final class PublicTestDeploymentSafety {
         if (!RuntimeProfile.DEV.equals(RuntimeProfile.requireSingle(environment))) {
             throw new IllegalStateException("PUBLIC_TEST_REQUIRES_DEV");
         }
+        if (environment.getProperty("nexion.finance.allpay.enabled", Boolean.class, false)
+                && !environment.getProperty("nexion.deployment.allpay-pay-in-approved", Boolean.class, false)) {
+            throw new IllegalStateException("PUBLIC_TEST_ALLPAY_PAY_IN_APPROVAL_REQUIRED");
+        }
         // HDPay pay-in and payout share the explicitly enabled provider transport.
         // All unrelated TEST policy pins remain unchanged.
         policy().forEach((key, expected) -> {
