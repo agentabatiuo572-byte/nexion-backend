@@ -625,6 +625,7 @@ $migrations = @(
   (Join-Path $root "scripts\migrations\20261202_b189_cregis_risk_alert_chain_fields.sql")
   (Join-Path $root "scripts\migrations\20261203_b204_performance_export_menu.sql")
   (Join-Path $root "scripts\migrations\20261203_b209_d8_menu.sql")
+  (Join-Path $root "scripts\migrations\20261203_bug514_i4_i5_permission_menu.sql")
 )
 
 # Retirement invariant: the normal dev/prod startup chain can apply canonical
