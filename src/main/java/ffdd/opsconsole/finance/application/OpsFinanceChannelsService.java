@@ -285,6 +285,10 @@ public class OpsFinanceChannelsService {
             return supplier.get();
         } catch (BizException | DataAccessException unavailable) {
             return READ_FAILED;
+        } catch (IllegalStateException invalidSource) {
+            if ("FINANCE_DATA_ENCRYPTION_KEY_REQUIRED".equals(invalidSource.getMessage())
+                    || "PURCHASE_PAYMENT_POLICY_CORRUPT".equals(invalidSource.getMessage())) return READ_FAILED;
+            throw invalidSource;
         }
     }
 
