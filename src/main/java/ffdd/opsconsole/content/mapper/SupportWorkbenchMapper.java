@@ -19,7 +19,7 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
         WITH facts AS (
           SELECT u.id customerId,CAST(u.id AS CHAR) customerNo,u.nickname,u.avatar_url customerAvatarKey,
             a.id assignmentId,a.version assignmentVersion,a.agent_admin_id agentAdminId,a.starts_at assignmentStartsAt,
-            COALESCE(ad.nickname,ad.username) agentName,
+            COALESCE(NULLIF(TRIM(ad.nickname),''),ad.username) agentName,ad.username agentAccount,
             av.avatar_asset_id advisorAvatarAssetId,av.avatar_version advisorAvatarVersion,
             COALESCE(p.enabled,1) enabled,COALESCE(p.version,1) preferenceVersion,p.reason stoppedReason,
             (SELECT MAX(e.occurred_at) FROM nx_support_activity_event e
