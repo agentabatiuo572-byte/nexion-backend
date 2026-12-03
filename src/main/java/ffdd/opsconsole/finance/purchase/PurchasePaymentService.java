@@ -293,7 +293,7 @@ public class PurchasePaymentService {
         user(owner,false);
         if (!"TRIAL_CONVERT".equals(kind)) {
             requireNoActiveIntent(owner, kind, payload, Map.of());
-            requireBankPaymentOpen(method, false);
+            if (!"CAPACITY_REPLACE".equals(kind)) requireBankPaymentOpen(method, false);
             requireDirectMethod(kind, method);
         }
         if ("CAPACITY_REPLACE".equals(kind)) throw new BizException(409,"CAPACITY_REPLACEMENT_PURCHASE_RETIRED");
