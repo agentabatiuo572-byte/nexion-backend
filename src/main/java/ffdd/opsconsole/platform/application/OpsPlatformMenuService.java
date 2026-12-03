@@ -18,6 +18,7 @@ import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
+import ffdd.opsconsole.shared.security.SuperAdminAuthorization;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -34,6 +35,8 @@ import java.util.HexFormat;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
@@ -49,6 +52,8 @@ public class OpsPlatformMenuService {
     private final AuditLogService auditLogService;
     private final AdminIdempotencyService idempotencyService;
     private final Clock clock;
+    @Autowired
+    private SuperAdminAuthorization superAdmins;
 
     public ApiResult<PlatformMenuTreeOverview> overview() {
         List<AdminMenuEntity> all = menuMapper.selectAllActive();
@@ -72,6 +77,9 @@ public class OpsPlatformMenuService {
     @Transactional
     @SuppressWarnings("unchecked")
     public ApiResult<MenuNodeView> createNode(String idempotencyKey, PlatformMenuNodeCreateRequest request) {
+        if (request != null && !StringUtils.hasText(request.parentCode()) && !isSuperAdmin()) {
+            return ApiResult.fail(403, "MENU_SUPER_ADMIN_REQUIRED");
+        }
         ApiResult<Void> guard = requireMutation(idempotencyKey,
                 request == null ? null : request.reason(), actor(request == null ? null : request.operator()));
         if (guard != null) {
@@ -132,22 +140,32 @@ public class OpsPlatformMenuService {
         if (guard != null) {
             return ApiResult.fail(guard.getCode(), guard.getMessage());
         }
+        AdminMenuEntity entity = loadActiveForUpdate(menuId);
+        if (entity != null && entity.getParentId() == null && !isSuperAdmin()) {
+            return ApiResult.fail(403, "MENU_SUPER_ADMIN_REQUIRED");
+        }
         @SuppressWarnings("unchecked")
         ApiResult<MenuNodeView> result = (ApiResult<MenuNodeView>) idempotent(
                 "A7_MENU_UPDATE:" + menuId, idempotencyKey, request,
-                () -> updateNodeOnce(menuId, idempotencyKey, request));
+                () -> updateNodeOnce(entity, idempotencyKey, request));
         return result;
     }
 
-    /** Retired pages (K6 Janus C2, M2 ticket desk) cannot be recreated or re-pointed to by any menu node. */
-    private static boolean retiredMenu(String menuCode, String routePath) {
-        return menuCode != null && java.util.Set.of("K6", "MENU_RISK_K6", "M2", "MENU_SERVICE_M2").contains(menuCode)
-                || routePath != null && java.util.Set.of("/risk/janus-c2", "/service/tickets").contains(routePath);
+    /** Retired pages cannot be recreated or re-pointed to by any menu node. */
+    private boolean retiredMenu(String menuCode, String routePath) {
+        if (menuCode != null && java.util.Set.of("K6", "MENU_RISK_K6", "M2", "MENU_SERVICE_M2").contains(menuCode)
+                || routePath != null && java.util.Set.of("/risk/janus-c2", "/service/tickets").contains(routePath)) {
+            return true;
+        }
+        if ("D7".equals(menuCode) || "MENU_FINANCE_D7".equals(menuCode) || "/finance/payout-vnd".equals(routePath)) {
+            AdminMenuEntity d7 = menuMapper.selectByMenuCodeForUpdate("D7");
+            return d7 != null && Integer.valueOf(1).equals(d7.getIsDeleted());
+        }
+        return false;
     }
 
-    private ApiResult<MenuNodeView> updateNodeOnce(Long menuId, String idempotencyKey,
+    private ApiResult<MenuNodeView> updateNodeOnce(AdminMenuEntity entity, String idempotencyKey,
                                                    PlatformMenuNodeUpdateRequest request) {
-        AdminMenuEntity entity = loadActiveForUpdate(menuId);
         if (entity == null) {
             return ApiResult.fail(404, "MENU_NODE_NOT_FOUND");
         }
@@ -198,13 +216,16 @@ public class OpsPlatformMenuService {
             return rejectMutation(entity, "UPDATE", 409, "MENU_VERSION_STALE",
                     request.reason(), request.operator(), idempotencyKey, Map.of());
         }
-        audit("A7_MENU_NODE_UPDATED", menuId.toString(), request.reason(), request.operator(), idempotencyKey,
+        audit("A7_MENU_NODE_UPDATED", entity.getId().toString(), request.reason(), request.operator(), idempotencyKey,
                 Map.of("menuCode", entity.getMenuCode()));
         return ApiResult.ok(toView(entity));
     }
 
     @Transactional
     public ApiResult<Void> deleteNode(Long menuId, String idempotencyKey, AdminAccountActionRequest request) {
+        if (!isSuperAdmin()) {
+            return ApiResult.fail(403, "MENU_SUPER_ADMIN_REQUIRED");
+        }
         ApiResult<Void> guard = requireMutation(idempotencyKey,
                 request == null ? null : request.reason(), actor(request == null ? null : request.operator()));
         if (guard != null) {
@@ -221,6 +242,9 @@ public class OpsPlatformMenuService {
         AdminMenuEntity entity = loadActiveForUpdate(menuId);
         if (entity == null) {
             return ApiResult.fail(404, "MENU_NODE_NOT_FOUND");
+        }
+        if ("D7".equals(entity.getMenuCode())) {
+            return ApiResult.fail(409, "MENU_D7_RETIREMENT_REQUIRES_CUTOVER");
         }
         ApiResult<Void> versionGuard = requireVersion(request.expectedVersion(), versionOf(entity));
         if (versionGuard != null) {
@@ -346,6 +370,10 @@ public class OpsPlatformMenuService {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "OPERATOR_REQUIRED");
         }
         return null;
+    }
+
+    private boolean isSuperAdmin() {
+        return superAdmins.isSuperAdmin(SecurityContextHolder.getContext().getAuthentication());
     }
 
     private void audit(String action, String resourceId, String reason, String operator,

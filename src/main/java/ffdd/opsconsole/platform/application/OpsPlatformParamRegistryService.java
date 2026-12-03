@@ -28,6 +28,15 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class OpsPlatformParamRegistryService {
     private static final DateTimeFormatter ISO = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
+    private static final Owner CHANNEL_MANAGEMENT = new Owner("D", "D8", "通道管理", "/finance/channels");
+    private static final String BANK_TOPUP_SWITCH = "finance.topup.channel.vietqr.enabled";
+    private static final Set<String> CHANNEL_SWITCHES = Set.of("finance.payout.vnd.operator-enabled",
+            "finance.purchase.payment.hdpay-bank.operator-enabled");
+    private static final Set<String> MOVED_CHANNEL_KEYS = Set.of(
+            BANK_TOPUP_SWITCH, "finance.payout_vnd.values", "finance.payout_vnd.version", "finance.payout_vnd.provider_ready",
+            "withdrawal.bep20.enabled", "withdrawal.erc20.enabled", "withdrawal.trc20.enabled",
+            "withdrawal.network_confirm_fee_usd.bep20", "withdrawal.network_confirm_fee_usd.erc20",
+            "withdrawal.network_confirm_fee_usd.trc20", "withdrawal.nex_fee_offset_rate", "withdrawal.min_usdt");
     private static final Map<String, String> DOMAIN_LABELS = Map.ofEntries(
             Map.entry("A", "平台基础"),
             Map.entry("B", "运营总览"),
@@ -56,6 +65,7 @@ public class OpsPlatformParamRegistryService {
     private final PlatformSystemHealthProvider healthProvider;
 
     public ApiResult<PlatformParamRegistryOverview> overview() {
+        boolean directoryMoved = configSource.channelDirectoryMoved();
         LinkedHashMap<String, PlatformParamRegistryRow> rows = new LinkedHashMap<>();
         Map<String, Boolean> configMirrors = new LinkedHashMap<>();
         Set<String> inconsistentConfigKeys = new LinkedHashSet<>();
@@ -63,6 +73,7 @@ public class OpsPlatformParamRegistryService {
         for (PlatformConfigItem item : configSource.findAllActive()) {
             String key = item.configKey();
             if (key != null && (key.equals("E.compute.computeShareEnabled")
+                    || key.equals("platform.release.d8.cutover")
                     || key.equals("platform.compute.download.allowedTargets")
                     || key.startsWith("E.compute.gpuTier.") || key.startsWith("E.compute.download.")
                     || key.equals("wallet.dual-ledger.thresholds.version")
@@ -78,7 +89,7 @@ public class OpsPlatformParamRegistryService {
                     && item.configKey().matches("h9\\.sb\\.[A-Za-z0-9][A-Za-z0-9._-]{7,95}\\.(v|data)")) {
                 continue;
             }
-            PlatformParamRegistryRow row = fromConfig(item);
+            PlatformParamRegistryRow row = fromConfig(item, directoryMoved);
             if (row == null) {
                 // An unregistered family must not disclose values or take down known parameters.
                 unmappedConfigCount++;
@@ -87,17 +98,26 @@ public class OpsPlatformParamRegistryService {
             mergeConfig(rows, row, key != null && key.startsWith("wallet.withdrawal."),
                     configMirrors, inconsistentConfigKeys);
         }
+        if (directoryMoved) {
+            for (var parameter : configSource.findChannelParameters()) {
+                merge(rows, channelRow(parameter));
+            }
+            if (!rows.containsKey(BANK_TOPUP_SWITCH)) {
+                merge(rows, channelRow(new PlatformParamRegistrySource.ChannelParameter(
+                        BANK_TOPUP_SWITCH, "true", "BOOLEAN", "AppVietQrIntentService", null)));
+            }
+        }
         for (String field : List.of("allowReplacement", "minReplacementIntervalDays", "replacementWindowDays", "maxReplacementsInWindow")) {
             String key = ComputeConfigRegistry.phoneBindingKey(field);
             if (!rows.containsKey(key)) {
                 merge(rows, fromConfig(new PlatformConfigItem(null, key, ComputeConfigRegistry.defaultValue(key),
-                        "STRING", ComputeConfigRegistry.CONFIG_GROUP, "ADMIN", "默认值", 1, null, null)));
+                        "STRING", ComputeConfigRegistry.CONFIG_GROUP, "ADMIN", "默认值", 1, null, null), directoryMoved));
             }
         }
         String phonePolicyKey = "E.compute.phoneCalibration.policy";
         if (!rows.containsKey(phonePolicyKey)) {
             merge(rows, fromConfig(new PlatformConfigItem(null, phonePolicyKey,
-                    "{\"revision\":0,\"current\":null,\"scheduled\":null}", "JSON", "e6_compute", "ADMIN", "尚未发布", 1, null, null)));
+                    "{\"revision\":0,\"current\":null,\"scheduled\":null}", "JSON", "e6_compute", "ADMIN", "尚未发布", 1, null, null), directoryMoved));
         }
         int configCount = rows.size();
 
@@ -136,10 +156,20 @@ public class OpsPlatformParamRegistryService {
                 ordered, stats, sources, LocalDateTime.now().format(ISO)));
     }
 
-    private PlatformParamRegistryRow fromConfig(PlatformConfigItem item) {
+    private PlatformParamRegistryRow channelRow(PlatformParamRegistrySource.ChannelParameter parameter) {
+        String key = parameter.configKey();
+        return new PlatformParamRegistryRow(key, displayName(key, CHANNEL_MANAGEMENT),
+                A5ParameterUsageCatalog.usage(key).description(), "D", DOMAIN_LABELS.get("D"),
+                CHANNEL_MANAGEMENT.code(), CHANNEL_MANAGEMENT.label(), CHANNEL_MANAGEMENT.route(),
+                parameter.configValue(), parameter.valueType(), unitFor(key), parameter.source(), "READY",
+                parameter.updatedAt() == null ? "默认值" : parameter.updatedAt().format(ISO),
+                true, true, false, "", false);
+    }
+
+    private PlatformParamRegistryRow fromConfig(PlatformConfigItem item, boolean directoryMoved) {
         String rawKey = required(item.configKey(), "A5_CONFIG_KEY_REQUIRED");
         String canonicalKey = canonicalConfigKey(rawKey);
-        Owner owner = ownerFor(item.configGroup(), canonicalKey);
+        Owner owner = ownerFor(item.configGroup(), canonicalKey, directoryMoved);
         if (owner == null) return null;
         String displayName = displayName(canonicalKey, owner);
         boolean secret = isSecretKey(canonicalKey);
@@ -393,9 +423,12 @@ public class OpsPlatformParamRegistryService {
         return trimmed.startsWith("wallet.withdrawal.") ? trimmed.substring("wallet.".length()) : trimmed;
     }
 
-    private Owner ownerFor(String groupValue, String keyValue) {
+    private Owner ownerFor(String groupValue, String keyValue, boolean directoryMoved) {
         String group = lower(groupValue);
         String key = lower(keyValue);
+        if (CHANNEL_SWITCHES.contains(key) || directoryMoved && MOVED_CHANNEL_KEYS.contains(key)) {
+            return CHANNEL_MANAGEMENT;
+        }
         if (OpsPlatformConfigService.isK1RegistrationParam(key)) {
             return new Owner("K", "K1", "多账户风险排查", "/risk/multi-account");
         }
@@ -472,7 +505,7 @@ public class OpsPlatformParamRegistryService {
             return new Owner("K", "K1", "多账户风险排查", "/risk/multi-account");
         }
         if (key.startsWith("payout.")) {
-            return new Owner("D", "D5", "USDT 提现参数", "/finance/params");
+            return new Owner("D", "D5", directoryMoved ? "提现规则" : "USDT 提现参数", "/finance/params");
         }
         if (key.startsWith("treasury.d3.")) {
             return new Owner("D", "D3", "资金储备与应付款", "/finance/pool");
@@ -502,7 +535,7 @@ public class OpsPlatformParamRegistryService {
             return new Owner("G", "G3", "UVT价格管理", "/finance-products/market");
         }
         if (key.startsWith("withdrawal.")) {
-            return new Owner("D", "D5", "USDT 提现参数", "/finance/params");
+            return new Owner("D", "D5", directoryMoved ? "提现规则" : "USDT 提现参数", "/finance/params");
         }
         return null;
     }
@@ -519,6 +552,22 @@ public class OpsPlatformParamRegistryService {
         if (ComputeConfigRegistry.coeffKey("h5BaseFactor").equals(key)) return "H5 基础托管系数（已退役）";
         if (ComputeConfigRegistry.coeffKey("continuityFullHours").equals(key)) return "连续在线满额时长（已退役）";
         String normalized = lower(key);
+        String channelName = switch (normalized) {
+            case BANK_TOPUP_SWITCH -> "银行卡 · 充值开关";
+            case "finance.topup.channel.vietqr.per_tx_limit_usd" -> "银行卡 · 单笔充值上限";
+            case "finance.purchase.payment.policy.hdpay-bank" -> "银行卡 · 订单付款政策";
+            case "finance.purchase.payment.policy.usdt" -> "USDT · 订单付款政策";
+            case "finance.cregis.deposit.bep20.enabled" -> "BEP20 · Cregis 收款开关";
+            case "finance.cregis.deposit.erc20.enabled" -> "ERC20 · Cregis 收款开关";
+            case "finance.cregis.deposit.trc20.enabled" -> "TRC20 · Cregis 收款开关";
+            case "finance.cregis.payout.enabled" -> "Cregis 公共出款总闸";
+            case "finance.cregis.deposit.policy" -> "USDT 共同充值规则";
+            case "finance.payout_vnd.values" -> "银行卡 · 提现参数";
+            case "finance.payout.vnd.operator-enabled" -> "银行卡 · 提现开关";
+            case "finance.purchase.payment.hdpay-bank.operator-enabled" -> "银行卡 · 订单付款开关";
+            default -> null;
+        };
+        if (channelName != null) return channelName;
         if (normalized.startsWith("finance.topup.channel.")) {
             String[] parts = key.split("\\.");
             String channel = parts.length > 3 ? parts[3].toUpperCase(Locale.ROOT) : "充值";

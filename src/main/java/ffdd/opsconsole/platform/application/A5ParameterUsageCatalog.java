@@ -45,6 +45,15 @@ final class A5ParameterUsageCatalog {
             auth.session.idle_ttl_days|应用会话允许的空闲期限，单位天。|AppSingleSessionService; CurrentAppSessionService
             finance.topup.card.cardRetryLimit|仅管理统计：用于财务卡失败风险分类阈值，不是当前在线充值重试拦截。|OpsFinanceService
             finance.topup.psp.primary|仅管理展示：主支付服务商名称，不表示 App 实际走该通道。|OpsFinanceService
+            finance.topup.channel.vietqr.enabled|银行卡充值运营开关。仅在未配置该键时使用原有开启默认值。|AppVietQrIntentService
+            finance.topup.channel.vietqr.per_tx_limit_usd|银行卡单笔充值上限，单位 USD。|OpsVietnamPaymentService; AppVietQrIntentService
+            finance.purchase.payment.policy.hdpay-bank|银行卡订单付款的费用和最低充值金额配置。|PurchasePaymentPolicyService
+            finance.purchase.payment.policy.usdt|订单付款政策的 USDT 各网络费用配置；最低充值金额读取共同充值规则。|PurchasePaymentPolicyService
+            finance.cregis.deposit.bep20.enabled|Cregis BEP20 的运营收款开关。|CregisDepositSwitchService; CregisDepositService
+            finance.cregis.deposit.erc20.enabled|Cregis ERC20 的运营收款开关。|CregisDepositSwitchService; CregisDepositService
+            finance.cregis.deposit.trc20.enabled|Cregis TRC20 的运营收款开关。|CregisDepositSwitchService; CregisDepositService
+            finance.cregis.payout.enabled|Cregis 公共出款总闸的运营值；实际出款仍需满足各网络的业务条件。|CregisDepositSwitchService; CregisPayoutControl
+            finance.cregis.deposit.policy|BEP20、ERC20、TRC20 共用的最低充值额、固定手续费和配置确认数。|CregisDepositPolicyService
             treasury.d3.forecast-config|D3 当前预测模型配置。|OpsTreasuryService
             treasury.d3.forecast-config.active-version|D3 当前生效的预测配置版本。|OpsTreasuryService
             treasury.d3.forecast-config.pending|D3 等待生效的预测模型配置。|OpsTreasuryService
@@ -54,7 +63,7 @@ final class A5ParameterUsageCatalog {
             withdrawal.bep20.enabled|BEP20 提现通道开关；提现提交按网络检查。|AppWithdrawalService
             withdrawal.erc20.enabled|ERC20 提现通道开关；提现提交按网络检查。|AppWithdrawalService
             withdrawal.trc20.enabled|TRC20 提现通道开关；提现提交按网络检查。|AppWithdrawalService
-            withdrawal.d5.version|D5 提现配置版本号；报价和提交使用服务端的策略版本。|OpsFinanceService; AppWithdrawalService
+            withdrawal.d5.version|提现规则与链上提现通道共用配置版本；报价和提交使用服务端的策略版本。|OpsFinanceService; AppWithdrawalService
             withdrawal.daily_count_limit|用户每日提现次数上限。|AppWithdrawalService
             withdrawal.max_balance_pct|单次提现允许取用可用余额的最大比例。|AppWithdrawalService
             withdrawal.network_confirm_fee_usd.bep20|BEP20 提现固定网络费用的配置额，单位 USDT。|AppWithdrawalService
@@ -65,8 +74,11 @@ final class A5ParameterUsageCatalog {
             withdrawal.payout_sla_hours|提现处理时限，单位小时；由持有截止时间加该时长计算最迟处理时刻。|AppWithdrawalService
             withdrawal.address_effective_delay_hours|链上提现地址首次绑定或更换成功后，到地址生效的小时数。|OpsFinanceService; AppPayoutAddressService
             withdrawal.address_change_cooldown_days|链上提现地址保存成功后，到允许再次更换的天数。|OpsFinanceService; AppPayoutAddressService
-            finance.payout_vnd.values|越南盾提现配置的字段集合，按 D7 配置服务解析。|PayoutVndConfigService
-            finance.payout_vnd.version|越南盾提现配置版本，供 D7 读取和更新校验。|PayoutVndConfigService
+            finance.payout_vnd.values|银行卡提现配置，包括卖出价差、报价有效期、重新报价容差、手续费率、最低和最高手续费、最小和最大提现额。|PayoutVndConfigService
+            finance.payout_vnd.version|银行卡提现配置版本，供读取和更新校验。|PayoutVndConfigService
+            finance.payout_vnd.provider_ready|已退役：旧银行卡出款就绪记录；实际就绪以出款配置和接入状态为准。|PayoutVndConfigService
+            finance.payout.vnd.operator-enabled|银行卡提现的运营开关，控制新报价、首次提交和待首次派发的订单。|BankWithdrawalService; PayoutVndConfigService
+            finance.purchase.payment.hdpay-bank.operator-enabled|银行卡订单付款运营开关，控制新报价和首次建单。|PurchasePaymentPolicyService; PurchasePaymentService
             store.bundle.discount.2.rate|组合购达到两件时使用的折扣配置（比例）。|BundleDiscountPolicy
             store.bundle.discount.3.rate|组合购达到三件时使用的折扣配置（比例）。|BundleDiscountPolicy
             store.bundle.discount.4plus.rate|组合购达到四件及以上时使用的折扣配置（比例）。|BundleDiscountPolicy
@@ -129,7 +141,7 @@ final class A5ParameterUsageCatalog {
             withdrawal.fee_rate|仅管理兼容：提现通用网络费用比例配置；链上提交实际按配置的网络固定确认费读取。|OpsFinanceService; AppWithdrawalService
             withdrawal.fee_min_usdt|仅管理兼容：提现通用最低网络费配置，单位 USDT；不冒充当前链上提交的固定确认费。|OpsFinanceService; AppWithdrawalService
             withdrawal.fee_max_usdt|仅管理兼容：提现通用最高网络费配置，单位 USDT；不冒充当前链上提交的固定确认费。|OpsFinanceService; AppWithdrawalService
-            withdrawal.min_usdt|D5 管理的链上最低提现金额，适用于 TRC20、BEP20、ERC20 的报价与新单提交，单位 USDT。|OpsFinanceService; AppWithdrawalService
+            withdrawal.min_usdt|链上最低提现金额，适用于 TRC20、BEP20、ERC20 的报价与新单提交，单位 USDT。|OpsFinanceService; AppWithdrawalService
             E.task.queueSaturation|任务计价计算读取的队列饱和度系数；管理端在计算任务价格时应用该系数。|OpsDeviceService
             team.ui.F.vrank.permanent|团队等级的保持开关；晋升引擎读取是否不降级。|VRankPromotionEngine
             wallet.nex_market.control.active_day_index|已经生效的行情曲线日序号，用于读取当前帧，不是日期。|OpsNexMarketService

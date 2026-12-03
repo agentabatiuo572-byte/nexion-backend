@@ -5405,6 +5405,24 @@
               }
             ]
           },
+          "approvedByAdmin": {
+            "$ref": "#/components/schemas/PromotionVersionAdminIdentity"
+          },
+          "publishedByAdmin": {
+            "$ref": "#/components/schemas/PromotionVersionAdminIdentity"
+          },
+          "canReview": {
+            "type": "boolean",
+            "description": "Whether the current administrator can approve or reject this pending candidate."
+          },
+          "reviewBlockCode": {
+            "type": ["string", "null"],
+            "description": "Business code for the current review restriction. Null when review is allowed."
+          },
+          "canWithdraw": {
+            "type": "boolean",
+            "description": "Whether the current administrator is the submitter of this pending candidate and can withdraw it."
+          },
           "policyResolutionErrors": {
             "type": "array",
             "items": {
@@ -5452,6 +5470,16 @@
             }
           }
         ]
+      },
+      "PromotionVersionAdminIdentity": {
+        "type": ["object", "null"],
+        "properties": {
+          "id": { "type": "integer", "minimum": 1 },
+          "displayName": { "type": "string" },
+          "username": { "type": "string" }
+        },
+        "required": ["id", "displayName", "username"],
+        "additionalProperties": false
       },
       "Promotion": {
         "type": "object",

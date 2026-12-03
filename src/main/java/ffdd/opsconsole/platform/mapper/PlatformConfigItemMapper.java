@@ -2,6 +2,7 @@ package ffdd.opsconsole.platform.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.platform.domain.PlatformConfigItem;
+import ffdd.opsconsole.platform.domain.PlatformParamRegistrySource.ChannelParameter;
 import ffdd.opsconsole.platform.infrastructure.PlatformConfigItemEntity;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
@@ -11,6 +12,45 @@ import java.util.List;
 import java.util.Map;
 
 public interface PlatformConfigItemMapper extends BaseMapper<PlatformConfigItemEntity> {
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_config_item
+                WHERE config_key='platform.release.d8.cutover' AND status=1 AND is_deleted=0
+                  AND JSON_EXTRACT(config_value,'$.phase')=3)
+            """)
+    boolean channelDirectoryMoved();
+
+    @Select("""
+            SELECT 'finance.topup.channel.vietqr.per_tx_limit_usd' AS configKey,
+                   CAST(per_tx_limit_usd AS CHAR) AS configValue,'NUMBER' AS valueType,
+                   'nx_vietqr_config' AS source,updated_at AS updatedAt
+              FROM nx_vietqr_config WHERE id=1 AND is_deleted=0
+            UNION ALL
+            SELECT CONCAT('finance.purchase.payment.policy.',IF(c.method='HDPAY_BANK','hdpay-bank','usdt')),
+                   CAST(JSON_ARRAYAGG(CASE WHEN c.method='HDPAY_BANK' THEN c.policy
+                        ELSE JSON_REMOVE(c.policy,'$.minTopupPrincipal') END) AS CHAR),
+                   'JSON','nx_purchase_payment_policy',p.updated_at
+              FROM nx_purchase_payment_policy p
+              JOIN JSON_TABLE(p.policy_json,'$[*]' COLUMNS (
+                   method VARCHAR(32) PATH '$.paymentMethod', policy JSON PATH '$')) c
+             WHERE p.id=1 AND c.method IN ('HDPAY_BANK','CREGIS_USDT_BSC','CREGIS_USDT_ERC20','CREGIS_USDT_TRC20')
+             GROUP BY CONCAT('finance.purchase.payment.policy.',IF(c.method='HDPAY_BANK','hdpay-bank','usdt')),p.updated_at
+            UNION ALL
+            SELECT CONCAT('finance.cregis.deposit.',LOWER(network),'.enabled'),
+                   IF(deposit_enabled=1,'true','false'),'BOOLEAN','nx_cregis_network_switch',updated_at
+              FROM nx_cregis_network_switch WHERE network IN ('BEP20','ERC20','TRC20')
+            UNION ALL
+            SELECT 'finance.cregis.payout.enabled',IF(payout_enabled=1,'true','false'),
+                   'BOOLEAN','nx_cregis_provision_gate',updated_at
+              FROM nx_cregis_provision_gate WHERE id=1
+            UNION ALL
+            SELECT 'finance.cregis.deposit.policy',CAST(JSON_OBJECT(
+                   'version',version,'minDepositUsdt',min_deposit_usdt,'feeUsdt',fee_usdt,
+                   'confirmations',confirmations) AS CHAR),'JSON','nx_cregis_deposit_policy',created_at
+              FROM nx_cregis_deposit_policy
+             WHERE version=(SELECT MAX(version) FROM nx_cregis_deposit_policy)
+            """)
+    List<ChannelParameter> selectChannelParameters();
+
     @Select("""
             SELECT config_key, config_value FROM nx_config_item
              WHERE config_key IN ('auth.session.access_ttl_hours', 'auth.session.refresh_ttl_days',

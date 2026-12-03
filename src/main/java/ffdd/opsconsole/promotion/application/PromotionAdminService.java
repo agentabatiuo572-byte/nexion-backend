@@ -6,11 +6,13 @@ import ffdd.opsconsole.platform.application.A2RuntimePolicy;
 import ffdd.opsconsole.shared.audit.*;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
+import ffdd.opsconsole.shared.security.SuperAdminAuthorization;
 import java.math.*;
 import java.time.*;
 import java.util.*;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import static ffdd.opsconsole.promotion.domain.PromotionValues.*;
@@ -35,6 +37,8 @@ public class PromotionAdminService {
     private final PromotionAccountSampleService accountSamples;
     @lombok.NonNull
     private final ffdd.opsconsole.device.application.TestCloudActivationAdmission testCloudAdmission;
+    @Autowired
+    private SuperAdminAuthorization superAdmins;
 
     public static long actor(){
         var auth=SecurityContextHolder.getContext().getAuthentication();
@@ -120,9 +124,59 @@ public class PromotionAdminService {
         var result=values("activityId",id,"eventCode",p.get("event_code"),"revision",number(p.get("revision")),"state",effectiveLifecycle(p.get("status"),config,asOf),"activeVersion",p.get("active_version"),"draftVersion",p.get("draft_version"),"draftVersionState",draft==null?null:draft.get("status"),
             "name",config.get("name"),"category",config.get("category"),"template",config.get("template"),"startsAt",config.get("startsAt"),"endsAt",config.get("endsAt"),"displayTimezone",config.get("displayTimezone"),"updatedAt",time(p.get("updated_at")),
             "impact",impact,"reserved",impact.get("reserved"),"issued",impact.get("issued"),"unresolved",impact.get("unresolved"),"asOf",asOf.toString(),"serverTime",asOf.toString(),"fixture",!text(p.get("fixture_run_id")).isEmpty());
-        if(detail){result.put("deleted",p.get("deleted_at")!=null);result.put("current",current==null?null:version(id,number(current)));}return result;
+        if(detail){
+            result.put("deleted",p.get("deleted_at")!=null);
+            var currentRow=current==null?null:(draft!=null?draft:db.version(id,number(current),false));
+            result.put("current",currentRow==null?null:versionViews(id,p,List.of(currentRow)).get(0));
+        }
+        return result;
     }
-    public Map<String,Object> version(String id,long version){db.activity(id,false);var v=db.version(id,version,false);return values("activityId",id,"version",version,"revision",number(v.get("revision")),"state",v.get("status"),"contentHash",v.get("content_hash"),"draft",parse(v.get("contract_json")),"approvedBy",nullableText(v.get("approved_by")),"approvedAt",time(v.get("approved_at")),"publishedBy",nullableText(v.get("published_by")),"publishedAt",time(v.get("published_at")),"policyResolutionErrors",List.of());}
+    @org.springframework.transaction.annotation.Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Map<String,Object> version(String id,long version){
+        return versionViews(id,db.activity(id,false),List.of(db.version(id,version,false))).get(0);
+    }
+    private List<Map<String,Object>> versionViews(String id,Map<String,Object> activity,List<Map<String,Object>> rows){
+        var adminIds=new LinkedHashSet<Long>();
+        for(var row:rows){
+            adminIds.add(PromotionPolicyService.approvedById(row.get("approved_by")));
+            adminIds.add(PromotionPolicyService.approvedById(row.get("published_by")));
+        }
+        adminIds.remove(null);
+        var identities=policies.identities(List.copyOf(adminIds));
+        List<Map<String,Object>> views=new ArrayList<>(rows.size());
+        for(var row:rows){
+            long version=number(row.get("version")), revision=number(row.get("revision"));
+            String state=text(row.get("status"));
+            var view=values("activityId",id,"version",version,"revision",revision,"state",state,"contentHash",row.get("content_hash"),
+                    "draft",parse(row.get("contract_json")),"approvedBy",nullableText(row.get("approved_by")),"approvedAt",time(row.get("approved_at")),
+                    "publishedBy",nullableText(row.get("published_by")),"publishedAt",time(row.get("published_at")),"policyResolutionErrors",List.of());
+            Long approver=PromotionPolicyService.approvedById(row.get("approved_by"));
+            Long publisher=PromotionPolicyService.approvedById(row.get("published_by"));
+            view.put("approvedByAdmin",approver==null?null:identities.get(approver));
+            view.put("publishedByAdmin",publisher==null?null:identities.get(publisher));
+            String reviewBlock="PROMOTION_VERSION_STATE_INVALID";
+            boolean canWithdraw=false;
+            if("PENDING_APPROVAL".equals(state)&&activity.get("draft_version")!=null
+                    && number(activity.get("draft_version"))==version && activity.get("deleted_at")==null
+                    && !Set.of("ENDED","ARCHIVED").contains(commandState(activity,false))){
+                boolean hasReview=has("growth_promotion_approve");
+                boolean hasSubmit=has("growth_promotion_submit");
+                boolean isSuperAdmin=hasReview&&superAdmins.isSuperAdmin(SecurityContextHolder.getContext().getAuthentication());
+                reviewBlock=hasReview?"PROMOTION_SUPER_ADMIN_REQUIRED":"PROMOTION_PERMISSION_DENIED";
+                if(isSuperAdmin||hasSubmit){
+                    long currentActor=actor();
+                    var evidence=versionAuditEvidence(id,version,revision);
+                    if(isSuperAdmin)reviewBlock=evidence.canReview(currentActor)?null:"PROMOTION_MAKER_CHECKER_REQUIRED";
+                    canWithdraw=hasSubmit&&Objects.equals(evidence.submitter(),currentActor);
+                }
+            }
+            view.put("canReview",reviewBlock==null);
+            view.put("reviewBlockCode",reviewBlock);
+            view.put("canWithdraw",canWithdraw);
+            views.add(view);
+        }
+        return views;
+    }
     private static String nullableText(Object v){return v==null?null:text(v);}private static String time(Object v){return v==null?null:instant(v).toString();}
     public Map<String,Object> catalog(){
         actor();var skus=new ArrayList<Map<String,Object>>();var nativeOptions=new ArrayList<Map<String,Object>>();boolean canReadNative=has("growth_promotion_policy_read")||has("growth_promotion_policy_write");
@@ -206,10 +260,12 @@ public class PromotionAdminService {
         query.putIfAbsent("sort","UPDATED_DESC");return query;
     }
     private static String like(String text){return "%"+text.toLowerCase(Locale.ROOT).replace("!","!!").replace("%","!%").replace("_","!_")+"%";}
+    @org.springframework.transaction.annotation.Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Map<String,Object> versions(String id,String cursor,int limit){
-        db.activity(id,false);int size=Math.min(100,Math.max(1,limit));long after=cursor==null?0:number(cursor);
-        var rows=db.list("SELECT version FROM nx_promotion_version WHERE activity_id=? AND version>? ORDER BY version LIMIT ?",id,after,size+1);boolean more=rows.size()>size;
-        var items=rows.stream().limit(size).map(r->version(id,number(r.get("version")))).toList();return values("items",items,"hasMore",more,"nextCursor",more?text(items.get(items.size()-1).get("version")):null);
+        var activity=db.activity(id,false);int size=Math.min(100,Math.max(1,limit));long after=cursor==null?0:number(cursor);
+        var rows=db.list("SELECT * FROM nx_promotion_version WHERE activity_id=? AND version>? ORDER BY version LIMIT ?",id,after,size+1);boolean more=rows.size()>size;
+        var items=versionViews(id,activity,rows.subList(0,Math.min(size,rows.size())));
+        return values("items",items,"hasMore",more,"nextCursor",more?text(items.get(items.size()-1).get("version")):null);
     }
     public Map<String,Object> create(Map<String,Object> request){validator.validate("CreatePromotion",request);return createDraft(map(request.get("draft")));}
     private Map<String,Object> createDraft(Map<String,Object> draft){
@@ -220,8 +276,11 @@ public class PromotionAdminService {
     private void insertVersion(String id,long version,Map<String,Object> draft){changed(db.write("INSERT INTO nx_promotion_version(activity_id,version,starts_at,ends_at,contract_json,content_hash) VALUES(?,?,?,?,?,?)",id,version,ts(draft.get("startsAt")),ts(draft.get("endsAt")),json(draft),hash(draft)));}
     private static Object ts(Object value){return value==null?null:timestamp(instant(value));}
     private String commandState(Map<String,Object> activity){
+        return commandState(activity,true);
+    }
+    private String commandState(Map<String,Object> activity,boolean lock){
         String state=text(activity.get("status"));if(!Set.of("ACTIVE","SCHEDULED","PAUSED").contains(state))return state;
-        var published=db.version(text(activity.get("activity_id")),number(activity.get("active_version")),true);
+        var published=db.version(text(activity.get("activity_id")),number(activity.get("active_version")),lock);
         return effectiveLifecycle(state,parse(published.get("contract_json")),Instant.now());
     }
     public Map<String,Object> save(String id,Map<String,Object> request){
@@ -269,10 +328,14 @@ public class PromotionAdminService {
         require(number(v.get("revision"))==number(request.get("expectedRevision")),"PROMOTION_CONCURRENT_CHANGE");
         String lifecycle=commandState(p);
         require(p.get("draft_version")!=null&&number(p.get("draft_version"))==ver&&!Set.of("ENDED","ARCHIVED").contains(lifecycle),"PROMOTION_VERSION_NOT_CURRENT");
-        String current=text(v.get("status"));String expected=switch(action){case "submit"->"DRAFT";case "approve","reject"->"PENDING_APPROVAL";case "publish"->"APPROVED";case "withdraw"->current;default->throw new BizException(422,"PROMOTION_ACTION_INVALID");};require(expected.equals(current)&&(!"withdraw".equals(action)||Set.of("PENDING_APPROVAL","APPROVED").contains(current)),"PROMOTION_VERSION_STATE_INVALID");
+        String current=text(v.get("status"));String expected=switch(action){case "submit"->"DRAFT";case "approve","reject","withdraw"->"PENDING_APPROVAL";case "publish"->"APPROVED";default->throw new BizException(422,"PROMOTION_ACTION_INVALID");};require(expected.equals(current),"PROMOTION_VERSION_STATE_INVALID");
         long actor=actor();
         if ("approve".equals(action) || "reject".equals(action)) {
-            requireIndependentVersionReviewer(id,ver,number(v.get("revision")),actor);
+            require(versionAuditEvidence(id,ver,number(v.get("revision"))).canReview(actor),"PROMOTION_MAKER_CHECKER_REQUIRED");
+        }
+        if ("withdraw".equals(action)) {
+            require(Objects.equals(versionAuditEvidence(id,ver,number(v.get("revision"))).submitter(),actor),
+                    "PROMOTION_WITHDRAW_SUBMITTER_REQUIRED");
         }
         if ("publish".equals(action)) {
             long reviewer=number(v.get("approved_by"));
@@ -305,7 +368,13 @@ public class PromotionAdminService {
         else changed(db.write("UPDATE nx_promotion_version SET status='DRAFT',approved_by=NULL,approved_at=NULL,approval_ref=NULL,resolved_policies_json=NULL,revision=revision+1 WHERE activity_id=? AND version=?",id,ver));
         return resource("VERSION",id+":"+ver,number(v.get("revision"))+1);
     }
-    private void requireIndependentVersionReviewer(String id, long version, long revision, long reviewer) {
+    private record VersionAuditEvidence(Set<Long> makers, Long submitter, boolean reviewTrusted) {
+        boolean canReview(long actor) {
+            return reviewTrusted && submitter != null && !makers.contains(actor);
+        }
+    }
+
+    private VersionAuditEvidence versionAuditEvidence(String id, long version, long revision) {
         // A new draft version is a verbatim copy. Only authored content and submissions count.
         var events = db.list("""
             SELECT action,actor_id,biz_no,detail_json AS detail,1 AS verified FROM nx_audit_log
@@ -321,30 +390,44 @@ public class PromotionAdminService {
                AND cold_payload->>'$.action' IN ('CREATEPROMOTION','SAVEDRAFT','SUBMITPROMOTION')
             """, id, id);
         String versionId = id + ":" + version;
-        boolean submissionVerified = false;
+        Set<Long> makers = new HashSet<>();
+        Long submitter = null;
+        boolean reviewTrusted = true;
+        boolean submissionTrusted = true;
         for (var event : events) {
-            require(number(event.get("verified")) == 1, "PROMOTION_MAKER_CHECKER_REQUIRED");
             String action = text(event.get("action"));
-            if ("CREATEPROMOTION".equals(action) && version != 1) continue;
-            if (!"CREATEPROMOTION".equals(action)) {
-                // Older rows carry the same identity in the command receipt. New rows also
-                // retain it outside the audit detail, which may be truncated for long evidence.
-                String stamp = text(event.get("biz_no"));
-                if (stamp.isBlank() || "null".equals(stamp)) {
-                    var receipt = map(parse(event.get("detail")).get("resource"));
-                    require("VERSION".equals(receipt.get("type")), "PROMOTION_MAKER_CHECKER_REQUIRED");
-                    stamp = receipt.get("id") + "@" + receipt.get("revision");
+            boolean submission = "SUBMITPROMOTION".equals(action);
+            try {
+                require(number(event.get("verified")) == 1, "PROMOTION_MAKER_CHECKER_REQUIRED");
+                boolean submittedRevision = false;
+                if ("CREATEPROMOTION".equals(action)) {
+                    if (version != 1) continue;
+                } else {
+                    // Older events kept the version only in the command receipt.
+                    String stamp = text(event.get("biz_no"));
+                    if (stamp.isBlank() || "null".equals(stamp)) {
+                        var receipt = map(parse(event.get("detail")).get("resource"));
+                        require("VERSION".equals(receipt.get("type")), "PROMOTION_MAKER_CHECKER_REQUIRED");
+                        stamp = receipt.get("id") + "@" + receipt.get("revision");
+                    }
+                    require(stamp.startsWith(id + ":") && stamp.substring(id.length() + 1).matches("[1-9][0-9]*@[1-9][0-9]*"),
+                            "PROMOTION_MAKER_CHECKER_REQUIRED");
+                    if (!stamp.startsWith(versionId + "@")) continue;
+                    submittedRevision = submission && stamp.equals(versionId + "@" + revision);
                 }
-                require(stamp.startsWith(id + ":") && stamp.substring(id.length() + 1).matches("[1-9][0-9]*@[1-9][0-9]*"),
-                        "PROMOTION_MAKER_CHECKER_REQUIRED");
-                if (!stamp.startsWith(versionId + "@")) continue;
-                if ("SUBMITPROMOTION".equals(action) && stamp.equals(versionId + "@" + revision))
-                    submissionVerified = true;
+                long maker = number(event.get("actor_id"));
+                require(maker > 0, "PROMOTION_MAKER_CHECKER_REQUIRED");
+                makers.add(maker);
+                if (submittedRevision) {
+                    if (submitter != null && submitter != maker) submissionTrusted = false;
+                    submitter = maker;
+                }
+            } catch (BizException | IllegalStateException invalidEvidence) {
+                reviewTrusted = false;
+                if (submission) submissionTrusted = false;
             }
-            long maker = number(event.get("actor_id"));
-            require(maker > 0 && maker != reviewer, "PROMOTION_MAKER_CHECKER_REQUIRED");
         }
-        require(submissionVerified, "PROMOTION_MAKER_CHECKER_REQUIRED");
+        return new VersionAuditEvidence(makers, submissionTrusted ? submitter : null, reviewTrusted);
     }
     public static String publicationState(String old,Instant starts){return "PAUSED".equals(old)?"PAUSED":starts.isAfter(Instant.now())?"SCHEDULED":"ACTIVE";}
     private Map<String,Object> visibleActivity(String id,boolean lock){

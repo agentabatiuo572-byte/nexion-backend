@@ -24,6 +24,16 @@ public class MybatisPlatformParamRegistrySource implements PlatformParamRegistry
                 .toList();
     }
 
+    @Override
+    public boolean channelDirectoryMoved() {
+        return mapper.channelDirectoryMoved();
+    }
+
+    @Override
+    public List<ChannelParameter> findChannelParameters() {
+        return mapper.selectChannelParameters();
+    }
+
     private PlatformConfigItem toDomain(PlatformConfigItemEntity entity) {
         return new PlatformConfigItem(
                 entity.getId(),

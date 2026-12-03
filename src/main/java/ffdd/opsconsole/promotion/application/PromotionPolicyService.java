@@ -73,7 +73,7 @@ public class PromotionPolicyService {
                 "unknownEvidence","ORIGINAL_REFUND_CHECKS");
     }
 
-    private Map<Long,AdminMapper.AdminIdIdentity> identities(List<Long> ids){
+    Map<Long,AdminMapper.AdminIdIdentity> identities(List<Long> ids){
         if(ids.isEmpty())return Map.of();
         try{
             Map<Long,AdminMapper.AdminIdIdentity> found=new LinkedHashMap<>();
@@ -87,7 +87,7 @@ public class PromotionPolicyService {
         }
     }
 
-    private static Long approvedById(Object approvedBy){
+    static Long approvedById(Object approvedBy){
         if(approvedBy==null)return null;
         try{
             long id=Long.parseLong(String.valueOf(approvedBy).trim());
