@@ -25,18 +25,6 @@ INSERT INTO nx_admin_permission (permission_code, permission_name, resource_type
   ('content_i3_cap_adjust',           'CAP容量闸调整(高敏·影响合规通知可见性·critical锁定)', 'API', '/content/notifications', 'HIGH', 0, 1, 0),
   ('content_i3_critical_send',         '通知Campaign-critical下发(合规/监管高敏)', 'API', '/content/notifications', 'HIGH', 0, 1, 0),
 
-  -- I4 信任中心 CMS（4 点）
-  ('content_i4_read',                 '信任中心CMS-读',                'API', '/content/trust',        'READ',  0, 1, 0),
-  ('content_i4_write',                '信任中心CMS-草稿CRUD',          'API', '/content/trust',        'WRITE', 0, 1, 0),
-  ('content_i4_publish_standard',     '信任版块发布/回滚/下架(普通版块)', 'API', '/content/trust',       'HIGH', 0, 1, 0),
-  ('content_i4_trust_section_manage', '信任版块发布/回滚/下架(高敏·highSensitivity升合规)', 'API', '/content/trust', 'HIGH', 0, 1, 0),
-
-  -- I5 风险披露版本（4 点）
-  ('content_i5_read',                 '风险披露版本-读',               'API', '/content/disclosures',  'READ',  0, 1, 0),
-  ('content_i5_write',                '风险披露草稿/矩阵CRUD',         'API', '/content/disclosures',  'WRITE', 0, 1, 0),
-  ('content_i5_disclosure_publish',   '披露版本发布(高敏·触发re-ack·条款重签字)', 'API', '/content/disclosures', 'HIGH', 0, 1, 0),
-  ('content_i5_gate_adjust',          '受限动作范围调整(高敏·放松资金类动作合规拦截)', 'API', '/content/disclosures', 'HIGH', 1, 1, 0),
-
   -- I6 i18n 文案管理（2 点）
   ('content_i6_read',  'i18n文案-读',        'API', '/content/i18n', 'READ',  0, 1, 0),
   ('content_i6_write', 'i18n文案-写(词条CRUD/多语种/完整性修复/重扫/marketing多版)', 'API', '/content/i18n', 'WRITE', 0, 1, 0),
@@ -80,6 +68,23 @@ ON DUPLICATE KEY UPDATE
   amplifies       = VALUES(amplifies),
   status          = 1,
   is_deleted      = 0;
+
+-- I4/I5 的已有停用状态和时间由权限目录保留，供 A7 迁移核实历史损伤。
+INSERT INTO nx_admin_permission (permission_code, permission_name, resource_type, resource_path, perm_type, amplifies, status, is_deleted) VALUES
+  ('content_i4_read',                 '信任中心CMS-读',                'API', '/content/trust',        'READ',  0, 1, 0),
+  ('content_i4_write',                '信任中心CMS-草稿CRUD',          'API', '/content/trust',        'WRITE', 0, 1, 0),
+  ('content_i4_publish_standard',     '信任版块发布/回滚/下架(普通版块)', 'API', '/content/trust',       'HIGH', 0, 1, 0),
+  ('content_i4_trust_section_manage', '信任版块发布/回滚/下架(高敏·highSensitivity升合规)', 'API', '/content/trust', 'HIGH', 0, 1, 0),
+  ('content_i5_read',                 '风险披露版本-读',               'API', '/content/disclosures',  'READ',  0, 1, 0),
+  ('content_i5_write',                '风险披露草稿/矩阵CRUD',         'API', '/content/disclosures',  'WRITE', 0, 1, 0),
+  ('content_i5_disclosure_publish',   '披露版本发布(高敏·触发re-ack·条款重签字)', 'API', '/content/disclosures', 'HIGH', 0, 1, 0),
+  ('content_i5_gate_adjust',          '受限动作范围调整(高敏·放松资金类动作合规拦截)', 'API', '/content/disclosures', 'HIGH', 1, 1, 0)
+ON DUPLICATE KEY UPDATE
+  permission_name = IF(status = 1 AND is_deleted = 0, VALUES(permission_name), permission_name),
+  resource_type   = IF(status = 1 AND is_deleted = 0, VALUES(resource_type), resource_type),
+  resource_path   = IF(status = 1 AND is_deleted = 0, VALUES(resource_path), resource_path),
+  perm_type       = IF(status = 1 AND is_deleted = 0, VALUES(perm_type), perm_type),
+  amplifies       = IF(status = 1 AND is_deleted = 0, VALUES(amplifies), amplifies);
 
 -- ===== 统计 =====
 -- 39 点 = 12 READ + 11 WRITE + 16 HIGH

@@ -37,12 +37,8 @@ MAX_SQL = 8 * 1024**2
 RETIRED_H4_FILE = '20261025_h4_event_rules.sql'
 RETIRED_H4_SHA256 = '921d9f1e3567dfbd049da78ba878ab2187f9c6b15ed449a748be3e2118688d5d'
 RETIRED_H4_NOTE = 'RETIRED_H4_TRIGGER_SKIPPED'
-# A7-BE-09: forward migrations retired before any target could apply them stay in the
-# archive so recorded history still validates (a removed or rewritten entry fails
-# pending_scripts), but they must never run. Their damage-proven successor owns the
-# repair: 20261119_a7_be09_restore_i4_i5_damage_proven.sql for the broad A7-BE-07
-# I4/I5 grant restore, which could not tell migration collateral from a legitimate
-# A6 revocation. Source is pinned: changing the file is still a hard failure.
+# Superseded migrations stay in the archive so recorded history still validates.
+# Skip the pinned originals when pending and execute their forward replacements.
 RETIRED_FORWARD_SQL = {
     '20261119_a7_be07_restore_i4_i5_permissions.sql': (
         '7d97e929c160cec5760a50df3f0cef47eaff7a95a885183a0ed4b3922434ceb5',
@@ -50,6 +46,9 @@ RETIRED_FORWARD_SQL = {
     '20261119_h3_be10_invite_friend_mission.sql': (
         'ca8524d0c11d6931033ceb17c5c81be1e1dbf06e11ea6cfceddabd294e04de11',
         'RETIRED_H3_BE10_SUPERSEDED_BY_INVITE_FRIEND_BINDING_REPAIR'),
+    '20261119_i2_be06_nova_brand_trigger_copy.sql': (
+        '579bbcc83c718bf3f7c633b94fcca096c67ecb7c66ed0c4c39f5978191744443',
+        'RETIRED_I2_BE06_SUPERSEDED_BY_BUG514_I2'),
 }
 EARNINGS_FILE = '20261007_earnings_source_recovery.sql'
 EARNINGS_SHA256 = 'f443722d71d6a9da77759e55142ddd12e15b71c8af356a5dc9cd73dd03a410e9'
@@ -197,7 +196,7 @@ def pending_scripts(state, scripts):
 
 
 def retired_forward(name, data):
-    """A forward migration retired before any target applied it: pinned, never executed."""
+    """A pinned migration that must not execute when pending."""
     pin = RETIRED_FORWARD_SQL.get(name)
     if pin is None:
         return False

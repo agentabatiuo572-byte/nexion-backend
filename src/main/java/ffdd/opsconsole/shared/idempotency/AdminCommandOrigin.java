@@ -1,10 +1,12 @@
 package ffdd.opsconsole.shared.idempotency;
 
+import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.finance.application.BankChannelOperatorPolicy;
 import ffdd.opsconsole.finance.application.WithdrawalConfigApproval;
 
 import java.util.Map;
 import java.util.List;
+import java.util.Set;
 import java.util.TreeMap;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.context.request.RequestContextHolder;
@@ -14,6 +16,9 @@ import org.springframework.web.servlet.HandlerMapping;
 /** Server-derived command identity. Never accepts actor, route or target from a recovery caller. */
 public record AdminCommandOrigin(long actorId, String method, String path, String target, String readAuthority,
                                  List<Target> targets) {
+    private static final String A2_DECISION_ROUTE = OpsAdminApi.ADMIN_PREFIX + "/platform/audit/operations/{operationId}";
+    private static final Set<String> A2_DECISION_ROUTES = Set.of(A2_DECISION_ROUTE + "/approve",
+            A2_DECISION_ROUTE + "/reject", A2_DECISION_ROUTE + "/withdraw");
     private static final String PURCHASE_PAYMENT_POLICY_PREFIX = "D1:PURCHASE_PAYMENT_POLICY:";
     private static final String G2_PARAM_PREFIX = "ADMIN:G2:PARAM:";
     private static final String G2_PARAM_PATH = "/api/admin/market/exchange/params/";
@@ -73,6 +78,19 @@ public record AdminCommandOrigin(long actorId, String method, String path, Strin
 
     public static AdminCommandOrigin current(String scope) {
         return current(scope, readAuthority(scope), null);
+    }
+
+    static AdminCommandOrigin a2Decision(long actorId, String readAuthority, List<Target> targets) {
+        if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes) {
+            var request = attributes.getRequest();
+            String path = request.getRequestURI();
+            if ("POST".equals(request.getMethod()) && path.startsWith(OpsAdminApi.ADMIN_PREFIX + "/") && path.length() <= 512
+                    && request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE) instanceof String route
+                    && A2_DECISION_ROUTES.contains(route)) {
+                return new AdminCommandOrigin(actorId, request.getMethod(), path, null, readAuthority, targets);
+            }
+        }
+        return new AdminCommandOrigin(actorId, null, null, null, readAuthority, targets);
     }
 
     public static AdminCommandOrigin current(String scope, String readAuthority, String boundTarget) {

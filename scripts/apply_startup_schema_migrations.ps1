@@ -520,8 +520,8 @@ $migrations = @(
   (Join-Path $root "scripts\migrations\20261120_lc_wheel.sql"),
   (Join-Path $root "scripts\migrations\20261118_bug457_nova_social_wrapped_uvel_titles.sql"),
   (Join-Path $root "scripts\migrations\20261118_app_display_text_seed_names.sql"),
-  # Retire the last legacy Nova brand token and page codes in preloaded copy.
-  (Join-Path $root "scripts\migrations\20261119_i2_be06_nova_brand_trigger_copy.sql"),
+  # Repair legacy Nova copy without replaying the old matcher.
+  (Join-Path $root "scripts\migrations\20261203_bug514_i2_nova_brand_trigger_copy.sql"),
   # Align nx_admin_menu stock display names with current navigation names.
   (Join-Path $root "scripts\migrations\20261119_a7_be02_menu_display_names.sql"),
   # Remove legacy admin menu nodes that never appear in the PC left navigation.
@@ -626,6 +626,8 @@ $migrations = @(
   (Join-Path $root "scripts\migrations\20261202_b189_cregis_risk_alert_chain_fields.sql")
   (Join-Path $root "scripts\migrations\20261203_b204_performance_export_menu.sql")
   (Join-Path $root "scripts\migrations\20261203_b209_d8_menu.sql")
+  # Repair catalog rows that still carry the original eight-menu removal markers.
+  (Join-Path $root "scripts\migrations\20261203_bug514_a7_legacy_permission_recovery.sql")
   (Join-Path $root "scripts\migrations\20261203_bug514_i4_i5_permission_menu.sql")
   (Join-Path $root "scripts\migrations\20261203_b214_h8_auto_settlement.sql")
   (Join-Path $root "scripts\migrations\20261203_b217_withdrawal_address_lookup.sql")

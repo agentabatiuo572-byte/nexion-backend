@@ -87,7 +87,7 @@ public class AdminIdempotencyService {
     public <T> T executeOwned(String scope, String key, String requestHash, Class<T> responseType,
                               long actorId, String readAuthority, java.util.List<AdminCommandOrigin.Target> targets,
                               Supplier<T> action) {
-        AdminCommandOrigin origin = new AdminCommandOrigin(actorId, null, null, null, readAuthority, targets);
+        AdminCommandOrigin origin = AdminCommandOrigin.a2Decision(actorId, readAuthority, targets);
         return execute(scope, key, requestHash, responseType, action, true, false, origin, false);
     }
 
@@ -99,7 +99,7 @@ public class AdminIdempotencyService {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("A2 approval must own its replay transaction");
         }
-        AdminCommandOrigin origin = new AdminCommandOrigin(actorId, null, null, null, readAuthority, targets);
+        AdminCommandOrigin origin = AdminCommandOrigin.a2Decision(actorId, readAuthority, targets);
         return execute("A2_COMMAND", key, requestHash, responseType, action, true, false, origin, false,
                 recheckFinalizer);
     }
