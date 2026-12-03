@@ -67,6 +67,10 @@ public class PurchasePaymentService {
         return orderUsdtTopupEnabled;
     }
 
+    public boolean purchaseUsdtTopupEnabled() {
+        return purchaseUsdtTopupEnabled;
+    }
+
     public Map<String, String> purchaseUsdtRoutes() {
         return purchaseUsdtTopupEnabled ? PURCHASE_USDT_ROUTES : Map.of();
     }

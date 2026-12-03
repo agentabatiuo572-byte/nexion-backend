@@ -73,6 +73,8 @@ public class OpsFinanceChannelsService {
         var cregisProposals = d1 ? cregisProposals() : Map.<String,Map<String,Object>>of();
         var auditProposals = readA2 && (d5 || d7) ? auditProposals() : Map.<String,Map<String,Object>>of();
         Map<String,Object> auditDefault = !readA2 ? NO_ACCESS : auditProposals.getOrDefault("*", NONE);
+        boolean orderTopup = d1 && purchase.orderUsdtTopupEnabled();
+        boolean purchaseTopup = d1 && purchase.purchaseUsdtTopupEnabled();
 
         var rows = new ArrayList<Map<String,Object>>();
         rows.add(row("BANK", d1 ? bankDeposit() : hiddenCell(),
@@ -85,9 +87,11 @@ public class OpsFinanceChannelsService {
             var depositConclusion = deposit == null ? NO_ACCESS : conclusion(deposit.state(), deposit.reason());
             var depositCell = deposit == null ? hiddenCell() : cell(deposit.operatorSwitch(), depositConclusion,
                     trc20 ? CLIENT_UNAVAILABLE : depositConclusion, pending(cregisProposals, name));
+            var orderConclusion = trc20 ? CLIENT_UNAVAILABLE : orderTopup && purchaseTopup ? depositConclusion
+                    : conclusion("UNAVAILABLE", "USDT_ORDER_TOPUP_ROUTE_DISABLED");
             var orderCell = deposit == null ? hiddenCell() : cell(NOT_PROVIDED, depositConclusion,
-                    trc20 ? CLIENT_UNAVAILABLE : depositConclusion, NOT_PROVIDED);
-            var withdrawCell = d5 ? tokenWithdrawal(network, payoutCapabilities, j1,
+                    orderConclusion, NOT_PROVIDED);
+            var withdrawCell = d5 ? tokenWithdrawal(network, payoutCapabilities, d1, j1,
                     auditProposals.getOrDefault(name, auditDefault)) : hiddenCell();
             rows.add(row(name, depositCell, withdrawCell, orderCell));
         }
@@ -97,8 +101,8 @@ public class OpsFinanceChannelsService {
         }) : NO_ACCESS;
         var publicPayout = d1 ? cell(payoutSwitch, payoutCapability(payout), payoutCapability(payout),
                 pending(cregisProposals, "GLOBAL_PAYOUT")) : hiddenCell();
-        var deployment = Map.of("orderUsdtTopupEnabled", d1 ? known(purchase.orderUsdtTopupEnabled()) : NO_ACCESS,
-                "purchaseUsdtTopupEnabled", d1 ? known(!purchase.purchaseUsdtRoutes().isEmpty()) : NO_ACCESS,
+        var deployment = Map.of("orderUsdtTopupEnabled", d1 ? known(orderTopup) : NO_ACCESS,
+                "purchaseUsdtTopupEnabled", d1 ? known(purchaseTopup) : NO_ACCESS,
                 "publicPayoutEnabled", d1 ? known(cregis.isPayoutEnabled()) : NO_ACCESS,
                 "cregisMode", d1 ? known(cregis.getMode().name()) : NO_ACCESS,
                 "hdPayMode", d1 ? known(hdPay.getMode().name()) : NO_ACCESS);
@@ -131,7 +135,7 @@ public class OpsFinanceChannelsService {
         }
         if (result == null) {
             var configStatus = read(() -> payoutConfig.overview().getCode() == 0 ? known(true) : READ_FAILED);
-            result = readinessResult(configStatus, "BANK_WITHDRAWAL_CONFIG_UNAVAILABLE");
+            result = READ_FAILED.equals(configStatus) ? conclusion("READ_FAILED", "BANK_WITHDRAWAL_CONFIG_UNAVAILABLE") : AVAILABLE;
             if (AVAILABLE.equals(result)) result = readinessResult(readiness, "BANK_WITHDRAWAL_CHANNEL_UNAVAILABLE");
             if (AVAILABLE.equals(result)) result = j1Result(j1);
         }
@@ -153,7 +157,7 @@ public class OpsFinanceChannelsService {
         return cell(toggle, readiness, result, NOT_PROVIDED);
     }
 
-    private Map<String,Object> tokenWithdrawal(CregisNetwork network, List<Map<String,Object>> capabilities,
+    private Map<String,Object> tokenWithdrawal(CregisNetwork network, List<Map<String,Object>> capabilities, boolean readPublicPayout,
                                                Map<String,Object> j1, Map<String,Object> proposal) {
         String name = network.network();
         var toggle = read(() -> config.activeValue("withdrawal." + name.toLowerCase(Locale.ROOT) + ".enabled")
@@ -164,6 +168,9 @@ public class OpsFinanceChannelsService {
                 }).orElse(NOT_PROVIDED));
         var readiness = capabilities.stream().filter(item -> name.equals(item.get("network")))
                 .findFirst().map(OpsFinanceChannelsService::payoutCapability).orElse(READ_FAILED);
+        if (!readPublicPayout && "SWITCH_OFF".equals(readiness.get("reason"))) {
+            readiness = conclusion("UNAVAILABLE", "PROVIDER_PAYOUT_UNAVAILABLE");
+        }
         var result = operatorResult(toggle, "NETWORK_SWITCH_OFF");
         if (result == null) {
             result = NO_ACCESS.equals(j1) && !AVAILABLE.equals(readiness) ? readiness : j1Result(j1);
