@@ -184,7 +184,8 @@ public class G2G3AdminCommandService {
         });
     }
 
-    @Transactional(rollbackFor = Exception.class)
+    // Approval-lock reads must not pin the price snapshot before we acquire the config row lock.
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public ApiResult<Map<String,Object>> override(String key,String overrideKey,NexMarketValueUpdateRequest request) {
         requireReason(request == null ? null : request.reason());
         return once("G3:OVERRIDE:" + overrideKey,key,request,() -> {

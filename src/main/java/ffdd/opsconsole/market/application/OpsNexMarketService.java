@@ -198,6 +198,8 @@ public class OpsNexMarketService implements ffdd.opsconsole.platform.domain.Audi
     private final AppGenesisMapper appGenesisMapper;
     @Value("#{environment.matchesProfiles('dev')}")
     private boolean manualTuningAllowed;
+    @Value("#{environment.matchesProfiles('dev', 'prod')}")
+    private boolean manualPriceTuningAllowed;
     @Autowired
     private GenesisCatalogMapper genesisCatalogMapper;
     @Autowired
@@ -1257,17 +1259,19 @@ public class OpsNexMarketService implements ffdd.opsconsole.platform.domain.Audi
     }
 
     private Map<String, Object> marketEnvironmentWriteState() {
-        boolean disabled = !manualTuningAllowed;
-        String reason = disabled ? MANUAL_TUNING_FORBIDDEN : null;
+        boolean probabilityDisabled = !manualTuningAllowed;
+        boolean priceDisabled = !manualPriceTuningAllowed;
+        String probabilityReason = probabilityDisabled ? MANUAL_TUNING_FORBIDDEN : null;
+        String priceReason = priceDisabled ? MANUAL_TUNING_FORBIDDEN : null;
         return map("manualTuningAllowedByEnvironment", manualTuningAllowed, "entries", List.of(
                 map("operation", "g3_curve_update", "field", "pumpProbability", "condition", "FIELD_CHANGED",
-                        "environmentDisabled", disabled, "reasonCode", reason),
+                        "environmentDisabled", probabilityDisabled, "reasonCode", probabilityReason),
                 map("operation", "g3_override", "overrideKey", "currentPrice", "condition", "KEY_MATCHED",
-                        "environmentDisabled", disabled, "reasonCode", reason),
+                        "environmentDisabled", priceDisabled, "reasonCode", priceReason),
                 map("operation", G3MarketApproval.OP, "action", "curve-cell", "field", "pumpProbability",
-                        "environmentDisabled", disabled, "reasonCode", reason),
+                        "environmentDisabled", probabilityDisabled, "reasonCode", probabilityReason),
                 map("operation", G3MarketApproval.OP, "action", "current-price",
-                        "environmentDisabled", disabled, "reasonCode", reason)));
+                        "environmentDisabled", priceDisabled, "reasonCode", priceReason)));
     }
 
     public ApiResult<Map<String, Object>> curveHistory() {
@@ -1368,8 +1372,8 @@ public class OpsNexMarketService implements ffdd.opsconsole.platform.domain.Audi
     private PreparedMarketPolicy prepareMarketPolicy(G3MarketPolicyChangeRequest request, String reason, String operator) {
         ApiResult<Map<String, Object>> guard = requireCommand("g3-policy-review", reason);
         if (guard != null) throw new BizException(guard.getCode(), guard.getMessage());
-        if (!manualTuningAllowed && ("current-price".equals(request.action())
-                || ("curve-cell".equals(request.action()) && "pumpProbability".equals(request.field())))) {
+        if (("current-price".equals(request.action()) && !manualPriceTuningAllowed)
+                || ("curve-cell".equals(request.action()) && "pumpProbability".equals(request.field()) && !manualTuningAllowed)) {
             throw new BizException(422, MANUAL_TUNING_FORBIDDEN);
         }
         Map<String, Object> beforeFields = new LinkedHashMap<>();
@@ -1845,7 +1849,9 @@ public class OpsNexMarketService implements ffdd.opsconsole.platform.domain.Audi
         if (!OVERRIDE_KEYS.contains(overrideKey)) {
             return validation("G3_OVERRIDE_KEY_INVALID");
         }
-        if (!manualTuningAllowed && "currentPrice".equals(overrideKey)) {
+        // The legacy A2 replay keeps its dev-only rule. Current-price approvals use applyApprovedMarketPolicy.
+        if ("currentPrice".equals(overrideKey)
+                && !(A2ReplayContext.isReplaying() ? manualTuningAllowed : manualPriceTuningAllowed)) {
             return ApiResult.fail(422, MANUAL_TUNING_FORBIDDEN);
         }
         if (!StringUtils.hasText(request.value())) {
@@ -2323,6 +2329,10 @@ public class OpsNexMarketService implements ffdd.opsconsole.platform.domain.Audi
      */
     boolean isEnginePaused() {
         return enginePaused();
+    }
+
+    boolean lockCurrentPriceForSampling() {
+        return configFacade.activeValueForUpdate(CURRENT_PRICE_KEY).isPresent();
     }
 
     /**

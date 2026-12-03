@@ -9,6 +9,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * G3 行情历史采样器。
@@ -36,8 +38,10 @@ public class NexMarketPriceSampler {
     private final Clock clock;
 
     @Scheduled(cron = "${nexion.market.nex.sample.cron:0 */5 * * * *}")
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void sample() {
-        if (marketService.isEnginePaused()) {
+        // Price publishers update this same row before inserting a new point.
+        if (!marketService.lockCurrentPriceForSampling() || marketService.isEnginePaused()) {
             return;
         }
         Optional<BigDecimal> price = marketRepository.latestNexUsdtPrice();
