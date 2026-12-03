@@ -969,9 +969,15 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     @Update("UPDATE nx_cregis_deposit_event SET ledger_id=#{ledgerId},credited_at=NOW() WHERE id=#{eventId}")
     int linkLedger(@Param("ledgerId") long ledgerId, @Param("eventId") long eventId);
     @Update("""
+            <script>
             UPDATE nx_cregis_deposit_event SET status='CREDITED',fee_amount=#{fee},
               net_amount=#{net},confirmations=#{confirmations}
+            <if test="holdStatus == 'DUST_HOLD'">
+              ,canonical_until=block_number+100,last_canonical_checked_block=block_number,
+               last_canonical_checked_hash=block_hash
+            </if>
              WHERE id=#{id} AND status=#{holdStatus} AND ledger_id IS NULL
+            </script>
             """)
     int releaseHeldEvent(@Param("id") long id, @Param("holdStatus") String holdStatus, @Param("fee") BigDecimal fee,
                          @Param("net") BigDecimal net, @Param("confirmations") int confirmations);
