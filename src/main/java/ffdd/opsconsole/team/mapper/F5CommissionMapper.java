@@ -22,13 +22,16 @@ public interface F5CommissionMapper {
                    e.source_user_id AS sourceUserId,
                    e.layer_no AS layer,
                    e.order_no AS orderNo,
-                   (SELECT s.settlement_no FROM nx_direct_referral_settlement s WHERE s.usdt_event_id=e.id OR s.nex_event_id=e.id LIMIT 1) AS settlementNo,
+                   COALESCE(
+                       (SELECT s.settlement_no FROM nx_direct_referral_settlement s WHERE s.usdt_event_id = e.id LIMIT 1),
+                       (SELECT s.settlement_no FROM nx_direct_referral_settlement s WHERE s.nex_event_id = e.id LIMIT 1)
+                   ) AS settlementNo,
                    e.status AS rawStatus,
                    e.version AS version,
                    e.frozen_from_status AS frozenFromStatus,
                    (
                      SELECT l.biz_no
-                       FROM nx_wallet_ledger l
+                       FROM nx_wallet_ledger l IGNORE INDEX FOR ORDER BY (PRIMARY)
                       WHERE l.is_deleted = 0
                         AND l.user_id = e.user_id
                         AND l.biz_type = 'TEAM_COMMISSION'
@@ -49,12 +52,17 @@ public interface F5CommissionMapper {
                           OR (LOWER(e.commission_type) IN ('direct_purchase', 'direct_device_earning', 'network')
                             AND l.asset = UPPER(e.currency) AND l.status = 'SUCCESS'
                             AND EXISTS (
-                              SELECT 1 FROM nx_direct_referral_settlement s
-                               WHERE s.beneficiary_user_id = e.user_id
-                                 AND s.source_type = LOWER(e.commission_type)
-                                 AND ((UPPER(e.currency) = 'USDT' AND s.usdt_event_id = e.id)
-                                   OR (UPPER(e.currency) = 'UVT' AND s.nex_event_id = e.id))
-                                 AND ((l.direction = 'IN' AND l.biz_no = CONCAT(s.settlement_no, '-RELEASE'))
+                              SELECT 1
+                                FROM (
+                                  SELECT settlement_no FROM nx_direct_referral_settlement
+                                   WHERE UPPER(e.currency) = 'USDT' AND usdt_event_id = e.id
+                                     AND beneficiary_user_id = e.user_id AND source_type = LOWER(e.commission_type)
+                                  UNION ALL
+                                  SELECT settlement_no FROM nx_direct_referral_settlement
+                                   WHERE UPPER(e.currency) = 'UVT' AND nex_event_id = e.id
+                                     AND beneficiary_user_id = e.user_id AND source_type = LOWER(e.commission_type)
+                                ) s
+                               WHERE ((l.direction = 'IN' AND l.biz_no = CONCAT(s.settlement_no, '-RELEASE'))
                                    OR (l.direction = 'OUT'
                                      AND LEFT(l.biz_no, CHAR_LENGTH(CONCAT(s.settlement_no, '-RECOVER-', UPPER(e.currency), '-')))
                                        = CONCAT(s.settlement_no, '-RECOVER-', UPPER(e.currency), '-')
@@ -93,51 +101,58 @@ public interface F5CommissionMapper {
                       ELSE 'unknown'
                    END AS status,
                    DATE_FORMAT(u.created_at, '%Y-%m') AS cohort
-              FROM nx_commission_event e
+              FROM (
+                SELECT e.*
+                  FROM nx_commission_event e
+                <if test="cohort != null and cohort != ''">
+                  LEFT JOIN nx_user u ON u.id = e.user_id AND u.is_deleted = 0
+                </if>
+                 WHERE e.is_deleted = 0
+                   AND LOWER(e.commission_type) IN
+                       ('network', 'binary', 'peer', 'cultivation', 'leadership', 'genesis', 'direct_purchase', 'direct_device_earning', 'vrank_salary')
+                 <if test="kind != null and kind != ''">
+                   AND LOWER(e.commission_type) = LOWER(#{kind})
+                 </if>
+                 <if test="currency != null and currency != ''">
+                   AND UPPER(e.currency) = UPPER(#{currency})
+                 </if>
+                 <if test="userId != null">
+                   AND e.user_id = #{userId}
+                 </if>
+                 <if test="cohort != null and cohort != ''">
+                   AND DATE_FORMAT(u.created_at, '%Y-%m') = #{cohort}
+                 </if>
+                 <if test="status != null and status != ''">
+                   AND (
+                     (LOWER(#{status}) = 'cooling'
+                       AND LOWER(e.commission_type) IN ('network', 'binary', 'direct_purchase', 'direct_device_earning')
+                       AND UPPER(e.status) IN ('PENDING', 'COOLING'))
+                     OR (LOWER(#{status}) = 'unlocked'
+                       AND (UPPER(e.status) IN ('UNLOCKED', 'AVAILABLE')
+                         OR (LOWER(e.commission_type) NOT IN ('network', 'binary', 'direct_purchase', 'direct_device_earning')
+                           AND UPPER(e.status) IN ('PENDING', 'COOLING'))))
+                     OR (LOWER(#{status}) = 'withdrawn'
+                       AND UPPER(e.status) IN ('PAID', 'WITHDRAWN', 'SETTLED'))
+                     OR (LOWER(#{status}) = 'reversed'
+                       AND UPPER(e.status) IN ('REVERSED', 'ROLLBACK'))
+                     OR (LOWER(#{status}) = 'rejected' AND UPPER(e.status) = 'REJECTED')
+                     OR (LOWER(#{status}) = 'recovery_pending' AND UPPER(e.status) = 'RECOVERY_PENDING')
+                     OR (LOWER(#{status}) = 'frozen' AND UPPER(e.status) = 'FROZEN')
+                   )
+                 </if>
+                 <if test="cursor != null">
+                   AND e.id &lt; #{cursor}
+                 </if>
+                 <if test="eventId != null">
+                   AND e.id = #{eventId}
+                 </if>
+                 ORDER BY e.id DESC
+                 LIMIT #{limit}
+              ) e
               LEFT JOIN nx_user u ON u.id = e.user_id AND u.is_deleted = 0
               LEFT JOIN nx_v_rank_salary_claim salary
                 ON salary.commission_event_id = e.id AND LOWER(e.commission_type) = 'vrank_salary'
-             WHERE e.is_deleted = 0
-               AND LOWER(e.commission_type) IN
-                   ('network', 'binary', 'peer', 'cultivation', 'leadership', 'genesis', 'direct_purchase', 'direct_device_earning', 'vrank_salary')
-             <if test="kind != null and kind != ''">
-               AND LOWER(e.commission_type) = LOWER(#{kind})
-             </if>
-             <if test="currency != null and currency != ''">
-               AND UPPER(e.currency) = UPPER(#{currency})
-             </if>
-             <if test="userId != null">
-               AND e.user_id = #{userId}
-             </if>
-             <if test="cohort != null and cohort != ''">
-               AND DATE_FORMAT(u.created_at, '%Y-%m') = #{cohort}
-             </if>
-             <if test="status != null and status != ''">
-               AND (
-                 (LOWER(#{status}) = 'cooling'
-                   AND LOWER(e.commission_type) IN ('network', 'binary', 'direct_purchase', 'direct_device_earning')
-                   AND UPPER(e.status) IN ('PENDING', 'COOLING'))
-                 OR (LOWER(#{status}) = 'unlocked'
-                   AND (UPPER(e.status) IN ('UNLOCKED', 'AVAILABLE')
-                     OR (LOWER(e.commission_type) NOT IN ('network', 'binary', 'direct_purchase', 'direct_device_earning')
-                       AND UPPER(e.status) IN ('PENDING', 'COOLING'))))
-                 OR (LOWER(#{status}) = 'withdrawn'
-                   AND UPPER(e.status) IN ('PAID', 'WITHDRAWN', 'SETTLED'))
-                 OR (LOWER(#{status}) = 'reversed'
-                   AND UPPER(e.status) IN ('REVERSED', 'ROLLBACK'))
-                 OR (LOWER(#{status}) = 'rejected' AND UPPER(e.status) = 'REJECTED')
-                 OR (LOWER(#{status}) = 'recovery_pending' AND UPPER(e.status) = 'RECOVERY_PENDING')
-                 OR (LOWER(#{status}) = 'frozen' AND UPPER(e.status) = 'FROZEN')
-               )
-             </if>
-             <if test="cursor != null">
-               AND e.id &lt; #{cursor}
-             </if>
-             <if test="eventId != null">
-               AND e.id = #{eventId}
-             </if>
              ORDER BY e.id DESC
-             LIMIT #{limit}
             </script>
             """)
     List<Map<String, Object>> queryEvents(
@@ -164,7 +179,10 @@ public interface F5CommissionMapper {
                    e.source_user_id AS sourceUserId,
                    e.layer_no AS layer,
                    e.order_no AS orderNo,
-                   (SELECT s.settlement_no FROM nx_direct_referral_settlement s WHERE s.usdt_event_id=e.id OR s.nex_event_id=e.id LIMIT 1) AS settlementNo,
+                   COALESCE(
+                       (SELECT s.settlement_no FROM nx_direct_referral_settlement s WHERE s.usdt_event_id = e.id LIMIT 1),
+                       (SELECT s.settlement_no FROM nx_direct_referral_settlement s WHERE s.nex_event_id = e.id LIMIT 1)
+                   ) AS settlementNo,
                    DATE_FORMAT(COALESCE(e.updated_at, e.created_at), '%Y-%m-%d %H:%i:%s') AS settledAt,
                    DATE_FORMAT(salary.salary_month, '%Y-%m') AS salaryMonth,
                    salary.rank_code AS salaryRank,
