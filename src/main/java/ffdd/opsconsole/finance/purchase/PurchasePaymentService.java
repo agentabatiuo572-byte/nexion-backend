@@ -103,6 +103,28 @@ public class PurchasePaymentService {
     private final AppTrialLifecycleService trials;
     private final HdPayProperties hd;
     private final HdPayGateway hdGateway;
+    private AllPayPayInGateway allPay;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void useAllPay(AllPayPayInGateway allPay) {
+        this.allPay = allPay;
+    }
+
+    private boolean allPaySelected() {
+        return allPay != null && allPay.selected();
+    }
+
+    private static boolean allPayOrder(Map<String, Object> row) {
+        return AllPayPayInGateway.PROVIDER.equals(row.get("bank_provider"));
+    }
+
+    private void requirePurchaseBankProvider() {
+        if (allPaySelected()) {
+            if (!allPay.ready()) throw new BizException(503, "ALLPAY_CONFIGURATION_INCOMPLETE");
+        } else {
+            bankProviderServerIp();
+        }
+    }
     private final CregisProperties cr;
     private final CregisGatewayRouter crGateway;
     private final BscDepositProof chain;
@@ -231,7 +253,7 @@ public class PurchasePaymentService {
 
     public String bankPaymentUnavailableReason() {
         try {
-            bankProviderServerIp();
+            requirePurchaseBankProvider();
             bankQuoteRate(fx.findFxQuoteConfig());
             return null;
         } catch (BizException unavailable) {
@@ -268,7 +290,7 @@ public class PurchasePaymentService {
 
     private void ready(String method){
         if("HDPAY_BANK".equals(method)){
-            bankProviderServerIp();
+            requirePurchaseBankProvider();
         }else if(cregis(method)){
             var network=network(method);
             if(!cregisDirectConfigured(network))
@@ -878,8 +900,10 @@ public class PurchasePaymentService {
             String quotaJson = quotaHoldEnabled ? quotaHolds.reserve(no, owner, kind, reservationBusiness(kind, pricing),
                     LocalDateTime.ofInstant(now(), ZoneOffset.UTC).truncatedTo(ChronoUnit.SECONDS),
                     reservationItems(owner, kind, payload, pricing, target)) : null;
-            db.write("INSERT INTO nx_purchase_payment_intent(intent_no,quote_id,user_id,kind,payment_method,command_key,payload_json,quote_json,pricing_hash,status,expires_at,provider_project,quota_reservation_json) VALUES(?,?,?,?,?,?,?,?,?,'CREATING',?,?,?)",
-                    no,quoteId,owner,quote.get("kind"),quote.get("payment_method"),key,quote.get("payload_json"),quote.get("quote_json"),quote.get("pricing_hash"),timestamp(intentDeadline),cr.getProjectId(),quotaJson);
+            String bankProvider = "HDPAY_BANK".equals(quote.get("payment_method")) && allPaySelected()
+                    ? AllPayPayInGateway.PROVIDER : null;
+            db.write("INSERT INTO nx_purchase_payment_intent(intent_no,quote_id,user_id,kind,payment_method,command_key,payload_json,quote_json,pricing_hash,status,expires_at,provider_project,quota_reservation_json,bank_provider) VALUES(?,?,?,?,?,?,?,?,?,'CREATING',?,?,?,?)",
+                    no,quoteId,owner,quote.get("kind"),quote.get("payment_method"),key,quote.get("payload_json"),quote.get("quote_json"),quote.get("pricing_hash"),timestamp(intentDeadline),cr.getProjectId(),quotaJson,bankProvider);
             if(bsc){
                 depositService.dedicateAddress(candidate,no);
                 db.write("UPDATE nx_purchase_payment_intent SET address=?,scan_block=?,status='AWAITING_PAYMENT',version=version+1 WHERE intent_no=?",
@@ -894,12 +918,19 @@ public class PurchasePaymentService {
             db.write("UPDATE nx_purchase_payment_intent SET status='AWAITING_PAYMENT',reason='PAYMENT_NOT_SUBMITTED',version=version+1,updated_at=NOW(6) WHERE intent_no=? AND status='CREATING'",no);
             return;
         }
-        String serverIp = "HDPAY_BANK".equals(method) ? bankProviderServerIp() : null;
+        String serverIp = "HDPAY_BANK".equals(method) && !allPayOrder(intent) ? bankProviderServerIp() : null;
         // A crash anywhere after this CAS is an unknown submission; never create another identity.
         if(db.write("UPDATE nx_purchase_payment_intent SET status='SUBMIT_UNKNOWN',version=version+1,updated_at=NOW(6) WHERE intent_no=? AND status='CREATING'",no)!=1)return;
         try{
-            if("HDPAY_BANK".equals(method)){
-                var q=parse(intent.get("quote_json"));var page=hdGateway.createPayOrder(new HdPayGateway.CreatePayOrder(no,new BigDecimal(text(q.get("amountVnd"))),serverIp));
+            if (allPayOrder(intent)) {
+                var checkout = allPay.createPurchase(no, purchaseBankAmount(intent));
+                db.write("""
+                        UPDATE nx_purchase_payment_intent
+                           SET payment_url=?,provider_reference=?,status='AWAITING_PAYMENT',version=version+1,updated_at=NOW(6)
+                         WHERE intent_no=? AND status='SUBMIT_UNKNOWN'
+                        """, checkout.url(), checkout.orderNo(), no);
+            } else if("HDPAY_BANK".equals(method)){
+                var page=hdGateway.createPayOrder(new HdPayGateway.CreatePayOrder(no,purchaseBankAmount(intent),serverIp));
                 if(page==null||!hd.isTrustedPaymentPage(page.url()))throw new BizException(503,"HDPAY_PAYMENT_PAGE_INVALID");
                 db.write("UPDATE nx_purchase_payment_intent SET payment_url=?,status='AWAITING_PAYMENT',version=version+1,updated_at=NOW(6) WHERE intent_no=? AND status='SUBMIT_UNKNOWN'",page.url(),no);
             }
@@ -975,9 +1006,56 @@ public class PurchasePaymentService {
     /** Called only after the existing callback verifier accepted the provider signature. */
     public boolean observeHdCallback(HdPayCallbackVerifier.VerifiedCallback callback){
         var row=db.one(SELECT,callback.merchantOrderId());if(row==null)return false;
-        if(!"HDPAY_BANK".equals(row.get("payment_method")))throw new BizException(409,"PURCHASE_PAYMENT_CALLBACK_RAIL_CONFLICT");
+        if(!"HDPAY_BANK".equals(row.get("payment_method")) || allPayOrder(row))
+            throw new BizException(409,"PURCHASE_PAYMENT_CALLBACK_RAIL_CONFLICT");
         refresh(row);return true;
     }
+    public String settleAllPay(AllPayPayInGateway.Payment payment) {
+        String no = payment.merchantOrderNo();
+        tx(() -> {
+            var row = db.one(SELECT + " FOR UPDATE", no);
+            if (row == null) throw new BizException(404, "PURCHASE_PAYMENT_INTENT_NOT_FOUND");
+            if (!"HDPAY_BANK".equals(row.get("payment_method")) || !allPayOrder(row)
+                    || "CREATING".equals(row.get("status")) || "PAYMENT_NOT_SUBMITTED".equals(row.get("reason"))) {
+                throw new BizException(409, "PURCHASE_PAYMENT_CALLBACK_RAIL_CONFLICT");
+            }
+            String existingReference = text(row.get("provider_reference"));
+            if (!existingReference.isBlank() && !existingReference.equals(payment.orderNo())) {
+                throw new BizException(409, "PURCHASE_PAYMENT_PROVIDER_REFERENCE_CONFLICT");
+            }
+            BigDecimal expected = purchaseBankAmount(row);
+            boolean amountMatches = expected.compareTo(payment.originalAmount()) == 0
+                    && expected.compareTo(payment.paidAmount()) == 0;
+            if (row.get("confirmed_at") != null) {
+                var previous = parse(row.get("bank_callback_json"));
+                if (payment.originalAmount().compareTo(new BigDecimal(text(previous.get("originalAmount")))) != 0
+                        || payment.paidAmount().compareTo(new BigDecimal(text(previous.get("paidAmount")))) != 0) {
+                    throw new BizException(409, "PURCHASE_PAYMENT_CALLBACK_AMOUNT_CONFLICT");
+                }
+                return null;
+            }
+            // Allpay reports creation time, so the first verified notification is the arrival evidence.
+            Instant observedAt = now();
+            String reason = amountMatches
+                    ? arrivalReason(paymentDeadline(row), graceEnd(row.get("payment_method"), deadline(row)), observedAt, observedAt)
+                    : "PAYMENT_AMOUNT_MISMATCH";
+            var proof = values("originalAmount", payment.originalAmount().toPlainString(),
+                    "paidAmount", payment.paidAmount().toPlainString(), "receivedAt", observedAt.toString(),
+                    "signatureHash", hash(payment.signature()));
+            db.write("UPDATE nx_purchase_payment_intent SET bank_callback_json=?,confirmed_bank_amount_vnd=? WHERE intent_no=?",
+                    json(proof), amountMatches ? payment.paidAmount() : null, no);
+            confirm(no, payment.orderNo(), arrivalReasonAfterQuotaRelease(row, reason), observedAt, observedAt);
+            return null;
+        });
+        var current = db.one(SELECT, no);
+        if ("FUNDS_CONFIRMED".equals(current.get("status"))) deliver(no, false);
+        return "success";
+    }
+
+    private BigDecimal purchaseBankAmount(Map<String, Object> intent) {
+        return new BigDecimal(text(parse(intent.get("quote_json")).get("amountVnd")));
+    }
+
     /** Callback ownership is resolved against the dedicated intent address, never the topup pool. */
     public boolean observeBscCallback(Map<String,Object> callback){return observeCregisCallback(callback);}
     public boolean observeCregisCallback(Map<String,Object> callback){
@@ -1026,13 +1104,20 @@ public class PurchasePaymentService {
                 if(cregis(row.get("payment_method"))){
                     if(row.get("receipt_json")!=null)auditCanonical(row);
                     observeBsc(row);
-                }else if(row.get("refund_receipt_json")==null)observeHd(row);
+                }else if(row.get("refund_receipt_json")==null && !allPayOrder(row))observeHd(row);
             }catch(RuntimeException unavailable){}
             return;
         }
         try{
             boolean observed="PAYMENT_NOT_SUBMITTED".equals(row.get("reason"));
-            if(!observed){if("HDPAY_BANK".equals(row.get("payment_method")))observed=observeHd(row);else{observeBsc(row);observed=true;}}
+            if (!observed) {
+                if (allPayOrder(row)) {
+                    // An open cashier is usable before the deadline. Only a verified notification proves funds.
+                    observed = !"SUBMIT_UNKNOWN".equals(row.get("status")) && now().isBefore(deadline(row));
+                }
+                else if ("HDPAY_BANK".equals(row.get("payment_method"))) observed = observeHd(row);
+                else { observeBsc(row); observed = true; }
+            }
             if(!observed)reconciliationUnknown(row);
         }catch(RuntimeException unavailable){reconciliationUnknown(row);}
 
@@ -1283,7 +1368,7 @@ public class PurchasePaymentService {
             if(db.write("UPDATE nx_order SET payment_no=?,updated_at=NOW(6) WHERE order_no=? AND user_id=? AND payment_status='PAID'",no,orderNo,owner)!=1)
                 throw new BizException(409,"PURCHASE_PAYMENT_ORDER_LINK_CONFLICT");
             if(db.write("INSERT INTO nx_payment_record(payment_no,order_no,user_id,provider,provider_payment_id,amount_usdt,currency,payment_status,signature_status,raw_callback,paid_at,created_at,updated_at,is_deleted) VALUES(?,?,?,?,?,?,'USDT','PAID','VERIFIED',?,NOW(6),NOW(6),NOW(6),0)",
-                    no,orderNo,owner,intent.get("payment_method"),intent.get("provider_reference"),quote.get("businessAmountUsdt"),json(values("intentNo",no,"quoteId",intent.get("quote_id"),"paymentMethod",intent.get("payment_method"))))!=1)
+                    no,orderNo,owner,allPayOrder(intent) ? AllPayPayInGateway.PROVIDER : intent.get("payment_method"),intent.get("provider_reference"),quote.get("businessAmountUsdt"),json(values("intentNo",no,"quoteId",intent.get("quote_id"),"paymentMethod",intent.get("payment_method"))))!=1)
                 throw new BizException(409,"PURCHASE_PAYMENT_RECORD_CONFLICT");
             if(db.write("UPDATE nx_purchase_payment_intent SET status='DELIVERED',reason='',receipt_json=?,version=version+1,updated_at=NOW(6) WHERE intent_no=? AND status IN ('FUNDS_CONFIRMED','MANUAL_REVIEW')",json(canonical),no)!=1)throw new BizException(409,"PURCHASE_PAYMENT_DELIVERY_CONFLICT");
             outcome(db.one(SELECT,no),"DELIVERED");
@@ -1301,6 +1386,11 @@ public class PurchasePaymentService {
     private boolean verifyFunds(Map<String,Object> intent){
         if(intent.get("confirmed_at")==null)return false;
         try{
+            if (allPayOrder(intent)) {
+                return intent.get("paid_at") != null && !text(intent.get("provider_reference")).isBlank()
+                        && intent.get("confirmed_bank_amount_vnd") != null
+                        && purchaseBankAmount(intent).compareTo(new BigDecimal(text(intent.get("confirmed_bank_amount_vnd")))) == 0;
+            }
             if("HDPAY_BANK".equals(intent.get("payment_method"))){
                 var fresh=hdGateway.queryPayOrder(text(intent.get("intent_no")));
                 return fresh!=null&&fresh.orderStatus()==3&&text(intent.get("intent_no")).equals(fresh.merchantOrderId())
@@ -1474,7 +1564,7 @@ public class PurchasePaymentService {
 
     private Map<String,Object> refundProof(Map<String,Object> row, Map<String,Object> request, boolean delivered) {
         if ("HDPAY_BANK".equals(row.get("payment_method"))) {
-            if (delivered) throw new BizException(409,"PURCHASE_PAYMENT_REFUND_PROOF_UNAVAILABLE");
+            if (delivered || allPayOrder(row)) throw new BizException(409,"PURCHASE_PAYMENT_REFUND_PROOF_UNAVAILABLE");
             HdPayGateway.PayOrder observed;
             try { observed=hdGateway.queryPayOrder(text(row.get("intent_no"))); }
             catch(HdPayGatewayException unavailable) { throw new BizException(503,"PURCHASE_PAYMENT_REFUND_PROOF_UNAVAILABLE"); }
@@ -1625,6 +1715,10 @@ public class PurchasePaymentService {
         if(admin)result.putAll(values("userId",text(row.get("user_id")),"request",parse(row.get("payload_json")),"providerReference",row.get("provider_reference"),
                 "providerActualFeeUsdt",row.get("provider_actual_fee_usdt")==null?null:new BigDecimal(text(row.get("provider_actual_fee_usdt"))).toPlainString(),
                 "createdAt",row.get("created_at")==null?null:instant(row.get("created_at")).toString(),"updatedAt",row.get("updated_at")==null?null:instant(row.get("updated_at")).toString()));
+        if (admin && allPayOrder(row)) {
+            result.put("bankProvider", AllPayPayInGateway.PROVIDER);
+            if (row.get("bank_callback_json") != null) result.put("bankCallback", parse(row.get("bank_callback_json")));
+        }
         if(admin)result.put("arrivals",arrivals);
         return result;
     }

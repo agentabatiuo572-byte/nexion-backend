@@ -3479,12 +3479,14 @@ CREATE TABLE IF NOT EXISTS nx_purchase_payment_intent (
  intent_no VARCHAR(48) PRIMARY KEY,quote_id VARCHAR(48) NOT NULL,user_id BIGINT NOT NULL,kind VARCHAR(24) NOT NULL,
  payment_method VARCHAR(24) NOT NULL,command_key VARCHAR(128) NOT NULL,payload_json JSON NOT NULL,quote_json JSON NOT NULL,
  pricing_hash CHAR(64) NOT NULL,status VARCHAR(24) NOT NULL,reason VARCHAR(128) NOT NULL DEFAULT '',
+ bank_provider VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NULL,bank_callback_json JSON NULL,
  provider_reference VARCHAR(128) NULL,provider_actual_fee_usdt DECIMAL(24,6) NULL,payment_url VARCHAR(2048) NULL,
  address VARCHAR(64) NULL,scan_block BIGINT NULL,provider_project BIGINT NULL,receipt_json JSON NULL,quota_reservation_json JSON NULL,
  provider_expires_at DATETIME(6) NULL,paid_at DATETIME(6) NULL,reconciliation_status VARCHAR(24) NOT NULL DEFAULT 'PENDING',
  expires_at DATETIME(6) NOT NULL,confirmed_at DATETIME(6) NULL,observed_at DATETIME(6) NULL,version BIGINT NOT NULL DEFAULT 0,
  created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
  UNIQUE KEY uk_purchase_quote(quote_id),UNIQUE KEY uk_purchase_command(user_id,kind,command_key),UNIQUE KEY uk_purchase_address(address),
+ UNIQUE KEY uk_purchase_bank_provider_reference(bank_provider,provider_reference),
  KEY idx_purchase_status(status,updated_at)
 ) ENGINE=InnoDB;
 

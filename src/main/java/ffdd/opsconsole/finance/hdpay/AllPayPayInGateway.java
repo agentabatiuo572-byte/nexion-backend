@@ -83,6 +83,14 @@ public class AllPayPayInGateway {
     }
 
     public Checkout create(String orderNo, BigDecimal amount) {
+        return create(orderNo, amount, "UVEL Wallet Top-up");
+    }
+
+    public Checkout createPurchase(String orderNo, BigDecimal amount) {
+        return create(orderNo, amount, "UVEL Purchase");
+    }
+
+    private Checkout create(String orderNo, BigDecimal amount, String description) {
         if (!ready()) throw new HdPayGatewayException("ALLPAY_CONFIGURATION_INCOMPLETE", true);
         Map<String, String> fields = new LinkedHashMap<>();
         fields.put("version", "1.0");
@@ -93,7 +101,7 @@ public class AllPayPayInGateway {
         fields.put("trade_amount", amount.stripTrailingZeros().toPlainString());
         fields.put("order_date", ORDER_DATE.format(clock.instant()));
         fields.put("bank_code", bankCode);
-        fields.put("goods_name", "UVEL Wallet Top-up");
+        fields.put("goods_name", description);
         fields.put("sign_type", "MD5");
         fields.put("sign", signature(fields));
         String form = fields.entrySet().stream()
