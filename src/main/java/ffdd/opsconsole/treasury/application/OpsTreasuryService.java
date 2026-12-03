@@ -1350,7 +1350,7 @@ public class OpsTreasuryService {
 
     public ApiResult<PageResult<TreasuryLedgerBillView>> ledgerBills(TreasuryLedgerQueryRequest request) {
         ensureD4FallbackSeedData();
-        int pageNum = clamp(request == null || request.pageNum() == null ? 1 : request.pageNum(), 1, 10_000);
+        int pageNum = Math.max(1, request == null || request.pageNum() == null ? 1 : request.pageNum());
         int pageSize = clamp(request == null || request.pageSize() == null ? 20 : request.pageSize(), 1, 100);
         String type = normalizeLedgerType(request == null ? null : request.type());
         Long userId = request == null ? null : request.userId();
@@ -1367,7 +1367,10 @@ public class OpsTreasuryService {
         LocalDateTime to = parseD4Time(request == null ? null : request.to(), true);
         requireD4TimeRange(from, to);
         long total = ledgerRepository.countLedgerBills(type, userId, keyword, bizNo, status, from, to);
-        int offset = (pageNum - 1) * pageSize;
+        long offset = (pageNum - 1L) * pageSize;
+        if (offset >= total) {
+            return ApiResult.ok(new PageResult<>(total, pageNum, pageSize, List.of()));
+        }
         List<TreasuryLedgerBillView> rows = ledgerRepository.pageLedgerBills(
                 type, userId, keyword, bizNo, status, from, to, pageSize, offset);
         return ApiResult.ok(new PageResult<>(total, pageNum, pageSize, rows));

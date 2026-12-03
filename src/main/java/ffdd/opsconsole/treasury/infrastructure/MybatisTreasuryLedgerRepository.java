@@ -486,7 +486,7 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
     @Override
     public List<TreasuryLedgerBillView> pageLedgerBills(
             String type, Long userId, String keyword, String bizNo, String status,
-            java.time.LocalDateTime from, java.time.LocalDateTime to, int pageSize, int offset) {
+            java.time.LocalDateTime from, java.time.LocalDateTime to, int pageSize, long offset) {
         return mapper.pageLedgerBills(trim(type), userId, trim(keyword), trim(bizNo), trim(status), from, to, pageSize, offset);
     }
 

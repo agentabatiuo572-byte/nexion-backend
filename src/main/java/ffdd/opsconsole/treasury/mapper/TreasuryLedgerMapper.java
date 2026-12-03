@@ -781,7 +781,7 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
                                                  @Param("status") String status,
                                                  @Param("from") java.time.LocalDateTime from,
                                                  @Param("to") java.time.LocalDateTime to,
-                                                 @Param("pageSize") int pageSize, @Param("offset") int offset);
+                                                 @Param("pageSize") int pageSize, @Param("offset") long offset);
 
     @Select("""
             SELECT l.id,
