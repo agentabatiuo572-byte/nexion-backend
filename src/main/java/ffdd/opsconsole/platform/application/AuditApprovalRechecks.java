@@ -5,6 +5,7 @@ import ffdd.opsconsole.content.application.OpsI18nLearningService;
 import ffdd.opsconsole.device.application.E2TaskPricingApproval;
 import ffdd.opsconsole.emergency.application.OpsEmergencyControlService;
 import ffdd.opsconsole.emergency.application.OpsKillSwitchService;
+import ffdd.opsconsole.finance.application.BankChannelOperatorPolicy;
 import ffdd.opsconsole.finance.application.EarningsReleaseService;
 import ffdd.opsconsole.finance.application.OpsFinanceService;
 import ffdd.opsconsole.finance.application.OpsVietnamPaymentService;
@@ -101,6 +102,10 @@ final class AuditApprovalRechecks {
     static boolean confirmed(AuditReplayCommand command, int code, String reason) {
         if (command == null || command.op() == null || reason == null || (code != 404 && code != 409 && code != 422)) {
             return false;
+        }
+        if (WithdrawalConfigApproval.bankChannelEnable(command)) {
+            return code == 409 && Set.of(BankChannelOperatorPolicy.STALE, BankChannelOperatorPolicy.COVERAGE_BELOW_REDLINE)
+                    .contains(reason);
         }
         if (G2G7ParamApproval.supports(command) || G3MarketApproval.supports(command)) {
             return code == 422 && "COVERAGE_BELOW_REDLINE".equals(reason);

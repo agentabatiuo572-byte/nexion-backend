@@ -1,5 +1,7 @@
 package ffdd.opsconsole.shared.idempotency;
 
+import ffdd.opsconsole.finance.application.BankChannelOperatorPolicy;
+
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.platform.application.A2AccessPolicy;
@@ -378,6 +380,12 @@ public class AdminCommandInvestigationService {
         var a3Content = A3Content.forScope(scope);
         if (a3Content != null) return "PUBLISHED_CONTENT".equals(fact.getResourceType())
                 && a3Content.configKey.equals(fact.getResourceId()) && a3Content.auditAction.equals(action);
+        if (AdminCommandOrigin.bankChannelOperatorScope(scope)) {
+            boolean withdrawal = BankChannelOperatorPolicy.WITHDRAWAL_SCOPE.equals(scope);
+            return "BANK_CHANNEL_OPERATOR".equals(fact.getResourceType())
+                    && (withdrawal ? BankChannelOperatorPolicy.WITHDRAWAL_KEY : BankChannelOperatorPolicy.PURCHASE_KEY).equals(fact.getResourceId())
+                    && (withdrawal ? BankChannelOperatorPolicy.WITHDRAWAL_CHANGED : BankChannelOperatorPolicy.PURCHASE_CHANGED).equals(action);
+        }
         if (AdminCommandOrigin.purchasePaymentPolicyScope(scope)) return "PURCHASE_PAYMENT_POLICY".equals(fact.getResourceType())
                 && "1".equals(fact.getResourceId()) && "PURCHASE_PAYMENT_POLICY_UPDATE".equals(action);
         if ("A2_COMMAND".equals(scope)) return "A2_OPERATION".equals(fact.getResourceType())

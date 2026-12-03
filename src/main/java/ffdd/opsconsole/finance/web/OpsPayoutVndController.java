@@ -1,7 +1,9 @@
 package ffdd.opsconsole.finance.web;
 
 import ffdd.opsconsole.common.api.OpsAdminApi;
+import ffdd.opsconsole.finance.application.BankChannelOperatorPolicy;
 import ffdd.opsconsole.finance.application.PayoutVndCommandBoundary;
+import ffdd.opsconsole.finance.dto.BankChannelOperatorUpdateRequest;
 import ffdd.opsconsole.finance.application.PayoutVndConfigService;
 import ffdd.opsconsole.finance.dto.PayoutVndChannelUpdateRequest;
 import ffdd.opsconsole.finance.dto.PayoutVndConfigUpdateRequest;
@@ -28,12 +30,28 @@ import org.springframework.web.bind.annotation.RestController;
 public class OpsPayoutVndController {
     private final PayoutVndConfigService service;
     private final PayoutVndCommandBoundary commands;
+    private final BankChannelOperatorPolicy operators;
     private final AuditLogService audit;
 
     @GetMapping("/config")
     @PreAuthorize("hasAuthority('finance_d7_read')")
     public ApiResult<Map<String, Object>> overview() {
-        return service.overview();
+        var result = service.overview();
+        if (result.getCode() != 0) return result;
+        try {
+            var operator = operators.withdrawal();
+            result.getData().put("operatorEnabled", operator.enabled());
+            result.getData().put("operatorVersion", operator.version());
+        } catch (BizException | org.springframework.dao.DataAccessException unavailable) {
+            result.getData().put("operatorReadStatus", "READ_FAILED");
+        }
+        return result;
+    }
+
+    @GetMapping("/channel")
+    @PreAuthorize("hasAuthority('finance_d7_read')")
+    public ApiResult<BankChannelOperatorPolicy.State> readChannel() {
+        return ApiResult.ok(operators.withdrawal());
     }
 
     @PatchMapping("/config")
@@ -47,11 +65,15 @@ public class OpsPayoutVndController {
 
     @PatchMapping("/channel")
     @PreAuthorize("hasAuthority('finance_d7_channel_toggle')")
-    public ApiResult<Map<String, Object>> updateChannel(
+    public ApiResult<?> updateChannel(
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
-            @RequestBody(required = false) PayoutVndChannelUpdateRequest request) {
-        return executeAudited("D7_PAYOUT_VND_CHANNEL_REJECTED", "CHANNEL_UPDATE",
-                idempotencyKey, request, () -> service.updateChannel(request));
+            @RequestBody(required = false) BankChannelOperatorUpdateRequest request) {
+        if (request != null && request.expectedValue() == null) {
+            var legacy = new PayoutVndChannelUpdateRequest(request.enabled(), request.expectedVersion(), request.reason());
+            return executeAudited("D7_PAYOUT_VND_CHANNEL_REJECTED", "CHANNEL_UPDATE",
+                    idempotencyKey, legacy, () -> service.updateChannel(legacy));
+        }
+        return operators.closeWithdrawal(idempotencyKey, request);
     }
 
     private ApiResult<Map<String, Object>> executeAudited(

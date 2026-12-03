@@ -67,6 +67,11 @@ public class MybatisPlatformConfigRepository implements PlatformConfigRepository
     }
 
     @Override
+    public Optional<PlatformConfigItem> findActiveByKeyForShare(String configKey) {
+        return Optional.ofNullable(mapper.selectActiveByKeyForShare(configKey)).map(this::toDomain);
+    }
+
+    @Override
     public List<PlatformConfigItem> findActiveByGroups(Collection<String> configGroups) {
         if (configGroups == null || configGroups.isEmpty()) {
             return List.of();

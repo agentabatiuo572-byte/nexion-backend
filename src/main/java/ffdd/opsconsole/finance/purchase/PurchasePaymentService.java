@@ -12,6 +12,7 @@ import ffdd.opsconsole.growth.application.TrialPurchaseConflict;
 import ffdd.opsconsole.growth.application.TrialPurchaseOptions;
 import ffdd.opsconsole.finance.application.VietnamPaymentPolicy;
 import ffdd.opsconsole.finance.cregis.*;
+import ffdd.opsconsole.finance.application.BankChannelOperatorPolicy;
 import ffdd.opsconsole.finance.hdpay.*;
 import ffdd.opsconsole.finance.mapper.VietnamPaymentMapper;
 import ffdd.opsconsole.finance.mapper.PurchasePaymentMapper;
@@ -88,6 +89,7 @@ public class PurchasePaymentService {
     private final PurchasePaymentMapper db;
     private final PurchaseQuotaHolds quotaHolds;
     private final PurchasePaymentPolicyService policy;
+    private final BankChannelOperatorPolicy operators;
     private final AppOrderCommandService orders;
     private final AppTradeinService tradeins;
     private final AppTrialLifecycleService trials;
@@ -196,17 +198,7 @@ public class PurchasePaymentService {
                 log.warn("Could not read Cregis purchase assets for trial: {}", unavailable.getMessage());
             }
         }
-        if (configured.contains("HDPAY_BANK")) {
-            try {
-                ready("HDPAY_BANK");
-                bankQuoteRate(fx.findFxQuoteConfig());
-                methods.add("HDPAY_BANK");
-            } catch (BizException | HdPayGatewayException closed) {
-                // The bank provider, server IP or quote configuration is unavailable.
-            } catch (RuntimeException unavailable) {
-                log.warn("Could not read trial purchase bank quote configuration", unavailable);
-            }
-        }
+        if (configured.contains("HDPAY_BANK") && bankPaymentAvailable()) methods.add("HDPAY_BANK");
         return methods;
     }
 
@@ -221,10 +213,54 @@ public class PurchasePaymentService {
                 && network.tokenMatches(coin.tokenId()));
     }
 
+    public boolean bankPaymentAvailable() {
+        return bankPaymentOperatorOpen(false) && bankPaymentReady();
+    }
+
+    public boolean bankPaymentReady() {
+        return bankPaymentUnavailableReason() == null;
+    }
+
+    public String bankPaymentUnavailableReason() {
+        try {
+            bankProviderServerIp();
+            bankQuoteRate(fx.findFxQuoteConfig());
+            return null;
+        } catch (BizException unavailable) {
+            return unavailable.getMessage();
+        } catch (org.springframework.dao.DataAccessException unavailable) {
+            return "PURCHASE_PAYMENT_BANK_READ_FAILED";
+        }
+    }
+
+    private boolean bankPaymentOperatorOpen(boolean admission) {
+        try {
+            return (admission ? operators.purchaseForAdmission() : operators.purchase()).enabled();
+        } catch (BizException | org.springframework.dao.DataAccessException unavailable) {
+            return false;
+        }
+    }
+
+    private void requireBankPaymentOpen(String method, boolean admission) {
+        if ("HDPAY_BANK".equals(method) && !bankPaymentOperatorOpen(admission)) {
+            throw new BizException(503, "PURCHASE_PAYMENT_FEES_NOT_CONFIGURED");
+        }
+    }
+
+    private String bankProviderServerIp() {
+        if (hd.ready()) {
+            try {
+                return HdPayServerIp.requirePublicIpv4(hd.getServerIp());
+            } catch (HdPayGatewayException invalidIp) {
+                throw new BizException(503, "HDPAY_CONFIGURATION_INCOMPLETE");
+            }
+        }
+        throw new BizException(503, "HDPAY_CONFIGURATION_INCOMPLETE");
+    }
+
     private void ready(String method){
         if("HDPAY_BANK".equals(method)){
-            if(!hd.ready())throw new BizException(503,"HDPAY_CONFIGURATION_INCOMPLETE");
-            HdPayServerIp.requirePublicIpv4(hd.getServerIp());
+            bankProviderServerIp();
         }else if(cregis(method)){
             var network=network(method);
             if(!cregisDirectConfigured(network))
@@ -253,12 +289,14 @@ public class PurchasePaymentService {
         user(owner,false);
         if (!"TRIAL_CONVERT".equals(kind)) {
             requireNoActiveIntent(owner, kind, payload, Map.of());
+            requireBankPaymentOpen(method, false);
             requireDirectMethod(kind, method);
         }
         if ("CAPACITY_REPLACE".equals(kind)) throw new BizException(409,"CAPACITY_REPLACEMENT_PURCHASE_RETIRED");
         return writeTx(()->{
             user(owner,true);
             requireNoActiveIntent(owner, kind, payload, Map.of());
+            requireBankPaymentOpen(method, true);
             requireDirectMethod(kind, method);
             Instant trialDeadline = "TRIAL_CONVERT".equals(kind) ? trials.requireExternalPaymentConversion(owner) : null;
             Instant pricingAt=now();
@@ -315,10 +353,14 @@ public class PurchasePaymentService {
     }
     private BigDecimal bankQuoteRate(Map<String, Object> config) {
         if (config == null) throw new BizException(503, "FX_QUOTE_UNAVAILABLE");
-        BigDecimal rate = VietnamPaymentPolicy.quoteRate(new BigDecimal(text(config.get("baseRateVndPerUsdt"))),
-                new BigDecimal(text(config.get("buySpreadPct"))));
-        if (rate.signum() <= 0) throw new BizException(503, "FX_QUOTE_UNAVAILABLE");
-        return rate;
+        try {
+            BigDecimal rate = VietnamPaymentPolicy.quoteRate(new BigDecimal(text(config.get("baseRateVndPerUsdt"))),
+                    new BigDecimal(text(config.get("buySpreadPct"))));
+            if (rate.signum() > 0) return rate;
+        } catch (NumberFormatException invalidRate) {
+            throw new BizException(503, "FX_QUOTE_UNAVAILABLE");
+        }
+        throw new BizException(503, "FX_QUOTE_UNAVAILABLE");
     }
 
     private List<Map<String,Object>> activeIntents(Object owner,Object kind,String payload,String excluding){
@@ -659,6 +701,7 @@ public class PurchasePaymentService {
         if (purchaseTopup) requireUnusedQuote(quoteId);
         requireNoActiveIntent(owner, kind, payload, parse(originalQuote.get("quote_json")));
         if (!purchaseTopup) requireUnusedQuote(quoteId);
+        requireBankPaymentOpen(method, false);
         requireDirectMethod(kind, method);
         if (order) requireOrdinaryOrderPayment(owner, payload);
         return new CreatePreflight(originalQuote, null, trial ? checkTrialConfirmation(owner, key, originalQuote) : null);
@@ -789,6 +832,7 @@ public class PurchasePaymentService {
             }
             requireNoActiveIntent(owner, kind, payload, frozenQuote);
             requireUnusedQuote(quoteId);
+            requireBankPaymentOpen(text(quote.get("payment_method")), true);
             if ("ORDER_PAY".equals(kind)) requireOrdinaryOrderPayment(owner, payload);
             if ("TRIAL_CONVERT".equals(kind)) {
                 var rejection = checkTrialConfirmation(owner, key, quote);
@@ -842,11 +886,12 @@ public class PurchasePaymentService {
             db.write("UPDATE nx_purchase_payment_intent SET status='AWAITING_PAYMENT',reason='PAYMENT_NOT_SUBMITTED',version=version+1,updated_at=NOW(6) WHERE intent_no=? AND status='CREATING'",no);
             return;
         }
+        String serverIp = "HDPAY_BANK".equals(method) ? bankProviderServerIp() : null;
         // A crash anywhere after this CAS is an unknown submission; never create another identity.
         if(db.write("UPDATE nx_purchase_payment_intent SET status='SUBMIT_UNKNOWN',version=version+1,updated_at=NOW(6) WHERE intent_no=? AND status='CREATING'",no)!=1)return;
         try{
             if("HDPAY_BANK".equals(method)){
-                var q=parse(intent.get("quote_json"));var page=hdGateway.createPayOrder(new HdPayGateway.CreatePayOrder(no,new BigDecimal(text(q.get("amountVnd"))),HdPayServerIp.requirePublicIpv4(hd.getServerIp())));
+                var q=parse(intent.get("quote_json"));var page=hdGateway.createPayOrder(new HdPayGateway.CreatePayOrder(no,new BigDecimal(text(q.get("amountVnd"))),serverIp));
                 if(page==null||!hd.isTrustedPaymentPage(page.url()))throw new BizException(503,"HDPAY_PAYMENT_PAGE_INVALID");
                 db.write("UPDATE nx_purchase_payment_intent SET payment_url=?,status='AWAITING_PAYMENT',version=version+1,updated_at=NOW(6) WHERE intent_no=? AND status='SUBMIT_UNKNOWN'",page.url(),no);
             }

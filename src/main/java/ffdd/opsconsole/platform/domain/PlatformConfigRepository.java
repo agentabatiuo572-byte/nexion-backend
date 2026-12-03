@@ -15,6 +15,10 @@ public interface PlatformConfigRepository {
         return findActiveByKey(configKey);
     }
 
+    default Optional<PlatformConfigItem> findActiveByKeyForShare(String configKey) {
+        return findActiveByKey(configKey);
+    }
+
     default Optional<PlatformConfigItem> findAnyByKey(String configKey) {
         return findActiveByKey(configKey);
     }

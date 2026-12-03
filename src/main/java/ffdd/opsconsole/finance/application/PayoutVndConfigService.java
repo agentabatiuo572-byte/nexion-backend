@@ -333,7 +333,7 @@ public class PayoutVndConfigService {
         return snapshot != null && !snapshot.redlineBreached();
     }
 
-    private TreasuryCoverageSnapshot validCoverageSnapshot() {
+    TreasuryCoverageSnapshot validCoverageSnapshot() {
         try {
             TreasuryCoverageSnapshot snapshot = coverage.snapshot();
             if (snapshot != null && snapshot.reliable() && snapshot.coverageRatio() != null

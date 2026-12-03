@@ -51,6 +51,7 @@ $migrations = @(
   (Join-Path $root "scripts\migrations\20260807_k6_evidence_hardening.sql"),
   (Join-Path $root "scripts\migrations\20260807_remove_kyc_runtime.sql"),
   (Join-Path $root "scripts\migrations\20260808_d7_payout_vnd_config.sql"),
+  (Join-Path $root "scripts\migrations\20261203_b205_b206_bank_channel_operator.sql"),
   (Join-Path $root "scripts\migrations\20260809_m5_content_rbac_closure.sql"),
   (Join-Path $root "scripts\migrations\20260809_bep20_withdrawal_toggle.sql"),
   # BUG-556: repair only the factory primary/mirror pair; operator-changed rows have different timestamps.

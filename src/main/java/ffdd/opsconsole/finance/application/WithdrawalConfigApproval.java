@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import ffdd.opsconsole.finance.dto.BankChannelOperatorUpdateRequest;
 import ffdd.opsconsole.finance.dto.PayoutVndConfigUpdateRequest;
 import ffdd.opsconsole.finance.dto.FxQuoteUpdateRequest;
 import ffdd.opsconsole.finance.dto.WithdrawalLimitsUpdateRequest;
@@ -31,19 +32,25 @@ public class WithdrawalConfigApproval {
     private static final String D5 = "d5_withdrawal_limits";
     private static final String D6 = "d6_fx_quote";
     private static final String D7 = "d7_payout_vnd_config";
+    public static final String D7_CHANNEL_ENABLE = "d7_payout_vnd_channel_enable";
     private static final String MAKER = "makerAdminId";
     private final ObjectMapper objectMapper;
     private final D5WithdrawalAuthorization d5Authorization;
     private final SuperAdminAuthorization superAdmins;
     private final OpsFinanceService finance;
     private final PayoutVndConfigService payoutVnd;
+    private final BankChannelOperatorPolicy operators;
     private final OpsVietnamPaymentService vietnam;
     private final AdminPermissionCache permissions;
     private final AdminOperatorRoleResolver administrators;
 
     public static boolean supports(AuditReplayCommand command) {
         return command != null && "D".equals(command.domain())
-                && (D5.equals(command.op()) || D6.equals(command.op()) || D7.equals(command.op()));
+                && (D5.equals(command.op()) || D6.equals(command.op()) || D7.equals(command.op()) || bankChannelEnable(command));
+    }
+
+    public static boolean bankChannelEnable(AuditReplayCommand command) {
+        return command != null && "D".equals(command.domain()) && D7_CHANNEL_ENABLE.equals(command.op());
     }
 
     public static String source(AuditReplayCommand command) {
@@ -52,7 +59,8 @@ public class WithdrawalConfigApproval {
 
     public static AuditLockTarget target(AuditReplayCommand command) {
         return new AuditLockTarget("D", D5.equals(command.op()) ? "withdrawal_limits"
-                : D6.equals(command.op()) ? "fx_quote" : "payout_vnd_config", "current");
+                : D6.equals(command.op()) ? "fx_quote" : bankChannelEnable(command)
+                ? "payout_vnd_channel" : "payout_vnd_config", "current");
     }
 
     public AuditReplayCommand bindMaker(AuditReplayCommand command, Long adminId) {
@@ -82,6 +90,9 @@ public class WithdrawalConfigApproval {
 
     private boolean canMakeProposal(AuditReplayCommand command, Predicate<String> authorized) {
         if (D6.equals(command.op())) return authorized.test("finance_d6_manage");
+        if (bankChannelEnable(command)) {
+            return authorized.test("finance_d7_channel_toggle") && authorized.test("platform_a2_proposal_create");
+        }
         if (D5.equals(command.op())) {
             var request = request(command, null, WithdrawalLimitsUpdateRequest.class);
             return !request.hasPhaseFields() && d5Authorization.canUpdateLimits(request, authorized);
@@ -110,6 +121,11 @@ public class WithdrawalConfigApproval {
                 return ApiResult.fail(403, "D6_FX_QUOTE_APPROVAL_FORBIDDEN");
             }
         }
+        if (bankChannelEnable(command) && (!hasAuthority(authentication, "finance_d7_channel_toggle")
+                || !permissions.getPermissionCodes(adminId).containsAll(
+                        Set.of("finance_d7_channel_toggle", "platform_a2_operation_approve")))) {
+            return ApiResult.fail(403, "D_WITHDRAWAL_CONFIG_APPROVAL_FORBIDDEN");
+        }
         if (executeChange && D7.equals(command.op()) && Boolean.TRUE.equals(
                 request(command, null, PayoutVndConfigUpdateRequest.class).forceInverted())
                 && !hasAuthority(authentication, "finance_d7_force_inverted")) {
@@ -124,6 +140,7 @@ public class WithdrawalConfigApproval {
         ApiResult<Map<String, Object>> result = switch (command.op()) {
             case D5 -> finance.previewWithdrawalLimits(request(command, reason, WithdrawalLimitsUpdateRequest.class));
             case D6 -> vietnam.previewFxQuote(request(command, reason, FxQuoteUpdateRequest.class));
+            case D7_CHANNEL_ENABLE -> operators.previewWithdrawalEnable(request(command, reason, BankChannelOperatorUpdateRequest.class));
             default -> payoutVnd.previewUpdate(request(command, reason, PayoutVndConfigUpdateRequest.class));
         };
         if (result.getCode() != 0) return ApiResult.fail(result.getCode(), result.getMessage());
@@ -138,6 +155,8 @@ public class WithdrawalConfigApproval {
         }
         if (D6.equals(command.op())) return vietnam.updateFxQuote(ctx.idempotencyKey(),
                 request(command, reason, FxQuoteUpdateRequest.class));
+        if (bankChannelEnable(command)) return operators.replayWithdrawalEnable(ctx.idempotencyKey(),
+                request(command, reason, BankChannelOperatorUpdateRequest.class));
         return D5.equals(command.op())
                 ? finance.replayWithdrawalLimits(ctx.idempotencyKey(),
                     request(command, reason, WithdrawalLimitsUpdateRequest.class))

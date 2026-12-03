@@ -53,6 +53,11 @@ public class PlatformConfigFacadeAdapter implements PlatformConfigFacade {
     }
 
     @Override
+    public Optional<String> activeValueForShare(String configKey) {
+        return configRepository.findActiveByKeyForShare(configKey).map(PlatformConfigItem::configValue);
+    }
+
+    @Override
     public void upsertAdminValue(String configKey, String configValue, String valueType, String configGroup, String remark) {
         PlatformConfigItem existing = configRepository.findActiveByKey(configKey)
                 .or(() -> configRepository.findAnyByKey(configKey))

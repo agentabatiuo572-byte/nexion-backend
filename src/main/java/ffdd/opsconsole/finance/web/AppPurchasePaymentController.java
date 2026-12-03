@@ -20,6 +20,15 @@ public class AppPurchasePaymentController {
     public ApiResult<Map<String,Object>> policy(Authentication auth) {
         owner(auth);
         var result = policy.current();
+        var channels = ffdd.opsconsole.promotion.domain.PromotionValues.maps(result.get("channels"));
+        var bank = channels.stream().filter(row -> "HDPAY_BANK".equals(row.get("paymentMethod"))).findFirst();
+        if (bank.isPresent() && Boolean.TRUE.equals(bank.get().get("configured")) && !service.bankPaymentAvailable()) {
+            bank.get().put("configured", false);
+            for (String field : List.of("channelFeeRatePct", "channelFeeFixed", "networkConfirmFeeUsdt")) {
+                bank.get().put(field, null);
+            }
+            result.put("channels", channels);
+        }
         if (service.orderUsdtTopupEnabled()) result.put("orderPayUsdtRoute", "WALLET_TOPUP");
         var purchaseUsdtRoutes = service.purchaseUsdtRoutes();
         if (!purchaseUsdtRoutes.isEmpty()) result.put("purchaseUsdtRoutes", purchaseUsdtRoutes);

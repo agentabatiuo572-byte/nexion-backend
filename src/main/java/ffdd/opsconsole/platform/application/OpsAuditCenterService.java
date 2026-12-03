@@ -15,6 +15,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import ffdd.opsconsole.common.api.OpsErrorCode;
 import ffdd.opsconsole.common.boundary.ApplicationService;
+import ffdd.opsconsole.finance.application.BankChannelOperatorPolicy;
 import ffdd.opsconsole.finance.application.WithdrawalConfigApproval;
 import ffdd.opsconsole.growth.application.OpsGrowthService;
 import ffdd.opsconsole.platform.domain.AuditLockTarget;
@@ -1734,7 +1735,9 @@ public class OpsAuditCenterService {
                 if (replayResult.getCode() != 0) {
                     if("MONTHLY_TARGET_POOL_INELIGIBLE".equals(replayResult.getMessage()))throw MonthlyTargetPoolException.fromResult(replayResult);
                     if("MONTHLY_TARGET_REWARD_OUT_OF_RANGE".equals(replayResult.getMessage()))throw MonthlyTargetRewardOutOfRangeException.fromResult(replayResult);
-                    if (AuditApprovalRechecks.confirmed(cmd, replayResult.getCode(), replayResult.getMessage())) {
+                    if (AuditApprovalRechecks.confirmed(cmd, replayResult.getCode(), replayResult.getMessage())
+                            || (WithdrawalConfigApproval.bankChannelEnable(cmd) && replayResult.getCode() == 503
+                            && BankChannelOperatorPolicy.COVERAGE_UNAVAILABLE.equals(replayResult.getMessage()))) {
                         throw new ApprovalRecheckRejection(ticket, actorId, authenticatedOperator, idempotencyKey,
                                 request.reason(), replayResult);
                     }
@@ -1918,18 +1921,24 @@ public class OpsAuditCenterService {
         } catch (JsonProcessingException invalid) {
             throw new IllegalStateException("A2 approval snapshot cannot store its recheck result", invalid);
         }
-        ticket.setStatus(STATUS_REJECTED);
-        ticket.setDecisionReason(A2RuntimePolicy.reasonExcerpt(failure.decisionReason, 512));
-        ticket.setDecidedAt(LocalDateTime.now());
+        boolean keepPending = WithdrawalConfigApproval.bankChannelEnable(originalCommand)
+                && BankChannelOperatorPolicy.COVERAGE_UNAVAILABLE.equals(failure.getMessage());
+        if (!keepPending) {
+            ticket.setStatus(STATUS_REJECTED);
+            ticket.setDecisionReason(A2RuntimePolicy.reasonExcerpt(failure.decisionReason, 512));
+            ticket.setDecidedAt(LocalDateTime.now());
+        }
         if (ticketMapper.updateById(ticket) != 1) {
             throw new IllegalStateException("A2 approval recheck ticket update failed");
         }
-        releaseLock(ticket.getOperationId());
-        if (promotions != null && refundOrder != null) promotions.clearA2Refund(ticket.getOperationId(), refundOrder);
-        var detail = decisionDetail(ticket, STATUS_REJECTED, failure.idempotencyKey, failure.decisionReason);
+        if (!keepPending) {
+            releaseLock(ticket.getOperationId());
+            if (promotions != null && refundOrder != null) promotions.clearA2Refund(ticket.getOperationId(), refundOrder);
+        }
+        var detail = decisionDetail(ticket, ticket.getStatus(), failure.idempotencyKey, failure.decisionReason);
         detail.put("attemptedDecision", "approved");
         detail.put(APPROVAL_FAILURE_REASON, failure.getMessage());
-        recordDecision(ticket, "A2_OPERATION_REJECTED", failure.operator, detail);
+        recordDecision(ticket, keepPending ? "A2_OPERATION_APPROVAL_BLOCKED" : "A2_OPERATION_REJECTED", failure.operator, detail);
     }
 
     private void recordDecision(AuditOperationTicketEntity ticket, String action, String operator, Map<String, Object> detail) {
@@ -2531,7 +2540,9 @@ public class OpsAuditCenterService {
     }
 
     private String approvalFailureReason(AuditOperationTicketEntity ticket) {
-        if (!STATUS_REJECTED.equals(status(ticket.getStatus())) || !StringUtils.hasText(ticket.getCommandJson())) return null;
+        String state = status(ticket.getStatus());
+        if ((!STATUS_REJECTED.equals(state) && !STATUS_PENDING.equals(state))
+                || !StringUtils.hasText(ticket.getCommandJson())) return null;
         try {
             return objectMapper.readTree(ticket.getCommandJson()).path(APPROVAL_FAILURE_REASON).asText(null);
         } catch (JsonProcessingException invalid) {

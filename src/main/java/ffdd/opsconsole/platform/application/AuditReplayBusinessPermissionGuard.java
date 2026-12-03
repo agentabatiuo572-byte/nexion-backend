@@ -1793,8 +1793,12 @@ public class AuditReplayBusinessPermissionGuard {
             var preview = withdrawalConfigApproval.preview(command, request.reason());
             if (preview.getCode() != 0) return ApiResult.fail(preview.getCode(), preview.getMessage());
             var values = preview.getData();
-            return ApiResult.ok(new DelegatedProposalDescriptor(
-                    "D5".equals(source) ? "放宽提现参数" : "D6".equals(source) ? "调整敏感汇率" : "放宽越南盾提现参数", target.id(),
+            String action = switch (source) {
+                case "D5" -> "放宽提现参数";
+                case "D6" -> "调整敏感汇率";
+                default -> WithdrawalConfigApproval.bankChannelEnable(command) ? "开放银行卡提现" : "放宽越南盾提现参数";
+            };
+            return ApiResult.ok(new DelegatedProposalDescriptor(action, target.id(),
                     values.before(), values.after(), source, "fund", true, target, null, null, values.changes()));
         }
         if (command != null && "A".equals(command.domain())

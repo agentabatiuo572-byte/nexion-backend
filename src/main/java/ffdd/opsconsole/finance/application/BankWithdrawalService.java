@@ -21,6 +21,7 @@ import java.util.*;
 import java.util.function.BooleanSupplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.env.Environment;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Isolation;
@@ -36,6 +37,7 @@ public class BankWithdrawalService {
     private final FinanceSensitiveDataCipher cipher;
     private final AppWithdrawalService withdrawals;
     private final PayoutVndConfigService d7;
+    private final BankChannelOperatorPolicy operators;
     private final HdPayProperties transport;
     private final HdPayPayoutProperties payout;
     private final AdminIdempotencyService idempotency;
@@ -66,7 +68,8 @@ public class BankWithdrawalService {
         ApiResult<Map<String, Object>> response = d7.overview();
         Map<String, Object> data = response.getCode() == 0 ? response.getData() : Map.of();
         boolean routingVerified = accountRouting.contractConfirmed();
-        boolean enabled = routingVerified && payout.ready(transport) && Boolean.TRUE.equals(data.get("providerReady"));
+        String channelReason = channelReason(response, routingVerified);
+        boolean enabled = channelReason.isEmpty();
         Map<String, Object> capacity = null;
         try { capacity = withdrawals.bankCapacity(userId); }
         catch (BizException unavailable) { /* New quotes fail closed; original intents remain recoverable. */ }
@@ -79,7 +82,7 @@ public class BankWithdrawalService {
                 "bankSelection", "ACCOUNT_ROUTED", "bankSelectionNotice", "BANK_ACCOUNT_ROUTED_BY_NUMBER",
                 "bankRoutingVerified", routingVerified,
                 "bankNameSource", "NONE",
-                "reason", enabled ? "" : routingVerified ? "BANK_WITHDRAWAL_CHANNEL_UNAVAILABLE" : "BANK_ROUTING_IDENTITY_UNVERIFIED", "beneficiary", beneficiaryView(current),
+                "reason", channelReason, "beneficiary", beneficiaryView(current),
                 "policy", data, "capacity", capacity, "source", "D7+HDPAY", "bindingDelayHours", 0, "changeCooldownDays", 0,
                 "unresolvedIntent", intent, "bindingAllowed", bindingBlockedReason == null,
                 "bindingBlockedReason", bindingBlockedReason));
@@ -180,6 +183,7 @@ public class BankWithdrawalService {
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public ApiResult<Map<String, Object>> quote(long userId, BigDecimal requested) {
         requireUser(userId, true);
+        requireOperatorOpen(false);
         if (currentIntent(userId) != null) throw error(409, "BANK_WITHDRAWAL_UNRESOLVED_INTENT");
         Map<String, Object> config = requireChannel();
         LocalDateTime now = LocalDateTime.now(clock);
@@ -216,6 +220,7 @@ public class BankWithdrawalService {
                     Map<String, Object> intent = currentIntent(userId);
                     if (intent == null || !"NOT_SUBMITTED".equals(intent.get("state")) || !quoteNo.equals(intent.get("quoteNo")))
                         throw error(409, "BANK_WITHDRAWAL_UNRESOLVED_INTENT");
+                    requireOperatorOpen(true);
                     var current = requireChannel();
                     if (!current.get("version").toString().equals(quote.d7Version().toString())) throw error(409, "BANK_QUOTE_RECONFIRM_REQUIRED");
                     Beneficiary recipient = requireBeneficiary(userId);
@@ -270,6 +275,28 @@ public class BankWithdrawalService {
         return ApiResult.ok(map("state", "COMMITTED", "withdrawalNo", orderNo, "withdrawal", canonical.getData().get("withdrawal"),
                 "bank", quoteView(bank.quote(order.quoteNo())), "providerState", order.state(),
                 "settlementEvidence", settlementView(order, bank.settlementEvidence(orderNo))));
+    }
+
+    private String channelReason(ApiResult<Map<String,Object>> config, boolean routingVerified) {
+        try {
+            if (!operators.withdrawal().enabled()) return "BANK_WITHDRAWAL_CHANNEL_UNAVAILABLE";
+        } catch (BizException | DataAccessException unavailable) {
+            return "BANK_WITHDRAWAL_CONFIG_UNAVAILABLE";
+        }
+        if (config.getCode() != 0) return "BANK_WITHDRAWAL_CONFIG_UNAVAILABLE";
+        if (!routingVerified) return "BANK_ROUTING_IDENTITY_UNVERIFIED";
+        return payout.ready(transport) && Boolean.TRUE.equals(config.getData().get("providerReady"))
+                ? "" : "BANK_WITHDRAWAL_CHANNEL_UNAVAILABLE";
+    }
+
+    private void requireOperatorOpen(boolean admission) {
+        boolean operatorEnabled;
+        try {
+            operatorEnabled = (admission ? operators.withdrawalForAdmission() : operators.withdrawal()).enabled();
+        } catch (BizException | DataAccessException unavailable) {
+            throw error(409, "BANK_WITHDRAWAL_CHANNEL_UNAVAILABLE");
+        }
+        if (!operatorEnabled) throw error(409, "BANK_WITHDRAWAL_CHANNEL_UNAVAILABLE");
     }
 
     private Map<String, Object> requireChannel() {

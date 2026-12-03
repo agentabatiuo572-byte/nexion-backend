@@ -1,5 +1,8 @@
 package ffdd.opsconsole.shared.idempotency;
 
+import ffdd.opsconsole.finance.application.BankChannelOperatorPolicy;
+import ffdd.opsconsole.finance.application.WithdrawalConfigApproval;
+
 import java.util.Map;
 import java.util.List;
 import java.util.TreeMap;
@@ -148,7 +151,9 @@ public record AdminCommandOrigin(long actorId, String method, String path, Strin
         if (scope == null) return null;
         if (g2ParameterKey(scope) != null) return "finprod_g2_read";
         if (d1CommandScope(scope)) return "finance_d1_read";
-        if (purchasePaymentPolicyScope(scope)) return "finance_d1_read";
+        if (purchasePaymentPolicyScope(scope) || BankChannelOperatorPolicy.PURCHASE_SCOPE.equals(scope)) return "finance_d1_read";
+        if (BankChannelOperatorPolicy.WITHDRAWAL_SCOPE.equals(scope)
+                || WithdrawalConfigApproval.D7_CHANNEL_ENABLE.toUpperCase(java.util.Locale.ROOT).equals(scope)) return "finance_d7_read";
         if (scope.startsWith("D2")) return "finance_d2_read";
         if (scope.startsWith("E2_POOL_")) return "device_e2_read";
         if (scope.startsWith("E5_DEVICE_")) return "device_e5_read";
@@ -200,6 +205,7 @@ public record AdminCommandOrigin(long actorId, String method, String path, Strin
                 || g2ParameterKey(scope) != null
                 || d1CommandScope(scope)
                 || purchasePaymentPolicyScope(scope)
+                || bankChannelOperatorScope(scope)
                 || scope.startsWith("E2_POOL_") || scope.startsWith("E5_DEVICE_") || scope.startsWith("E6_PHONE_")
                 || scope.startsWith("GROWTH:H2:")
                 || h4DirectScope(scope)
@@ -242,6 +248,11 @@ public record AdminCommandOrigin(long actorId, String method, String path, Strin
         int end = scope.indexOf(':', H4_PREFIX.length());
         return end > H4_PREFIX.length() && end < scope.length() - 1
                 && H4_DIRECT_OPERATIONS.contains(scope.substring(H4_PREFIX.length(), end));
+    }
+
+    public static boolean bankChannelOperatorScope(String scope) {
+        return BankChannelOperatorPolicy.WITHDRAWAL_SCOPE.equals(scope)
+                || BankChannelOperatorPolicy.PURCHASE_SCOPE.equals(scope);
     }
 
     /** The suffix keeps the writer's audit display name; actorId still comes from the ADMIN principal. */
@@ -391,6 +402,7 @@ public record AdminCommandOrigin(long actorId, String method, String path, Strin
                 "I5_DISCLOSURE_GATE_UPDATE").contains(scope)
                 || "J3_ALERT_CONFIG".equals(scope)
                 || purchasePaymentPolicyScope(scope)
+                || bankChannelOperatorScope(scope)
                 || platformRoleMenuWrite(scope)
                 || j2GeoWrite(scope)
                 || "D5_WITHDRAWAL_LIMITS_UPDATE".equals(scope) || "D5_WITHDRAWAL_LIMITS".equals(scope)

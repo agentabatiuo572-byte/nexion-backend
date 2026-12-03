@@ -51,6 +51,11 @@ public interface PlatformConfigFacade extends DomainFacade {
         return activeValue(configKey);
     }
 
+    /** Holds an admission decision stable through the enclosing transaction. */
+    default Optional<String> activeValueForShare(String configKey) {
+        return activeValue(configKey);
+    }
+
     void upsertAdminValue(String configKey, String configValue, String valueType, String configGroup, String remark);
 
     /**

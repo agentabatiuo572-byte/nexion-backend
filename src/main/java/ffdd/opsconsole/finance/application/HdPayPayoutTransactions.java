@@ -25,6 +25,7 @@ public class HdPayPayoutTransactions {
     private final HdPayProperties transport;
     private final HdPayPayoutProperties properties;
     private final PayoutVndConfigService config;
+    private final BankChannelOperatorPolicy operators;
     private final OpsFinanceService finance;
     private final AuditLogService audit;
     private final EventOutboxService outbox;
@@ -35,7 +36,7 @@ public class HdPayPayoutTransactions {
         var read = bank.order(orderNo);
         if (read == null || users.lockActiveUser(read.userId()) == null || Integer.valueOf(1).equals(users.isSandboxUser(read.userId()))) return null;
         var order = bank.lockOrder(orderNo);
-        if (order == null || !"READY".equals(order.state())) return null;
+        if (order == null || !"READY".equals(order.state()) || !operators.withdrawalForAdmission().enabled()) return null;
         if (!accountRouting.contractConfirmed()) {
             String reason = "BANK_ROUTING_IDENTITY_UNVERIFIED";
             if (bank.returnForReview(orderNo, LocalDateTime.now(clock), reason) == 1)
