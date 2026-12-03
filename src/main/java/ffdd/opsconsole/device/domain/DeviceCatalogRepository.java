@@ -113,8 +113,11 @@ public interface DeviceCatalogRepository {
     PageResult<DeviceOrderView> pageOrders(DeviceOrderQueryRequest request);
 
     default PageResult<DeviceOrderView> pageOrders(DeviceOrderQueryRequest request, Long userId,
-            ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope) {
-        if (scope != null || userId != null) throw new UnsupportedOperationException("Filtered device orders are unavailable");
+            ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope, Long advisorAdminId,
+            ffdd.opsconsole.shared.config.BusinessDateWindow window) {
+        if (scope != null || userId != null || advisorAdminId != null
+                || window.fromInclusive() != null || window.toExclusive() != null)
+            throw new UnsupportedOperationException("Filtered device orders are unavailable");
         return pageOrders(request);
     }
 

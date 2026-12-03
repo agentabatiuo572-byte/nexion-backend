@@ -41,8 +41,61 @@ public class SupportOwnershipService {
         return supportReaderRoles(mapper.rolesSnapshot(actorId()));
     }
 
+    @Transactional(readOnly = true)
+    public boolean supportScopedSession(Long actor) {
+        return hasSupportWithoutSuperRole(mapper.rolesSnapshot(actor));
+    }
+
+    @Transactional
+    public ReadScope currentCustomerOrderScope() {
+        Long actor = actorId();
+        if (!supportReaderRoles(mapper.roles(actor))) return null;
+        ReadMode mode = groups.qualificationCurrent(actor, "SUPERVISOR") == null
+                ? ReadMode.PERSONAL : ReadMode.MANAGED;
+        return new ReadScope(actor, mode, null, null);
+    }
+
+    @Transactional
+    public boolean canReadCustomerOrder(ReadScope scope, Long customerId) {
+        return scope == null || (validScopeId(customerId) && mapper.readableCustomerOrder(scope, customerId) == 1);
+    }
+
+    @Transactional
+    public Long customerOrderAdvisorFilter(ReadScope scope, String value) {
+        if (value == null || value.isBlank()) return null;
+        if ("NONE".equals(value)) {
+            if (scope != null) throw new BizException(403, "SUPPORT_SCOPE_FORBIDDEN");
+            return 0L;
+        }
+        Long advisorId;
+        try {
+            advisorId = Long.valueOf(value);
+        } catch (NumberFormatException e) {
+            throw new BizException(422, "VALIDATION_FAILED");
+        }
+        if (!validScopeId(advisorId)) throw new BizException(422, "VALIDATION_FAILED");
+        if (scope != null && !scope.actorId().equals(advisorId)
+                && (scope.mode() != ReadMode.MANAGED || groups.readableAgent(scope, advisorId) != 1)) {
+            throw new BizException(403, "SUPPORT_SCOPE_FORBIDDEN");
+        }
+        return advisorId;
+    }
+
+    public record CustomerOrderAdvisorOptions(List<SupportBindingMapper.OrderAdvisorOption> items,
+                                              boolean allowUnbound) {}
+
+    @Transactional
+    public CustomerOrderAdvisorOptions customerOrderAdvisors() {
+        ReadScope scope = currentCustomerOrderScope();
+        return new CustomerOrderAdvisorOptions(mapper.customerOrderAdvisors(scope), scope == null);
+    }
+
     private static boolean supportReaderRoles(List<String> roles) {
         if(roles.isEmpty()) throw new BizException(403,"SUPPORT_ACCOUNT_UNAVAILABLE");
+        return hasSupportWithoutSuperRole(roles);
+    }
+
+    private static boolean hasSupportWithoutSuperRole(List<String> roles) {
         return roles.stream().anyMatch("SUPPORT"::equalsIgnoreCase)
                 && roles.stream().noneMatch(SupportOwnershipService::superRole);
     }

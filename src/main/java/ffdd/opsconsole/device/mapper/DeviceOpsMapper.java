@@ -229,7 +229,7 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
     String CUSTOMER_DEVICE_SCOPE = """
             <if test="scope != null">
               AND EXISTS (SELECT 1 FROM nx_user scope_customer WHERE scope_customer.id=d.user_id
-            """ + ffdd.opsconsole.content.mapper.SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE + """
+            """ + ffdd.opsconsole.content.mapper.SupportBindingMapper.CUSTOMER_ORDER_SCOPE_PREDICATE + """
               )
             </if>
             """;
@@ -267,7 +267,7 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
                      ELSE (SELECT d.user_id FROM nx_user_device d
                            WHERE d.id=CAST(event.aggregate_id AS UNSIGNED) AND d.is_deleted=0)
                      END
-            """ + ffdd.opsconsole.content.mapper.SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE + """
+            """ + ffdd.opsconsole.content.mapper.SupportBindingMapper.CUSTOMER_ORDER_SCOPE_PREDICATE + """
                )
              </if>
              ORDER BY event.created_at DESC, event.id DESC

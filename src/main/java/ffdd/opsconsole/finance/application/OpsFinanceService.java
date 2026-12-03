@@ -1,6 +1,9 @@
 package ffdd.opsconsole.finance.application;
 
 
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
+import ffdd.opsconsole.shared.config.BusinessDateWindow;
+import ffdd.opsconsole.content.application.SupportOwnershipService;
 import lombok.RequiredArgsConstructor;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
@@ -210,12 +213,20 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         return ApiResult.ok(response);
     }
 
-    public ApiResult<PageResult<DepositFlowView>> topupFlows(String status, Long userId, String keyword, Integer pageNum, Integer pageSize) {
+    public ApiResult<PageResult<DepositFlowView>> topupFlows(String status, Long userId, String keyword,
+            Integer pageNum, Integer pageSize) {
+        return topupFlows(status, userId, keyword, pageNum, pageSize, BusinessDateWindow.parse(null, null), null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public ApiResult<PageResult<DepositFlowView>> topupFlows(String status, Long userId, String keyword,
+            Integer pageNum, Integer pageSize, BusinessDateWindow date, ReadScope scope, Long advisorAdminId) {
         ensureD1FallbackSeedData();
         int normalizedPageNum = clamp(pageNum == null ? 1 : pageNum, 1, 10_000);
         int normalizedPageSize = clamp(pageSize == null ? 20 : pageSize, 1, 100);
         List<String> statuses = TOPUP_FLOW_STATUSES.getOrDefault(normalizeFlowStatus(status), List.of());
-        return ApiResult.ok(depositOpsRepository.pageFlows(statuses, userId, trimToNull(keyword), normalizedPageNum, normalizedPageSize));
+        return ApiResult.ok(depositOpsRepository.pageFlows(statuses, userId, trimToNull(keyword), normalizedPageNum,
+                normalizedPageSize, date, scope, advisorAdminId));
     }
 
     public ApiResult<Map<String, Object>> updateTopupChannelEnabled(String channelCode, String idempotencyKey, TopupCommandRequest request) {
@@ -687,6 +698,11 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
     }
 
     public ApiResult<PageResult<WithdrawalOrderView>> withdrawals(WithdrawalQueryRequest request) {
+        return withdrawals(request, null, null);
+    }
+
+    ApiResult<PageResult<WithdrawalOrderView>> withdrawals(WithdrawalQueryRequest request,
+            ReadScope scope, Long advisorAdminId) {
         LocalDate createdFrom = parseWithdrawalDate(request == null ? null : request.createdFrom());
         LocalDate createdTo = parseWithdrawalDate(request == null ? null : request.createdTo());
         if (createdFrom != null && createdTo != null && createdFrom.isAfter(createdTo)) {
@@ -724,11 +740,17 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                 ? "asc" : "desc";
         return ApiResult.ok(withdrawalRepository.page(
                 status, userId, keyword, minAmount, maxAmount, minRiskScore,
-                ipSegment, sortBy, sortDirection, pageNum, pageSize, createdAtFrom, createdAtToExclusive));
+                ipSegment, sortBy, sortDirection, pageNum, pageSize, createdAtFrom, createdAtToExclusive, scope, advisorAdminId));
     }
 
     public ApiResult<PageResult<WithdrawalReviewView>> withdrawalsForReview(WithdrawalQueryRequest request) {
-        PageResult<WithdrawalOrderView> page = withdrawals(request).getData();
+        return withdrawalsForReview(request, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public ApiResult<PageResult<WithdrawalReviewView>> withdrawalsForReview(WithdrawalQueryRequest request,
+            ReadScope scope, Long advisorAdminId) {
+        PageResult<WithdrawalOrderView> page = withdrawals(request, scope, advisorAdminId).getData();
         BigDecimal threshold = D2WithdrawalReviewThreshold.read(configFacade);
         return ApiResult.ok(new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(),
                 page.getRecords().stream().map(order -> withD2ReviewThreshold(order, threshold)).toList()));
@@ -810,11 +832,18 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
     }
 
     public ApiResult<WithdrawalReviewView> withdrawalDetail(String withdrawalNo) {
+        return withdrawalDetail(withdrawalNo, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public ApiResult<WithdrawalReviewView> withdrawalDetail(String withdrawalNo, ReadScope scope,
+            SupportOwnershipService ownership) {
         if (!StringUtils.hasText(withdrawalNo)) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "WITHDRAWAL_NO_REQUIRED");
         }
         ensureD2FallbackSeedData();
         return withdrawalRepository.findByWithdrawalNo(withdrawalNo.trim())
+                .filter(order -> scope == null || ownership.canReadCustomerOrder(scope, order.userId()))
                 .map(order -> ApiResult.ok(withD2ReviewThreshold(order, D2WithdrawalReviewThreshold.read(configFacade))))
                 .orElseGet(() -> ApiResult.fail(404, "WITHDRAWAL_NOT_FOUND"));
     }

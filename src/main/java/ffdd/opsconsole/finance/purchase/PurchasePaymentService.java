@@ -1,5 +1,9 @@
 package ffdd.opsconsole.finance.purchase;
 
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
+import ffdd.opsconsole.shared.config.BusinessDateWindow;
+import ffdd.opsconsole.content.application.SupportOwnershipService;
+import org.springframework.transaction.annotation.Transactional;
 import com.zaxxer.hikari.HikariDataSource;
 import ffdd.opsconsole.device.application.HostingCenterService;
 import ffdd.opsconsole.device.application.TestCloudActivationAdmission;
@@ -1347,15 +1351,39 @@ public class PurchasePaymentService {
             finally{db.write("UPDATE nx_purchase_payment_intent SET observed_at=NOW(6) WHERE intent_no=?",row.get("intent_no"));}
         }
     }
-    public Map<String,Object> records(String status,String method,int page,int size){
-        int limit=Math.min(100,Math.max(1,size)),number=Math.max(1,page);String s=status==null?"":status,m=method==null?"":method;
-        String where=" WHERE (?='' OR status=?) AND (?='' OR payment_method=?)";
-        var total=db.one("SELECT COUNT(*) total FROM nx_purchase_payment_intent"+where,s,s,m,m);
-        var rows=db.rows("SELECT * FROM nx_purchase_payment_intent"+where+" ORDER BY created_at DESC LIMIT ? OFFSET ?",s,s,m,m,limit,(number-1)*limit);
-        return values("items",rows.stream().map(row->view(row,true)).toList(),"total",total.get("total"),"pageNum",number,"pageSize",limit);
+    @Transactional(readOnly = true)
+    public Map<String,Object> records(String status, String method, Long userId, String keyword, int page, int size,
+            BusinessDateWindow date, ReadScope scope, Long advisorAdminId) {
+        int limit = Math.min(100, Math.max(1, size));
+        int number = Math.max(1, page);
+        String state = "".equals(status) ? null : status;
+        String rail = "".equals(method) ? null : method;
+        String search = keyword == null || keyword.isBlank() ? null : keyword.trim();
+        long total = db.countRecords(state, rail, userId, search, date, scope, advisorAdminId);
+        var rows = db.records(state, rail, userId, search, date, scope, advisorAdminId, limit, (long) (number - 1) * limit);
+        Map<String, List<Map<String,Object>>> arrivals = new HashMap<>();
+        if (!rows.isEmpty()) {
+            for (var arrival : db.recordArrivals(rows.stream().map(row -> text(row.get("intent_no"))).toList())) {
+                var detail = new LinkedHashMap<>(arrival);
+                arrivals.computeIfAbsent(text(detail.remove("intent_no")), key -> new ArrayList<>()).add(detail);
+            }
+        }
+        Set<String> enabledNetworks = rows.stream().anyMatch(row -> cregis(row.get("payment_method")))
+                ? enabledPurchaseNetworks() : Set.of();
+        var items = rows.stream().map(row -> view(row, true, networkOpen(row.get("payment_method"), enabledNetworks),
+                arrivals.getOrDefault(text(row.get("intent_no")), List.of()))).toList();
+        return values("items", items, "total", total, "pageNum", number, "pageSize", limit);
     }
+
     public Map<String,Object> detail(String no) {
+        return detail(no, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String,Object> detail(String no, ReadScope scope, SupportOwnershipService ownership) {
         var row = requireIntent(no);
+        if (scope != null && !ownership.canReadCustomerOrder(scope, ((Number) row.get("user_id")).longValue()))
+            throw new BizException(404, "PURCHASE_PAYMENT_INTENT_NOT_FOUND");
         var result = view(row, true);
         result.put("refundCloseoutEligible", row.get("refund_receipt_json") == null && isRefundCloseoutCandidate(row));
         return result;
@@ -1528,7 +1556,32 @@ public class PurchasePaymentService {
             return result;
         });
     }
-    private Map<String,Object> view(Map<String,Object> row,boolean admin){
+    private Set<String> enabledPurchaseNetworks() {
+        if (cr.getMode() != CregisProperties.Mode.PROVIDER || !cr.isDepositEnabled() || !cr.isDepositCreditEnabled())
+            return Set.of();
+        return new HashSet<>(db.rows("""
+                SELECT n.network FROM nx_cregis_network_switch n JOIN nx_cregis_provision_gate g ON g.id=1
+                WHERE n.deposit_enabled=1 AND g.state='IDLE' AND g.assign_enabled=1 AND g.credit_enabled=1
+                """).stream().map(row -> text(row.get("network"))).toList());
+    }
+
+    private boolean networkOpen(Object method, Set<String> enabledNetworks) {
+        if (!cregis(method)) return true;
+        var network = network(method);
+        return cr.depositNetworkEnabled(network) && enabledNetworks.contains(network.network());
+    }
+
+    private Map<String,Object> view(Map<String,Object> row, boolean admin) {
+        Object method = row.get("payment_method");
+        boolean networkOpen = !cregis(method) || networkOpen(method, enabledPurchaseNetworks());
+        var arrivals = admin ? db.rows(
+                "SELECT txid,log_index,CAST(amount AS CHAR) amount,block_number,block_hash,confirmations,status FROM nx_purchase_payment_arrival WHERE intent_no=? ORDER BY id",
+                row.get("intent_no")) : List.<Map<String,Object>>of();
+        return view(row, admin, networkOpen, arrivals);
+    }
+
+    private Map<String,Object> view(Map<String,Object> row, boolean admin, boolean networkOpen,
+            List<Map<String,Object>> arrivals) {
         var result=parse(row.get("quote_json"));result.putAll(values("intentNo",row.get("intent_no"),"commandKey",row.get("command_key"),"status",row.get("status"),
                 "reason",row.get("reason"),"version",row.get("version"),"expiresAt",deadline(row).toString(),"deadlineAt",deadline(row).toString(),"confirmationGraceEndsAt",graceEnd(row.get("payment_method"),deadline(row)).toString()));
         result.remove(TRIAL_CLAIM_SNAPSHOT);
@@ -1551,16 +1604,6 @@ public class PurchasePaymentService {
         }
         if(row.get("provider_expires_at")!=null)result.put("expirationTime",instant(row.get("provider_expires_at")).toString());
         if(row.get("payment_url")!=null&&"AWAITING_PAYMENT".equals(row.get("status"))&&now().isBefore(paymentDeadline(row)))result.put("paymentUrl",row.get("payment_url"));
-        boolean networkOpen=true;
-        if(cregis(row.get("payment_method"))) {
-            var network=network(row.get("payment_method"));
-            var global=db.one("SELECT state,CAST(assign_enabled AS UNSIGNED) assign_enabled,CAST(credit_enabled AS UNSIGNED) credit_enabled FROM nx_cregis_provision_gate WHERE id=1");
-            var business=db.one("SELECT CAST(deposit_enabled AS UNSIGNED) deposit_enabled FROM nx_cregis_network_switch WHERE network=?",network.network());
-            networkOpen=cr.getMode()==CregisProperties.Mode.PROVIDER && cr.isDepositEnabled() && cr.isDepositCreditEnabled()
-                    && cr.depositNetworkEnabled(network) && global!=null && "IDLE".equals(global.get("state"))
-                    && number(global.get("assign_enabled"))==1 && number(global.get("credit_enabled"))==1
-                    && business!=null && number(business.get("deposit_enabled"))==1;
-        }
         if(row.get("address")!=null&&(admin||row.get("refund_receipt_json")==null&&networkOpen&&now().isBefore(paymentDeadline(row))))result.put("address",row.get("address"));
         result.put("paymentAllowed",networkOpen&&"AWAITING_PAYMENT".equals(row.get("status"))&&now().isBefore(paymentDeadline(row)));
         result.put("fulfilmentStatus",row.get("receipt_json")==null?"NOT_DELIVERED":"DELIVERED");
@@ -1582,7 +1625,7 @@ public class PurchasePaymentService {
         if(admin)result.putAll(values("userId",text(row.get("user_id")),"request",parse(row.get("payload_json")),"providerReference",row.get("provider_reference"),
                 "providerActualFeeUsdt",row.get("provider_actual_fee_usdt")==null?null:new BigDecimal(text(row.get("provider_actual_fee_usdt"))).toPlainString(),
                 "createdAt",row.get("created_at")==null?null:instant(row.get("created_at")).toString(),"updatedAt",row.get("updated_at")==null?null:instant(row.get("updated_at")).toString()));
-        if(admin)result.put("arrivals",db.rows("SELECT txid,log_index,CAST(amount AS CHAR) amount,block_number,block_hash,confirmations,status FROM nx_purchase_payment_arrival WHERE intent_no=? ORDER BY id",row.get("intent_no")));
+        if(admin)result.put("arrivals",arrivals);
         return result;
     }
 }

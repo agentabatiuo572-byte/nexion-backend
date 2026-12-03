@@ -302,8 +302,12 @@ public class OpsDeviceController {
     @GetMapping("/orders")
     @PreAuthorize("hasAuthority('device_e4_read')")
     public ApiResult<PageResult<PendingOrderView>> orders(DeviceOrderQueryRequest request,
-            @RequestParam(required = false) Long userId) {
-        return withPendingOrderApprovals(deviceService.ordersWithCustomers(request, userId));
+            @RequestParam(required = false) Long userId,
+            @RequestParam(required = false) String createdFrom,
+            @RequestParam(required = false) String createdTo,
+            @RequestParam(required = false) String supportAdminId) {
+        return withPendingOrderApprovals(deviceService.ordersWithCustomers(
+                request, userId, createdFrom, createdTo, supportAdminId));
     }
 
     ApiResult<PageResult<PendingOrderView>> orders(DeviceOrderQueryRequest request) {

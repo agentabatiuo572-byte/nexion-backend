@@ -1,5 +1,7 @@
 package ffdd.opsconsole.finance.application;
 
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
+import ffdd.opsconsole.content.application.SupportOwnershipService;
 import ffdd.opsconsole.finance.cregis.CregisConstants;
 import ffdd.opsconsole.finance.cregis.CregisGateway;
 import ffdd.opsconsole.finance.cregis.CregisNetwork;
@@ -30,9 +32,16 @@ public class CregisPayoutRecoveryService {
 
     @org.springframework.transaction.annotation.Transactional(readOnly = true)
     public Detail detail(String withdrawalNo) {
+        return detail(withdrawalNo, null, null);
+    }
+
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public Detail detail(String withdrawalNo, ReadScope scope, SupportOwnershipService ownership) {
         requireAdmin(false);
         var row = mapper.payout(withdrawalNo);
-        if (row == null || !java.util.Set.of("USDT-BEP20","USDT-ERC20","USDT-TRC20").contains(row.chain())) throw new BizException(404, "WITHDRAWAL_NOT_FOUND");
+        if (row == null || !java.util.Set.of("USDT-BEP20","USDT-ERC20","USDT-TRC20").contains(row.chain())
+                || scope != null && !ownership.canReadCustomerOrder(scope, row.userId()))
+            throw new BizException(404, "WITHDRAWAL_NOT_FOUND");
         return new Detail(row.withdrawalNo(), row.payoutSource(),
                 row.providerCid() == null ? null : row.providerCid().toString(), row.status(),
                 "provider".equals(row.payoutSource()) && "TX_ORPHANED".equals(row.status())

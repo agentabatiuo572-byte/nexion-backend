@@ -1,5 +1,6 @@
 package ffdd.opsconsole.platform.application;
 
+import ffdd.opsconsole.content.application.SupportOwnershipService;
 import com.fasterxml.jackson.databind.JsonNode;
 import ffdd.opsconsole.device.application.HostingCenterService;
 import ffdd.opsconsole.device.application.CatalogProductSeriesService;
@@ -155,6 +156,8 @@ public class AuditReplayBusinessPermissionGuard {
     private final ffdd.opsconsole.growth.application.WeeklyRegionPolicyService weeklyRegionPolicies;
     private final PhoneReplacementContract phoneReplacement;
     private final ffdd.opsconsole.finance.cregis.CregisDepositPolicyService depositPolicies;
+    @Autowired
+    private SupportOwnershipService supportOwnership;
     private final ffdd.opsconsole.device.application.LegacyUnknownZeroCreditService legacyUnknownZeroCredit;
     private final TeamCommissionRepository teamCommissionRepository;
     @Autowired
@@ -339,17 +342,29 @@ public class AuditReplayBusinessPermissionGuard {
                 && "c2_session_revoke_all".equalsIgnoreCase(command.op());
     }
 
+    private static boolean isD1D2Replay(AuditReplayCommand command) {
+        return command != null && "D".equalsIgnoreCase(command.domain())
+                && command.op() != null && Set.of("d_cregis_deposit_policy", "d2_withdraw_approve", "d2_withdraw_unfreeze")
+                        .contains(command.op().trim().toLowerCase(Locale.ROOT));
+    }
+
+    boolean isScopedD1D2Replay(AuditReplayCommand command, long actorId) {
+        return isD1D2Replay(command) && supportOwnership.supportReader(actorId);
+    }
+
     boolean canReadOwnFinanceProposal(AuditReplayCommand command, long actorId, Set<String> grants) {
         if (command == null || !"D".equalsIgnoreCase(text(command.domain()))) return false;
         if (WithdrawalConfigApproval.supports(command)) {
             return withdrawalConfigApproval.canReadOwnProposal(command, actorId, grants);
         }
         String operation = text(command.op()).toLowerCase(Locale.ROOT);
-        return "d_cregis_deposit_policy".equals(operation) && grants.contains(requiredAuthority(command, operation));
+        return "d_cregis_deposit_policy".equals(operation) && grants.contains(requiredAuthority(command, operation))
+                && !isScopedD1D2Replay(command, actorId);
     }
 
     /** Checks permissions for the stored proposal without revalidating its historical business inputs. */
     boolean hasMappedProposalGrant(AuditReplayCommand command, String domain, long actorId, Set<String> grants) {
+        if (isScopedD1D2Replay(command, actorId)) return false;
         if (WithdrawalConfigApproval.supports(command)) {
             return canReadOwnFinanceProposal(command, actorId, grants);
         }
@@ -437,6 +452,8 @@ public class AuditReplayBusinessPermissionGuard {
     }
 
     public ApiResult<Void> validateProposal(AuditReplayCommand command) {
+        if (isD1D2Replay(command) && supportOwnership.currentSupportReader())
+            return ApiResult.fail(403, "ADMIN_PERMISSION_DENIED");
         if (SponsorChangeService.supports(command)) {
             return !delegatedProposal() && hasAuthority("platform_a2_write")
                     && superAdmins.isSuperAdmin(SecurityContextHolder.getContext().getAuthentication())
@@ -966,6 +983,8 @@ public class AuditReplayBusinessPermissionGuard {
 
     /** Actor, original command and authorization binding only; safe for the A2 read model. */
     ApiResult<Void> validateDecisionPermission(AuditReplayCommand command, boolean approving) {
+        if (isD1D2Replay(command) && supportOwnership.currentSupportReader())
+            return ApiResult.fail(403, "ADMIN_PERMISSION_DENIED");
         var role = validateDecisionRole(command);
         if (role.getCode() != 0 && !DECISION_SUPER_ADMIN_REQUIRED.equals(role.getMessage())) return role;
         var business = validateBusinessDecisionPermission(command, approving, role.getCode() == 0);

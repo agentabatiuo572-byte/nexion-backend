@@ -1,5 +1,7 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.content.application.SupportOwnershipService;
+import org.springframework.beans.factory.annotation.Autowired;
 import ffdd.opsconsole.finance.application.CregisPayoutRecoveryService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.exception.BizException;
@@ -12,11 +14,12 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/admin/finance/withdrawals")
 public class OpsCregisPayoutRecoveryController {
     private final CregisPayoutRecoveryService recovery;
+    @Autowired private SupportOwnershipService supportOwnership;
 
     @GetMapping("/{withdrawalNo}/cregis")
     @PreAuthorize("hasAuthority('finance_d2_read')")
     public ApiResult<CregisPayoutRecoveryService.Detail> detail(@PathVariable String withdrawalNo) {
-        return ApiResult.ok(recovery.detail(withdrawalNo));
+        return ApiResult.ok(recovery.detail(withdrawalNo, supportOwnership.currentCustomerOrderScope(), supportOwnership));
     }
 
     @PostMapping("/{withdrawalNo}/cregis/recover")

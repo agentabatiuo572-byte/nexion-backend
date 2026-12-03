@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.application;
 
+import ffdd.opsconsole.content.application.SupportOwnershipService;
 import ffdd.opsconsole.common.boundary.AdminSearchHit;
 import ffdd.opsconsole.finance.domain.WithdrawalOrderView;
 import ffdd.opsconsole.finance.dto.WithdrawalQueryRequest;
@@ -16,6 +17,7 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class FinanceSearchFacadeAdapter implements FinanceSearchFacade {
     private final OpsFinanceService financeService;
+    private final SupportOwnershipService supportOwnership;
 
     @Override
     public List<AdminSearchHit> searchWithdrawals(String keyword, int limit) {
@@ -23,8 +25,14 @@ public class FinanceSearchFacadeAdapter implements FinanceSearchFacade {
         if (!StringUtils.hasText(q)) {
             return List.of();
         }
-        ApiResult<PageResult<WithdrawalOrderView>> result = financeService.withdrawals(
-                new WithdrawalQueryRequest(null, null, q, 1, limit));
+        var scope = supportOwnership.currentCustomerOrderScope();
+        if (scope != null && !SupportOwnershipService.hasAuthority("finance_d2_read")) {
+            return List.of();
+        }
+        var request = new WithdrawalQueryRequest(null, null, q, 1, limit);
+        ApiResult<PageResult<WithdrawalOrderView>> result = scope == null
+                ? financeService.withdrawals(request)
+                : financeService.withdrawals(request, scope, null);
         PageResult<WithdrawalOrderView> page = result == null ? null : result.getData();
         if (result == null || result.getCode() != 0 || page == null || page.getRecords() == null) {
             return List.of();

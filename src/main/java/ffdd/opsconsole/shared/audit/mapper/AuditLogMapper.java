@@ -794,7 +794,8 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
                        JSON_UNQUOTE(JSON_EXTRACT(detail_json,'$.settled')) AS settled
                   FROM nx_audit_log
                  WHERE is_deleted=0 AND resource_type='REFERRAL_REWARD'
-                   AND action='REFERRAL_REWARD_SETTLEMENT_RUN' AND result='SUCCESS'
+                   AND action IN ('REFERRAL_REWARD_SETTLEMENT_RUN','REFERRAL_REWARD_AUTO_SETTLEMENT_RUN')
+                   AND result='SUCCESS'
                    AND resource_id='batch'
                    AND trace_id IN
                    <foreach collection="traceIds" item="trace" open="(" separator="," close=")">#{trace}</foreach>
@@ -804,7 +805,8 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
                   FROM nx_audit_log_archive
                  WHERE content_sha256 IS NOT NULL
                    AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.resourceType'))='REFERRAL_REWARD'
-                   AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.action'))='REFERRAL_REWARD_SETTLEMENT_RUN'
+                   AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.action'))
+                       IN ('REFERRAL_REWARD_SETTLEMENT_RUN','REFERRAL_REWARD_AUTO_SETTLEMENT_RUN')
                    AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.result'))='SUCCESS'
                    AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.resourceId'))='batch'
                    AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.traceId')) IN

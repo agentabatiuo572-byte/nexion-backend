@@ -206,7 +206,7 @@ public class A2AccessPolicy {
         Set<String> grants = permissions.getPermissionCodes(actorId);
         String domain = ticket.getSourceDomain().trim().substring(0, 1).toUpperCase(Locale.ROOT);
         // Exact maker ID was already matched by the durable proposal lookup.
-        if (!domain.matches("[A-M]")) return false;
+        if (!domain.matches("[A-M]") || replayBusinessPermissionGuard.isScopedD1D2Replay(command, actorId)) return false;
         if ("H".equals(domain) && "h1_phase_override".equalsIgnoreCase(command == null ? "" : command.op())) {
             // The current revoke authority is the terminal gate for this action. Do not fall back
             // to platform_a2_read/H-domain visibility after the maker loses it.

@@ -1,6 +1,7 @@
 package ffdd.opsconsole.finance.infrastructure;
 
 
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import lombok.RequiredArgsConstructor;
 import ffdd.opsconsole.finance.domain.WithdrawalOrderRepository;
 import ffdd.opsconsole.finance.domain.WithdrawalOrderView;
@@ -63,15 +64,24 @@ public class MybatisWithdrawalOrderRepository implements WithdrawalOrderReposito
             int pageSize,
             LocalDateTime createdAtFrom,
             LocalDateTime createdAtToExclusive) {
+        return page(status, userId, keyword, minAmount, maxAmount, minRiskScore, ipSegment, sortBy, sortDirection,
+                pageNum, pageSize, createdAtFrom, createdAtToExclusive, null, null);
+    }
+
+    @Override
+    public PageResult<WithdrawalOrderView> page(String status, Long userId, String keyword, BigDecimal minAmount,
+            BigDecimal maxAmount, Integer minRiskScore, String ipSegment, String sortBy, String sortDirection,
+            int pageNum, int pageSize, LocalDateTime createdAtFrom, LocalDateTime createdAtToExclusive,
+            ReadScope scope, Long advisorAdminId) {
         String trimmedKeyword = keyword == null ? null : keyword.trim();
         String trimmedIpSegment = ipSegment == null ? null : ipSegment.trim();
         long total = mapper.countPage(
                 status, userId, trimmedKeyword, minAmount, maxAmount, minRiskScore,
-                trimmedIpSegment, createdAtFrom, createdAtToExclusive);
+                trimmedIpSegment, createdAtFrom, createdAtToExclusive, scope, advisorAdminId);
         List<WithdrawalOrderView> records = mapper.page(
                 status, userId, trimmedKeyword, minAmount, maxAmount, minRiskScore,
                 trimmedIpSegment, sortBy, sortDirection, pageSize, (pageNum - 1) * pageSize,
-                createdAtFrom, createdAtToExclusive);
+                createdAtFrom, createdAtToExclusive, scope, advisorAdminId);
         return new PageResult<>(total, pageNum, pageSize, records);
     }
 

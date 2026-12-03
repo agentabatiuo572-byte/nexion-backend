@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.domain;
 
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import ffdd.opsconsole.shared.api.PageResult;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -51,6 +52,17 @@ public interface WithdrawalOrderRepository {
         }
         return page(status, userId, keyword, minAmount, maxAmount, minRiskScore,
                 ipSegment, sortBy, sortDirection, pageNum, pageSize);
+    }
+
+    default PageResult<WithdrawalOrderView> page(String status, Long userId, String keyword, BigDecimal minAmount,
+            BigDecimal maxAmount, Integer minRiskScore, String ipSegment, String sortBy, String sortDirection,
+            int pageNum, int pageSize, LocalDateTime createdAtFrom, LocalDateTime createdAtToExclusive,
+            ReadScope scope, Long advisorAdminId) {
+        if (scope != null || advisorAdminId != null) {
+            throw new UnsupportedOperationException("Withdrawal customer scope requires repository support");
+        }
+        return page(status, userId, keyword, minAmount, maxAmount, minRiskScore, ipSegment, sortBy, sortDirection,
+                pageNum, pageSize, createdAtFrom, createdAtToExclusive);
     }
 
     Optional<WithdrawalOrderView> findByWithdrawalNo(String withdrawalNo);

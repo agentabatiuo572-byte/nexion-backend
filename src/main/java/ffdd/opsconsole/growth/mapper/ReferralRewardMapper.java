@@ -335,6 +335,31 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
     @Select("SELECT lock_key FROM nx_admin_operation_mutex WHERE lock_key = 'H8_REWARD' FOR UPDATE")
     String lockRewardMutation();
 
+    @Update("""
+            UPDATE nx_h8_auto_settlement_state SET last_started_slot = #{slot}
+             WHERE id = 1 AND (last_started_slot IS NULL OR last_started_slot < #{slot})
+            """)
+    int claimAutoSettlementSlot(long slot);
+
+    @Select("""
+            SELECT finished_at AS finishedAt, reason, settled, skipped, coverage_blocked AS coverageBlocked
+              FROM nx_h8_auto_settlement_state WHERE id = 1
+            """)
+    AutoSettlementState autoSettlementState();
+
+    record AutoSettlementState(LocalDateTime finishedAt, String reason, long settled, long skipped,
+            boolean coverageBlocked) {}
+
+    @Update("""
+            UPDATE nx_h8_auto_settlement_state
+               SET finished_at = #{finishedAt}, reason = #{reason}, settled = #{settled}, skipped = #{skipped},
+                   coverage_blocked = #{coverageBlocked}
+             WHERE id = 1 AND last_started_slot = #{slot}
+            """)
+    int finishAutoSettlementSlot(@Param("slot") long slot, @Param("finishedAt") LocalDateTime finishedAt,
+            @Param("reason") String reason, @Param("settled") long settled, @Param("skipped") long skipped,
+            @Param("coverageBlocked") boolean coverageBlocked);
+
     @Select("""
             SELECT COUNT(*) FROM information_schema.COLUMNS
              WHERE TABLE_SCHEMA = DATABASE()
@@ -412,15 +437,23 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
             """ + ELIGIBLE_RISK + """
                AND s.id IS NULL
                AND (#{onlyInvitedUserId} IS NULL OR u.id = #{onlyInvitedUserId})
+               AND (#{registeredBy} IS NULL OR u.created_at <= #{registeredBy})
              ORDER BY u.created_at ASC, u.id ASC
              LIMIT #{limit}
             """)
-    List<ReferralRow> findPendingReferrals(@Param("effectiveAt") LocalDateTime effectiveAt,
+    List<ReferralRow> findPendingReferralsThrough(@Param("effectiveAt") LocalDateTime effectiveAt,
                                            @Param("sourceEnvironment") String sourceEnvironment,
                                            @Param("accountSandbox") int accountSandbox,
                                            @Param("holdRisky") boolean holdRisky,
                                            @Param("limit") int limit,
-                                           @Param("onlyInvitedUserId") Long onlyInvitedUserId);
+                                           @Param("onlyInvitedUserId") Long onlyInvitedUserId,
+                                           @Param("registeredBy") LocalDateTime registeredBy);
+
+    default List<ReferralRow> findPendingReferrals(LocalDateTime effectiveAt, String sourceEnvironment,
+            int accountSandbox, boolean holdRisky, int limit, Long onlyInvitedUserId) {
+        return findPendingReferralsThrough(effectiveAt, sourceEnvironment, accountSandbox,
+                holdRisky, limit, onlyInvitedUserId, null);
+    }
 
     @Select("""
             SELECT u.id AS invitedUserId, inviter.id AS inviterUserId
@@ -442,16 +475,24 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
             """ + ELIGIBLE_RISK + """
                AND s.id IS NULL
                AND (#{onlyInvitedUserId} IS NULL OR u.id = #{onlyInvitedUserId})
+               AND (#{registeredBy} IS NULL OR u.created_at <= #{registeredBy})
              ORDER BY u.created_at ASC, u.id ASC
              LIMIT #{limit}
             """)
-    List<ReferralRow> findPriorPendingReferrals(@Param("effectiveAt") LocalDateTime effectiveAt,
+    List<ReferralRow> findPriorPendingReferralsThrough(@Param("effectiveAt") LocalDateTime effectiveAt,
                                                 @Param("effectiveUntil") LocalDateTime effectiveUntil,
                                                 @Param("sourceEnvironment") String sourceEnvironment,
                                                 @Param("accountSandbox") int accountSandbox,
                                                 @Param("holdRisky") boolean holdRisky,
                                                 @Param("limit") int limit,
-                                                @Param("onlyInvitedUserId") Long onlyInvitedUserId);
+                                                @Param("onlyInvitedUserId") Long onlyInvitedUserId,
+                                                @Param("registeredBy") LocalDateTime registeredBy);
+
+    default List<ReferralRow> findPriorPendingReferrals(LocalDateTime effectiveAt, LocalDateTime effectiveUntil,
+            String sourceEnvironment, int accountSandbox, boolean holdRisky, int limit, Long onlyInvitedUserId) {
+        return findPriorPendingReferralsThrough(effectiveAt, effectiveUntil, sourceEnvironment,
+                accountSandbox, holdRisky, limit, onlyInvitedUserId, null);
+    }
 
     /**
      * Same non-risk scope as findPendingReferrals (same inviter JOIN/wallet/registered/settled),
@@ -619,11 +660,11 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
             INSERT IGNORE INTO nx_referral_reward_settlement (
               settlement_no, invited_user_id, inviter_user_id, newcomer_usdt, newcomer_nex,
               inviter_nex, lock_mode, config_snapshot, operator, reason, idempotency_key,
-              status, created_at, updated_at, is_deleted
+              status, created_at, updated_at, is_deleted, `trigger`
             )
             SELECT #{settlementNo}, u.id, inviter.id, #{newcomerUsdt}, #{newcomerNex},
                    #{inviterNex}, #{lockMode}, #{configSnapshot}, #{operator}, #{reason},
-                   #{idempotencyKey}, 'SETTLED', NOW(), NOW(), 0
+                   #{idempotencyKey}, 'SETTLED', NOW(), NOW(), 0, #{trigger}
                FROM nx_user u
                LEFT JOIN nx_user inviter ON inviter.id = u.sponsor_user_id AND inviter.is_deleted = 0 AND inviter.status = 'ACTIVE'
                AND inviter.id<>u.id AND inviter.sandbox=u.sandbox
@@ -639,7 +680,7 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
                AND u.created_at >= #{effectiveAt}
             """ + ELIGIBLE_RISK + """
             """)
-    int insertSettlement(@Param("settlementNo") String settlementNo,
+    int insertTriggeredSettlement(@Param("settlementNo") String settlementNo,
                          @Param("invitedUserId") Long invitedUserId,
                          @Param("inviterUserId") Long inviterUserId,
                          @Param("newcomerUsdt") BigDecimal newcomerUsdt,
@@ -653,7 +694,17 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
                           @Param("effectiveAt") LocalDateTime effectiveAt,
                           @Param("sourceEnvironment") String sourceEnvironment,
                           @Param("accountSandbox") int accountSandbox,
-                           @Param("holdRisky") boolean holdRisky);
+                           @Param("holdRisky") boolean holdRisky,
+                           @Param("trigger") String trigger);
+
+    default int insertSettlement(String settlementNo, Long invitedUserId, Long inviterUserId,
+            BigDecimal newcomerUsdt, BigDecimal newcomerNex, BigDecimal inviterNex, String lockMode,
+            String configSnapshot, String operator, String reason, String idempotencyKey,
+            LocalDateTime effectiveAt, String sourceEnvironment, int accountSandbox, boolean holdRisky) {
+        return insertTriggeredSettlement(settlementNo, invitedUserId, inviterUserId, newcomerUsdt, newcomerNex,
+                inviterNex, lockMode, configSnapshot, operator, reason, idempotencyKey, effectiveAt,
+                sourceEnvironment, accountSandbox, holdRisky, "MANUAL");
+    }
 
     @Insert("""
             INSERT IGNORE INTO nx_h8_sandbox_referral_settlement (
@@ -751,8 +802,8 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
             """)
     long totalSettled(@Param("accountSandbox") int accountSandbox);
 
-    String PENDING_REFERRALS_COUNT = """
-            SELECT COUNT(*) FROM nx_user u
+    String PENDING_REFERRALS_SCOPE = """
+              FROM nx_user u
               LEFT JOIN nx_user inviter ON inviter.id = u.sponsor_user_id AND inviter.is_deleted = 0 AND inviter.status = 'ACTIVE'
                AND inviter.id<>u.id AND inviter.sandbox=u.sandbox
                AND EXISTS (SELECT 1 FROM nx_user_wallet w WHERE w.user_id=inviter.id AND w.is_deleted=0 AND w.sandbox=u.sandbox)
@@ -764,6 +815,20 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
                AND COALESCE(u.sandbox, 0) = #{accountSandbox}
                AND u.created_at >= #{effectiveAt}
             """ + ELIGIBLE_RISK + " AND s.id IS NULL ";
+
+    String PENDING_REFERRALS_COUNT = "SELECT COUNT(*) " + PENDING_REFERRALS_SCOPE;
+
+    @Select("""
+            SELECT COUNT(*) AS pending,
+                   COUNT(CASE WHEN u.created_at > #{observingAfter} THEN 1 END) AS observing
+            """ + PENDING_REFERRALS_SCOPE + """
+               AND (#{effectiveUntil} IS NULL OR u.created_at < #{effectiveUntil})
+            """)
+    PendingCounts pendingCounts(@Param("effectiveAt") LocalDateTime effectiveAt,
+            @Param("effectiveUntil") LocalDateTime effectiveUntil, @Param("observingAfter") LocalDateTime observingAfter,
+            @Param("accountSandbox") int accountSandbox, @Param("holdRisky") boolean holdRisky);
+
+    record PendingCounts(long pending, long observing) {}
 
     @Select(PENDING_REFERRALS_COUNT + " AND u.created_at < #{nextEffectiveAt}")
     long totalPendingBefore(@Param("effectiveAt") LocalDateTime effectiveAt,
@@ -857,7 +922,7 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
                    s.settlement_no AS settlementNo, s.invited_user_id AS invitedUserId,
                    s.inviter_user_id AS inviterUserId, s.newcomer_usdt AS newcomerUsdt,
                    s.newcomer_nex AS newcomerNex, s.inviter_nex AS inviterNex,
-                   s.status AS status, s.created_at AS createdAt
+                   s.status AS status, s.created_at AS createdAt, s.`trigger` AS `trigger`
               FROM nx_referral_reward_settlement s
               JOIN nx_user invited ON invited.id=s.invited_user_id
               LEFT JOIN nx_user inviter ON inviter.id=s.inviter_user_id

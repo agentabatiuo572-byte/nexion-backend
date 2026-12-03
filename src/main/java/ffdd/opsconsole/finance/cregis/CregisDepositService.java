@@ -1,5 +1,7 @@
 package ffdd.opsconsole.finance.cregis;
 
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
+import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import ffdd.opsconsole.content.facade.SupportPaymentAttributionFacade;
 import ffdd.opsconsole.finance.facade.SupportPaymentFacts.Source;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -870,11 +872,18 @@ public class CregisDepositService {
     }
 
     public Map<String, Object> adminDeposits(long beforeId, int limit) {
+        return adminDeposits(beforeId, limit, null, null, null, BusinessDateWindow.parse(null, null), null, null);
+    }
+
+    public Map<String, Object> adminDeposits(long beforeId, int limit, Long userId, String status, String keyword,
+            BusinessDateWindow date, ReadScope scope, Long advisorAdminId) {
         if (beforeId < 0 || limit < 1 || limit > 50)
             throw new BizException(400, "CREGIS_DEPOSIT_PAGE_INVALID");
         if (config.getMode() != CregisProperties.Mode.PROVIDER)
             return Map.of("available", false, "items", List.of(), "hasMore", false, "nextBeforeId", "0");
-        List<Map<String, Object>> rows = db.adminDeposits(config.getProjectId(), beforeId, limit + 1);
+        List<Map<String, Object>> rows = db.adminDeposits(config.getProjectId(), beforeId, limit + 1,
+                userId, status == null || status.isBlank() ? null : status.trim(),
+                keyword == null || keyword.isBlank() ? null : keyword.trim(), date, scope, advisorAdminId);
         boolean hasMore = rows.size() > limit;
         List<Map<String, Object>> items = hasMore ? rows.subList(0, limit) : rows;
         String nextBeforeId = items.isEmpty() ? "0" : String.valueOf(items.get(items.size() - 1).get("id"));

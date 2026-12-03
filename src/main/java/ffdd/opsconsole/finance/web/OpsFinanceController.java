@@ -1,6 +1,9 @@
 package ffdd.opsconsole.finance.web;
 
 
+import ffdd.opsconsole.content.application.SupportOwnershipService;
+import ffdd.opsconsole.shared.config.BusinessDateWindow;
+import org.springframework.beans.factory.annotation.Autowired;
 import lombok.RequiredArgsConstructor;
 import ffdd.opsconsole.content.web.OpsSupportAdminAvatarController;
 import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
@@ -37,6 +40,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class OpsFinanceController {
     private final OpsFinanceService financeService;
     private final D1CustomerIdentityService d1Customers;
+    @Autowired private SupportOwnershipService supportOwnership;
 
     @GetMapping("/topup/overview")
     @PreAuthorize("hasAuthority('finance_d1_read')")
@@ -51,7 +55,21 @@ public class OpsFinanceController {
             @RequestParam(required = false) Long userId,
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) Integer pageNum,
-            @RequestParam(required = false) Integer pageSize) {
+            @RequestParam(required = false) Integer pageSize,
+            @RequestParam(required = false) String createdFrom,
+            @RequestParam(required = false) String createdTo,
+            @RequestParam(required = false) String supportAdminId) {
+        var date = BusinessDateWindow.parse(createdFrom, createdTo);
+        var scope = supportOwnership.currentCustomerOrderScope();
+        var advisor = supportOwnership.customerOrderAdvisorFilter(scope, supportAdminId);
+        var result = financeService.topupFlows(status, userId, keyword, pageNum, pageSize, date, scope, advisor);
+        if (result.getCode() == 0 && !result.getData().getRecords().isEmpty()) {
+            result.setData(d1Customers.flows(result.getData()));
+        }
+        return result;
+    }
+
+    ApiResult<PageResult<DepositFlowView>> topupFlows(String status, Long userId, String keyword, Integer pageNum, Integer pageSize) {
         var result = financeService.topupFlows(status, userId, keyword, pageNum, pageSize);
         if (result.getCode() == 0 && !result.getData().getRecords().isEmpty()) {
             result.setData(d1Customers.flows(result.getData()));
@@ -62,6 +80,10 @@ public class OpsFinanceController {
     @GetMapping("/users/{userId}/avatar")
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ResponseEntity<byte[]> customerAvatar(@PathVariable Long userId) {
+        var scope = supportOwnership.currentCustomerOrderScope();
+        if (!supportOwnership.canReadCustomerOrder(scope, userId)) {
+            throw new ffdd.opsconsole.shared.exception.BizException(404, "CUSTOMER_AVATAR_NOT_FOUND");
+        }
         return OpsSupportAdminAvatarController.image(d1Customers.avatar(userId));
     }
 
@@ -185,10 +207,13 @@ public class OpsFinanceController {
             @RequestParam(required = false) String sortBy,
             @RequestParam(required = false) String sortDirection,
             @RequestParam(required = false) String createdFrom,
-            @RequestParam(required = false) String createdTo) {
+            @RequestParam(required = false) String createdTo,
+            @RequestParam(required = false) String supportAdminId) {
+        var scope = supportOwnership.currentCustomerOrderScope();
+        var advisor = supportOwnership.customerOrderAdvisorFilter(scope, supportAdminId);
         var result = financeService.withdrawalsForReview(new WithdrawalQueryRequest(
                 status, userId, keyword, pageNum, pageSize, minAmount, maxAmount, minRiskScore,
-                ipSegment, sortBy, sortDirection, createdFrom, createdTo));
+                ipSegment, sortBy, sortDirection, createdFrom, createdTo), scope, advisor);
         return result.getCode() == 0 ? ApiResult.ok(d1Customers.withdrawals(result.getData())) : result;
     }
 
@@ -209,7 +234,7 @@ public class OpsFinanceController {
     @GetMapping("/withdrawals/{withdrawalNo}")
     @PreAuthorize("hasAuthority('finance_d2_read')")
     public ApiResult<WithdrawalReviewView> withdrawalDetail(@PathVariable String withdrawalNo) {
-        var result = financeService.withdrawalDetail(withdrawalNo);
+        var result = financeService.withdrawalDetail(withdrawalNo, supportOwnership.currentCustomerOrderScope(), supportOwnership);
         return result.getCode() == 0 ? ApiResult.ok(d1Customers.withdrawal(result.getData())) : result;
     }
 

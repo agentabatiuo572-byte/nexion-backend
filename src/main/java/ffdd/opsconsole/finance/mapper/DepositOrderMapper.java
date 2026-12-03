@@ -1,5 +1,7 @@
 package ffdd.opsconsole.finance.mapper;
 
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
+import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.finance.domain.DepositAggregateView;
 import ffdd.opsconsole.finance.domain.DepositFlowView;
@@ -239,7 +241,7 @@ public interface DepositOrderMapper extends BaseMapper<DepositOrderEntity> {
                      COALESCE(NULLIF(d.chain_tx_hash, ''), d.deposit_no) AS proof,
                      d.asset,
                      CASE WHEN d.status IN ('CONFIRMED','CREDITED','SUCCESS') AND l.id IS NULL
-                          THEN 'ABNORMAL' ELSE d.status END AS status
+                          THEN 'ABNORMAL' ELSE d.status END AS status, d.created_at
                 FROM nx_deposit_order d
                 LEFT JOIN nx_wallet_ledger l
                   ON l.id=d.ledger_id AND l.is_deleted=0 AND l.user_id=d.user_id
@@ -249,7 +251,7 @@ public interface DepositOrderMapper extends BaseMapper<DepositOrderEntity> {
               UNION ALL
               SELECT p.user_id, p.payment_no,
                      COALESCE(NULLIF(p.provider_payment_id, ''), p.payment_no),
-                     p.currency, p.payment_status
+                     p.currency, p.payment_status, p.created_at
                 FROM nx_payment_record p
                WHERE p.is_deleted = 0
                  AND NOT EXISTS (
@@ -280,7 +282,7 @@ public interface DepositOrderMapper extends BaseMapper<DepositOrderEntity> {
               UNION ALL
               SELECT a.user_id, a.order_no, a.admission_event_id, 'USDT',
                       CASE WHEN a.decision!='ALLOWED' THEN 'REJECTED'
-                          WHEN a.expires_at &lt;= NOW() THEN 'EXPIRED' ELSE 'PENDING' END
+                          WHEN a.expires_at &lt;= NOW() THEN 'EXPIRED' ELSE 'PENDING' END, a.created_at
                 FROM nx_topup_card_admission a
                WHERE a.is_deleted=0 AND a.settlement_event_id IS NULL AND a.failure_event_id IS NULL
                  AND NOT EXISTS (SELECT 1 FROM nx_payment_record p
@@ -295,6 +297,8 @@ public interface DepositOrderMapper extends BaseMapper<DepositOrderEntity> {
                <foreach collection='statuses' item='status' open='(' separator=',' close=')'>#{status}</foreach>
              </if>
              <if test='userId != null'>AND user_id = #{userId}</if>
+            """ + FinanceCustomerOrderSql.CREATED_AT
+            + FinanceCustomerOrderSql.START + "all_flows.user_id" + FinanceCustomerOrderSql.END + """
              <if test='keyword != null and keyword != ""'>
                AND (flow_no LIKE CONCAT('%', #{keyword}, '%')
                     OR proof LIKE CONCAT('%', #{keyword}, '%')
@@ -303,7 +307,12 @@ public interface DepositOrderMapper extends BaseMapper<DepositOrderEntity> {
             </script>
             """)
     long countFlows(@Param("statuses") Collection<String> statuses, @Param("userId") Long userId,
-                    @Param("keyword") String keyword);
+                    @Param("keyword") String keyword, @Param("date") BusinessDateWindow date,
+                    @Param("scope") ReadScope scope, @Param("advisorAdminId") Long advisorAdminId);
+
+    default long countFlows(Collection<String> statuses, Long userId, String keyword) {
+        return countFlows(statuses, userId, keyword, BusinessDateWindow.parse(null, null), null, null);
+    }
 
     @Select("""
             <script>
@@ -402,6 +411,8 @@ public interface DepositOrderMapper extends BaseMapper<DepositOrderEntity> {
                <foreach collection='statuses' item='status' open='(' separator=',' close=')'>#{status}</foreach>
              </if>
              <if test='userId != null'>AND user_id = #{userId}</if>
+            """ + FinanceCustomerOrderSql.CREATED_AT
+            + FinanceCustomerOrderSql.START + "all_flows.user_id" + FinanceCustomerOrderSql.END + """
              <if test='keyword != null and keyword != ""'>
                AND (flow_no LIKE CONCAT('%', #{keyword}, '%')
                     OR proof LIKE CONCAT('%', #{keyword}, '%')
@@ -413,5 +424,10 @@ public interface DepositOrderMapper extends BaseMapper<DepositOrderEntity> {
             """)
     List<DepositFlowView> pageFlows(@Param("statuses") Collection<String> statuses, @Param("userId") Long userId,
                                     @Param("keyword") String keyword, @Param("pageSize") int pageSize,
-                                    @Param("offset") int offset);
+                                    @Param("offset") int offset, @Param("date") BusinessDateWindow date,
+                                    @Param("scope") ReadScope scope, @Param("advisorAdminId") Long advisorAdminId);
+
+    default List<DepositFlowView> pageFlows(Collection<String> statuses, Long userId, String keyword, int pageSize, int offset) {
+        return pageFlows(statuses, userId, keyword, pageSize, offset, BusinessDateWindow.parse(null, null), null, null);
+    }
 }

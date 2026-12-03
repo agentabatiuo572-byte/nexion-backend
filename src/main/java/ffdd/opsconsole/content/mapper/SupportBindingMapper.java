@@ -43,14 +43,15 @@ public interface SupportBindingMapper extends BaseMapper<SupportAgentAssignmentE
                   AND scope_route_other.starts_at &lt;= UTC_TIMESTAMP(6)
                   AND (scope_route_other.ends_at IS NULL OR scope_route_other.ends_at&gt;UTC_TIMESTAMP(6)) FOR SHARE)
         """ + SupportGroupMapper.GROUP_SCOPE_PREDICATE + " FOR SHARE) </when><otherwise>1=0</otherwise></choose>) ";
+    String SCOPE_PERSONAL_BINDING = SupportGroupMapper.SCOPE_SERVICE + """
+        AND EXISTS (SELECT 1 FROM nx_support_agent_user_assignment scope_binding
+          WHERE scope_binding.user_id=scope_customer.id AND scope_binding.agent_admin_id=#{scope.actorId} AND
+        """ + UNIQUE_SCOPE_BINDING + " FOR SHARE) ";
     /** AND fragment for a one-to-one nx_user scope_customer join; null scope always denies. */
     String CUSTOMER_SCOPE_PREDICATE = """
         AND scope_customer.is_deleted=0 AND (<choose>
           <when test="scope != null and scope.mode != null and scope.mode.name() == 'PERSONAL'">
-        """ + SupportGroupMapper.SCOPE_SERVICE + """
-            AND EXISTS (SELECT 1 FROM nx_support_agent_user_assignment scope_binding
-              WHERE scope_binding.user_id=scope_customer.id AND scope_binding.agent_admin_id=#{scope.actorId} AND
-        """ + UNIQUE_SCOPE_BINDING + " FOR SHARE) " + """
+        """ + SCOPE_PERSONAL_BINDING + """
           </when><when test="scope != null and scope.mode != null and scope.mode.name() == 'MANAGED'">
         """ + "(" + SCOPE_GROUP_BINDING + " OR " + SCOPE_GROUP_QUEUE + ") " + """
           </when><when test="scope != null and scope.mode != null and scope.mode.name() == 'ALL'">
@@ -69,6 +70,35 @@ public interface SupportBindingMapper extends BaseMapper<SupportAgentAssignmentE
     @Select("<script>SELECT scope_customer.id FROM nx_user scope_customer WHERE 1=1 " + CUSTOMER_SCOPE_PREDICATE
             + " AND scope_customer.id IN <foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach></script>")
     List<Long> readableCustomers(@Param("scope") ReadScope scope,@Param("ids") Collection<Long> ids);
+
+    /** Finance and device areas use the union of managed customers and personal assignments. */
+    String CUSTOMER_ORDER_SCOPE_PREDICATE = """
+        <if test="scope != null">
+          AND scope_customer.is_deleted=0 AND (
+          <if test="scope.mode.name() == 'MANAGED'">
+        """ + SCOPE_GROUP_BINDING + " OR " + SCOPE_GROUP_QUEUE + " OR " + """
+          </if>
+          (
+        """ + SCOPE_PERSONAL_BINDING + """
+          ))
+        </if>
+        """;
+    /** Bindings are identified from current assignments, including assignments to inactive advisors. */
+    String CUSTOMER_ORDER_ADVISOR_PREDICATE = """
+        <if test="advisorAdminId != null">
+          AND scope_customer.is_deleted=0 AND
+          <if test="advisorAdminId == 0">NOT</if>
+          EXISTS (SELECT 1 FROM nx_support_agent_user_assignment scope_binding
+            WHERE scope_binding.user_id=scope_customer.id AND
+        """ + UNIQUE_SCOPE_BINDING + """
+            <if test="advisorAdminId != 0">AND scope_binding.agent_admin_id=#{advisorAdminId}</if>
+            FOR SHARE)
+        </if>
+        """;
+
+    @Select("<script>SELECT COUNT(*) FROM nx_user scope_customer WHERE scope_customer.id=#{id} "
+            + CUSTOMER_ORDER_SCOPE_PREDICATE + " FOR SHARE</script>")
+    int readableCustomerOrder(@Param("scope") ReadScope scope, @Param("id") Long customerId);
 
     @Select("""
         <script>SELECT scope_customer.id customerId, scope_binding.agent_admin_id agentAdminId,
@@ -199,6 +229,36 @@ public interface SupportBindingMapper extends BaseMapper<SupportAgentAssignmentE
            AND scope_q.qualification_kind='SERVICE' AND scope_q.state='ENABLED' AND
         """;
     String ELIGIBLE_AGENT_FROM=ELIGIBLE_AGENT_BASE_FROM+SupportGroupMapper.UNIQUE_QUALIFICATION;
+    record OrderAdvisorOption(Long adminId, String name, String account, boolean active) {}
+
+    @Select("""
+        <script>
+        SELECT advisor.adminId, advisor.name, advisor.account, advisor.active FROM (
+          SELECT scope_agent.id adminId, COALESCE(NULLIF(TRIM(scope_agent.nickname),''),scope_agent.username) name,
+                 scope_agent.username account, EXISTS (SELECT 1
+        """ + ELIGIBLE_AGENT_FROM + """
+                   AND a.id=scope_agent.id FOR SHARE) active
+          FROM nx_admin scope_agent
+          WHERE scope_agent.is_deleted=0
+          <if test="scope != null">
+            AND (scope_agent.id=#{scope.actorId}
+            <if test="scope.mode.name() == 'MANAGED'">OR (1=1
+        """ + SupportGroupMapper.AGENT_SCOPE_PREDICATE + """
+            )</if>)
+          </if>
+        ) advisor
+        <if test="scope == null">
+          WHERE advisor.active=1 OR EXISTS (SELECT 1 FROM nx_support_agent_user_assignment scope_binding
+            JOIN nx_user scope_customer ON scope_customer.id=scope_binding.user_id AND scope_customer.is_deleted=0
+            WHERE scope_binding.agent_admin_id=advisor.adminId AND
+        """ + UNIQUE_SCOPE_BINDING + """
+            FOR SHARE)
+        </if>
+        ORDER BY advisor.name, advisor.adminId
+        </script>
+        """)
+    List<OrderAdvisorOption> customerOrderAdvisors(@Param("scope") ReadScope scope);
+
     @Select("SELECT active_owner FROM nx_support_invite_code WHERE code=#{code} FOR SHARE")
     Long currentCodeOwner(String code);
     record Advisor(Long adminId, String name) {}

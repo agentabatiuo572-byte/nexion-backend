@@ -1,5 +1,7 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.content.application.SupportOwnershipService;
+import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.finance.application.D1BankOrderService;
 import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
@@ -28,14 +30,22 @@ public class OpsD1BankOrderController {
     private final D1BankOrderService service;
     private final AuditLogService audit;
     private final D1CustomerIdentityService d1Customers;
+    @org.springframework.beans.factory.annotation.Autowired
+    private SupportOwnershipService supportOwnership;
 
     @GetMapping
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<Map<String, Object>> list(@RequestParam(required = false) String paymentRail,
             @RequestParam(required = false) String status, @RequestParam(required = false) String settlementStatus,
-            @RequestParam(required = false) String keyword,
-            @RequestParam(required = false) Integer pageNum, @RequestParam(required = false) Integer pageSize) {
-        var result = service.list(paymentRail, status, settlementStatus, keyword, pageNum, pageSize);
+            @RequestParam(required = false) String keyword, @RequestParam(required = false) Long userId,
+            @RequestParam(required = false) Integer pageNum, @RequestParam(required = false) Integer pageSize,
+            @RequestParam(required = false) String createdFrom, @RequestParam(required = false) String createdTo,
+            @RequestParam(required = false) String supportAdminId) {
+        var date = BusinessDateWindow.parse(createdFrom, createdTo);
+        var scope = supportOwnership.currentCustomerOrderScope();
+        var advisor = supportOwnership.customerOrderAdvisorFilter(scope, supportAdminId);
+        var result = service.list(paymentRail, status, settlementStatus, keyword, pageNum, pageSize, userId,
+                date, scope, advisor);
         if (result.getCode() == 0 && result.getData().containsKey("records")) {
             result.setData(d1Customers.page(result.getData(), "records"));
         }

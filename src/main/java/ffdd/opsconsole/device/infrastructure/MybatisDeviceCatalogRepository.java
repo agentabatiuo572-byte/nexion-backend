@@ -30,6 +30,7 @@ import ffdd.opsconsole.device.dto.DeviceTaskQueryRequest;
 import ffdd.opsconsole.device.dto.DeviceTaskUpsertRequest;
 import ffdd.opsconsole.device.mapper.DeviceCatalogMapper;
 import ffdd.opsconsole.shared.api.PageResult;
+import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import ffdd.opsconsole.shared.i18n.ProductTaglines;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PostConstruct;
@@ -413,12 +414,13 @@ public class MybatisDeviceCatalogRepository implements DeviceCatalogRepository {
 
     @Override
     public PageResult<DeviceOrderView> pageOrders(DeviceOrderQueryRequest request) {
-        return pageOrders(request, null, null);
+        return pageOrders(request, null, null, null, BusinessDateWindow.parse(null, null));
     }
 
     @Override
     public PageResult<DeviceOrderView> pageOrders(DeviceOrderQueryRequest request, Long userId,
-            ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope) {
+            ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope, Long advisorAdminId,
+            BusinessDateWindow window) {
         String state = request == null ? null : normalizeLower(request.state());
         String keyword = request == null ? null : normalize(request.keyword());
         if (userId != null && userId <= 0)
@@ -426,8 +428,9 @@ public class MybatisDeviceCatalogRepository implements DeviceCatalogRepository {
         long pageNum = normalizePage(request == null ? null : request.pageNum());
         long pageSize = normalizeSize(request == null ? null : request.pageSize());
         long offset = (pageNum - 1) * pageSize;
-        long total = mapper.countOrders(state, keyword, userId, scope);
-        List<DeviceOrderView> records = mapper.pageOrders(state, keyword, userId, scope, pageSize, offset);
+        long total = mapper.countOrders(state, keyword, userId, scope, advisorAdminId, window);
+        List<DeviceOrderView> records = mapper.pageOrders(state, keyword, userId, scope, advisorAdminId,
+                window, pageSize, offset);
         return new PageResult<>(total, pageNum, pageSize, records);
     }
 

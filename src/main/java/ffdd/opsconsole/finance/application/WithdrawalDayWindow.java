@@ -1,12 +1,11 @@
 package ffdd.opsconsole.finance.application;
 
-import ffdd.opsconsole.shared.config.BusinessCalendar;
+import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import ffdd.opsconsole.shared.config.StorageTime;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.util.List;
 
 /** D5 uses a Vietnam calendar day; database DATETIME values use the shared storage zone. */
 record WithdrawalDayWindow(LocalDateTime fromInclusive, LocalDateTime toExclusive, long resetAt) {
@@ -22,6 +21,6 @@ record WithdrawalDayWindow(LocalDateTime fromInclusive, LocalDateTime toExclusiv
     }
 
     static LocalDateTime storageStart(LocalDate date) {
-        return BusinessCalendar.switchStorageAt(date, ZONE, List.of());
+        return BusinessDateWindow.storageStart(date);
     }
 }

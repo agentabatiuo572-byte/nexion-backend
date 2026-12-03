@@ -1,5 +1,7 @@
 package ffdd.opsconsole.finance.domain;
 
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
+import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import ffdd.opsconsole.shared.api.PageResult;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -11,6 +13,14 @@ public interface DepositOpsRepository {
     List<DepositAggregateView> aggregateToday();
 
     PageResult<DepositFlowView> pageFlows(Collection<String> statuses, Long userId, String keyword, int pageNum, int pageSize);
+
+    default PageResult<DepositFlowView> pageFlows(Collection<String> statuses, Long userId, String keyword,
+            int pageNum, int pageSize, BusinessDateWindow date, ReadScope scope, Long advisorAdminId) {
+        if (scope != null || advisorAdminId != null || date.fromInclusive() != null || date.toExclusive() != null) {
+            throw new UnsupportedOperationException("Deposit customer and date filtering requires repository support");
+        }
+        return pageFlows(statuses, userId, keyword, pageNum, pageSize);
+    }
 
     boolean hasReconciliationWriteoff(String channelCode, LocalDate reconcileDate);
 

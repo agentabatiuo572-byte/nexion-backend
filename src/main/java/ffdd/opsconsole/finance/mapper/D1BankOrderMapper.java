@@ -1,5 +1,7 @@
 package ffdd.opsconsole.finance.mapper;
 
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
+import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import static ffdd.opsconsole.finance.hdpay.HdPayOrderMapper.TERMINAL_SUBMISSION_ERRORS;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
@@ -19,8 +21,8 @@ public interface D1BankOrderMapper extends BaseMapper<Object> {
             + " AND COALESCE(h.last_error_code, '') NOT IN " + TERMINAL_SUBMISSION_ERRORS;
     String DISPLAY_STATUS = """
                      CASE
-                       WHEN i.status <> 'AWAITING_PAYMENT' THEN i.status
-                       WHEN i.expires_at <= #{asOf} THEN 'EXPIRED'
+                       WHEN i.status &lt;&gt; 'AWAITING_PAYMENT' THEN i.status
+                       WHEN i.expires_at &lt;= #{asOf} THEN 'EXPIRED'
                        WHEN i.payment_rail = 'MANUAL' THEN 'AWAITING_PAYMENT'
                        WHEN h.settlement_status IN ('MANUAL_REVIEW','CREDITED') THEN 'PROCESSING'
                        WHEN h.submission_status = 'SUBMIT_UNKNOWN' THEN 'UNKNOWN'
@@ -45,8 +47,11 @@ public interface D1BankOrderMapper extends BaseMapper<Object> {
                   ON i.payment_rail='HDPAY' AND h.merchant_order_id=i.intent_no
                WHERE i.is_deleted=0 AND i.payment_rail IN ('MANUAL','HDPAY')
                  AND i.settlement_target_type='WALLET_TOPUP'
-            )
-            """;
+                 <if test='userId != null'>AND i.user_id=#{userId}</if>
+                 <if test='date.fromInclusive != null'>AND i.created_at &gt;= #{date.fromInclusive}</if>
+                 <if test='date.toExclusive != null'>AND i.created_at &lt; #{date.toExclusive}</if>
+            """ + FinanceCustomerOrderSql.START + "i.user_id" + FinanceCustomerOrderSql.END + ")";
+
     String FILTER = """
              FROM candidate_orders
             WHERE (#{paymentRail} IS NULL OR paymentRail=#{paymentRail})
@@ -82,7 +87,7 @@ public interface D1BankOrderMapper extends BaseMapper<Object> {
                      m.confirmation_no AS manualConfirmationNo,
                      m.reserve_source AS reserveSource, m.bank_receipt_id AS bankReceiptId,
                      CASE
-                       WHEN i.status <> 'CREDITED' THEN 'UNCONFIRMED'
+                       WHEN i.status &lt;&gt; 'CREDITED' THEN 'UNCONFIRMED'
                        WHEN m.merchant_order_id IS NOT NULL
                             AND m.confirmation_source='ADMIN_MANUAL'
                             AND m.user_id=i.user_id AND m.credited_usdt=i.credited_usdt
@@ -140,13 +145,13 @@ public interface D1BankOrderMapper extends BaseMapper<Object> {
                          AND r.received_vnd=i.payable_vnd AND r.locked_fx_rate_vnd_per_usdt > 0
                          AND r.received_vnd=i.requested_usdt*r.locked_fx_rate_vnd_per_usdt
                          AND COALESCE(r.credited_usdt,0)=0 AND r.payment_reference IS NOT NULL
-                         AND r.payment_reference<>'' AND r.received_at>=i.created_at AND r.is_deleted=0)
+                         AND r.payment_reference&lt;&gt;'' AND r.received_at>=i.created_at AND r.is_deleted=0)
                        AS reusableReceiptCount,
                      (SELECT r.received_vnd / NULLIF(r.locked_fx_rate_vnd_per_usdt, 0)
                         FROM nx_vietqr_reconciliation r
                        WHERE i.payment_rail='HDPAY' AND r.intent_no=i.intent_no AND r.is_deleted=0
                          AND r.received_vnd > 0
-                         AND r.received_at <= DATE_ADD(#{asOf}, INTERVAL 5 MINUTE)
+                         AND r.received_at &lt;= DATE_ADD(#{asOf}, INTERVAL 5 MINUTE)
                          AND REGEXP_LIKE(TRIM(r.payment_reference), '^[A-Za-z0-9][A-Za-z0-9._:/-]{5,127}$', 'c')
                        LIMIT 1) AS manualCreditPendingUsdt,
                      EXISTS (SELECT 1 FROM nx_user_wallet w WHERE i.payment_rail='HDPAY'
@@ -154,7 +159,7 @@ public interface D1BankOrderMapper extends BaseMapper<Object> {
                      ((SELECT COUNT(*) FROM nx_wallet_ledger l WHERE l.biz_no=i.intent_no)
                       + (SELECT COUNT(*) FROM nx_vietqr_reconciliation r
                            JOIN nx_wallet_ledger l ON l.biz_no=CONCAT('D1-VIETQR-',r.reconciliation_no)
-                          WHERE r.intent_no=i.intent_no AND l.biz_no<>i.intent_no)
+                          WHERE r.intent_no=i.intent_no AND l.biz_no&lt;&gt;i.intent_no)
                       + (SELECT COUNT(*) FROM nx_treasury_reserve_ledger t WHERE t.voucher_no=i.intent_no)
                       + (SELECT COUNT(*) FROM nx_hdpay_manual_confirmation m2 WHERE m2.merchant_order_id=i.intent_no)
                       + (SELECT COUNT(*) FROM nx_vietqr_reconciliation r2
@@ -173,20 +178,34 @@ public interface D1BankOrderMapper extends BaseMapper<Object> {
                  AND i.settlement_target_type='WALLET_TOPUP'
             )
             """;
-    @Select(CANDIDATES + " SELECT COUNT(*) " + FILTER)
+    @Select("<script>" + CANDIDATES + " SELECT COUNT(*) " + FILTER + "</script>")
     long countOrders(@Param("paymentRail") String paymentRail, @Param("status") String status,
                      @Param("settlementStatus") String settlementStatus,
-                     @Param("keyword") String keyword, @Param("asOf") LocalDateTime asOf);
+                     @Param("keyword") String keyword, @Param("asOf") LocalDateTime asOf,
+                     @Param("userId") Long userId, @Param("date") BusinessDateWindow date,
+                     @Param("scope") ReadScope scope, @Param("advisorAdminId") Long advisorAdminId);
+
+    default long countOrders(String paymentRail, String status, String settlementStatus, String keyword, LocalDateTime asOf) {
+        return countOrders(paymentRail, status, settlementStatus, keyword, asOf, null, BusinessDateWindow.parse(null, null), null, null);
+    }
 
     default long countOrders(String paymentRail, String status, String keyword, LocalDateTime asOf) {
         return countOrders(paymentRail, status, null, keyword, asOf);
     }
 
-    @Select(CANDIDATES + PAGE + ORDERS + " SELECT * FROM bank_orders ORDER BY createdAt DESC, intentNo DESC")
+    @Select("<script>" + CANDIDATES + PAGE + ORDERS + " SELECT * FROM bank_orders ORDER BY createdAt DESC, intentNo DESC</script>")
     List<Map<String, Object>> listOrders(@Param("paymentRail") String paymentRail, @Param("status") String status,
             @Param("settlementStatus") String settlementStatus,
             @Param("keyword") String keyword, @Param("asOf") LocalDateTime asOf,
-            @Param("limit") int limit, @Param("offset") int offset);
+            @Param("limit") int limit, @Param("offset") int offset,
+            @Param("userId") Long userId, @Param("date") BusinessDateWindow date,
+            @Param("scope") ReadScope scope, @Param("advisorAdminId") Long advisorAdminId);
+
+    default List<Map<String, Object>> listOrders(String paymentRail, String status, String settlementStatus, String keyword,
+            LocalDateTime asOf, int limit, int offset) {
+        return listOrders(paymentRail, status, settlementStatus, keyword, asOf, limit, offset, null,
+                BusinessDateWindow.parse(null, null), null, null);
+    }
 
     default List<Map<String, Object>> listOrders(String paymentRail, String status, String keyword,
                                                 LocalDateTime asOf, int limit, int offset) {

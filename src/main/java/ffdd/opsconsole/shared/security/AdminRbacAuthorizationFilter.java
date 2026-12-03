@@ -1,5 +1,6 @@
 package ffdd.opsconsole.shared.security;
 
+import ffdd.opsconsole.content.application.SupportOwnershipService;
 import ffdd.opsconsole.content.application.LearningCourseActivationApproval;
 import ffdd.opsconsole.platform.application.AuditReplayBusinessPermissionGuard;
 
@@ -32,6 +33,14 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @RequiredArgsConstructor
 public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
     private static final String ADMIN_PREFIX = "/api/admin/";
+    private static final String FINANCE_PREFIX = ADMIN_PREFIX + "finance/";
+    private static final Set<String> CUSTOMER_FINANCE_READS = Set.of(
+            "topup/flows", "vietqr/orders", "cregis/deposits", "purchase-payment-records",
+            "purchase-payment-records/*", "users/*/avatar", "withdrawals", "withdrawals/*",
+            "withdrawals/*/bank", "withdrawals/*/cregis", "withdrawals/address-users/*/avatar");
+    private static final List<String> D1_D2_PATHS = List.of(
+            "topup/**", "vietqr/**", "cregis/**", "purchase-payment-policy", "purchase-payment-records/**",
+            "withdrawals/**");
     private static final String STAKING_POOL_RESTORE_PATH =
             "/api/admin/market/staking/pools/*/restore";
     private static final String STAKING_POOL_RESTORE_AUTHORITY = "emergency_j1_gate_resume";
@@ -154,6 +163,8 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
     private final AntPathMatcher pathMatcher = new AntPathMatcher();
     private final AuditLogService auditLogService;
     private final AdminAccountStateMapper accountStateMapper;
+    @org.springframework.beans.factory.annotation.Autowired
+    private SupportOwnershipService supportOwnership;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
@@ -229,12 +240,26 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
             reject(response, HttpServletResponse.SC_FORBIDDEN, "ADMIN_RBAC_RULE_MISSING");
             return;
         }
-        if (!required.matches(authorities)) {
+        if (!required.matches(authorities) || restrictedFinanceRequest(path, request.getMethod(), authorities)
+                && supportOwnership.currentSupportReaderSnapshot()) {
             auditDenial(request, authentication, "ADMIN_PERMISSION_DENIED", required.describe());
             reject(response, HttpServletResponse.SC_FORBIDDEN, "ADMIN_PERMISSION_DENIED");
             return;
         }
         filterChain.doFilter(request, response);
+    }
+
+    private boolean restrictedFinanceRequest(String path, String method, Set<String> authorities) {
+        if (!path.startsWith(FINANCE_PREFIX)) return false;
+        String route = path.substring(FINANCE_PREFIX.length());
+        boolean read = HttpMethod.GET.matches(method) || HttpMethod.HEAD.matches(method);
+        if (read && route.equals("channels/overview")) {
+            return !authorities.contains("finance_d5_read") && !authorities.contains("finance_d7_read")
+                    && !authorities.contains("emergency_j1_read");
+        }
+        if (pathMatcher.match("withdrawals/development/**", route)) return true;
+        return D1_D2_PATHS.stream().anyMatch(pattern -> pathMatcher.match(pattern, route))
+                && (!read || CUSTOMER_FINANCE_READS.stream().noneMatch(pattern -> pathMatcher.match(pattern, route)));
     }
 
     private boolean isTrustedAuthenticatedAdmin(Authentication authentication) {
@@ -298,6 +323,9 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
     // POST exact so the conversations/** write gate cannot turn an M3 observer into a writer.
     private RequiredAuthority requiredAuthority(String path, String method) {
         boolean read = HttpMethod.GET.matches(method) || HttpMethod.HEAD.matches(method);
+        if (read && path.equals("/api/admin/support-advisor-options")) {
+            return RequiredAuthority.exact("finance_d1_read", "finance_d2_read", "device_e4_read");
+        }
         if (read && path.equals("/api/admin/finance/channels/overview")) {
             return RequiredAuthority.exact("finance_d1_read", "finance_d5_read", "finance_d7_read", "emergency_j1_read");
         }

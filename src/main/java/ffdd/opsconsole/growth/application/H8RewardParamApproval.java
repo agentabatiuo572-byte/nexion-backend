@@ -31,6 +31,12 @@ public class H8RewardParamApproval {
         return command != null && "H".equals(command.domain()) && OP.equals(command.op());
     }
 
+    public static boolean opensAutoSettlement(AuditReplayCommand command) {
+        return supports(command) && command.params() != null
+                && command.params().get("values") instanceof Map<?, ?> values
+                && OpsReferralRewardService.AUTO_SETTLE_PARAM.equals(values.get("key"));
+    }
+
     public boolean canPropose(AuditReplayCommand command) {
         return supports(command) && hasAuthority(SecurityContextHolder.getContext().getAuthentication(), MAKER_AUTHORITY);
     }

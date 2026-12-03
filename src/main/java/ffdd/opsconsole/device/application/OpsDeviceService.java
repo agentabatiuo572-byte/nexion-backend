@@ -330,12 +330,12 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
 
     @Transactional
     public ApiResult<Map<String, Object>> overview() {
-        return ApiResult.ok(deviceRepository.overviewCounters(deviceReadScope()));
+        return ApiResult.ok(deviceRepository.overviewCounters(supportOwnership.currentCustomerOrderScope()));
     }
 
     @Transactional
     public ApiResult<PageResult<StoreDeviceView>> devices(DeviceOpsQueryRequest request) {
-        var page = deviceRepository.pageDevices(request, false, deviceReadScope());
+        var page = deviceRepository.pageDevices(request, false, supportOwnership.currentCustomerOrderScope());
         Set<Long> legacyPending = simulatedTasksEnabled
                 ? deviceRepository.legacyPendingDeviceIds(page.getRecords().stream()
                     .filter(device -> "WAITING_INIT".equals(device.simState())).map(DeviceOpsView::id).toList())
@@ -347,7 +347,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
 
     @Transactional
     public ApiResult<PageResult<DeviceOpsView>> phones(DeviceOpsQueryRequest request) {
-        var page = deviceRepository.pageDevices(request, true, deviceReadScope());
+        var page = deviceRepository.pageDevices(request, true, supportOwnership.currentCustomerOrderScope());
         return ApiResult.ok(new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(),
                 monthlyTargetReads.enrich(page.getRecords())));
     }
@@ -1152,7 +1152,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
 
     @Transactional
     public ApiResult<Map<String, Object>> e5Observability() {
-        return ApiResult.ok(deviceRepository.e5Observability(deviceReadScope()));
+        return ApiResult.ok(deviceRepository.e5Observability(supportOwnership.currentCustomerOrderScope()));
     }
 
     private String sanitizeComputeDownloadUrl(String value) {
@@ -1845,8 +1845,12 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     }
 
     @Transactional
-    public ApiResult<PageResult<DeviceOrderView>> ordersWithCustomers(DeviceOrderQueryRequest request, Long userId) {
-        var page = catalogRepository.pageOrders(request, userId, deviceReadScope());
+    public ApiResult<PageResult<DeviceOrderView>> ordersWithCustomers(DeviceOrderQueryRequest request, Long userId,
+            String createdFrom, String createdTo, String supportAdminId) {
+        var scope = supportOwnership.currentCustomerOrderScope();
+        Long advisorAdminId = supportOwnership.customerOrderAdvisorFilter(scope, supportAdminId);
+        var window = ffdd.opsconsole.shared.config.BusinessDateWindow.parse(createdFrom, createdTo);
+        var page = catalogRepository.pageOrders(request, userId, scope, advisorAdminId, window);
         var ids = page.getRecords().stream().map(row -> Long.valueOf(row.userNo().substring(1))).toList();
         var customers = customerIdentities.customers(ids);
         var records = new java.util.ArrayList<DeviceOrderView>(ids.size());
@@ -1869,10 +1873,10 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         String normalizedOrderNo = normalizeId(orderNo);
         DeviceOrderView order = catalogRepository.findOrder(normalizedOrderNo).orElse(null);
         DeviceOrderFacts facts = catalogRepository.findOrderFacts(normalizedOrderNo).orElse(null);
-        if (order == null || facts == null) {
+        if (order == null || facts == null || (includeCustomer
+                && !supportOwnership.canReadCustomerOrder(supportOwnership.currentCustomerOrderScope(), facts.userId()))) {
             return ApiResult.fail(404, "ORDER_NOT_FOUND");
         }
-        if (includeCustomer) requireDeviceCustomer(deviceReadScope(), facts.userId(), "ORDER_NOT_FOUND");
         TreasuryCoverageSnapshot coverage = coverageFacade.snapshot();
         BigDecimal current = coverage == null ? null : coverage.coverageRatio();
         BigDecimal redline = coverage == null ? null : coverage.redlinePct();

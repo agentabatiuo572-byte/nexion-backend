@@ -226,6 +226,7 @@ public class OpsAuditCenterService {
 
     private boolean canReadOriginalKeyProposal(AuditOperationTicketEntity ticket, AuditReplayCommand command,
             A2AccessPolicy.OriginalKeyReader reader) {
+        if (replayBusinessPermissionGuard.isScopedD1D2Replay(command, reader.actorId())) return false;
         if (SponsorChangeService.supports(command)) {
             return sponsorChanges.canView() || (reader.grants().contains("platform_a2_read")
                     && accessPolicy.canAccessTicket(ticket, reader.actorId()));
@@ -354,7 +355,9 @@ public class OpsAuditCenterService {
         if (ticket == null) return false;
         var command = deserializeCommand(ticket.getCommandJson());
         if (!isV8Promotion(command)) {
-            return A2ReplayContext.hasAuthority("platform_a2_proposal_create") && accessPolicy.canAccessTicket(ticket);
+            var actorId = A2ReplayContext.authenticatedAdminId();
+            return actorId != null && !replayBusinessPermissionGuard.isScopedD1D2Replay(command, actorId)
+                    && A2ReplayContext.hasAuthority("platform_a2_proposal_create") && accessPolicy.canAccessTicket(ticket);
         }
         return canAccessWithdrawal(ticket, command, ticketMakerId(ticket, command),
                 A2ReplayContext.authenticatedAdminId());
@@ -1200,9 +1203,16 @@ public class OpsAuditCenterService {
                     && G4CatalogApproval.supports(value.command());
             boolean catalogReceipt = catalogProposal;
             String operationId = separator < 0 ? null : operation.substring(separator + 1).trim().toUpperCase(Locale.ROOT);
+            if (request instanceof AuditOperationProposalRequest value
+                    && replayBusinessPermissionGuard.isScopedD1D2Replay(value.command(), actorId)) {
+                return ApiResult.fail(403, "ADMIN_PERMISSION_DENIED");
+            }
             if (operationId != null) {
                 var ticket = ticketMapper.selectActiveByOperationId(operationId);
                 var command = ticket == null ? null : deserializeCommand(ticket.getCommandJson());
+                if (replayBusinessPermissionGuard.isScopedD1D2Replay(command, actorId)) {
+                    return ApiResult.fail(403, "ADMIN_PERMISSION_DENIED");
+                }
                 Long makerId = ticket == null ? null : ticketMakerId(ticket, command);
                 // A successful old decision still needs today's actor/global/scope authorization.
                 // It does not need to qualify as a new decision against a now-terminal ticket.
@@ -1388,6 +1398,9 @@ public class OpsAuditCenterService {
         var ticket = ticketMapper.selectActiveByOperationId(receipt.id());
         if (ticket == null) return ApiResult.fail(409, "IDEMPOTENCY_RESULT_UNKNOWN");
         var command = deserializeCommand(ticket.getCommandJson());
+        if (replayBusinessPermissionGuard.isScopedD1D2Replay(command, actorId)) {
+            return ApiResult.fail(403, "ADMIN_PERMISSION_DENIED");
+        }
         Long makerId = ticketMakerId(ticket, command);
         boolean mine = Long.valueOf(actorId).equals(makerId);
         if (operationId == null && !mine) return ApiResult.fail(409, "A2_MAKER_ID_UNVERIFIED");
@@ -2697,6 +2710,9 @@ public class OpsAuditCenterService {
 
     private String objectDisplayName(AuditOperationTicketEntity row, AuditReplayCommand command,
             Map<Long, String> displayNames) {
+        if (H8RewardParamApproval.opensAutoSettlement(command) && "current".equals(row.getObjectText())) {
+            return "新人礼与邀请奖励自动结算";
+        }
         if (H3GrowthApproval.supports(command) && command.params() != null
                 && command.params().get("values") instanceof Map<?, ?> values
                 && "dayOne.triReward".equals(values.get("configKey"))

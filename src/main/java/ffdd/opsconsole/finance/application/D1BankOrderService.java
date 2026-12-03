@@ -1,5 +1,7 @@
 package ffdd.opsconsole.finance.application;
 
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
+import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import ffdd.opsconsole.content.facade.SupportPaymentAttributionFacade;
 import ffdd.opsconsole.finance.facade.SupportPaymentFacts.Source;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -81,6 +83,14 @@ public class D1BankOrderService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ApiResult<Map<String, Object>> list(String paymentRail, String status, String settlementStatus,
                                               String keyword, Integer pageNum, Integer pageSize) {
+        return list(paymentRail, status, settlementStatus, keyword, pageNum, pageSize, null,
+                BusinessDateWindow.parse(null, null), null, null);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public ApiResult<Map<String, Object>> list(String paymentRail, String status, String settlementStatus,
+            String keyword, Integer pageNum, Integer pageSize, Long userId, BusinessDateWindow date,
+            ReadScope scope, Long advisorAdminId) {
         String rail = filter(paymentRail, Set.of("MANUAL", "HDPAY"), "D1_BANK_ORDER_RAIL_INVALID");
         String state = filter(status, STATUSES, "D1_BANK_ORDER_STATUS_INVALID");
         String settlement = filter(settlementStatus, Set.of("UNSETTLED", "MANUAL_REVIEW", "CREDITED"),
@@ -92,13 +102,15 @@ public class D1BankOrderService {
         long offset = (long) (page - 1) * size;
         if (offset > Integer.MAX_VALUE) validation("D1_BANK_ORDER_PAGE_INVALID");
         LocalDateTime asOf = LocalDateTime.now(clock);
-        long total = orders.countOrders(rail, state, settlement, search.isEmpty() ? null : search, asOf);
-        long manualReviewCount = orders.countOrders(rail, state, "MANUAL_REVIEW", search.isEmpty() ? null : search, asOf);
+        String matchedKeyword = search.isEmpty() ? null : search;
+        long total = orders.countOrders(rail, state, settlement, matchedKeyword, asOf, userId, date, scope, advisorAdminId);
+        long manualReviewCount = orders.countOrders(rail, state, "MANUAL_REVIEW", matchedKeyword, asOf,
+                userId, date, scope, advisorAdminId);
         boolean canReadCoverage = TreasuryCoverageAccess.canRead();
         Projection coverageProjection = null;
         List<Map<String, Object>> records = new ArrayList<>();
         for (var source : orders.listOrders(
-                rail, state, settlement, search.isEmpty() ? null : search, asOf, size, (int) offset)) {
+                rail, state, settlement, matchedKeyword, asOf, size, (int) offset, userId, date, scope, advisorAdminId)) {
             var row = project(source);
             if (canReadCoverage && Boolean.TRUE.equals(row.get("manualCreditAllowed"))) {
                 if (coverageProjection == null) coverageProjection = readCoverageProjection();

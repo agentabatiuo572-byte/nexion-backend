@@ -1,5 +1,7 @@
 package ffdd.opsconsole.finance.mapper;
 
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
+import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.finance.infrastructure.CregisDepositEventEntity;
 import ffdd.opsconsole.finance.cregis.CregisNetwork;
@@ -752,6 +754,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                                        @Param("safetyFloor") int safetyFloor);
 
     @Select("""
+            <script>
             SELECT CAST(e.id AS CHAR) AS id,CAST(e.cid AS CHAR) AS cid,CASE e.chain_id WHEN '60' THEN 'ERC20' WHEN '195' THEN 'TRC20' ELSE 'BEP20' END AS network,
                    CAST(e.user_id AS CHAR) AS userId,e.txid,e.log_index AS logIndex,e.address,
                    CAST(e.gross_amount AS CHAR) AS grossAmount,
@@ -764,12 +767,29 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                AND d.user_id=e.user_id AND d.deposit_no=CONCAT('CR-',e.cid)
                AND d.chain_name=CASE e.chain_id WHEN '60' THEN 'CREGIS_USDT_ERC20' WHEN '195' THEN 'CREGIS_USDT_TRC20' ELSE 'CREGIS_USDT_BEP20' END AND d.chain_tx_hash=e.txid
                AND d.chain_log_index=e.log_index
-             WHERE e.project_id=#{projectId} AND (#{beforeId}=0 OR e.id<#{beforeId})
+             WHERE e.project_id=#{projectId}
+              <if test='userId != null'>AND e.user_id=#{userId}</if>
+              <if test='status != null'>AND e.status=#{status}</if>
+              <if test='keyword != null'>
+                AND (e.txid LIKE CONCAT('%',#{keyword},'%') OR e.address LIKE CONCAT('%',#{keyword},'%')
+                     OR d.deposit_no LIKE CONCAT('%',#{keyword},'%') OR CAST(e.user_id AS CHAR)=#{keyword})
+              </if>
+              <if test='date.fromInclusive != null'>AND e.created_at &gt;= #{date.fromInclusive}</if>
+              <if test='date.toExclusive != null'>AND e.created_at &lt; #{date.toExclusive}</if>
+            """ + FinanceCustomerOrderSql.START + "e.user_id" + FinanceCustomerOrderSql.END + """
+              AND (#{beforeId}=0 OR e.id &lt; #{beforeId})
              ORDER BY e.id DESC LIMIT #{limit}
+            </script>
             """)
     List<Map<String, Object>> adminDeposits(@Param("projectId") long projectId,
-                                            @Param("beforeId") long beforeId,
-                                            @Param("limit") int limit);
+            @Param("beforeId") long beforeId, @Param("limit") int limit,
+            @Param("userId") Long userId, @Param("status") String status, @Param("keyword") String keyword,
+            @Param("date") BusinessDateWindow date, @Param("scope") ReadScope scope,
+            @Param("advisorAdminId") Long advisorAdminId);
+
+    default List<Map<String, Object>> adminDeposits(long projectId, long beforeId, int limit) {
+        return adminDeposits(projectId, beforeId, limit, null, null, null, BusinessDateWindow.parse(null, null), null, null);
+    }
 
     @Insert("""
             INSERT INTO nx_cregis_deposit_delivery

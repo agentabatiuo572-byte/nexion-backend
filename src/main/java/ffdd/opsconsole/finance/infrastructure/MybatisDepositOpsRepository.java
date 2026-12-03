@@ -1,5 +1,7 @@
 package ffdd.opsconsole.finance.infrastructure;
 
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
+import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import ffdd.opsconsole.finance.domain.DepositAggregateView;
 import ffdd.opsconsole.finance.domain.DepositBinRiskView;
 import ffdd.opsconsole.finance.domain.DepositChargebackView;
@@ -45,9 +47,16 @@ public class MybatisDepositOpsRepository implements DepositOpsRepository {
 
     @Override
     public PageResult<DepositFlowView> pageFlows(Collection<String> statuses, Long userId, String keyword, int pageNum, int pageSize) {
+        return pageFlows(statuses, userId, keyword, pageNum, pageSize, BusinessDateWindow.parse(null, null), null, null);
+    }
+
+    @Override
+    public PageResult<DepositFlowView> pageFlows(Collection<String> statuses, Long userId, String keyword, int pageNum,
+            int pageSize, BusinessDateWindow date, ReadScope scope, Long advisorAdminId) {
         String trimmedKeyword = keyword == null ? null : keyword.trim();
-        long total = depositOrderMapper.countFlows(statuses, userId, trimmedKeyword);
-        List<DepositFlowView> rows = depositOrderMapper.pageFlows(statuses, userId, trimmedKeyword, pageSize, (pageNum - 1) * pageSize);
+        long total = depositOrderMapper.countFlows(statuses, userId, trimmedKeyword, date, scope, advisorAdminId);
+        List<DepositFlowView> rows = depositOrderMapper.pageFlows(statuses, userId, trimmedKeyword, pageSize,
+                (pageNum - 1) * pageSize, date, scope, advisorAdminId);
         return new PageResult<>(total, pageNum, pageSize, rows);
     }
 

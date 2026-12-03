@@ -1,5 +1,7 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.content.application.SupportOwnershipService;
+import org.springframework.beans.factory.annotation.Autowired;
 import ffdd.opsconsole.finance.application.BankWithdrawalService;
 import ffdd.opsconsole.finance.application.BankWithdrawalEligibility;
 import ffdd.opsconsole.finance.mapper.BankWithdrawalMapper;
@@ -17,12 +19,14 @@ public class OpsBankWithdrawalController {
     private final BankWithdrawalMapper mapper;
     private final ffdd.opsconsole.finance.application.BankPayoutRecoveryService recovery;
     private final BankWithdrawalService bankWithdrawal;
+    @Autowired private SupportOwnershipService supportOwnership;
     @GetMapping("/{withdrawalNo}/bank")
     @PreAuthorize("hasAuthority('finance_d2_read')")
     @Transactional(readOnly = true)
     public ApiResult<Map<String, Object>> detail(@PathVariable String withdrawalNo) {
         var order = mapper.order(withdrawalNo);
-        if (order == null) throw new BizException(404, "BANK_WITHDRAWAL_NOT_FOUND");
+        if (order == null || !supportOwnership.canReadCustomerOrder(supportOwnership.currentCustomerOrderScope(), order.userId()))
+            throw new BizException(404, "BANK_WITHDRAWAL_NOT_FOUND");
         var quote = mapper.quote(order.quoteNo());
         if (quote == null) throw new BizException(409, "BANK_PAYOUT_SNAPSHOT_MISMATCH");
         return ApiResult.ok(BankWithdrawalService.map("withdrawalNo", withdrawalNo, "provider", "HDPAY", "state", order.state(),

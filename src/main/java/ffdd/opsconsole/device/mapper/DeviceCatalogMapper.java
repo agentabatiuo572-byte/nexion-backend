@@ -4,6 +4,7 @@ import static ffdd.opsconsole.shared.canonical.mapper.PurchaseGateQuotaMapper.HE
 import ffdd.opsconsole.shared.canonical.mapper.TrialConversionReadSql;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import ffdd.opsconsole.content.mapper.SupportBindingMapper;
 import ffdd.opsconsole.device.domain.DeviceGenerationGateView;
 import ffdd.opsconsole.device.domain.DeviceOrderFacts;
 import ffdd.opsconsole.device.domain.DeviceOrderDetailView.OrderDevice;
@@ -17,6 +18,7 @@ import ffdd.opsconsole.device.domain.DeviceReviewView;
 import ffdd.opsconsole.device.domain.DeviceTaskView;
 import ffdd.opsconsole.device.infrastructure.DeviceSkuEntity;
 import ffdd.opsconsole.shared.canonical.StorefrontProductPublishGate;
+import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -1589,16 +1591,20 @@ public interface DeviceCatalogMapper extends BaseMapper<DeviceSkuEntity> {
                                 AND (oi.product_no LIKE CONCAT('%',#{keyword},'%')
                                      OR oi.product_name LIKE CONCAT('%',#{keyword},'%'))))
              </if>
-             <if test="scope != null">
+             <if test="window.fromInclusive != null">AND o.created_at &gt;= #{window.fromInclusive}</if>
+             <if test="window.toExclusive != null">AND o.created_at &lt; #{window.toExclusive}</if>
+             <if test="scope != null or advisorAdminId != null">
                AND EXISTS (SELECT 1 FROM nx_user scope_customer WHERE scope_customer.id=o.user_id
-            """ + ffdd.opsconsole.content.mapper.SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE + """
+            """ + SupportBindingMapper.CUSTOMER_ORDER_SCOPE_PREDICATE
+                + SupportBindingMapper.CUSTOMER_ORDER_ADVISOR_PREDICATE + """
                )
              </if>
             """;
 
     @Select("<script>SELECT COUNT(*) FROM nx_order o WHERE o.is_deleted=0 " + ORDER_LIST_FILTERS + "</script>")
     long countOrders(@Param("state") String state, @Param("keyword") String keyword, @Param("userId") Long userId,
-                     @Param("scope") ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope);
+                     @Param("scope") ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope,
+                     @Param("advisorAdminId") Long advisorAdminId, @Param("window") BusinessDateWindow window);
 
     @Select("""
             <script>
@@ -1614,6 +1620,7 @@ public interface DeviceCatalogMapper extends BaseMapper<DeviceSkuEntity> {
             """)
     List<DeviceOrderView> pageOrders(@Param("state") String state, @Param("keyword") String keyword,
             @Param("userId") Long userId, @Param("scope") ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope,
+            @Param("advisorAdminId") Long advisorAdminId, @Param("window") BusinessDateWindow window,
             @Param("limit") long limit, @Param("offset") long offset);
 
     @Select("""

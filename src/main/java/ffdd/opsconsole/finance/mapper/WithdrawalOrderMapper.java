@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.mapper;
 
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.finance.domain.WithdrawalOrderView;
 import ffdd.opsconsole.finance.infrastructure.WithdrawalOrderEntity;
@@ -122,7 +123,8 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
              <if test='minRiskScore != null'>
                AND COALESCE(w.d2_k4_risk_score, k4o.override_score, k4.model_score) &gt;= #{minRiskScore}
              </if>
-            """ + D2_KEYWORD_FILTER + """
+            """ + D2_KEYWORD_FILTER
+            + FinanceCustomerOrderSql.START + "w.user_id" + FinanceCustomerOrderSql.END + """
              <if test='ipSegment != null and ipSegment != ""'>
                AND EXISTS (
                  SELECT 1 FROM nx_user_session ips
@@ -138,7 +140,18 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                    @Param("minRiskScore") Integer minRiskScore,
                    @Param("ipSegment") String ipSegment,
                    @Param("createdAtFrom") LocalDateTime createdAtFrom,
-                   @Param("createdAtToExclusive") LocalDateTime createdAtToExclusive);
+                   @Param("createdAtToExclusive") LocalDateTime createdAtToExclusive,
+            @Param("scope") ReadScope scope, @Param("advisorAdminId") Long advisorAdminId);
+
+    default long countPage(String status, Long userId,
+                   String keyword, BigDecimal minAmount,
+                   BigDecimal maxAmount,
+                   Integer minRiskScore,
+                   String ipSegment,
+                   LocalDateTime createdAtFrom,
+                   LocalDateTime createdAtToExclusive) {
+        return countPage(status, userId, keyword, minAmount, maxAmount, minRiskScore, ipSegment, createdAtFrom, createdAtToExclusive, null, null);
+    }
 
     @Select("""
             <script>
@@ -295,7 +308,8 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
              <if test='minRiskScore != null'>
                AND COALESCE(w.d2_k4_risk_score, k4o.override_score, k4.model_score) &gt;= #{minRiskScore}
              </if>
-            """ + D2_KEYWORD_FILTER + """
+            """ + D2_KEYWORD_FILTER
+            + FinanceCustomerOrderSql.START + "w.user_id" + FinanceCustomerOrderSql.END + """
              <if test='ipSegment != null and ipSegment != ""'>
                AND EXISTS (SELECT 1 FROM nx_user_session ips WHERE ips.user_id=w.user_id AND ips.is_deleted=0 AND ips.client_ip LIKE CONCAT(#{ipSegment}, '%'))
              </if>
@@ -325,7 +339,22 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                                    @Param("pageSize") int pageSize,
                                    @Param("offset") int offset,
                                    @Param("createdAtFrom") LocalDateTime createdAtFrom,
-                                   @Param("createdAtToExclusive") LocalDateTime createdAtToExclusive);
+                                   @Param("createdAtToExclusive") LocalDateTime createdAtToExclusive,
+            @Param("scope") ReadScope scope, @Param("advisorAdminId") Long advisorAdminId);
+
+    default List<WithdrawalOrderView> page(String status, Long userId,
+                                   String keyword, BigDecimal minAmount,
+                                   BigDecimal maxAmount,
+                                   Integer minRiskScore,
+                                   String ipSegment,
+                                   String sortBy,
+                                   String sortDirection,
+                                   int pageSize,
+                                   int offset,
+                                   LocalDateTime createdAtFrom,
+                                   LocalDateTime createdAtToExclusive) {
+        return page(status, userId, keyword, minAmount, maxAmount, minRiskScore, ipSegment, sortBy, sortDirection, pageSize, offset, createdAtFrom, createdAtToExclusive, null, null);
+    }
 
     @Select("""
             <script>

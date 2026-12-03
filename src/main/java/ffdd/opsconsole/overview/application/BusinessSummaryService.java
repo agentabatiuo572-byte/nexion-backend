@@ -44,11 +44,14 @@ public class BusinessSummaryService {
         if(!Set.of("today","week","month","all").contains(period))throw new BizException(400,"B36_PERIOD_INVALID");
         if(!Set.of("day","week","month").contains(registrationGranularity))throw new BizException(400,"B36_REGISTRATION_GRANULARITY_INVALID");
         Set<String> grants=authentication.getAuthorities().stream().map(GrantedAuthority::getAuthority).collect(Collectors.toSet());
-        boolean deposits=grants.contains("finance_d1_read");
-        boolean withdrawals=grants.contains("finance_d2_read");
+        boolean financeOrDevice = grants.contains("finance_d1_read") || grants.contains("finance_d2_read")
+                || grants.contains("device_e4_read");
+        boolean supportScoped = financeOrDevice && supportOwnership.currentSupportReaderSnapshot();
+        boolean deposits=grants.contains("finance_d1_read")&&!supportScoped;
+        boolean withdrawals=grants.contains("finance_d2_read")&&!supportScoped;
         boolean salesDetail=grants.contains("bi_l3_read");
         boolean sales=salesDetail||grants.contains("overview_b0_sales_read")
-                ||(grants.contains("device_e4_read")&&!supportOwnership.currentSupportReaderSnapshot());
+                ||(grants.contains("device_e4_read")&&!supportScoped);
         boolean users=grants.contains("user_c1_read");
         boolean active=grants.contains("bi_l1_read");
         if(!(deposits||withdrawals||sales||users||active))throw new BizException(403,"ADMIN_PERMISSION_DENIED");

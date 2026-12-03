@@ -1,5 +1,7 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.content.application.SupportOwnershipService;
+import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
 import ffdd.opsconsole.finance.application.D1MakerNameService;
@@ -48,6 +50,8 @@ public class CregisDepositAdminController {
 
     private final ffdd.opsconsole.finance.cregis.CregisDepositPolicyService depositPolicies;
 
+    private final SupportOwnershipService supportOwnership;
+
     @GetMapping("/deposit-policy")
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<ffdd.opsconsole.finance.cregis.CregisDepositPolicy> depositPolicy() {
@@ -82,8 +86,15 @@ public class CregisDepositAdminController {
     @GetMapping("/deposits")
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<Map<String, Object>> deposits(@RequestParam(defaultValue = "0") long beforeId,
-                                                   @RequestParam(defaultValue = "20") int limit) {
-        return ApiResult.ok(d1Customers.page(deposits.adminDeposits(beforeId, limit), "items"));
+            @RequestParam(defaultValue = "20") int limit, @RequestParam(required = false) Long userId,
+            @RequestParam(required = false) String status, @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String createdFrom, @RequestParam(required = false) String createdTo,
+            @RequestParam(required = false) String supportAdminId) {
+        var date = BusinessDateWindow.parse(createdFrom, createdTo);
+        var scope = supportOwnership.currentCustomerOrderScope();
+        var advisor = supportOwnership.customerOrderAdvisorFilter(scope, supportAdminId);
+        return ApiResult.ok(d1Customers.page(deposits.adminDeposits(beforeId, limit, userId, status, keyword,
+                date, scope, advisor), "items"));
     }
 
     @GetMapping("/risk-alerts/{beforeId}")
