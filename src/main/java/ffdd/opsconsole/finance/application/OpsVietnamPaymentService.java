@@ -123,6 +123,14 @@ public class OpsVietnamPaymentService {
         @SuppressWarnings({"rawtypes", "unchecked"})
         ApiResult<Map<String, Object>> result = (ApiResult<Map<String, Object>>) (ApiResult) idempotency.execute(
                 "D1_VIETQR_CONFIG_UPDATE", idempotencyKey, requestHash, ApiResult.class, () -> {
+                    // Both writers lock the purchase policy before they modify the deposit limits.
+                    BigDecimal minimum = mapper.lockHdPayTopupMinimumPrincipal();
+                    if (minimum == null || minimum.signum() <= 0) {
+                        throw new BizException(503, "HDPAY_TOPUP_MINIMUM_UNAVAILABLE");
+                    }
+                    if (request.perTxLimitUsd().compareTo(minimum) < 0) {
+                        throw new BizException(422, "BANK_TOPUP_MINIMUM_EXCEEDS_LIMIT");
+                    }
                     if (mapper.updateVietQrConfig(
                             request.toleranceVnd().setScale(0, RoundingMode.UNNECESSARY),
                             request.graceMinutes(),

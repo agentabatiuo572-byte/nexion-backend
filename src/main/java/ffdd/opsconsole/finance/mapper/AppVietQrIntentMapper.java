@@ -13,7 +13,9 @@ import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface AppVietQrIntentMapper extends BaseMapper<Object> {
-    @Select("SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(policy_json,REPLACE(JSON_UNQUOTE(JSON_SEARCH(policy_json,'one','HDPAY_BANK',NULL,'$[*].paymentMethod')),'.paymentMethod','.minTopupPrincipal'))) AS DECIMAL(24,0)) FROM nx_purchase_payment_policy WHERE id=1")
+    String HDPAY_TOPUP_MINIMUM_SQL = "SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(policy_json,REPLACE(JSON_UNQUOTE(JSON_SEARCH(policy_json,'one','HDPAY_BANK',NULL,'$[*].paymentMethod')),'.paymentMethod','.minTopupPrincipal'))) AS DECIMAL(24,0)) FROM nx_purchase_payment_policy WHERE id=1";
+
+    @Select(HDPAY_TOPUP_MINIMUM_SQL)
     BigDecimal hdPayTopupMinimumPrincipal();
 
     String INTENT_COLUMNS = """

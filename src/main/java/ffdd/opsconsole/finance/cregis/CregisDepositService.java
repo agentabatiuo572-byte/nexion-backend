@@ -14,10 +14,14 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -487,17 +491,76 @@ public class CregisDepositService {
 
     /** Read-only metadata: does not call address(), allocation, pool maintenance or risk mutations. */
     public Map<String,Object> networkPolicy() {
-        var policy=policies.current();var rows=new java.util.ArrayList<Map<String,Object>>();
-        var gate=config.getMode()==CregisProperties.Mode.PROVIDER?db.provisionGate():null;
-        for(var network:CregisNetwork.values()) {
-            var business=config.getMode()==CregisProperties.Mode.PROVIDER?db.networkSwitch(network):null;
-            String reason=depositDisabledReason(network,business,gate,network!=CregisNetwork.BEP20);
-            var row=new java.util.LinkedHashMap<String,Object>();row.put("network",network.network());
-            row.put("enabled",reason==null);row.put("disabledReason",reason);row.put("confirmations",policy.confirmations());
-            row.put("feeUsdt",policy.feeUsdt());row.put("minDepositUsdt",policy.minDepositUsdt());
-            row.put("feeUsdtExact",policy.feeUsdt().toPlainString());row.put("minDepositUsdtExact",policy.minDepositUsdt().toPlainString());rows.add(row);
+        var policy = readableDepositPolicy();
+        var rows = new ArrayList<Map<String,Object>>();
+        for (var status : depositNetworkStatuses(policy, false)) {
+            var row = new LinkedHashMap<String,Object>();
+            row.put("network", status.network());
+            row.put("enabled", "AVAILABLE".equals(status.state()));
+            row.put("state", status.state());
+            row.put("disabledReason", status.reason());
+            row.put("confirmations", policy == null ? null : policy.confirmations());
+            row.put("feeUsdt", policy == null ? null : policy.feeUsdt());
+            row.put("minDepositUsdt", policy == null ? null : policy.minDepositUsdt());
+            row.put("feeUsdtExact", policy == null ? null : policy.feeUsdt().toPlainString());
+            row.put("minDepositUsdtExact", policy == null ? null : policy.minDepositUsdt().toPlainString());
+            rows.add(row);
         }
-        return Map.of("networks",rows);
+        return Map.of("networks", rows);
+    }
+
+    public record DepositNetworkStatus(String network, Map<String,Object> operatorSwitch, String state, String reason) {}
+
+    public List<DepositNetworkStatus> operatorNetworkStatuses() {
+        return depositNetworkStatuses(readableDepositPolicy(), true);
+    }
+
+    private CregisDepositPolicy readableDepositPolicy() {
+        try {
+            return policies.current();
+        } catch (DataAccessException | BizException unavailable) {
+            return null;
+        }
+    }
+
+    private List<DepositNetworkStatus> depositNetworkStatuses(CregisDepositPolicy policy, boolean operator) {
+        boolean providerMode = config.getMode() == CregisProperties.Mode.PROVIDER;
+        Map<String,Object> gate = null;
+        if (providerMode) {
+            try {
+                gate = db.provisionGate();
+            } catch (DataAccessException unavailable) {
+                // The missing gate and a failed gate read both leave the client state unknown.
+            }
+        }
+        var rows = new ArrayList<DepositNetworkStatus>();
+        for (CregisNetwork network : CregisNetwork.values()) {
+            Map<String,Object> business = null;
+            boolean switchReadFailed = false;
+            if (operator || providerMode) {
+                try {
+                    business = db.networkSwitch(network);
+                } catch (DataAccessException unavailable) {
+                    switchReadFailed = true;
+                }
+            }
+            String reason = depositDisabledReason(network, business, gate, network != CregisNetwork.BEP20);
+            if ("NETWORK_SWITCH_MISSING".equals(reason) && switchReadFailed) reason = "NETWORK_STATUS_UNAVAILABLE";
+            if ("RISK_HOLD".equals(reason) && gate == null) reason = "DEPOSIT_GATE_UNAVAILABLE";
+            if (reason == null && policy == null) reason = "CREGIS_DEPOSIT_POLICY_UNAVAILABLE";
+            boolean unknown = reason != null && Set.of("NETWORK_SWITCH_MISSING", "NETWORK_STATUS_UNAVAILABLE",
+                    "DEPOSIT_GATE_UNAVAILABLE", "CHAIN_PROOF_UNAVAILABLE", "CREGIS_DEPOSIT_POLICY_UNAVAILABLE").contains(reason);
+            Map<String,Object> operatorSwitch = Map.of("state", switchReadFailed ? "READ_FAILED" : "NOT_PROVIDED");
+            if (operator && business != null) {
+                var value = business.get("depositEnabled");
+                var version = business.get("version");
+                operatorSwitch = value == null || version == null ? Map.of("state", "READ_FAILED")
+                        : Map.of("state", "KNOWN", "value", on(business,"depositEnabled"), "version", version);
+            }
+            rows.add(new DepositNetworkStatus(network.network(), operatorSwitch,
+                    unknown ? "UNKNOWN" : reason == null ? "AVAILABLE" : "UNAVAILABLE", reason));
+        }
+        return rows;
     }
     private String depositDisabledReason(CregisNetwork network,Map<String,Object> business,Map<String,Object> gate,
                                          boolean checkAddressAvailability) {

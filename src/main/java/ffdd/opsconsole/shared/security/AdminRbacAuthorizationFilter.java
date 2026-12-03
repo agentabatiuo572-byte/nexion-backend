@@ -298,6 +298,9 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
     // POST exact so the conversations/** write gate cannot turn an M3 observer into a writer.
     private RequiredAuthority requiredAuthority(String path, String method) {
         boolean read = HttpMethod.GET.matches(method) || HttpMethod.HEAD.matches(method);
+        if (read && path.equals("/api/admin/finance/channels/overview")) {
+            return RequiredAuthority.exact("finance_d1_read", "finance_d5_read", "finance_d7_read", "emergency_j1_read");
+        }
         if (read && path.equals("/api/admin/overview/business-summary")) {
             // B36 filters every card by its own exact grant; growth's exception is sales totals only.
             return RequiredAuthority.exact("finance_d1_read", "finance_d2_read", "device_e4_read", "bi_l3_read",

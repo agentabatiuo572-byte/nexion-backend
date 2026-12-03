@@ -16,10 +16,14 @@ public class HdPayPayoutReadiness {
     private final Environment environment;
     public boolean ready() {
         try {
-            if (!properties.ready(transport) || !FundsSandboxProfileGuard.isStrictProductionProfile(environment.getActiveProfiles())
-                    || mapper.schemaTables() != 4 || mapper.clientIpColumn() != 1) return false;
-            cipher.validateConfiguration();
-            return true;
+            return read();
         } catch (RuntimeException unavailable) { return false; }
+    }
+
+    public boolean read() {
+        if (!properties.ready(transport) || !FundsSandboxProfileGuard.isStrictProductionProfile(environment.getActiveProfiles())
+                || mapper.schemaTables() != 4 || mapper.clientIpColumn() != 1) return false;
+        cipher.validateConfiguration();
+        return true;
     }
 }

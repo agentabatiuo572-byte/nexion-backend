@@ -332,7 +332,19 @@ public class AppVietQrIntentService {
         if (configured.isEmpty()) {
             return VietQrChannelState.ENABLED;
         }
-        return switch (configured.get().trim().toLowerCase(Locale.ROOT)) {
+        return parseVietQrChannelState(configured.get());
+    }
+
+    public Map<String,Object> operatorChannelSwitch() {
+        var configured = configFacade.activeValue(VIETQR_CHANNEL_ENABLED_KEY).filter(StringUtils::hasText);
+        if (configured.isEmpty()) return Map.of("state", "NOT_PROVIDED");
+        var state = parseVietQrChannelState(configured.get());
+        return state == VietQrChannelState.INVALID ? Map.of("state", "READ_FAILED")
+                : Map.of("state", "KNOWN", "value", state.available());
+    }
+
+    private VietQrChannelState parseVietQrChannelState(String configured) {
+        return switch (configured.trim().toLowerCase(Locale.ROOT)) {
             case "true", "1" -> VietQrChannelState.ENABLED;
             case "false", "0" -> VietQrChannelState.DISABLED;
             default -> VietQrChannelState.INVALID;

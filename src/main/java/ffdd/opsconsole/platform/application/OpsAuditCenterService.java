@@ -263,17 +263,8 @@ public class OpsAuditCenterService {
     public ApiResult<AuditCenterOverview> overview(AuditLogQueryRequest filter) {
         ensureSeedData();
         Map<String, PlatformConfigItem> configs = loadConfigMap(List.of(GROUP_A2));
-        Long viewer = A2ReplayContext.authenticatedAdminId();
         boolean ownOnly = accessPolicy.current().ownActorOnly();
-        var rows = ticketRows(filter, ownOnly);
-        var auditedMakers = auditedMakers(rows);
-        var visible = rows.stream()
-                .map(row -> {
-                    Long maker = ticketMakerId(row, deserializeCommand(row.getCommandJson()), auditedMakers.get(row.getOperationId()));
-                    return new ViewerTicket(row, viewer != null && viewer.equals(maker), maker);
-                })
-                .filter(ticket -> !ownOnly || ticket.mine())
-                .toList();
+        var visible = visibleTickets(ticketRows(filter, ownOnly), ownOnly);
         Map<Long, String> displayNames = objectDisplayNames(visible.stream().map(ViewerTicket::row).toList());
         List<AuditOperationTicket> tickets = visible.stream().map(ticket -> toTicket(ticket.row(), ticket.mine(), ticket.makerId(), displayNames))
                 .sorted(Comparator.comparing(ticket -> !(STATUS_PENDING.equals(ticket.status()) && ticket.sos()
@@ -293,6 +284,37 @@ public class OpsAuditCenterService {
                 logs,
                 todaySummary,
                 filteredTopActions(aggregates)));
+    }
+
+    public record VisibleFinanceProposal(String operationId, AuditReplayCommand command, JsonNode withdrawalConfigChanges) {}
+
+    /** The same grant and row scope as the A2 overview. Only D5 and D7 switch readers use this projection. */
+    @Transactional(readOnly = true)
+    public List<VisibleFinanceProposal> visiblePendingFinanceProposals() {
+        if (!A2ReplayContext.hasAuthority("platform_a2_read")) return List.of();
+        boolean ownOnly = accessPolicy.current().ownActorOnly();
+        var query = new AuditLogQueryRequest();
+        query.setDomain("D");
+        var filter = accessPolicy.constrain(query);
+        var rows = ticketMapper.selectList(new LambdaQueryWrapper<AuditOperationTicketEntity>()
+                        .eq(AuditOperationTicketEntity::getIsDeleted, 0)
+                        .eq(AuditOperationTicketEntity::getStatus, STATUS_PENDING)
+                        .orderByDesc(AuditOperationTicketEntity::getCreatedAt)
+                        .orderByDesc(AuditOperationTicketEntity::getId))
+                .stream().filter(row -> matches(row, filter, ownOnly)).toList();
+        return visibleTickets(rows, ownOnly).stream().map(ticket -> {
+            var command = deserializeCommand(ticket.row().getCommandJson());
+            return new VisibleFinanceProposal(ticket.row().getOperationId(), command, withdrawalConfigChanges(ticket.row(), command));
+        }).toList();
+    }
+
+    private List<ViewerTicket> visibleTickets(List<AuditOperationTicketEntity> rows, boolean ownOnly) {
+        Long viewer = A2ReplayContext.authenticatedAdminId();
+        var auditedMakers = auditedMakers(rows);
+        return rows.stream().map(row -> {
+                    Long maker = ticketMakerId(row, deserializeCommand(row.getCommandJson()), auditedMakers.get(row.getOperationId()));
+                    return new ViewerTicket(row, viewer != null && viewer.equals(maker), maker);
+                }).filter(ticket -> !ownOnly || ticket.mine()).toList();
     }
 
     public int pendingOperationCountByActionMarker(String marker) {

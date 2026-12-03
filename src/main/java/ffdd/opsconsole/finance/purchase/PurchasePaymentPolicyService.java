@@ -47,6 +47,13 @@ public class PurchasePaymentPolicyService {
                 BigDecimal rate=fee(row.get("channelFeeRatePct")),fixed=fee(row.get("channelFeeFixed")),network=fee(row.get("networkConfirmFeeUsdt"));
                 if(rate.compareTo(new BigDecimal("100"))>0||"HDPAY_BANK".equals(method)&&network.signum()!=0)throw invalid();
                 BigDecimal min=principal(row.get("minTopupPrincipal"));
+                if ("HDPAY_BANK".equals(method)) {
+                    var vietQr = db.one("SELECT per_tx_limit_usd FROM nx_vietqr_config WHERE id=1 AND is_deleted=0 FOR UPDATE");
+                    if (vietQr == null || !(vietQr.get("per_tx_limit_usd") instanceof BigDecimal limit)) {
+                        throw new BizException(503, "VIETQR_CONFIG_UNAVAILABLE");
+                    }
+                    if (min.compareTo(limit) > 0) throw new BizException(422, "BANK_TOPUP_MINIMUM_EXCEEDS_LIMIT");
+                }
                 if(Set.of("CREGIS_USDT_BSC","CREGIS_USDT_ERC20","CREGIS_USDT_TRC20").contains(method)&&min.compareTo(cregis.current().minDepositUsdt())!=0)
                     throw new BizException(409,"CREGIS_DEPOSIT_POLICY_A2_REQUIRED");
                 valid.removeIf(channel->method.equals(channel.get("paymentMethod")));

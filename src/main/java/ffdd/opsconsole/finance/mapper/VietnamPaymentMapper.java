@@ -48,6 +48,9 @@ public interface VietnamPaymentMapper extends BaseMapper<DepositOrderEntity> {
             """)
     Map<String, Object> findVietQrConfig();
 
+    @Select(AppVietQrIntentMapper.HDPAY_TOPUP_MINIMUM_SQL + " FOR UPDATE")
+    BigDecimal lockHdPayTopupMinimumPrincipal();
+
     @Select("""
             SELECT id, bank_code AS bankCode, bank_name AS bankName,
                    CONCAT(LEFT(account_holder, 4), ' ***') AS holderMasked,

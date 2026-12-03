@@ -125,7 +125,7 @@ public class AppWithdrawalService {
     public ApiResult<Map<String, Object>> policy(Long userId) {
         requireProductionWithdrawalSubject(userId);
         if (userId == null || mapper.findActiveUser(userId) == null) throw new BizException(404, "USER_NOT_FOUND");
-        Map<String, Object> providerCapability = providerPayout.capability();
+        Map<String, Object> providerCapability = providerPayout.readPolicyCapability();
         List<Map<String, Object>> networkCapabilities = providerPayout.networkCapabilities(providerCapability);
         Map<String, String> policyValues;
         try {
@@ -140,11 +140,15 @@ public class AppWithdrawalService {
         } catch (RuntimeException ex) {
             throw new BizException(503, "D5_POLICY_VERSION_UNAVAILABLE");
         }
-        PolicySnapshot policy = currentPolicy(policyValues, () -> networkPolicy.enabledNetworks(policyValues, networkCapabilities));
+        var gate = networkPolicy.withdrawalGateStatus();
+        var networkStatus = networkPolicy.clientStatuses(policyValues, networkCapabilities, gate);
+        PolicySnapshot policy = currentPolicy(policyValues, () -> networkStatus.stream()
+                .filter(row -> Boolean.TRUE.equals(row.get("enabled")))
+                .map(row -> (String) row.get("network")).toList());
         int dailyLimit = validatedDailyLimit(() -> requiredDecimal("withdrawal.daily_count_limit", policyValues));
         BigDecimal balanceMaxRatio = validatedBalanceMaxRatio(() -> requiredDecimal("withdrawal.max_balance_pct", policyValues));
         GrowthRhythmSnapshot rhythm = policy.rhythm();
-        boolean withdrawalEnabled = withdrawGateEnabled();
+        boolean withdrawalEnabled = gate == KillSwitchState.Status.ENABLED;
         BigDecimal strongReviewThreshold = D2WithdrawalReviewThreshold.require(policyValues.get("withdrawal.strong_review_threshold_usdt"));
         BigDecimal minUsdt = policy.requireMinUsdt();
         // Installed clients require a positive minimum. Zero has no business floor beyond valid amount precision.
@@ -162,10 +166,14 @@ public class AppWithdrawalService {
                 "complianceHoldEnabled", rhythm.complianceHoldEnabled(),
                 "complianceReviewThresholdUsdt", WithdrawalCompliancePolicy.require(rhythm).requireThresholdUsdt(),
                 "enabledNetworks", policy.enabledNetworks(), "providerPayout", providerCapability,
-                "networkCapabilities", networkCapabilities,
+                "networkCapabilities", networkCapabilities, "networkStatus", networkStatus,
                 "currentPhase", rhythm.currentPhase(),
                 "currentMonth", rhythm.currentMonth(), "withdrawalEnabled", withdrawalEnabled,
-                "gateSource", "J1", "source", "D5+H1"));
+                "j1State", gate, "j1Reason", switch (gate) {
+                    case ENABLED -> null;
+                    case DISABLED -> "WITHDRAWAL_KILL_SWITCH_DISABLED";
+                    case UNKNOWN -> "WITHDRAWAL_KILL_SWITCH_UNAVAILABLE";
+                }, "gateSource", "J1", "source", "D5+H1"));
     }
 
     /** Parameter preview only: no risk decision, address approval, reservation or payout. */

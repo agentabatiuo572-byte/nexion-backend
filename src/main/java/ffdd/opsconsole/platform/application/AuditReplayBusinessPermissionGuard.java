@@ -1930,9 +1930,10 @@ public class AuditReplayBusinessPermissionGuard {
             var proposed = ffdd.opsconsole.finance.cregis.CregisDepositPolicy.parse(params);
             var current = depositPolicies.current();
             if (current.version() != proposed.version()) throw new ffdd.opsconsole.shared.exception.BizException(409,"CREGIS_DEPOSIT_POLICY_VERSION_CONFLICT");
-            return new DelegatedProposalDescriptor("USDT BEP20 充值政策", "current",
-                    "最低 " + current.minDepositUsdt() + "，手续费 " + current.feeUsdt() + "，确认数 " + current.confirmations(),
-                    "最低 " + proposed.minDepositUsdt() + "，手续费 " + proposed.feeUsdt() + "，确认数 " + proposed.confirmations(),
+            String networks = "BEP20、ERC20、TRC20";
+            return new DelegatedProposalDescriptor("USDT " + networks + " 共同充值规则", "current",
+                    networks + " 共用最低 " + current.minDepositUsdt() + "，手续费 " + current.feeUsdt() + "，确认数 " + current.confirmations(),
+                    networks + " 共用最低 " + proposed.minDepositUsdt() + "，手续费 " + proposed.feeUsdt() + "，确认数 " + proposed.confirmations(),
                     "D1", "fund", true, new AuditLockTarget("D", "cregis_deposit_policy", "current"));
         }
         if ("C".equals(domain)) {

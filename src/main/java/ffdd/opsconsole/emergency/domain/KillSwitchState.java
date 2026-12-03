@@ -2,6 +2,7 @@ package ffdd.opsconsole.emergency.domain;
 
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Canonical parser for J1 kill-switch state.
@@ -10,6 +11,7 @@ import java.util.Optional;
  * unavailable control row cannot reopen a protected business capability.
  */
 public final class KillSwitchState {
+    public enum Status { ENABLED, DISABLED, UNKNOWN }
     private KillSwitchState() {
     }
 
@@ -24,11 +26,13 @@ public final class KillSwitchState {
     }
 
     public static boolean parse(String raw) {
+        return status(raw) == Status.ENABLED;
+    }
+
+    public static Status status(String raw) {
         String normalized = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
-        return "enabled".equals(normalized)
-                || "enable".equals(normalized)
-                || "on".equals(normalized)
-                || "true".equals(normalized)
-                || "1".equals(normalized);
+        if (Set.of("enabled", "enable", "on", "true", "1").contains(normalized)) return Status.ENABLED;
+        if (Set.of("disabled", "disable", "off", "false", "0").contains(normalized)) return Status.DISABLED;
+        return Status.UNKNOWN;
     }
 }

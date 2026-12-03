@@ -8,6 +8,7 @@ import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.shared.exception.BizException;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
 /** Shared effective network facts for App, payout-address writes and D5. Reads never dispatch. */
@@ -19,6 +20,15 @@ public class WithdrawalNetworkPolicy {
     private final CregisDepositMapper db;
     private final AppWithdrawalMapper withdrawals;
 
+    public KillSwitchState.Status withdrawalGateStatus() {
+        try {
+            String primary = withdrawals.emergencyValue("killswitch.withdraw");
+            return KillSwitchState.status(primary == null ? withdrawals.emergencyValue("emergency.killswitch.withdraw") : primary);
+        } catch (DataAccessException unavailable) {
+            return KillSwitchState.Status.UNKNOWN;
+        }
+    }
+
     public List<Map<String,Object>> statuses() {
         return statuses(key -> config.activeValue(key).orElse(""),
                 network -> (String)payouts.capability(network).get("disabledReason"));
@@ -26,27 +36,71 @@ public class WithdrawalNetworkPolicy {
     private List<Map<String,Object>> statuses(java.util.function.Function<String,String> readConfig,
                                               java.util.function.Function<CregisNetwork,String> capabilityReason) {
         var rows=new ArrayList<Map<String,Object>>();
-        String gateValue = Optional.ofNullable(withdrawals.emergencyValue("killswitch.withdraw"))
-                .or(() -> Optional.ofNullable(withdrawals.emergencyValue("emergency.killswitch.withdraw")))
-                .map(value -> value.trim().toLowerCase(Locale.ROOT)).orElse(null);
-        boolean gateKnown = gateValue != null && Set.of("enabled", "enable", "on", "true", "1",
-                "disabled", "disable", "off", "false", "0").contains(gateValue);
-        boolean gateEnabled = gateKnown && KillSwitchState.parse(gateValue);
+        var gate = withdrawalGateStatus();
         for(String network:List.of("TRC20","BEP20","ERC20")) {
-            String value=readConfig.apply("withdrawal."+network.toLowerCase(Locale.ROOT)+".enabled").trim().toLowerCase(Locale.ROOT);
-            if(!Set.of("true","false","1","0","on","off").contains(value))throw new BizException(503,"D5_NETWORK_CONFIG_UNAVAILABLE");
-            boolean configured=Set.of("true","1","on").contains(value);
-            String reason=!configured?"NETWORK_SWITCH_OFF"
-                    :!gateKnown?"WITHDRAWAL_KILL_SWITCH_UNAVAILABLE"
-                    :!gateEnabled?"WITHDRAWAL_KILL_SWITCH_DISABLED"
-                    :cregis.getMode()==CregisProperties.Mode.DISABLED?"NOT_CONFIGURED"
-                    :null;
-            if(reason==null && cregis.getMode()==CregisProperties.Mode.PROVIDER)
-                reason=capabilityReason.apply(CregisNetwork.fromNetwork(network));
-            var row=new LinkedHashMap<String,Object>();row.put("network","USDT-"+network);row.put("configured",configured);
-            row.put("enabled",reason==null);row.put("disabledReason",reason);rows.add(row);
+            Boolean configured = configured(readConfig.apply(networkKey(network)));
+            if (configured == null) throw new BizException(503,"D5_NETWORK_CONFIG_UNAVAILABLE");
+            rows.add(statusRow(network, configured, disabledReason(configured, gate, network, capabilityReason)));
         }
         return rows;
+    }
+
+    public List<Map<String,Object>> clientStatuses(Map<String,String> values, List<Map<String,Object>> capabilities,
+                                                   KillSwitchState.Status gate) {
+        var reasons = new HashMap<String,String>();
+        for (var capability : capabilities) {
+            reasons.put((String) capability.get("network"), (String) capability.get("disabledReason"));
+        }
+        var rows = new ArrayList<Map<String,Object>>();
+        for (String network : List.of("TRC20", "BEP20", "ERC20")) {
+            Boolean configured = configured(values.get(networkKey(network)));
+            String reason = disabledReason(configured, gate, network,
+                    selected -> reasons.getOrDefault(selected.network(), "PROVIDER_CAPABILITY_UNAVAILABLE"));
+            rows.add(projectStatus(statusRow(network, configured, reason)));
+        }
+        return rows;
+    }
+
+    private String disabledReason(Boolean configured, KillSwitchState.Status gate, String network,
+                                  java.util.function.Function<CregisNetwork,String> capabilityReason) {
+        if (configured == null) return "NETWORK_STATUS_UNAVAILABLE";
+        if (!configured) return "NETWORK_SWITCH_OFF";
+        if (gate == KillSwitchState.Status.UNKNOWN) return "WITHDRAWAL_KILL_SWITCH_UNAVAILABLE";
+        if (gate == KillSwitchState.Status.DISABLED) return "WITHDRAWAL_KILL_SWITCH_DISABLED";
+        if (cregis.getMode() == CregisProperties.Mode.DISABLED) return "NOT_CONFIGURED";
+        return cregis.getMode() == CregisProperties.Mode.PROVIDER
+                ? capabilityReason.apply(CregisNetwork.fromNetwork(network)) : null;
+    }
+
+    private static String networkKey(String network) {
+        return "withdrawal." + network.toLowerCase(Locale.ROOT) + ".enabled";
+    }
+
+    private static Boolean configured(String raw) {
+        if (raw == null) return null;
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "true", "1", "on" -> true;
+            case "false", "0", "off" -> false;
+            default -> null;
+        };
+    }
+
+    private static Map<String,Object> statusRow(String network, Boolean configured, String reason) {
+        var row = new LinkedHashMap<String,Object>();
+        row.put("network", "USDT-" + network);
+        row.put("configured", configured);
+        row.put("enabled", reason == null);
+        row.put("disabledReason", reason);
+        return row;
+    }
+
+    private static Map<String,Object> projectStatus(Map<String,Object> row) {
+        String reason = (String) row.get("disabledReason");
+        boolean unknown = reason != null && Set.of("PROVIDER_CAPABILITY_UNAVAILABLE", "CHAIN_PROOF_UNAVAILABLE",
+                "NETWORK_STATUS_UNAVAILABLE", "WITHDRAWAL_KILL_SWITCH_UNAVAILABLE").contains(reason);
+        if (unknown) row.put("enabled", null);
+        row.put("state", unknown ? "UNKNOWN" : Boolean.TRUE.equals(row.get("enabled")) ? "AVAILABLE" : "UNAVAILABLE");
+        return row;
     }
     /** Operator projection preserves uncertainty instead of labelling a failed capability read as disabled. */
     public List<Map<String,Object>> operatorStatuses(Map<String,Boolean> configuredNetworks) {
@@ -64,17 +118,7 @@ public class WithdrawalNetworkPolicy {
                 facts.add(row);
             }
         }
-        var result = new ArrayList<Map<String,Object>>();
-        for (var fact : facts) {
-            var row = new LinkedHashMap<>(fact);
-            String reason = (String) row.get("disabledReason");
-            boolean unknown = reason != null && Set.of("PROVIDER_CAPABILITY_UNAVAILABLE",
-                    "CHAIN_PROOF_UNAVAILABLE", "NETWORK_STATUS_UNAVAILABLE", "WITHDRAWAL_KILL_SWITCH_UNAVAILABLE").contains(reason);
-            if (unknown) row.put("enabled", null);
-            row.put("state", unknown ? "UNKNOWN" : Boolean.TRUE.equals(row.get("enabled")) ? "AVAILABLE" : "UNAVAILABLE");
-            result.add(row);
-        }
-        return result;
+        return facts.stream().map(WithdrawalNetworkPolicy::projectStatus).toList();
     }
     public List<String> enabledNetworks() {
         return statuses().stream().filter(row->Boolean.TRUE.equals(row.get("enabled"))).map(row->(String)row.get("network")).toList();
@@ -82,14 +126,6 @@ public class WithdrawalNetworkPolicy {
     public List<String> enabledNetworks(Map<String,String> configValues) {
         return statuses(key -> configValues.getOrDefault(key,""),
                 network -> (String)payouts.capability(network).get("disabledReason")).stream()
-                .filter(row -> Boolean.TRUE.equals(row.get("enabled")))
-                .map(row -> (String)row.get("network")).toList();
-    }
-    public List<String> enabledNetworks(Map<String,String> configValues, List<Map<String,Object>> networkCapabilities) {
-        Map<String,String> reasons=new HashMap<>();
-        for(var capability:networkCapabilities)
-            reasons.put((String)capability.get("network"),(String)capability.get("disabledReason"));
-        return statuses(key -> configValues.getOrDefault(key,""), network -> reasons.get(network.network())).stream()
                 .filter(row -> Boolean.TRUE.equals(row.get("enabled")))
                 .map(row -> (String)row.get("network")).toList();
     }

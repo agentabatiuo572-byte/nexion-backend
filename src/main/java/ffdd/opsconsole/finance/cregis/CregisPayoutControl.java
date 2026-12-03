@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -53,7 +54,8 @@ public class CregisPayoutControl {
         boolean configured = configured();
         if (configured) {
             Map<String, Object> gate = db.provisionGate();
-            reason = gate == null || !"IDLE".equals(gate.get("state")) ? "RISK_HOLD"
+            reason = gate == null ? "PROVIDER_CAPABILITY_UNAVAILABLE"
+                    : !"IDLE".equals(gate.get("state")) ? "RISK_HOLD"
                     : !on(gate.get("payoutEnabled")) ? "SWITCH_OFF" : recoveryReason();
         }
         Map<String, Object> result = new LinkedHashMap<>();
@@ -61,6 +63,14 @@ public class CregisPayoutControl {
         result.put("enabled", reason == null);
         result.put("disabledReason", reason);
         return result;
+    }
+
+    public Map<String,Object> readPolicyCapability() {
+        try {
+            return capability();
+        } catch (DataAccessException unavailable) {
+            return Map.of("configured", configured(), "enabled", false, "disabledReason", "PROVIDER_CAPABILITY_UNAVAILABLE");
+        }
     }
 
     public String recoveryReason(CregisNetwork network) {
@@ -106,8 +116,13 @@ public class CregisPayoutControl {
     public java.util.List<Map<String,Object>> networkCapabilities(Map<String,Object> globalCapability) {
         return java.util.Arrays.stream(CregisNetwork.values()).map(network -> {
             boolean configured = configured(network);
-            return capability(network, configured,
-                    configured ? (String) globalCapability.get("disabledReason") : "NOT_CONFIGURED");
+            try {
+                return capability(network, configured,
+                        configured ? (String) globalCapability.get("disabledReason") : "NOT_CONFIGURED");
+            } catch (DataAccessException unavailable) {
+                return Map.<String,Object>of("network", network.network(), "configured", configured, "enabled", false,
+                        "disabledReason", "PROVIDER_CAPABILITY_UNAVAILABLE");
+            }
         }).toList();
     }
     public int requiredConfirmations() { return Math.max(15, config.getDepositConfirmations()); }
