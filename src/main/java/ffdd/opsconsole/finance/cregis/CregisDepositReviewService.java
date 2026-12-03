@@ -155,7 +155,6 @@ public class CregisDepositReviewService {
             ReviewAction action = ReviewAction.valueOf((String) snapshot.get("action"));
             if (action == ReviewAction.CREDIT_DUST_HOLD) {
                 administrators.require(true);
-                administrators.requireActive(((Number) snapshot.get("makerId")).longValue());
             }
             proof = preflight(((Number) snapshot.get("eventId")).longValue(), action, false);
             if (!proof.evidenceHash(action).equalsIgnoreCase(String.valueOf(snapshot.get("evidenceHash"))))
@@ -187,6 +186,7 @@ public class CregisDepositReviewService {
                         throw new BizException(409, "CREGIS_REVIEW_EVENT_CHANGED");
                     long cid = ((Number) events.get(0).get("cid")).longValue();
                     if (action == ReviewAction.CREDIT_DUST_HOLD) {
+                        administrators.requireFinanceMaker(((Number) row.get("makerId")).longValue());
                         requireUnlocked(cid, checkedProof.userId());
                         deposits.creditReviewedHold(cid, checkedProof, action);
                     } else deposits.creditReviewedHold(cid, checkedProof);
