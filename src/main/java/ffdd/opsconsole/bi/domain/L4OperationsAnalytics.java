@@ -313,7 +313,7 @@ public final class L4OperationsAnalytics {
                         "queueSaturation", saturation(rows),
                         "checkinActive", distinctActors(events(rows, "daily.checkin")),
                         "orderedTaskJoin", rateProvable),
-                "byTier", distribution(completionInstances(completed, period), Fact::tier));
+                "byTier", distribution(completionInstances(rows, period), Fact::tier));
     }
 
     /**
@@ -321,9 +321,9 @@ public final class L4OperationsAnalytics {
      * instance per (actor, task) inside each time bucket, so the trend's per-bucket counts sum exactly
      * to the summary's completion volume. Two independent derivations could drift and contradict.
      */
-    private static List<Fact> completionInstances(List<Fact> completed, String period) {
+    private static List<Fact> completionInstances(List<Fact> rows, String period) {
         Map<String, List<Fact>> buckets = new TreeMap<>();
-        for (Fact item : completed) {
+        for (Fact item : events(rows, "quest.completed")) {
             buckets.computeIfAbsent(bucket(ffdd.opsconsole.shared.config.BusinessCalendar.legacy().dateAtStorage(item.ts()), period), ignored -> new ArrayList<>()).add(item);
         }
         List<Fact> result = new ArrayList<>();

@@ -461,8 +461,9 @@ public class OpsReferralRewardService {
                     snapshot.lockMode(), priorPolicies(), 0).pending();
             return new H8ParamReview(H8RewardParamApproval.TARGET, "开启自动结算",
                     "自动结算已关闭，配置版本 " + currentVersion,
-                    "自动结算已开启，配置版本 " + Math.addExact(currentVersion, 1L) + "。发起时待结算 " + pending
-                            + " 位。奖励启用时，系统约每 10 分钟处理注册满 24 小时且仍符合条件的新人。");
+                    String.format(java.util.Locale.US,
+                            "自动结算已开启，配置版本 %d。发起时待结算 %,d 位。奖励启用时，预计约 10 分钟一轮，处理注册满 24 小时且仍符合条件的新人。",
+                            Math.addExact(currentVersion, 1L), pending));
         }
         EffectiveRewards proposed = effectiveRewards(key, value);
         requireHealthyCoverage();
