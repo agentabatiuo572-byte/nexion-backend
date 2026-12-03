@@ -194,9 +194,11 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
                 && (COMMAND_DISCOVER_PATH.equals(path) || COMMAND_READ_PATH.equals(path));
         boolean dashboardExportRequest = HttpMethod.POST.matches(request.getMethod())
                 && "/api/admin/ops-dashboard/exports".equals(path);
+        boolean exportMaskingOptionsRead = HttpMethod.GET.matches(request.getMethod())
+                && "/api/admin/exports/masking-options".equals(path);
         if ((reasonPolicyRead || businessCalendarRead || operatingLanguagesRead || selfAvatarRequest || selfInviteRequest || supportCommandRead
                 || commandReceiptStatusRead || commandInvestigationRead || dashboardExportRequest
-                || "/api/admin/auth/activity".equals(path))
+                || exportMaskingOptionsRead || "/api/admin/auth/activity".equals(path))
                 && !isTrustedAuthenticatedAdmin(authentication)) {
             auditDenial(request, authentication, "ADMIN_SUBJECT_REQUIRED", null);
             reject(response, HttpServletResponse.SC_FORBIDDEN, "ADMIN_SUBJECT_REQUIRED");
@@ -208,7 +210,7 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
             return;
         }
         if (reasonPolicyRead || businessCalendarRead || operatingLanguagesRead || selfAvatarRequest || selfInviteRequest
-                || supportCommandRead || commandReceiptStatusRead || commandInvestigationRead) {
+                || supportCommandRead || commandReceiptStatusRead || commandInvestigationRead || exportMaskingOptionsRead) {
             filterChain.doFilter(request, response);
             return;
         }

@@ -9,4 +9,6 @@ import java.lang.annotation.Target;
 @Target(ElementType.METHOD)
 @Retention(RetentionPolicy.RUNTIME)
 public @interface A2ReasonRequired {
+    /** The application service validates new commands after checking for an existing receipt. */
+    boolean checkedByService() default false;
 }

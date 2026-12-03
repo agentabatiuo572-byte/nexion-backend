@@ -3424,6 +3424,10 @@ public class OpsTeamService implements AuditReplayable {
 
     private ApiResult<Map<String, Object>> updateQuotaTier(
             String idempotencyKey, TeamCommissionConfigUpdateRequest request, String key) {
+        if (!A2ReplayContext.isReplaying() || !StringUtils.hasText(A2ReplayContext.operationId())) {
+            return ApiResult.fail(409, lockMapper.countActiveByTarget("F", "ui_config", key) > 0
+                    ? "OBJECT_LOCKED_BY_A2" : "A2_CONFIRMATION_REQUIRED");
+        }
         String quotaCode = key.substring("F.quota.tier.".length(), key.length() - ".monthlyQuota".length());
         int monthlyQuota = parseDecimal(normalizeUiValue(request.value()), BigDecimal.valueOf(-1)).intValueExact();
         if (quotaCode.isBlank() || monthlyQuota < 0 || monthlyQuota > 1_000_000) {

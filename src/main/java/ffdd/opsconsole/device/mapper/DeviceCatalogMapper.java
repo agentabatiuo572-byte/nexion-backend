@@ -172,9 +172,12 @@ public interface DeviceCatalogMapper extends BaseMapper<DeviceSkuEntity> {
             END
             """;
 
+    String ORDER_USER_NO_SQL = "CONCAT('U', LPAD(o.user_id, GREATEST(8, LENGTH(CAST(o.user_id AS CHAR))), '0'))";
+
     String ORDER_COLUMNS = """
             o.order_no AS orderNo,
-            CONCAT('U', o.user_id) AS userNo,
+            """ + ORDER_USER_NO_SQL + """
+             AS userNo,
             COALESCE((SELECT GROUP_CONCAT(CONCAT(oi.product_no,'×',oi.quantity)
                                                ORDER BY oi.sort_order,oi.id SEPARATOR ' + ')
                        FROM nx_order_item oi WHERE oi.order_no=o.order_no AND oi.is_deleted=0),
@@ -1579,6 +1582,8 @@ public interface DeviceCatalogMapper extends BaseMapper<DeviceSkuEntity> {
              <if test='keyword != null and keyword != ""'>
                AND (o.order_no LIKE CONCAT('%', #{keyword}, '%')
                     OR CONCAT('U',o.user_id) LIKE CONCAT('%', #{keyword}, '%')
+                    OR (""" + ORDER_USER_NO_SQL + """
+                     ) = #{keyword}
                     OR CAST(o.product_id AS CHAR) LIKE CONCAT('%', #{keyword}, '%')
                     OR EXISTS (SELECT 1 FROM nx_order_item oi WHERE oi.order_no=o.order_no AND oi.is_deleted=0
                                 AND (oi.product_no LIKE CONCAT('%',#{keyword},'%')

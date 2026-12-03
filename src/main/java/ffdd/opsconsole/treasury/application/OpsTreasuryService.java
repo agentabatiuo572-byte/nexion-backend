@@ -1,5 +1,8 @@
 package ffdd.opsconsole.treasury.application;
 
+import static ffdd.opsconsole.treasury.facade.TreasuryCoverageSnapshot.pct;
+import static ffdd.opsconsole.treasury.facade.TreasuryCoverageSnapshot.pctScale;
+
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -18,6 +21,7 @@ import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.outbox.EventOutboxService;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
+import ffdd.opsconsole.shared.security.ExportMaskingAuthorization;
 import ffdd.opsconsole.growth.facade.GrowthRhythmSnapshot;
 import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.platform.mapper.AuditObjectLockMapper;
@@ -37,6 +41,7 @@ import ffdd.opsconsole.treasury.dto.TreasuryLedgerQueryRequest;
 import ffdd.opsconsole.treasury.dto.TreasuryScopeRequest;
 import ffdd.opsconsole.treasury.dto.TreasuryThresholdRequest;
 import ffdd.opsconsole.treasury.dto.BankRunThresholdRequest;
+import ffdd.opsconsole.treasury.facade.TreasuryCoverageSnapshot.Projection;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
@@ -60,6 +65,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
@@ -70,6 +77,9 @@ import org.springframework.dao.DuplicateKeyException;
 @ApplicationService
 @RequiredArgsConstructor
 public class OpsTreasuryService {
+    @Autowired
+    private ExportMaskingAuthorization exportMaskingAuthorization;
+
     private static final int DEFAULT_DAYS = 7;
     private static final int MAX_DAYS = 90;
     private static final String REDLINE_CONFIG_KEY = "wallet.dual-ledger.redline-pct";
@@ -181,6 +191,11 @@ public class OpsTreasuryService {
     @Transactional(readOnly = true)
     public Map<String, Object> dualLedgerCoverageSnapshot(BigDecimal proposedPrice) {
         return dualLedgerSnapshot(proposedPrice, false);
+    }
+
+    @Transactional(readOnly = true, noRollbackFor = DataAccessException.class)
+    public Projection coverageProjection() {
+        return readDualLedgerSnapshot(null, false).projection();
     }
 
     /** B1 canonical coverage read reused by L3; no BI-side recomputation. */
@@ -683,7 +698,8 @@ public class OpsTreasuryService {
     private DualLedgerSnapshot readDualLedgerSnapshot(BigDecimal proposedNexPrice, boolean fullView) {
         LocalDateTime now = LocalDateTime.now(clock);
         // B1 coverage needs the reserve balance, without the D3 forecast promotion used by the reserve panel.
-        BigDecimal reserveUsd = treasuryReserveBalance().availableUsd();
+        TreasuryReserveBalance reserve = treasuryReserveBalance();
+        BigDecimal reserveUsd = reserve.availableUsd();
         BigDecimal currentNexPrice = ledgerRepository.latestNexUsdtPrice().map(this::safe).orElse(BigDecimal.ZERO);
         BigDecimal nexUsdRate = proposedNexPrice == null ? currentNexPrice : proposedNexPrice;
         // A concurrent change after this read can only make this version stale.
@@ -723,7 +739,10 @@ public class OpsTreasuryService {
                 "healthyPct", pctScale(healthyPct),
                 "redlineBreached", redlineBreached);
         if (!fullView) {
-            return new DualLedgerSnapshot(section("snapshot", snapshot), healthyForAlert);
+            Projection projection = valuationReliable
+                    ? new Projection(pctScale(coverageRatio), reserve.beforeFloorUsd(), liabilitiesUsd)
+                    : Projection.UNAVAILABLE;
+            return new DualLedgerSnapshot(section("snapshot", snapshot), healthyForAlert, projection);
         }
         LocalDateTime current24hStart = now.minusHours(24);
         LocalDateTime prev24hStart = now.minusHours(48);
@@ -771,10 +790,10 @@ public class OpsTreasuryService {
         response.put("prev", section(
                 "reserveUsd", money(reserveUsd.subtract(netFlow24hUsd)),
                 "netFlow24hUsd", money(prevNetFlow24hUsd)));
-        return new DualLedgerSnapshot(response, healthyForAlert);
+        return new DualLedgerSnapshot(response, healthyForAlert, Projection.UNAVAILABLE);
     }
 
-    private record DualLedgerSnapshot(Map<String, Object> data, boolean healthyForAlert) {}
+    private record DualLedgerSnapshot(Map<String, Object> data, boolean healthyForAlert, Projection projection) {}
 
     private Map<String, Object> bRhythmSummary() {
         Map<String, Object> summary = new LinkedHashMap<>(GrowthRhythmSnapshot.from(configFacade, readTimeSeedPolicy).summary());
@@ -1331,7 +1350,7 @@ public class OpsTreasuryService {
 
     public ApiResult<PageResult<TreasuryLedgerBillView>> ledgerBills(TreasuryLedgerQueryRequest request) {
         ensureD4FallbackSeedData();
-        int pageNum = clamp(request == null || request.pageNum() == null ? 1 : request.pageNum(), 1, 10_000);
+        int pageNum = Math.max(1, request == null || request.pageNum() == null ? 1 : request.pageNum());
         int pageSize = clamp(request == null || request.pageSize() == null ? 20 : request.pageSize(), 1, 100);
         String type = normalizeLedgerType(request == null ? null : request.type());
         Long userId = request == null ? null : request.userId();
@@ -1348,7 +1367,10 @@ public class OpsTreasuryService {
         LocalDateTime to = parseD4Time(request == null ? null : request.to(), true);
         requireD4TimeRange(from, to);
         long total = ledgerRepository.countLedgerBills(type, userId, keyword, bizNo, status, from, to);
-        int offset = (pageNum - 1) * pageSize;
+        long offset = (pageNum - 1L) * pageSize;
+        if (offset >= total) {
+            return ApiResult.ok(new PageResult<>(total, pageNum, pageSize, List.of()));
+        }
         List<TreasuryLedgerBillView> rows = ledgerRepository.pageLedgerBills(
                 type, userId, keyword, bizNo, status, from, to, pageSize, offset);
         return ApiResult.ok(new PageResult<>(total, pageNum, pageSize, rows));
@@ -1545,6 +1567,12 @@ public class OpsTreasuryService {
     }
 
     public byte[] ledgerBillsCsv(TreasuryLedgerQueryRequest request, String reason) {
+        return ledgerBillsCsv(request, reason, true);
+    }
+
+    public byte[] ledgerBillsCsv(TreasuryLedgerQueryRequest request, String reason, boolean masked) {
+        if (!masked) exportMaskingAuthorization.requireComplete();
+        String maskingPolicy = masked ? "MASKED" : "NONE";
         String exportReason = trimToNull(reason);
         try {
             a2RuntimePolicy.validateReason(exportReason);
@@ -1565,10 +1593,12 @@ public class OpsTreasuryService {
         if (total > D4_MAX_AUDIT_ROWS) throw new BizException(422, "D4_EXPORT_TOO_LARGE_REFINE_RANGE");
         List<TreasuryLedgerBillView> rows = ledgerRepository.pageLedgerBills(
                 type, userId, keyword, bizNo, status, from, to, D4_MAX_AUDIT_ROWS, 0);
-        StringBuilder csv = new StringBuilder("\uFEFFbill_id,user_masked,bill_type,subtype,asset,direction,amount,balance_after,status,ref,created_at\r\n");
+        String fields = "bill_id," + (masked ? "user_masked" : "user_no")
+                + ",bill_type,subtype,asset,direction,amount,balance_after,status,ref,created_at";
+        StringBuilder csv = new StringBuilder("\uFEFF").append(fields).append("\r\n");
         for (TreasuryLedgerBillView row : rows) {
             csv.append(csvCell(row.id())).append(',')
-                    .append(csvCell(maskUserNo(row.userNo()))).append(',')
+                    .append(csvCell(masked ? maskUserNo(row.userNo()) : row.userNo())).append(',')
                     .append(csvCell(row.billType())).append(',')
                     .append(csvCell(row.subtype())).append(',')
                     .append(csvCell(row.asset())).append(',')
@@ -1576,7 +1606,7 @@ public class OpsTreasuryService {
                     .append(csvCell(row.amount())).append(',')
                     .append(csvCell(row.balanceAfter())).append(',')
                     .append(csvCell(row.status())).append(',')
-                    .append(csvCell(maskBillReference(row))).append(',')
+                    .append(csvCell(masked ? maskBillReference(row) : row.bizNo())).append(',')
                     .append(csvCell(row.createdAt())).append("\r\n");
         }
         auditRequired("admin.report_exported", "D4_BILLS", type == null ? "all" : type,
@@ -1585,13 +1615,14 @@ public class OpsTreasuryService {
                         "scope", userId == null ? "platform" : "user",
                         "userId", userId == null ? "" : userId,
                         "billType", type == null ? "all" : type,
-                        "fields", "bill_id,user_masked,bill_type,subtype,asset,direction,amount,balance_after,status,ref,created_at",
+                        "fields", fields,
                         "rowCount", rows.size(),
                         "containsPii", true,
-                        "maskingPolicy", "MASKED",
+                        "maskingPolicy", maskingPolicy,
+                        "masked", masked,
                         "format", "CSV",
                         "reason", exportReason,
-                        "masking", "forced"));
+                        "masking", masked ? "forced" : "none"));
         String exportId = "D4-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
         eventOutboxService.publish("BI_REPORT", exportId, "admin.report_exported", section(
                 "reportId", exportId,
@@ -1599,7 +1630,7 @@ public class OpsTreasuryService {
                 "scope", userId == null ? "platform" : "user",
                 "rowCount", rows.size(),
                 "containsPii", true,
-                "maskingPolicy", "MASKED",
+                "maskingPolicy", maskingPolicy,
                 "operator", AdminActorResolver.resolve(null),
                 "reason", exportReason,
                 "format", "CSV"));
@@ -2275,10 +2306,14 @@ public class OpsTreasuryService {
     private TreasuryReserveBalance treasuryReserveBalance() {
         BigDecimal ledgerReserve = currentReserveWithVietQr();
         BigDecimal lockedPrincipal = safe(ledgerRepository.sumActiveStakingPrincipalUsdt());
-        return new TreasuryReserveBalance(ledgerReserve.subtract(lockedPrincipal).max(BigDecimal.ZERO), lockedPrincipal);
+        return new TreasuryReserveBalance(ledgerReserve.subtract(lockedPrincipal), lockedPrincipal);
     }
 
-    private record TreasuryReserveBalance(BigDecimal availableUsd, BigDecimal lockedStakingPrincipal) {}
+    private record TreasuryReserveBalance(BigDecimal beforeFloorUsd, BigDecimal lockedStakingPrincipal) {
+        private BigDecimal availableUsd() {
+            return beforeFloorUsd.max(BigDecimal.ZERO);
+        }
+    }
 
     private int d3WindowDays(String window, Set<Integer> allowed) {
         String normalized = StringUtils.hasText(window) ? window.trim().toLowerCase(Locale.ROOT) : "7d";
@@ -2836,13 +2871,6 @@ public class OpsTreasuryService {
         }
     }
 
-    private BigDecimal pct(BigDecimal numerator, BigDecimal denominator) {
-        if (denominator == null || denominator.compareTo(BigDecimal.ZERO) == 0) {
-            return numerator.compareTo(BigDecimal.ZERO) > 0 ? BigDecimal.valueOf(100) : BigDecimal.ZERO;
-        }
-        return numerator.multiply(BigDecimal.valueOf(100)).divide(denominator, 6, RoundingMode.HALF_UP);
-    }
-
     private List<Map<String, Object>> coverageSeriesPoints(LocalDateTime now, BigDecimal reserveUsd, BigDecimal liabilitiesUsd) {
         List<Map<String, Object>> series = new ArrayList<>();
         for (int i = 0; i < 8; i++) {
@@ -2879,10 +2907,6 @@ public class OpsTreasuryService {
     }
 
     private BigDecimal money(BigDecimal value) {
-        return safe(value).setScale(2, RoundingMode.HALF_UP);
-    }
-
-    private BigDecimal pctScale(BigDecimal value) {
         return safe(value).setScale(2, RoundingMode.HALF_UP);
     }
 

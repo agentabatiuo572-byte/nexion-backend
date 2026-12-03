@@ -540,15 +540,23 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     int insertRiskAlert(@Param("projectId") long projectId, @Param("key") String key,
                         @Param("severity") String severity, @Param("kind") String kind,
                         @Param("evidence") String evidence);
+    @Insert("""
+            INSERT IGNORE INTO nx_cregis_risk_alert(project_id,alert_key,severity,kind,evidence,txid,address,network)
+            VALUES(#{projectId},#{key},#{severity},#{kind},#{evidence},#{txid},#{address},#{network})
+            """)
+    int insertChainRiskAlert(@Param("projectId") long projectId, @Param("key") String key,
+                             @Param("severity") String severity, @Param("kind") String kind,
+                             @Param("evidence") String evidence, @Param("txid") String txid,
+                             @Param("address") String address, @Param("network") String network);
     @Select("""
-            SELECT id,alert_key AS alertKey,severity,kind,evidence,created_at AS createdAt
+            SELECT id,alert_key AS alertKey,severity,kind,evidence,created_at AS createdAt,txid,address,network
               FROM nx_cregis_risk_alert WHERE project_id=#{projectId}
                AND severity IN ('P0','P1') AND resolved_at IS NULL
              ORDER BY id DESC LIMIT 50
             """)
     List<Map<String, Object>> riskAlerts(@Param("projectId") long projectId);
     @Select("""
-            SELECT id,alert_key AS alertKey,severity,kind,evidence,created_at AS createdAt
+            SELECT id,alert_key AS alertKey,severity,kind,evidence,created_at AS createdAt,txid,address,network
               FROM nx_cregis_risk_alert WHERE project_id=#{projectId}
                AND severity IN ('P0','P1') AND resolved_at IS NULL AND id<#{beforeId}
              ORDER BY id DESC LIMIT 50
@@ -1287,6 +1295,11 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
 
     @Select("SELECT LAST_INSERT_ID()")
     Long lastInsertId();
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_cregis_switch_case
+                           WHERE project_id=#{projectId} AND status='MAKER_DONE' AND network <=> #{network,jdbcType=VARCHAR})
+            """)
+    boolean hasPendingSwitchCase(@Param("projectId") long projectId,@Param("network") String network);
     @Select("""
             SELECT id,project_id AS projectId,expected_version AS expectedVersion,
               assign_enabled AS assignEnabled,credit_enabled AS creditEnabled,payout_enabled AS payoutEnabled,

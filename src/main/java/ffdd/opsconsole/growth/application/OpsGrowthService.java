@@ -458,14 +458,19 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
         if (RETIRED_KEYS.contains(normalizedKey)) {
             return retiredFeature();
         }
+        int month = currentMonth();
+        requireH1DialUnlocked(month, normalizedKey);
         String configKey = phaseDialConfigKey(normalizedKey);
-        BigDecimal oldValue = configDecimal(configKey, defaultPhaseDialValue(normalizedKey));
+        BigDecimal fallback = month > 0
+                ? lockedPhaseDialValue(monthDialConfigKey(month, normalizedKey), normalizedKey, null) : null;
+        BigDecimal oldValue = lockedPhaseDialValue(configKey, normalizedKey, fallback);
         BigDecimal newValue = normalizePhaseDialValue(normalizedKey, request.value());
-        if (amplifiesPhasePayout(normalizedKey, oldValue, newValue) && coverageBelowRedline()) {
-            return coverageRedline();
+        if (oldValue == null || amplifiesPhasePayout(normalizedKey, oldValue, newValue)) {
+            requireH1DialApproval();
+            if (coverageBelowRedline()) return coverageRedline();
         }
         writeActivePhaseDial(normalizedKey, newValue);
-        audit("H1_PHASE_DIAL_CHANGED", "GROWTH_PHASE_DIAL", configKey, request.operator(), Map.of(
+        audit("H1_PHASE_DIAL_CHANGED", "GROWTH_PHASE_DIAL", configKey, request.operator(), row(
                 "key", normalizedKey,
                 "oldValue", oldValue,
                 "newValue", newValue,
@@ -493,29 +498,32 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
         if (RETIRED_KEYS.contains(normalizedKey)) {
             return retiredFeature();
         }
+        requireH1DialUnlocked(month, normalizedKey);
         String configKey = monthDialConfigKey(month, normalizedKey);
         BigDecimal oldValue = complianceThreshold
                 ? GrowthRhythmSnapshot.parseComplianceReviewThreshold(configFacade.activeValueForUpdate(configKey).orElse(null))
-                : configDecimal(configKey, defaultPhaseMonthDialValue(month, normalizedKey));
+                : lockedPhaseDialValue(configKey, normalizedKey, null);
         if (complianceThreshold && oldValue == null) return ApiResult.fail(503, "H1_COMPLIANCE_THRESHOLD_UNAVAILABLE");
-        if (complianceThreshold && !A2ReplayContext.isReplaying()
-                && lockMapper.countActiveByTarget("H", "growth_phase_dial", month + ":" + normalizedKey) > 0) {
-            return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
-        }
         if (complianceThreshold && GrowthRhythmSnapshot.parseComplianceReviewThreshold(request.value()) == null) {
             return validation("H1_COMPLIANCE_THRESHOLD_INVALID");
         }
         BigDecimal newValue = normalizePhaseDialValue(normalizedKey, request.value());
-        if (amplifiesPhasePayout(normalizedKey, oldValue, newValue)) {
-            if (complianceThreshold && !A2ReplayContext.isReplaying()) return ApiResult.fail(409, "A2_CONFIRMATION_REQUIRED");
+        boolean currentMonth = month == currentMonth();
+        boolean amplifies = oldValue == null || amplifiesPhasePayout(normalizedKey, oldValue, newValue);
+        if (!complianceThreshold && currentMonth) {
+            // The legacy global dial can differ from the saved monthly value.
+            BigDecimal activeValue = lockedPhaseDialValue(phaseDialConfigKey(normalizedKey), normalizedKey, oldValue);
+            amplifies |= activeValue == null || amplifiesPhasePayout(normalizedKey, activeValue, newValue);
+        }
+        if (amplifies) {
+            requireH1DialApproval();
             if (coverageBelowRedline()) return coverageRedline();
         }
         configFacade.upsertAdminValue(configKey, newValue.toPlainString(), "NUMBER", "growth", "H1 monthly phase dial");
-        boolean currentMonth = month == currentMonth();
         if (currentMonth && !complianceThreshold) {
             writeActivePhaseDial(normalizedKey, newValue);
         }
-        audit("H1_MONTH_DIAL_CHANGED", "GROWTH_PHASE_MONTH_DIAL", configKey, request.operator(), Map.of(
+        audit("H1_MONTH_DIAL_CHANGED", "GROWTH_PHASE_MONTH_DIAL", configKey, request.operator(), row(
                 "month", month,
                 "key", normalizedKey,
                 "oldValue", oldValue,
@@ -524,6 +532,32 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
                 "reason", request.reason().trim(),
                 "idempotencyKey", idempotencyKey.trim()));
         return phases();
+    }
+
+    private BigDecimal lockedPhaseDialValue(String configKey, String dialKey, BigDecimal fallback) {
+        var value = configFacade.activeValueForUpdate(configKey);
+        if (value.isEmpty()) return fallback;
+        String raw = value.get();
+        try {
+            BigDecimal stored = new BigDecimal(raw.trim());
+            if (stored.compareTo(normalizePhaseDialValue(dialKey, raw)) == 0) return stored;
+        } catch (IllegalArgumentException invalidStoredValue) {
+            // An invalid stored value does not establish a safe direction for a direct change.
+        }
+        return null;
+    }
+
+    private void requireH1DialUnlocked(int month, String dialKey) {
+        if (!A2ReplayContext.isReplaying() && month > 0
+                && lockMapper.countActiveByTarget("H", "growth_phase_dial", month + ":" + dialKey) > 0) {
+            throw new BizException(409, "OBJECT_LOCKED_BY_A2");
+        }
+    }
+
+    private void requireH1DialApproval() {
+        if (!A2ReplayContext.isReplaying()) {
+            throw new BizException(409, "A2_CONFIRMATION_REQUIRED");
+        }
     }
 
     public BigDecimal complianceThresholdBeforeIncrease(int month, BigDecimal proposed) {
@@ -544,11 +578,12 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
         if (guard != null) {
             return guard;
         }
+        String normalizedKey = requireText(controlKey, "Phase control key is required");
         if (!A2ReplayContext.isReplaying()
-                && lockMapper.countActiveByTarget("H", "growth_phase_control", controlKey) > 0) {
+                && lockMapper.countActiveByTarget("H", "growth_phase_control", normalizedKey) > 0) {
             return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
         }
-        String normalizedKey = requireText(controlKey, "Phase control key is required");
+        if (!A2ReplayContext.isReplaying()) return ApiResult.fail(409, "A2_CONFIRMATION_REQUIRED");
         if (!PHASE_CONTROL_KEYS.contains(normalizedKey)) {
             return validation("PHASE_CONTROL_KEY_INVALID");
         }
@@ -574,11 +609,12 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
         if (guard != null) {
             return guard;
         }
+        String normalizedId = requireText(overrideId, "Phase override id is required");
         if (!A2ReplayContext.isReplaying()
-                && lockMapper.countActiveByTarget("H", "growth_phase_override", overrideId) > 0) {
+                && lockMapper.countActiveByTarget("H", "growth_phase_override", normalizedId) > 0) {
             return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
         }
-        String normalizedId = requireText(overrideId, "Phase override id is required");
+        if (!A2ReplayContext.isReplaying()) return ApiResult.fail(409, "A2_CONFIRMATION_REQUIRED");
         if (!normalizedId.matches("[A-Za-z0-9_-]+")) {
             return validation("PHASE_OVERRIDE_ID_INVALID");
         }

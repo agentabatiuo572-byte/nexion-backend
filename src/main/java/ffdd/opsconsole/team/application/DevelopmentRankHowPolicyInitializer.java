@@ -48,10 +48,7 @@ public class DevelopmentRankHowPolicyInitializer implements ApplicationRunner {
                 .map(this::parse)
                 .filter(this::isUntouchedEarlierBaseline)
                 .ifPresent(stored -> {
-                    var result = publishedPolicyService.update(
-                        text(currentBaseline.get("version")),
-                        "PUBLISHED",
-                        map(currentBaseline.get("locales")),
+                    var result = publishedPolicyService.publishShippedDefault(
                         ((Number) stored.get("revision")).longValue(),
                         "F1 development Rank How baseline upgrade to the shipped default");
                     if (result.getCode() != 0) {
@@ -133,12 +130,4 @@ public class DevelopmentRankHowPolicyInitializer implements ApplicationRunner {
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> map(Object value) {
-        return value instanceof Map<?, ?> raw ? (Map<String, Object>) raw : Map.of();
-    }
-
-    private String text(Object value) {
-        return value == null ? "" : String.valueOf(value).trim();
-    }
 }

@@ -64,6 +64,7 @@ public class SupportPerformanceExportService {
     private static final int FILE_RETENTION_DAYS = 7;
     private static final int LEGACY_TASK_PAGE_SIZE = 100;
     private static final String COLUMN_LABELS_V2 = "v2:";
+    private static final String COMPLETE_CUSTOMER_VERSION = COLUMN_LABELS_V2 + "none:";
 
     private final SupportPerformanceExportMapper mapper;
     private final PerformanceExportFactSource facts;
@@ -80,6 +81,12 @@ public class SupportPerformanceExportService {
     private final ffdd.opsconsole.shared.idempotency.mapper.AdminIdempotencyRecordMapper commandRecords;
     private final AdminObjectDisplayNameService adminDisplayNames;
     private final AdminOperatorRoleResolver adminRoles;
+    private final ffdd.opsconsole.shared.security.ExportMaskingAuthorization exportMaskingAuthorization;
+
+    public boolean canSelectCompleteCustomerDetail() {
+        Long actor = ownership.actorId();
+        return actor != null && readCode() && superAdmin() && allowedTypes(actor).contains(Type.CUSTOMER_DETAIL);
+    }
 
     public Map<String, Object> options() {
         Long actor = actorId();
@@ -101,7 +108,7 @@ public class SupportPerformanceExportService {
 
     public Map<String, Object> preview(Map<String, Object> request) {
         Long actor = actorId();
-        var plan = plan(actor, request);
+        var plan = plan(actor, request, completeCustomerDetail(request));
         return row("previewVersion", plan.previewVersion(), "window", plan.window() == null ? null : windowView(plan.window()),
                 "scope", Map.of("kind", plan.scope().kind(), "groupIds", plan.scope().groupIds(), "names", plan.scope().names()),
                 "items", plan.items());
@@ -111,22 +118,24 @@ public class SupportPerformanceExportService {
     public Map<String, Object> submit(String idempotencyKey, Map<String, Object> request) {
         Long actor = actorId();
         requireKey(idempotencyKey);
+        boolean complete = completeCustomerDetail(request);
         String reason = reasonText(request == null ? null : request.get("reason"));
         String requestedVersion = request == null ? null : text(request.get("previewVersion"));
         String hash = sha256(String.valueOf(request == null ? "" : request.get("month")) + "|"
                 + String.valueOf(request == null ? "" : request.get("scope")) + "|"
-                + String.valueOf(request == null ? "" : request.get("types")) + "|" + reason + "|" + requestedVersion);
+                + String.valueOf(request == null ? "" : request.get("types")) + "|" + reason + "|" + requestedVersion
+                + (complete ? "|masking=NONE" : ""));
         String scope = "M_PERFORMANCE_EXPORT:" + actor;
         requireExactKey(scope, idempotencyKey);
         Map<?, ?> created = writeCommand(() -> idempotency.executeRetained(scope, idempotencyKey.trim(), hash,
-                Map.class, () -> createTasks(actor, idempotencyKey.trim(), request, reason, requestedVersion)));
+                Map.class, () -> createTasks(actor, idempotencyKey.trim(), request, reason, requestedVersion, complete)));
         return projectBatch(actor, String.valueOf(created.get("requestId")));
     }
 
     private Map<String, Object> createTasks(Long actor, String idempotencyKey, Map<String, Object> request,
-                                            String reason, String requestedVersion) {
+                                            String reason, String requestedVersion, boolean complete) {
         validateReason(reason);
-        var plan = plan(actor, request);
+        var plan = plan(actor, request, complete);
         if (requestedVersion == null || !requestedVersion.equals(plan.previewVersion())) {
             throw new BizException(409, "EXPORT_PREVIEW_CHANGED");
         }
@@ -253,6 +262,7 @@ public class SupportPerformanceExportService {
         if (!task.requesterId().equals(actor) || !readCode() || !ownsType(task.taskType(), actor)) {
             throw new BizException(403, "PERMISSION_DENIED");
         }
+        if (isCompleteCustomerTask(task)) exportMaskingAuthorization.requireComplete();
         if (!employmentAllows(actor, task) || !scopeStillAllowed(actor, task) || !disclosedCustomersAllowed(task)) {
             throw new BizException(409, "EXPORT_SCOPE_CHANGED");
         }
@@ -273,6 +283,7 @@ public class SupportPerformanceExportService {
         if (!task.requesterId().equals(actor) || !readCode() || !ownsType(task.taskType(), actor)) {
             throw new BizException(403, "PERMISSION_DENIED");
         }
+        if (isCompleteCustomerTask(task)) exportMaskingAuthorization.requireComplete();
         String hash = sha256(token.trim());
         if (mapper.tokenExists(hash, taskId, actor) == 0) throw new BizException(403, "EXPORT_TOKEN_INVALID");
         if (mapper.tokenExpired(hash, LocalDateTime.now()) > 0) throw new BizException(410, "EXPORT_TOKEN_EXPIRED");
@@ -309,7 +320,17 @@ public class SupportPerformanceExportService {
     private record Plan(Window window, Scope scope, String previewVersion, List<Map<String, Object>> items,
                         List<TableItem> tables) { }
 
-    private Plan plan(Long actor, Map<String, Object> request) {
+    private boolean completeCustomerDetail(Map<String, Object> request) {
+        Object masked = request == null ? null : request.get("masked");
+        if (masked == null || Boolean.TRUE.equals(masked)) return false;
+        if (!Boolean.FALSE.equals(masked)) throw new BizException(422, "EXPORT_REQUEST_INVALID");
+        if (!types(request.get("types")).contains(Type.CUSTOMER_DETAIL)) return false;
+        exportMaskingAuthorization.requireComplete();
+        if (!canSelectCompleteCustomerDetail()) throw new BizException(403, "PERMISSION_DENIED");
+        return true;
+    }
+
+    private Plan plan(Long actor, Map<String, Object> request, boolean complete) {
         if (!readCode() || !(owns(SUMMARY_PERMISSION) || owns(DETAIL_PERMISSION)) || !outCapable(actor)) {
             throw new BizException(403, "PERMISSION_DENIED");
         }
@@ -323,7 +344,7 @@ public class SupportPerformanceExportService {
         if (types.stream().noneMatch(permitted::contains)) throw new BizException(403, "PERMISSION_DENIED");
         final Preparation preparation;
         try {
-            preparation = facts.prepare(month, scope);
+            preparation = complete ? facts.prepare(month, scope, true) : facts.prepare(month, scope);
         } catch (org.springframework.dao.DataAccessException unavailable) {
             throw new BizException(503, "EXPORT_SOURCE_UNAVAILABLE");
         } catch (BizException unavailable) {
@@ -354,6 +375,7 @@ public class SupportPerformanceExportService {
                 }
             }
             Map<String, Object> item = item(type, table, allowed, window, readFailed);
+            if (type == Type.CUSTOMER_DETAIL) item.put("masking", complete ? "NONE" : "MASKED");
             if (allowed && blocker != null && !"READ_FAILED".equals(item.get("status"))) {
                 item.put("status", "UNAVAILABLE");
                 List<String> reasons = strings(item.get("reasonCodes")).stream()
@@ -368,7 +390,8 @@ public class SupportPerformanceExportService {
                 tables.add(new TableItem(type, table));
             }
         }
-        String version = COLUMN_LABELS_V2 + sha256(seed.toString()).substring(0, 64 - COLUMN_LABELS_V2.length());
+        String versionPrefix = complete ? COMPLETE_CUSTOMER_VERSION : COLUMN_LABELS_V2;
+        String version = versionPrefix + sha256(seed.toString()).substring(0, 64 - versionPrefix.length());
         return new Plan(window, scope, version, items, tables);
     }
 
@@ -833,7 +856,7 @@ public class SupportPerformanceExportService {
         boolean typed = "SUMMARY".equals(task.taskType())
                 ? codes.contains(SUMMARY_PERMISSION)
                 : codes.contains(DETAIL_PERMISSION);
-        if (!read || !typed) return false;
+        if (!read || !typed || isCompleteCustomerTask(task) && !applicantSuperAdmin(applicant)) return false;
         return employmentAllows(applicant, task);
     }
 
@@ -889,6 +912,7 @@ public class SupportPerformanceExportService {
         out.put("requestId", task.requestId());
         out.put("version", task.version());
         out.put("type", task.taskType());
+        if ("CUSTOMER_DETAIL".equals(task.taskType())) out.put("masking", isCompleteCustomerTask(task) ? "NONE" : "MASKED");
         out.put("requesterId", String.valueOf(task.requesterId()));
         out.put("scope", task.scopeJson() == null ? null : readMap(task.scopeJson()));
         out.put("window", task.windowJson() == null ? null : readMap(task.windowJson()));
@@ -901,6 +925,7 @@ public class SupportPerformanceExportService {
         out.put("restrictedHistoryRows", task.restrictedRows());
         boolean self = task.requesterId().equals(actor);
         out.put("canDownload", "READY".equals(effectiveStatus(task)) && self && readCode() && ownsType(task.taskType(), actor)
+                && (!isCompleteCustomerTask(task) || superAdmin())
                 && employmentAllows(actor, task) && scopeStillAllowed(actor, task)
                 && disclosedCustomersAllowed(task));
         return out;
@@ -975,6 +1000,7 @@ public class SupportPerformanceExportService {
         out.put("requestId", task.requestId());
         out.put("version", task.version());
         out.put("type", task.taskType());
+        if ("CUSTOMER_DETAIL".equals(task.taskType())) out.put("masking", isCompleteCustomerTask(task) ? "NONE" : "MASKED");
         out.put("requesterId", String.valueOf(task.requesterId()));
         out.put("scope", null);
         out.put("window", null);
@@ -996,6 +1022,11 @@ public class SupportPerformanceExportService {
             items.add(commandView(actor, task));
         }
         return row("requestId", requestId, "items", items);
+    }
+
+    private static boolean isCompleteCustomerTask(TaskRow task) {
+        return "CUSTOMER_DETAIL".equals(task.taskType()) && task.previewVersion() != null
+                && task.previewVersion().startsWith(COMPLETE_CUSTOMER_VERSION);
     }
 
     private static List<String> outwardReason(String error) {
@@ -1035,6 +1066,7 @@ public class SupportPerformanceExportService {
         payload.put("resourceId", String.valueOf(task.id()));
         payload.put("requestId", task.requestId());
         payload.put("type", task.taskType());
+        if ("CUSTOMER_DETAIL".equals(task.taskType())) payload.put("masked", !isCompleteCustomerTask(task));
         auditLog.recordRequired(AuditLogWriteRequest.builder()
                 .action(action)
                 .resourceType("SUPPORT_PERFORMANCE_EXPORT")

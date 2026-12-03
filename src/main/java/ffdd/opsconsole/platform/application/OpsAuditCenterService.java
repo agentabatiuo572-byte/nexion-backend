@@ -1741,6 +1741,9 @@ public class OpsAuditCenterService {
                     if (isF4BlockedAttempt(cmd, replayResult.getCode(), replayResult.getMessage())) {
                         throw new F4ApprovalBlocked(ticket, cmd, actorId, replayResult.getCode(), replayResult.getMessage());
                     }
+                    if (replayResult.getCode() == 409 && "HARDWARE_QUOTA_TIER_STALE_OR_MISSING".equals(replayResult.getMessage())) {
+                        return rejectionResult(replayResult);
+                    }
                     return ApiResult.fail(replayResult.getCode(), replayResult.getMessage());
                 }
                 if (SponsorChangeService.supports(cmd)) {

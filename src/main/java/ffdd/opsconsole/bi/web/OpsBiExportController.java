@@ -44,6 +44,7 @@ public class OpsBiExportController {
             @RequestParam(required = false) String period,
             @RequestParam(required = false) String detail,
             @RequestParam(required = false) Integer depth,
+            @RequestParam(required = false) Boolean masked,
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestHeader(value = "X-Operation-Reason", required = false) String reasonHeader,
             @RequestBody(required = false) Map<String, Object> body) {
@@ -51,7 +52,7 @@ public class OpsBiExportController {
         if ((reason == null || reason.isBlank()) && body != null && body.get("reason") != null) {
             reason = String.valueOf(body.get("reason"));
         }
-        return biService.exportNetworkTree(period, detail, depth, reason, idempotencyKey);
+        return biService.exportNetworkTree(period, detail, depth, reason, idempotencyKey, masked);
     }
 
     private String decodeReasonHeader(String reasonHeader) {

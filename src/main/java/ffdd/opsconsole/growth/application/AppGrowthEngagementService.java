@@ -246,8 +246,9 @@ public class AppGrowthEngagementService {
         if (!liveRhythmAvailable && !completeDayOneSnapshot && weekly == null) {
             throw conflict("H1_RHYTHM_UNAVAILABLE");
         }
+        String language = contentLocale(locale);
         Map<String, Object> promo = mapper.questPromoBanner();
-        List<Map<String, Object>> liveRows = safeList(mapper.questState(userId, contentLocale(locale)));
+        List<Map<String, Object>> liveRows = safeList(mapper.questState(userId, language));
         // `nx_user_mission` only records a mutable mission id/status.  A missing
         // immutable header therefore cannot prove the original name, route,
         // reward or window; never reconstruct a legacy Day One row from today's
@@ -280,7 +281,7 @@ public class AppGrowthEngagementService {
             rawQuests.removeIf(row -> String.valueOf(row.get("layer")).startsWith("WEEKLY_")
                     && !(legacyCodes.contains(String.valueOf(row.get("questCode")))
                     && Set.of("COMPLETED","CLAIMABLE","CLAIMED").contains(String.valueOf(row.get("status")))));
-            rawQuests.addAll(weeklySnapshots.state(weekly, userId, contentLocale(locale)));
+            rawQuests.addAll(weeklySnapshots.state(weekly, userId, language));
         }
         if (!liveRhythmAvailable && weekly == null) {
             rawQuests.removeIf(row -> !"DAY_ONE".equalsIgnoreCase(String.valueOf(row.get("layer"))));
@@ -293,7 +294,7 @@ public class AppGrowthEngagementService {
             dayOneRequiredTaskCount = 0;
         } else if (completeDayOneSnapshot) {
             List<Map<String, Object>> snapshotRows = safeList(
-                    mapper.dayOneSnapshotState(userId, dayOneSnapshot.instanceId(), contentLocale(locale)));
+                    mapper.dayOneSnapshotState(userId, dayOneSnapshot.instanceId(), language));
             if (validDayOneSnapshotRows(dayOneSnapshot, snapshotRows)) {
                 dayOneSnapshotStatus = "SNAPSHOT";
                 dayOneRequiredTaskCount = dayOneSnapshot.requiredTaskCount();
@@ -312,13 +313,26 @@ public class AppGrowthEngagementService {
         }
         List<Map<String, Object>> quests = rawQuests.stream()
                 .map(row -> {
-                    Map<String,Object> quest = new LinkedHashMap<>(projectQuestRewardPolicy(row));
-                    Object selected = quest.remove("requestedName");
-                    Object english = quest.remove("englishName");
-                    if (selected != null) quest.put("name", selected);
-                    else if (english != null) quest.put("name", english);
-                    // Legacy snapshots store only the original operator text, with no attested language.
-                    quest.put("nameLocale", selected != null ? contentLocale(locale) : english != null ? "en" : "und");
+                    Map<String, Object> quest = projectQuestRewardPolicy(row);
+                    String requested = (String) quest.remove("requestedName");
+                    String english = (String) quest.remove("englishName");
+                    boolean vietnamese = "vi".equals(language);
+                    String legacyName = !"zh".equals(language) && "DAY_ONE".equals(quest.get("layer"))
+                            ? legacyDayOneName((String) quest.get("questCode"), (String) quest.get("name"), vietnamese)
+                            : null;
+                    String nameLocale = "und";
+                    if (requested != null && (legacyName == null || !AppDisplayText.containsHan(requested))) {
+                        quest.put("name", requested);
+                        nameLocale = language;
+                    } else if (english != null && (legacyName == null || !AppDisplayText.containsHan(english))) {
+                        quest.put("name", english);
+                        nameLocale = "en";
+                    } else if (legacyName != null) {
+                        // Old snapshots can have only the original operator title. Localize the response only.
+                        quest.put("name", legacyName);
+                        nameLocale = vietnamese ? "vi" : "en";
+                    }
+                    quest.put("nameLocale", nameLocale);
                     return quest;
                 }).toList();
         projectWeeklyCredits(userId, quests);
@@ -340,6 +354,15 @@ public class AppGrowthEngagementService {
                 "rhythmMonth", responseRhythmMonth,
                 "serverCanonical", true, "sourceEnvironment", "PRODUCTION", "runId", "",
                 "source", stateSource)));
+    }
+
+    private static String legacyDayOneName(String code, String name, boolean vietnamese) {
+        return switch (code.toLowerCase(Locale.ROOT)) {
+            case "visit_earn" -> "逛赚取".equals(name) ? (vietnamese ? "Mở trang Kiếm thưởng" : "Open Earn tab") : null;
+            case "visit_store" -> "逛商城".equals(name) ? (vietnamese ? "Dạo cửa hàng" : "Browse the store") : null;
+            case "setup_profile" -> "完善资料".equals(name) ? (vietnamese ? "Hoàn thiện hồ sơ" : "Set up your profile") : null;
+            default -> null;
+        };
     }
 
     private Map<String, Object> projectPromoBanner(Map<String, Object> promo) {

@@ -1,6 +1,7 @@
 package ffdd.opsconsole.finance.web;
 
 import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
+import ffdd.opsconsole.finance.application.D1MakerNameService;
 import ffdd.opsconsole.finance.cregis.CregisExceptionClaimService;
 import ffdd.opsconsole.finance.cregis.CregisExceptionOwnershipService;
 import ffdd.opsconsole.finance.cregis.CregisExceptionAdminGuard;
@@ -21,6 +22,7 @@ public class CregisExceptionClaimController {
     private final CregisExceptionAdminGuard admins;
     private final AdminIdempotencyService commands;
     private final D1CustomerIdentityService d1Customers;
+    private final D1MakerNameService makerNames;
     @PostMapping("/exception-ownership/challenges")
     @PreAuthorize("hasAuthority('finance_d1_read') and hasAuthority('finance_d1_channel_manage')")
     public ApiResult<CregisExceptionOwnershipService.Challenge> challenge(@RequestBody ChallengeRequest r,
@@ -34,7 +36,8 @@ public class CregisExceptionClaimController {
     @GetMapping("/exception-claims")
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<Map<String,Object>> page(@RequestParam(defaultValue="0") long beforeId,@RequestParam(defaultValue="20") int limit) {
-        return ApiResult.ok(d1Customers.pageBy(claims.page(beforeId,limit), "targetUserId", "records"));
+        var page = d1Customers.pageBy(claims.page(beforeId,limit), "targetUserId", "records");
+        return ApiResult.ok(makerNames.page(page, "records"));
     }
     @PostMapping("/exception-claims/preview")
     @PreAuthorize("hasAuthority('finance_d1_read')")

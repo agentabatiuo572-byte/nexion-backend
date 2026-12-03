@@ -142,6 +142,15 @@ public interface D1BankOrderMapper extends BaseMapper<Object> {
                          AND COALESCE(r.credited_usdt,0)=0 AND r.payment_reference IS NOT NULL
                          AND r.payment_reference<>'' AND r.received_at>=i.created_at AND r.is_deleted=0)
                        AS reusableReceiptCount,
+                     (SELECT r.received_vnd / NULLIF(r.locked_fx_rate_vnd_per_usdt, 0)
+                        FROM nx_vietqr_reconciliation r
+                       WHERE i.payment_rail='HDPAY' AND r.intent_no=i.intent_no AND r.is_deleted=0
+                         AND r.received_vnd > 0
+                         AND r.received_at <= DATE_ADD(#{asOf}, INTERVAL 5 MINUTE)
+                         AND REGEXP_LIKE(TRIM(r.payment_reference), '^[A-Za-z0-9][A-Za-z0-9._:/-]{5,127}$', 'c')
+                       LIMIT 1) AS manualCreditPendingUsdt,
+                     EXISTS (SELECT 1 FROM nx_user_wallet w WHERE i.payment_rail='HDPAY'
+                       AND w.user_id=i.user_id AND w.is_deleted=0) AS manualCreditWalletPresent,
                      ((SELECT COUNT(*) FROM nx_wallet_ledger l WHERE l.biz_no=i.intent_no)
                       + (SELECT COUNT(*) FROM nx_vietqr_reconciliation r
                            JOIN nx_wallet_ledger l ON l.biz_no=CONCAT('D1-VIETQR-',r.reconciliation_no)

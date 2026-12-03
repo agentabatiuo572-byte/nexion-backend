@@ -25,6 +25,7 @@ import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.outbox.EventOutboxService;
 import ffdd.opsconsole.treasury.domain.TreasuryLedgerRepository;
+import ffdd.opsconsole.treasury.facade.TreasuryCoverageFacade;
 import java.time.Clock;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,7 +41,8 @@ class D1BankOrderReasonTest {
     private final D1BankOrderService service = new D1BankOrderService(capture, orders, provider,
             mock(AppVietQrIntentMapper.class), mock(VietnamPaymentMapper.class),
             mock(VietQrReceiptEvidenceService.class), treasury, mock(AdminIdempotencyService.class),
-            mock(EventOutboxService.class), audit, new HdPayProperties(), new ObjectMapper(), Clock.systemUTC());
+            mock(EventOutboxService.class), audit, new HdPayProperties(), new ObjectMapper(), Clock.systemUTC(),
+            mock(TreasuryCoverageFacade.class));
 
     @Test
     void rejectedReasonIsReadForEveryLocalStatusWithoutRestoringPaymentOrChangingCreditRules() {
@@ -169,7 +171,8 @@ class D1BankOrderReasonTest {
         when(idempotency.executeRetainedRepeatableRead(anyString(), anyString(), anyString(), eq(Map.class), any()))
                 .thenAnswer(invocation -> ((java.util.function.Supplier<?>) invocation.getArgument(4)).get());
         var target = new D1BankOrderService(capture, orders, provider, intents, payments, evidence,
-                treasury, idempotency, outbox, audit, new HdPayProperties(), new ObjectMapper(), clock);
+                treasury, idempotency, outbox, audit, new HdPayProperties(), new ObjectMapper(), clock,
+                mock(TreasuryCoverageFacade.class));
         var request = new ffdd.opsconsole.finance.dto.HdPayManualCreditRequest(0L, 3L, payable,
                 "BANK-MANUAL-1", now.minusHours(1).atOffset(java.time.ZoneOffset.UTC),
                 "media:vqr_123e4567e89b12d3a456426614174000", "checked payment evidence", "finance-admin");

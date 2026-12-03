@@ -77,24 +77,31 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
     @Override
     public Table read(Type type, Window window, Scope scope) {
         var snapshot = published().filter(value -> value.sourceVersion().equals(window.sourceVersion())).orElse(null);
-        return read(type, window, scope, snapshot);
+        return read(type, window, scope, snapshot, false);
     }
 
     @Override
     public Preparation prepare(String month, Scope scope) {
-        var snapshot = published().orElse(null);
-        var window = snapshot == null ? null : window(snapshot, month, scope);
-        return new Preparation(window, newRequestBlocker(window, snapshot), type -> read(type, window, scope, snapshot));
+        return prepare(month, scope, false);
     }
 
-    private Table read(Type type, Window window, Scope scope, SupportPerformance.Snapshot snapshot) {
+    @Override
+    public Preparation prepare(String month, Scope scope, boolean completeCustomerDetail) {
+        var snapshot = published().orElse(null);
+        var window = snapshot == null ? null : window(snapshot, month, scope);
+        return new Preparation(window, newRequestBlocker(window, snapshot),
+                type -> read(type, window, scope, snapshot, completeCustomerDetail));
+    }
+
+    private Table read(Type type, Window window, Scope scope, SupportPerformance.Snapshot snapshot,
+                       boolean completeCustomerDetail) {
         Long actor = ownership.actorId();
         if (snapshot == null || actor == null) return null;
         var month = snapshot.months().stream().filter(entry -> window.month().equals(entry.month())).findFirst().orElse(null);
         if (month == null) return null;
         var coverage = new Coverage(Status.valueOf(month.coverage().name()),
                 month.reasons().stream().map(Enum::name).toList());
-        if (type != Type.SUMMARY) return detail(type, window, scope, actor, snapshot, month, coverage);
+        if (type != Type.SUMMARY) return detail(type, window, scope, actor, snapshot, month, coverage, completeCustomerDetail);
         var buckets = new LinkedHashMap<EventAttribution, MonthlySubtotal>();
         snapshot.monthlySubtotals().stream().filter(row -> window.month().equals(row.month())
                         && visible(row.attribution(), scope, actor)).forEach(row -> buckets.put(row.attribution(), row));
@@ -166,7 +173,7 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
     }
 
     private Table detail(Type type, Window window, Scope scope, Long actor, SupportPerformance.Snapshot snapshot,
-            SupportPerformance.Month month, Coverage coverage) {
+            SupportPerformance.Month month, Coverage coverage, boolean completeCustomerDetail) {
         var portfolio = snapshot.events().stream().filter(event -> event.effectiveAt().isBefore(month.to())
                 && visible(event.attribution(), scope, actor)).toList();
         var monthEvents = portfolio.stream().filter(event -> month.contains(event.effectiveAt())).toList();
@@ -192,7 +199,7 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
                             key.agentId() == null ? null : agentNames.get(key.agentId()), cumulative.get(key),
                             snapshot.bindings().stream().filter(binding -> binding.customerId() == key.customerId()
                                     && Objects.equals(key.agentId(), binding.attribution().agentId())
-                                    && visible(binding.attribution(), scope, actor)).toList())));
+                                    && visible(binding.attribution(), scope, actor)).toList(), completeCustomerDetail)));
         } else {
             var groups = groupNames();
             disclosed.forEach(event -> rows.add(transaction(event, allowed.get(event.customerId()).customerNo(),
@@ -242,11 +249,12 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
     }
 
     private static Map<String, String> customer(Window window, SupportPerformance.Month month, Coverage coverage,
-            List<Event> events, RootDisplayRow display, String name, BigDecimal cumulative, List<SupportPerformance.Binding> bindings) {
+            List<Event> events, RootDisplayRow display, String name, BigDecimal cumulative,
+            List<SupportPerformance.Binding> bindings, boolean completeCustomerDetail) {
         Map<String, String> row = new LinkedHashMap<>();
         var subtotal = SupportPerformanceAggregation.subtotal(month.month(), events.get(0).attribution(), events);
         row.put("customerNo", display.customerNo());
-        row.put("maskedNickname", SupportPerformance.maskNickname(display.nickname()));
+        row.put("maskedNickname", completeCustomerDetail ? display.nickname() : SupportPerformance.maskNickname(display.nickname()));
         row.put("eventAgent", name);
         var periods = new LinkedHashSet<String>();
         java.util.stream.Stream.concat(events.stream().map(Event::bindingPeriod).filter(Objects::nonNull),

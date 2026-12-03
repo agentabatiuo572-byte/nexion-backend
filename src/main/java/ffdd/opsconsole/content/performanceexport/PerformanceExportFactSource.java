@@ -50,6 +50,8 @@ public interface PerformanceExportFactSource {
         return new Preparation(window, newRequestBlocker(window), type -> read(type, window, scope));
     }
 
+    Preparation prepare(String month, Scope scope, boolean completeCustomerDetail);
+
     final class Columns {
         private Columns() { }
         static final List<String> SUMMARY_COLUMNS = List.of(

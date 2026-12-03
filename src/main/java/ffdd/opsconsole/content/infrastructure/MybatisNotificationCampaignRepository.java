@@ -1,7 +1,5 @@
 package ffdd.opsconsole.content.infrastructure;
 
-import ffdd.opsconsole.shared.i18n.AppDisplayText;
-
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import ffdd.opsconsole.content.domain.NotificationCampaignRepository;
 import ffdd.opsconsole.content.domain.NotificationCampaignRow;
@@ -16,6 +14,8 @@ import ffdd.opsconsole.content.dto.NotificationCampaignCreateRequest;
 import ffdd.opsconsole.content.dto.NotificationCampaignDraftRequest;
 import ffdd.opsconsole.content.mapper.NotificationCampaignMapper;
 import ffdd.opsconsole.content.mapper.NotificationCapRuleMapper;
+import ffdd.opsconsole.shared.i18n.AppDisplayText;
+import ffdd.opsconsole.shared.i18n.InterfaceLanguages;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
@@ -266,8 +266,57 @@ public class MybatisNotificationCampaignRepository implements NotificationCampai
         String nextCursor = hasMore && !items.isEmpty()
                 ? String.valueOf(items.get(items.size() - 1).id())
                 : null;
+        if (items.stream().anyMatch(MybatisNotificationCampaignRepository::hasLegacyNovaCopy)) {
+            String language = InterfaceLanguages.baseCode(campaignMapper.notificationReaderLanguage(userId));
+            if (!"zh".equals(language)) {
+                boolean vietnamese = "vi".equals(language);
+                items = items.stream().map(item -> localizeHistoricalCopy(item, vietnamese)).toList();
+            }
+        }
         var counts = campaignMapper.countUnreadForUser(userId);
         return new AppNotificationPage(List.copyOf(items), nextCursor, counts.unread(), counts.actionableUnread());
+    }
+
+    private static boolean hasLegacyNovaCopy(AppNotificationView item) {
+        return switch (item.kind()) {
+            case "nova_market", "nova_welcome", "nova_dailysummary" ->
+                    AppDisplayText.containsHan(item.title()) || AppDisplayText.containsHan(item.body())
+                            || AppDisplayText.containsHan(item.ctaLabel());
+            default -> false;
+        };
+    }
+
+    private static AppNotificationView localizeHistoricalCopy(AppNotificationView item, boolean vietnamese) {
+        if (!hasLegacyNovaCopy(item)) return item;
+        String title = item.title();
+        String body = item.body();
+        // Match the original I2 seed copy. Published templates may have been edited since delivery.
+        if ("nova_market".equals(item.kind())) {
+            if ("市场动态".equals(title)) title = vietnamese ? "Diễn biến thị trường" : "Market update";
+            if ("UVT 市场出现了值得关注的新变化。".equals(body) || "NEX 市场出现了值得关注的新变化。".equals(body)) {
+                body = vietnamese ? "Thị trường UVT vừa có thay đổi đáng chú ý."
+                        : "There is a notable change in the UVT market.";
+            }
+        } else if ("nova_welcome".equals(item.kind())) {
+            if ("欢迎来到 UVEL".equals(title) || "欢迎来到 Nexion".equals(title) || "欢迎来到 NexGrid".equals(title)) {
+                title = vietnamese ? "Chào mừng đến UVEL" : "Welcome to UVEL";
+            }
+            if ("从第一项收益任务开始了解平台。".equals(body)) {
+                body = vietnamese ? "Hãy bắt đầu với nhiệm vụ thu nhập đầu tiên." : "Start with your first earning task.";
+            }
+        } else if ("nova_dailysummary".equals(item.kind())) {
+            if ("今日收益总结".equals(title)) title = vietnamese ? "Tổng kết thu nhập hôm nay" : "Daily earning summary";
+            if ("查看今天的任务和收益进度。".equals(body)) {
+                body = vietnamese ? "Xem tiến độ nhiệm vụ và thu nhập hôm nay."
+                        : "Review today’s task and earning progress.";
+            }
+        }
+        String ctaLabel = item.ctaLabel();
+        if (("查看".equals(ctaLabel) || "查看详情".equals(ctaLabel)) && item.ctaHref() != null) {
+            ctaLabel = vietnamese ? "Xem chi tiết" : "View details";
+        }
+        return new AppNotificationView(item.id(), item.kind(), item.priority(), title, body, ctaLabel,
+                item.ctaHref(), item.createdAt(), item.readAt(), item.earning());
     }
 
     @Override

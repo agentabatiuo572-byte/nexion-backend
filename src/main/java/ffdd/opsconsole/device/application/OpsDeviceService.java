@@ -2032,7 +2032,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     public ApiResult<DeviceOrderView> cancelOrder(String orderNo, String idempotencyKey, DeviceOrderActionRequest request) {
         requireOrderScope(deviceReadScope(), orderNo);
         if (!A2ReplayContext.isReplaying()
-                && lockMapper.countActiveByTarget("E", "device_order", orderNo) > 0) {
+                && lockMapper.countActiveByTarget("E", "device_order", normalizeId(orderNo)) > 0) {
             return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
         }
         ApiResult<Map<String, Object>> command = requireE1Command(
@@ -2040,6 +2040,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         if (command != null) {
             return ApiResult.fail(command.getCode(), command.getMessage());
         }
+        if (!A2ReplayContext.isReplaying()) return ApiResult.fail(409, "A2_CONFIRMATION_REQUIRED");
         String actor = operator(request.operator());
         ApiResult<String> closeReason = closeReasonCode("cancelled", request.closeReasonCode());
         if (closeReason.getCode() != 0) return ApiResult.fail(closeReason.getCode(), closeReason.getMessage());
@@ -2057,9 +2058,10 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
             return ApiResult.fail(command.getCode(), command.getMessage());
         }
         if (!A2ReplayContext.isReplaying()
-                && lockMapper.countActiveByTarget("E", "device_order", orderNo) > 0) {
+                && lockMapper.countActiveByTarget("E", "device_order", normalizeId(orderNo)) > 0) {
             return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
         }
+        if (!A2ReplayContext.isReplaying()) return ApiResult.fail(409, "A2_CONFIRMATION_REQUIRED");
         String terminal = normalizeOrderState(request.terminalState());
         if (!ORDER_TERMINAL_STATES.contains(terminal)) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "ORDER_TERMINAL_STATE_INVALID");
@@ -2096,9 +2098,10 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
             return ApiResult.fail(command.getCode(), command.getMessage());
         }
         if (!A2ReplayContext.isReplaying()
-                && lockMapper.countActiveByTarget("E", "device_order", orderNo) > 0) {
+                && lockMapper.countActiveByTarget("E", "device_order", normalizeId(orderNo)) > 0) {
             return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
         }
+        if (!A2ReplayContext.isReplaying()) return ApiResult.fail(409, "A2_CONFIRMATION_REQUIRED");
         String toState = normalizeOrderState(request.state());
         if (!ORDER_MAIN_STATES.contains(toState)) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "ORDER_STATE_INVALID");
@@ -2385,12 +2388,10 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         if (request == null) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "E1_PHASE_REQUEST_REQUIRED");
         }
+        guard = requireE1ReleaseApproval("device_phase", request.label(), () -> normalizePhaseLabel(request.label()));
+        if (guard != null) return guard;
         return e1Idempotent("E1_PHASE_CREATE", idempotencyKey, "", request, () -> {
         String label = normalizePhaseLabel(request.label());
-        if (!A2ReplayContext.isReplaying()
-                && lockMapper.countActiveByTarget("E", "device_phase", label) > 0) {
-            return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
-        }
         if (catalogRepository.findPhaseByLabel(E1_PHASE_SCOPE, label).isPresent()) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "E1_PHASE_NAME_EXISTS");
         }
@@ -2924,11 +2925,10 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         if (request == null) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "E1_PHASE_REQUEST_REQUIRED");
         }
+        guard = requireE1ReleaseApproval("device_phase", phaseId, () -> matchConfiguredE1PhaseId(phaseId, true));
+        if (guard != null) return guard;
         return e1Idempotent("E1_PHASE_PATCH", idempotencyKey, phaseId, request, () -> {
         String currentPhaseId = matchConfiguredE1PhaseId(phaseId, true);
-        if (e1ReleaseTargetLocked("device_phase", phaseId, currentPhaseId)) {
-            return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
-        }
         DevicePhaseView before = catalogRepository.findPhase(E1_PHASE_SCOPE, currentPhaseId).orElse(null);
         if (before == null) {
             return ApiResult.fail(404, "E1_PHASE_NOT_FOUND");
@@ -2971,11 +2971,10 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         if (guard != null) {
             return guard;
         }
+        guard = requireE1ReleaseApproval("device_phase", phaseId, () -> matchConfiguredE1PhaseId(phaseId, true));
+        if (guard != null) return guard;
         return e1Idempotent("E1_PHASE_ARCHIVE", idempotencyKey, phaseId, request, () -> {
         String normalized = matchConfiguredE1PhaseId(phaseId, true);
-        if (e1ReleaseTargetLocked("device_phase", phaseId, normalized)) {
-            return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
-        }
         DevicePhaseView before = catalogRepository.findPhase(E1_PHASE_SCOPE, normalized).orElse(null);
         if (before == null) {
             return ApiResult.fail(404, "E1_PHASE_NOT_FOUND");
@@ -3002,15 +3001,14 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         if (request == null) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "E1_GATE_REQUEST_REQUIRED");
         }
+        guard = requireE1ReleaseApproval("device_generation_gate", request.skuId(),
+                () -> normalizeGenerationId(request.skuId()));
+        if (guard != null) return guard;
         return e1Idempotent("E1_GATE_CREATE", idempotencyKey, request.skuId(), request, () -> {
         catalogRepository.backfillPhaseReferences(E1_PHASE_SCOPE, LocalDateTime.now(clock));
         String skuId = normalizeGenerationId(request.skuId());
         if (!StringUtils.hasText(skuId)) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "E1_GATE_SKU_ID_INVALID");
-        }
-        if (!A2ReplayContext.isReplaying()
-                && lockMapper.countActiveByTarget("E", "device_generation_gate", skuId) > 0) {
-            return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
         }
         DeviceGenerationGateView existing = catalogRepository.findGenerationGate(skuId).orElse(null);
         if (existing != null && "active".equals(existing.status())) {
@@ -3065,11 +3063,10 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         if (request == null) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "E1_GATE_REQUEST_REQUIRED");
         }
+        guard = requireE1ReleaseApproval("device_generation_gate", skuId, () -> normalizeGenerationId(skuId));
+        if (guard != null) return guard;
         return e1Idempotent("E1_GATE_PATCH", idempotencyKey, skuId, request, () -> {
         String normalized = normalizeGenerationId(skuId);
-        if (e1ReleaseTargetLocked("device_generation_gate", skuId, normalized)) {
-            return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
-        }
         catalogRepository.backfillPhaseReferences(E1_PHASE_SCOPE, LocalDateTime.now(clock));
         DeviceGenerationGateView before = catalogRepository.findGenerationGate(normalized).orElse(null);
         if (before == null) {
@@ -3119,11 +3116,10 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         if (guard != null) {
             return guard;
         }
+        guard = requireE1ReleaseApproval("device_generation_gate", skuId, () -> normalizeGenerationId(skuId));
+        if (guard != null) return guard;
         return e1Idempotent("E1_GATE_ARCHIVE", idempotencyKey, skuId, request, () -> {
         String normalized = normalizeGenerationId(skuId);
-        if (e1ReleaseTargetLocked("device_generation_gate", skuId, normalized)) {
-            return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
-        }
         DeviceGenerationGateView before = catalogRepository.findGenerationGate(normalized).orElse(null);
         if (before == null) {
             return ApiResult.fail(404, "E1_GATE_NOT_FOUND");
@@ -3143,6 +3139,14 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         if (guard != null) {
             return guard;
         }
+        if (!A2ReplayContext.isReplaying()) {
+            try {
+                String skuId = normalizeE1GateKey(request.key())[0];
+                return requireE1ReleaseApproval("device_generation_gate", request.key(), () -> skuId);
+            } catch (IllegalArgumentException ex) {
+                return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), ex.getMessage());
+            }
+        }
         return e1Idempotent("E1_GATE_FIELD_UPDATE", idempotencyKey, request.key(), request, () -> {
         catalogRepository.backfillPhaseReferences(E1_PHASE_SCOPE, LocalDateTime.now(clock));
         String[] key;
@@ -3152,10 +3156,6 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
             value = normalizeE1GateValue(key[1], request.value());
         } catch (IllegalArgumentException ex) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), ex.getMessage());
-        }
-        if (!A2ReplayContext.isReplaying()
-                && lockMapper.countActiveByTarget("E", "device_generation_gate", key[0]) > 0) {
-            return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
         }
         DeviceGenerationGateView before = catalogRepository.findGenerationGate(key[0]).orElse(null);
         if (before == null) {
@@ -3857,6 +3857,15 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "REASON_LENGTH_INVALID");
         }
         return null;
+    }
+
+    private ApiResult<Map<String, Object>> requireE1ReleaseApproval(
+            String type, String requestedId, Supplier<String> canonicalId) {
+        if (A2ReplayContext.isReplaying()) return null;
+        if (e1ReleaseTargetLocked(type, requestedId, canonicalId.get())) {
+            return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
+        }
+        return ApiResult.fail(409, "A2_CONFIRMATION_REQUIRED");
     }
 
     private boolean e1ReleaseTargetLocked(String type, String requestedId, String canonicalId) {

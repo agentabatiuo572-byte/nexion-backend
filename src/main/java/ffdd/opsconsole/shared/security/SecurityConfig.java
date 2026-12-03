@@ -215,7 +215,7 @@ public class SecurityConfig {
         }
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("*"));
-        configuration.setExposedHeaders(List.of("Authorization", "Retry-After", "X-Export-Masking"));
+        configuration.setExposedHeaders(List.of("Authorization", "Retry-After", "X-Export-Masking", "X-Export-Redacted"));
         configuration.setAllowCredentials(true);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();

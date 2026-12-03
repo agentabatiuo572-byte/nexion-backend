@@ -1025,9 +1025,11 @@ public interface AppGrowthEngagementMapper {
               FROM nx_growth_voucher v
               LEFT JOIN nx_voucher_popup_sandbox_state ps
                 ON ps.run_id=#{runId} AND ps.user_id=#{userId} AND ps.voucher_id=v.voucher_id
-             WHERE v.is_deleted=0 AND LOWER(v.status)='active' AND v.wheel_only=0
-               AND (v.start_at=0 OR v.start_at<=#{nowMillis})
-               AND (v.end_at=0 OR v.end_at>=#{nowMillis})
+             WHERE v.wheel_only=0
+               AND (UPPER(COALESCE(ps.claim_status,'UNCLAIMED')) <> 'UNCLAIMED'
+                 OR (v.is_deleted=0 AND LOWER(v.status)='active'
+                   AND (v.start_at=0 OR v.start_at<=#{nowMillis})
+                   AND (v.end_at=0 OR v.end_at>=#{nowMillis})))
              ORDER BY v.updated_at DESC,v.id DESC
             """)
     List<Map<String, Object>> voucherStateSandbox(
@@ -1053,12 +1055,20 @@ public interface AppGrowthEngagementMapper {
             @Param("surface") String surface,
             @Param("nowMillis") long nowMillis);
 
-    @Select("""
+    String SANDBOX_VOUCHER_CLAIM_SQL = """
             SELECT claim_id grantId,claim_status grantStatus,claim_idempotency_key idempotencyKey
               FROM nx_voucher_popup_sandbox_state
              WHERE run_id=#{runId} AND user_id=#{userId} AND voucher_id=#{voucherId}
-             LIMIT 1 FOR UPDATE
-            """)
+             LIMIT 1
+            """;
+
+    @Select(SANDBOX_VOUCHER_CLAIM_SQL)
+    SandboxVoucherClaim findSandboxVoucherClaim(
+            @Param("runId") String runId,
+            @Param("userId") Long userId,
+            @Param("voucherId") String voucherId);
+
+    @Select(SANDBOX_VOUCHER_CLAIM_SQL + " FOR UPDATE")
     SandboxVoucherClaim lockSandboxVoucherClaim(
             @Param("runId") String runId,
             @Param("userId") Long userId,

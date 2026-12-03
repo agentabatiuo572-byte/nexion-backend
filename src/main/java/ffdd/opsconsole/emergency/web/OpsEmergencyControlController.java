@@ -16,6 +16,7 @@ import ffdd.opsconsole.emergency.dto.TamperAlertConfigRequest;
 import ffdd.opsconsole.emergency.dto.TamperReportRequest;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
+import jakarta.servlet.http.HttpServletResponse;
 import java.util.Map;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -133,8 +134,14 @@ public class OpsEmergencyControlController {
     @PreAuthorize("hasAuthority('emergency_j3_export')")
     public ApiResult<Map<String, Object>> createTamperReport(
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
-            @RequestBody TamperReportRequest request) {
-        return emergencyControlService.createTamperReport(idempotencyKey, request);
+            @RequestBody TamperReportRequest request,
+            HttpServletResponse response) {
+        ApiResult<Map<String, Object>> result = emergencyControlService.createTamperReport(idempotencyKey, request);
+        if (result.getCode() == 0) {
+            boolean masked = !Boolean.FALSE.equals(result.getData().get("masked"));
+            response.setHeader("X-Export-Masking", masked ? "MASKED" : "NONE");
+        }
+        return result;
     }
 
     @GetMapping("/sop/playbooks")

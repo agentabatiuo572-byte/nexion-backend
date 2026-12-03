@@ -135,7 +135,7 @@ public class AppUserRegistrationService {
         var receipt = saveRegistration(userId,sponsor,0,context);
         supportBindingService.register(userId, sponsor == null ? null : sponsor.getId(), advisorCode(code), "en-US");
         dayOneInstanceFacade.provisionForRegisteredUser(userId);
-        if (advisorCode(code)==null) createTeamGraphProjection(userId, 0);
+        createTeamGraphProjection(userId, 0);
         userMapper.resetLoginFailures(userId);
         accountCreator.ensureWallet(birth);
         String eventId = publishRegistrationEvent(userId, "en");
@@ -417,7 +417,7 @@ public class AppUserRegistrationService {
         var receipt = saveRegistration(user.getId(),sponsor,sandbox,context);
         supportBindingService.register(user.getId(), sponsor == null ? null : sponsor.getId(), advisorCode(invitationCode),user.getLanguage());
         dayOneInstanceFacade.provisionForRegisteredUser(user.getId());
-        if (advisorCode(invitationCode)==null) createTeamGraphProjection(user.getId(), sandbox);
+        createTeamGraphProjection(user.getId(), sandbox);
         userMapper.resetLoginFailures(user.getId());
         accountCreator.ensureWallet(birth);
         String registrationEventId = publishRegistrationEvent(user.getId(), InterfaceLanguages.baseCode(user.getLanguage()));

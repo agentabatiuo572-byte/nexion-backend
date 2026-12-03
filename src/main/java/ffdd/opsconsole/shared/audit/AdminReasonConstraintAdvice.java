@@ -75,6 +75,9 @@ public class AdminReasonConstraintAdvice extends StaticMethodMatcherPointcutAdvi
     }
 
     private void validateAdminRequest(Object[] arguments, HttpServletRequest request, Method handlerMethod) {
+        var contract = handlerMethod == null ? null
+                : AnnotatedElementUtils.findMergedAnnotation(handlerMethod, A2ReasonRequired.class);
+        if (contract != null && contract.checkedByService()) return;
         String path = request.getRequestURI();
         if (A2_BOOTSTRAP_PATH.equals(path) && policy.reasonPolicyMissing()) {
             Object body = arguments == null || arguments.length == 0 ? null : java.util.Arrays.asList(arguments);
@@ -94,7 +97,7 @@ public class AdminReasonConstraintAdvice extends StaticMethodMatcherPointcutAdvi
         addProvided(reasons, request.getParameter("reasonText"));
         collectReasons(arguments, reasons, new IdentityHashMap<>(), 0);
         boolean explicitlyProtected = handlerMethod != null
-                && (AnnotatedElementUtils.hasAnnotation(handlerMethod, A2ReasonRequired.class)
+                && (contract != null
                 || declaresReasonContract(handlerMethod));
         // Ordinary admin calls without a reason/reasonText/header/query/annotation contract are
         // outside A2 reason governance. URL names such as export/download are deliberately ignored.

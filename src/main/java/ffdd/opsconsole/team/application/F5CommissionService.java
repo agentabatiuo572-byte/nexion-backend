@@ -11,6 +11,8 @@ import ffdd.opsconsole.shared.config.StorageTime;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.outbox.EventOutboxService;
 import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.shared.security.AdminActorResolver;
+import ffdd.opsconsole.shared.security.ExportMaskingAuthorization;
 import ffdd.opsconsole.team.dto.F5CommissionAnomalyConfigRequest;
 import ffdd.opsconsole.team.dto.F5CommissionExportPayload;
 import ffdd.opsconsole.team.dto.F5CommissionExportRequest;
@@ -42,12 +44,16 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.util.StringUtils;
 
 @ApplicationService
 @RequiredArgsConstructor
 public class F5CommissionService {
+    @Autowired
+    private ExportMaskingAuthorization exportMaskingAuthorization;
+
     public static final Set<String> KINDS =
             Set.of("network", "binary", "peer", "cultivation", "leadership", "genesis", "direct_purchase", "direct_device_earning", VRankSalaryService.KIND);
     public static final List<String> SUSPENDABLE_KINDS = KINDS.stream()
@@ -191,12 +197,14 @@ public class F5CommissionService {
     }
 
     /**
-     * Produces a complete, redacted artifact from the canonical database query. The caller's
+     * Produces the requested artifact from the canonical database query. The caller's
      * cursor/limit are intentionally absent: paging is controlled here until every matching row
      * has been read or a hard safety bound is reached.
      */
     public F5CommissionExportPayload export(
             String idempotencyKey, F5CommissionExportRequest request, String authenticatedOperator) {
+        boolean masked = request == null || !Boolean.FALSE.equals(request.masked());
+        if (!masked) exportMaskingAuthorization.requireComplete();
         NormalizedQuery query = normalizeQuery(new F5CommissionQuery(
                 request == null ? null : request.kind(),
                 request == null ? null : request.currency(),
@@ -211,17 +219,22 @@ public class F5CommissionService {
         // identity aligned with the PC retry key so an uncertain response can replay its exact
         // artifact even if the operator clarifies the displayed reason before retrying.
         String requestHash = requestHash(
-                "export", Objects.toString(query.kind(), ""), Objects.toString(query.currency(), ""),
+                masked ? "export" : "export:unmasked:" + AdminActorResolver.subjectId(),
+                Objects.toString(query.kind(), ""), Objects.toString(query.currency(), ""),
                 Objects.toString(query.userId(), ""), Objects.toString(query.status(), ""),
                 Objects.toString(query.cohort(), ""));
-        return idempotencyService.execute(
+        F5CommissionExportPayload payload = idempotencyService.execute(
                 "F5_COMMISSION_EXPORT", idempotencyKey, requestHash,
                 F5CommissionExportPayload.class,
-                () -> exportInternal(query, normalizedReason, operator));
+                () -> exportInternal(query, normalizedReason, operator, masked));
+        if (masked != !Boolean.FALSE.equals(payload.masked())) {
+            throw new BizException(409, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
+        }
+        return payload;
     }
 
     private F5CommissionExportPayload exportInternal(
-            NormalizedQuery query, String reason, String operator) {
+            NormalizedQuery query, String reason, String operator, boolean masked) {
         long expectedRows = mapper.countEvents(
                 query.kind(), query.currency(), query.userId(), query.status(), query.cohort());
         if (expectedRows < 0) {
@@ -272,11 +285,11 @@ public class F5CommissionService {
                 writeCsvLine(output, List.of(
                         commissionId,
                         eventId.toString(),
-                        redactUserId(userId),
+                        exportUserNo(userId, masked),
                         kind,
                         currency,
                         decimal(row.get("amount")).stripTrailingZeros().toPlainString(),
-                        redactUserId(longValue(row.get("sourceUserId"))),
+                        exportUserNo(longValue(row.get("sourceUserId")), masked),
                         Objects.toString(row.get("layer"), ""),
                         status,
                         text(row.get("settledAt")), text(row.get("orderNo")), text(row.get("settlementNo")),
@@ -312,7 +325,9 @@ public class F5CommissionService {
                 "rowCount", written,
                 "byteSize", content.length,
                 "sha256", digest,
-                "redacted", true);
+                "redacted", masked);
+        Map<String, Object> auditDetail = new LinkedHashMap<>(detail);
+        auditDetail.put("masked", masked);
         auditLogService.recordRequired(AuditLogWriteRequest.builder()
                 .action("F5_COMMISSION_CSV_EXPORTED")
                 .resourceType("COMMISSION_EXPORT")
@@ -322,10 +337,10 @@ public class F5CommissionService {
                 .actorUsername(operator)
                 .result("SUCCESS")
                 .riskLevel("HIGH")
-                .detail(detail)
+                .detail(auditDetail)
                 .build());
         eventOutboxService.publish("ADMIN_COMMISSION_EXPORT", exportId, "admin.commission_exported", detail);
-        return new F5CommissionExportPayload(exportId, filename, written, content.length, digest, content);
+        return new F5CommissionExportPayload(exportId, filename, written, content.length, digest, content, masked);
     }
 
     private void writeCsvLine(ByteArrayOutputStream output, List<String> values) {
@@ -339,10 +354,11 @@ public class F5CommissionService {
         return "\"" + safe.replace("\"", "\"\"") + "\"";
     }
 
-    private String redactUserId(Long value) {
+    private String exportUserNo(Long value, boolean masked) {
         if (value == null) return "";
         String raw = value.toString();
-        return "U***" + raw.substring(Math.max(0, raw.length() - 4));
+        return masked ? "U***" + raw.substring(Math.max(0, raw.length() - 4))
+                : "U" + "0".repeat(Math.max(0, 8 - raw.length())) + raw;
     }
 
     private Long exportUserId(String value) {

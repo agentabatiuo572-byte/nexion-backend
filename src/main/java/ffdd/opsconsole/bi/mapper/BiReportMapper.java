@@ -498,26 +498,20 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
                        ) AS edge_rank
                   FROM tree_edges
             )
-            SELECT CASE
-                     WHEN LENGTH(CAST(member_user_id AS CHAR)) <= 4 THEN '***'
-                     ELSE CONCAT(LEFT(CAST(member_user_id AS CHAR), 2), '***', RIGHT(CAST(member_user_id AS CHAR), 2))
-                   END AS memberUserIdPartial,
-                   CASE
-                     WHEN LENGTH(CAST(root_user_id AS CHAR)) <= 4 THEN '***'
-                     ELSE CONCAT(LEFT(CAST(root_user_id AS CHAR), 2), '***', RIGHT(CAST(root_user_id AS CHAR), 2))
-                   END AS sponsorUserIdPartial,
-                   tree_depth AS treeDepth,
-                   COALESCE(NULLIF(v_rank, ''), 'UNRANKED') AS vRank,
-                   COALESCE(volume, 0) AS teamVolumeUsdt,
-                   joined_at AS joinedAt
-              FROM ranked_edges
-             WHERE edge_rank = 1
-               AND joined_at >= CASE LOWER(#{period})
+            SELECT CONCAT('U', LPAD(edge.member_user_id, GREATEST(8, LENGTH(CAST(edge.member_user_id AS CHAR))), '0')) AS memberUserNo,
+                   CONCAT('U', LPAD(edge.root_user_id, GREATEST(8, LENGTH(CAST(edge.root_user_id AS CHAR))), '0')) AS rootUserNo,
+                   edge.tree_depth AS treeDepth,
+                   COALESCE(NULLIF(edge.v_rank, ''), 'UNRANKED') AS vRank,
+                   COALESCE(edge.volume, 0) AS teamVolumeUsdt,
+                   edge.joined_at AS joinedAt
+              FROM ranked_edges edge
+             WHERE edge.edge_rank = 1
+               AND edge.joined_at >= CASE LOWER(#{period})
                  WHEN 'day' THEN DATE_SUB(NOW(), INTERVAL 1 DAY)
                  WHEN 'month' THEN DATE_SUB(NOW(), INTERVAL 30 DAY)
                  ELSE DATE_SUB(NOW(), INTERVAL 7 DAY)
                END
-             ORDER BY root_user_id ASC, tree_depth ASC, member_user_id ASC
+             ORDER BY edge.root_user_id ASC, edge.tree_depth ASC, edge.member_user_id ASC
              LIMIT #{limit}
             """)
     List<Map<String, Object>> selectL4NetworkTreeRows(

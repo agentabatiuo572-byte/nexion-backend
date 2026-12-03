@@ -4,6 +4,7 @@ package ffdd.opsconsole.treasury.application;
 import lombok.RequiredArgsConstructor;
 import ffdd.opsconsole.treasury.facade.TreasuryCoverageFacade;
 import ffdd.opsconsole.treasury.facade.TreasuryCoverageSnapshot;
+import ffdd.opsconsole.treasury.facade.TreasuryCoverageSnapshot.Projection;
 import java.math.BigDecimal;
 import java.util.Map;
 import org.springframework.stereotype.Service;
@@ -18,6 +19,11 @@ public class TreasuryCoverageFacadeAdapter implements TreasuryCoverageFacade {
     @Override
     public TreasuryCoverageSnapshot snapshot() {
         return readSnapshot(treasuryService.dualLedgerCoverageSnapshot(null));
+    }
+
+    @Override
+    public Projection projection() {
+        return treasuryService.coverageProjection();
     }
 
     @Override

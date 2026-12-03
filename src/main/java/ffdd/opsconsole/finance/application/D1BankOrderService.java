@@ -18,7 +18,10 @@ import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.outbox.EventOutboxService;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
+import ffdd.opsconsole.shared.security.TreasuryCoverageAccess;
 import ffdd.opsconsole.treasury.domain.TreasuryLedgerRepository;
+import ffdd.opsconsole.treasury.facade.TreasuryCoverageFacade;
+import ffdd.opsconsole.treasury.facade.TreasuryCoverageSnapshot.Projection;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.security.MessageDigest;
@@ -27,6 +30,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,12 +39,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class D1BankOrderService {
     private static final Set<String> STATUSES = Set.of("CREATING", "AWAITING_PAYMENT", "UNKNOWN", "FAILED",
             "PROCESSING", "EXPIRED", "CREDITED", "CANCELLED", "RETURNED", "RECEIPT_REVIEW",
@@ -63,6 +70,7 @@ public class D1BankOrderService {
     private final HdPayProperties properties;
     private final ObjectMapper json;
     private final Clock clock;
+    private final TreasuryCoverageFacade coverage;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ApiResult<Map<String, Object>> list(String paymentRail, String status, String keyword,
@@ -86,9 +94,18 @@ public class D1BankOrderService {
         LocalDateTime asOf = LocalDateTime.now(clock);
         long total = orders.countOrders(rail, state, settlement, search.isEmpty() ? null : search, asOf);
         long manualReviewCount = orders.countOrders(rail, state, "MANUAL_REVIEW", search.isEmpty() ? null : search, asOf);
-        List<Map<String, Object>> records = orders.listOrders(
-                rail, state, settlement, search.isEmpty() ? null : search, asOf, size, (int) offset)
-                .stream().map(this::project).toList();
+        boolean canReadCoverage = TreasuryCoverageAccess.canRead();
+        Projection coverageProjection = null;
+        List<Map<String, Object>> records = new ArrayList<>();
+        for (var source : orders.listOrders(
+                rail, state, settlement, search.isEmpty() ? null : search, asOf, size, (int) offset)) {
+            var row = project(source);
+            if (canReadCoverage && Boolean.TRUE.equals(row.get("manualCreditAllowed"))) {
+                if (coverageProjection == null) coverageProjection = readCoverageProjection();
+                row.put("manualCreditCoverage", manualCreditCoverage(source, coverageProjection));
+            }
+            records.add(row);
+        }
         return ApiResult.ok(Map.of("records", records, "pageNum", page, "pageSize", size,
                 "total", total, "manualReviewCount", manualReviewCount,
                 "source", "nx_vietqr_intent", "asOf", asOf));
@@ -249,9 +266,37 @@ public class D1BankOrderService {
         row.remove("openReceiptCount");
         row.remove("bankReceiptCount");
         row.remove("reusableReceiptCount");
+        row.remove("manualCreditPendingUsdt");
+        row.remove("manualCreditWalletPresent");
         row.remove("settlementFactCount");
         row.remove("bankAccountActive");
         return row;
+    }
+
+    private Projection readCoverageProjection() {
+        try {
+            return coverage.projection();
+        } catch (DataAccessException unavailable) {
+            log.warn("D1 manual credit coverage read failed", unavailable);
+            return Projection.UNAVAILABLE;
+        }
+    }
+
+    private Map<String, Object> manualCreditCoverage(Map<String, Object> order, Projection snapshot) {
+        BigDecimal projectedPct = null;
+        if (snapshot.currentPct() != null && flag(order.get("manualCreditWalletPresent"))) {
+            BigDecimal amount = (BigDecimal) order.get("requestedUsdt");
+            if (number(order.get("bankReceiptCount")) == 0) {
+                projectedPct = snapshot.after(amount, amount);
+            } else if (order.get("manualCreditPendingUsdt") instanceof BigDecimal pending) {
+                // The receipt stays in reserve as CREDITED and leaves the pending liability.
+                projectedPct = snapshot.after(BigDecimal.ZERO, amount.subtract(pending));
+            }
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("currentPct", snapshot.currentPct());
+        result.put("projectedPct", projectedPct);
+        return result;
     }
 
     private String blockReason(Map<String, Object> intent, Map<String, Object> provider) {

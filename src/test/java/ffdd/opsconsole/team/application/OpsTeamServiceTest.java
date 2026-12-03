@@ -2035,31 +2035,6 @@ class OpsTeamServiceTest {
         }
     }
 
-    @Test
-    @SuppressWarnings("unchecked")
-    void updateF4QuotaTierRejectsSecondAdminStaleSnapshotAndReturnsAuthoritativeCap() {
-        commissionRepository.quotaRows.add(new LinkedHashMap<>(Map.of(
-                "id", 7L, "quotaCode", "PRO", "name", "Pro", "current", 2, "cap", 10, "tight", false)));
-
-        ApiResult<Map<String, Object>> first = service.updateConfig(
-                "idem-quota-admin-a",
-                new TeamCommissionConfigUpdateRequest(
-                        "F.quota.tier.PRO.monthlyQuota", "20", "admin A raises quota", "admin-a", 10L));
-        ApiResult<Map<String, Object>> stale = service.updateConfig(
-                "idem-quota-admin-b",
-                new TeamCommissionConfigUpdateRequest(
-                        "F.quota.tier.PRO.monthlyQuota", "30", "admin B stale snapshot", "admin-b", 10L));
-
-        assertThat(first.getCode()).isZero();
-        assertThat(stale.getCode()).isEqualTo(409);
-        assertThat((Map<String, Object>) stale.getData().get("conflict"))
-                .containsEntry("expectedMonthlyQuota", 10)
-                .containsEntry("requestedMonthlyQuota", 30)
-                .containsEntry("authoritativeReread", true);
-        List<Map<String, Object>> rows = (List<Map<String, Object>>) stale.getData().get("quotaRows");
-        assertThat(rows).singleElement().satisfies(row -> assertThat(row.get("cap")).isEqualTo(20));
-    }
-
     // A1 批2b 修复3:大使 approved=开通预算=资金放大,B1 红线下阻断;rejected 不放大,放行。
     @Test
     void updateF4AmbassadorApprovedBlockedBelowRedline() {

@@ -855,7 +855,8 @@ class HdPayCallbackSettlementSpringTransactionMySqlIntegrationTest {
                 template.getMapper(HdPayOrderMapper.class), template.getMapper(AppVietQrIntentMapper.class),
                 template.getMapper(VietnamPaymentMapper.class), evidence,
                 new MybatisTreasuryLedgerRepository(template.getMapper(TreasuryLedgerMapper.class), outbox, ffdd.opsconsole.treasury.application.SupportCommissionTestCapture.real(template,tx.getDataSource(),json)),
-                idem, outbox, audit, properties, json, Clock.systemUTC()), D1BankOrderService.class, tx);
+                idem, outbox, audit, properties, json, Clock.systemUTC(),
+                mock(ffdd.opsconsole.treasury.facade.TreasuryCoverageFacade.class)), D1BankOrderService.class, tx);
     }
 
     private AdminIdempotencyService idempotencyService(SqlSessionTemplate template, DataSourceTransactionManager tx) {

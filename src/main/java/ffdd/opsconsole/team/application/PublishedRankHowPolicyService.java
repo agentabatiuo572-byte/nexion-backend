@@ -1,7 +1,9 @@
 package ffdd.opsconsole.team.application;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.NumericNode;
 import ffdd.opsconsole.content.application.PublishedContentSnapshot;
 import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -101,17 +103,26 @@ public class PublishedRankHowPolicyService {
 
         Map<String, Object> previous = PublishedContentSnapshot.published(before);
         if (previous.isEmpty()) return;
-        String version = text(defaultPublication.get("version"));
-
-        var result = update(version, "PUBLISHED", map(defaultPublication.get("locales")), revision(before), B155_REASON);
+        var result = publishShippedDefault(revision(before), B155_REASON);
         if (result.getCode() != 0) {
             throw new IllegalStateException("RANK_HOW_B155_PUBLICATION_FAILED: " + result.getMessage());
         }
     }
 
+    /** Startup callers hold the configuration lock in their transaction. */
+    ApiResult<Map<String, Object>> publishShippedDefault(long expectedRevision, String reason) {
+        return write(text(defaultPublication.get("version")), "PUBLISHED", map(defaultPublication.get("locales")),
+                expectedRevision, reason, false);
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public ApiResult<Map<String, Object>> update(String version, String status, Map<String, Object> locales,
                                                   Long expectedRevision, String reason) {
+        return write(version, status, locales, expectedRevision, reason, "PUBLISHED".equals(status));
+    }
+
+    private ApiResult<Map<String, Object>> write(String version, String status, Map<String, Object> locales,
+                                                 Long expectedRevision, String reason, boolean publishSavedDraft) {
         if (version == null || version.isBlank() || version.length() > 64
                 || (!"PUBLISHED".equals(status) && !"DRAFT".equals(status))
                 || locales == null || locales.isEmpty() || locales.size()>10
@@ -127,9 +138,16 @@ public class PublishedRankHowPolicyService {
         try {
             Map<String,Object> before=read(true);
             long currentRevision=revision(before);
-            if(currentRevision!=expectedRevision)return ApiResult.fail(409,"RANK_HOW_POLICY_VERSION_CONFLICT");
+            String normalizedVersion = version.trim();
+            if (currentRevision != expectedRevision || (publishSavedDraft
+                    && (!"DRAFT".equals(before.get("status")) || !normalizedVersion.equals(before.get("version"))
+                        || !sameLocales(before.get("locales"), locales)))) {
+                return ApiResult.fail(409, "RANK_HOW_POLICY_VERSION_CONFLICT");
+            }
             Map<String, Object> document = new LinkedHashMap<>();
-            document.put("version", version.trim()); document.put("status", status); document.put("locales", locales);
+            document.put("version", publishSavedDraft ? before.get("version") : normalizedVersion);
+            document.put("status", status);
+            document.put("locales", publishSavedDraft ? before.get("locales") : locales);
             document.put("revision",currentRevision+1);
             PublishedContentSnapshot.retainPublished(document, before);
             String serialized=mapper.writeValueAsString(document);
@@ -142,10 +160,21 @@ public class PublishedRankHowPolicyService {
                     .actorUsername(systemPublication ? "development-baseline" : null)
                     .resourceType("PUBLISHED_CONTENT").resourceId(CONFIG_KEY).result("SUCCESS").riskLevel("MEDIUM")
                     .detail(Map.of("beforeRevision",currentRevision,"afterRevision",currentRevision+1,
-                            "status",status,"version",version.trim(),"reason",reason.trim())).build());
+                            "status",status,"version",normalizedVersion,"reason",reason.trim())).build());
             return ApiResult.ok(PublishedContentSnapshot.admin(document));
         } catch (RuntimeException ex) { throw ex; }
         catch (Exception ex) { return ApiResult.fail(422, "RANK_HOW_POLICY_INVALID"); }
+    }
+
+    private boolean sameLocales(Object saved, Map<String, Object> submitted) {
+        JsonNode savedLocales = mapper.valueToTree(saved);
+        JsonNode submittedLocales = mapper.valueToTree(submitted);
+        return savedLocales.equals((left, right) -> {
+            if (left instanceof NumericNode a && right instanceof NumericNode b && !a.isNaN() && !b.isNaN()) {
+                return a.decimalValue().compareTo(b.decimalValue());
+            }
+            return left.equals(right) ? 0 : 1;
+        }, submittedLocales);
     }
 
     private boolean validPolicy(Map<String, Object> policy) {
@@ -163,7 +192,7 @@ public class PublishedRankHowPolicyService {
         return true;
     }
 
-    /** Operations edit from the shipped default; revision 0 lets the first publish pass the CAS check. */
+    /** Operations edit from the shipped default; revision 0 lets them save the first draft. */
     private Map<String, Object> defaultAdminDocument() {
         Map<String, Object> document = parse(defaultPolicy);
         document.put("revision", 0);

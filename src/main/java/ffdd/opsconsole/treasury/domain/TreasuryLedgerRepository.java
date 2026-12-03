@@ -190,8 +190,8 @@ public interface TreasuryLedgerRepository {
 
     default List<TreasuryLedgerBillView> pageLedgerBills(
             String type, Long userId, String keyword, String bizNo, String status,
-            LocalDateTime from, LocalDateTime to, int pageSize, int offset) {
-        return pageLedgerBills(type, userId, keyword, bizNo, pageSize, offset);
+            LocalDateTime from, LocalDateTime to, int pageSize, long offset) {
+        return pageLedgerBills(type, userId, keyword, bizNo, pageSize, Math.toIntExact(offset));
     }
 
     List<TreasuryLedgerBillView> userLedgerRows(Long userId, int limit);

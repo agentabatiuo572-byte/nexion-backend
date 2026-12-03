@@ -55,6 +55,14 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
     String APP_TEXT_TRIM_CHARACTERS = "[\\x{0009}-\\x{000D}\\x{0020}\\x{00A0}\\x{1680}\\x{2000}-\\x{200A}"
             + "\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}\\x{FEFF}]";
     String APP_TEXT_TRIM_REGEX = "^" + APP_TEXT_TRIM_CHARACTERS + "+|" + APP_TEXT_TRIM_CHARACTERS + "+$";
+    String CHINESE_INTERFACE_ENABLED = """
+            COALESCE((
+                SELECT CASE WHEN JSON_VALID(config_value) THEN JSON_CONTAINS(config_value, JSON_QUOTE('zh')) ELSE 0 END
+                  FROM nx_config_item
+                 WHERE config_key = 'platform.experience.interface_languages' AND status = 1 AND is_deleted = 0
+                 LIMIT 1
+            ), 0)
+            """;
 
     @Insert("""
             <script>
@@ -125,12 +133,9 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
                    0, 'QUEUED', 0, #{now}, #{now}, #{now}, 0
                FROM nx_user u
               CROSS JOIN (
-                  SELECT COALESCE((
-                      SELECT CASE WHEN JSON_VALID(config_value) THEN JSON_CONTAINS(config_value, JSON_QUOTE('zh')) ELSE 0 END
-                        FROM nx_config_item
-                       WHERE config_key = 'platform.experience.interface_languages' AND status = 1 AND is_deleted = 0
-                       LIMIT 1
-                  ), 0) AS chinese_enabled
+                  SELECT
+            """ + CHINESE_INTERFACE_ENABLED + """
+                  AS chinese_enabled
               ) locale_policy
               LEFT JOIN nx_user_preference pref
                 ON pref.user_id = u.id AND pref.is_deleted = 0
@@ -452,6 +457,16 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
             @Param("priority") String priority,
             @Param("limit") int limit,
             @Param("category") String category);
+
+    @Select("""
+            SELECT CASE
+                   WHEN LOWER(SUBSTRING_INDEX(REPLACE(TRIM(language), '_', '-'), '-', 1)) = 'zh' AND NOT
+            """ + CHINESE_INTERFACE_ENABLED + """
+                   THEN 'en' ELSE REPLACE(TRIM(language), '_', '-') END
+              FROM nx_user
+             WHERE id = #{userId} AND is_deleted = 0
+            """)
+    String notificationReaderLanguage(@Param("userId") Long userId);
 
     record NotificationPageRow(Long id,String kind,String priority,String title,String body,String ctaLabel,String ctaHref,
                                LocalDateTime createdAt,LocalDateTime readAt,String earningReceiptNo,BigDecimal earningUsdt,

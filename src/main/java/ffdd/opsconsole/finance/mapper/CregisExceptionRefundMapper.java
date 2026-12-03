@@ -28,7 +28,11 @@ public interface CregisExceptionRefundMapper extends BaseMapper<Object> {
 
     @Select("SELECT mode,fee_usdt feeUsdt,version FROM nx_cregis_exception_refund_policy WHERE project_id=#{project}")
     Map<String,Object> policy(long project);
-    @Insert("INSERT IGNORE INTO nx_cregis_exception_refund_policy(project_id) VALUES(#{project})") int ensurePolicy(long project);
+    @Insert("""
+            INSERT INTO nx_cregis_exception_refund_policy(project_id) VALUES(#{project})
+            ON DUPLICATE KEY UPDATE project_id=nx_cregis_exception_refund_policy.project_id
+            """)
+    int ensurePolicy(long project);
     @Insert("""
         INSERT INTO nx_cregis_exception_refund_policy(project_id,mode,fee_usdt,version)
         SELECT #{project},'PLATFORM_PAYS',0,1
@@ -41,6 +45,11 @@ public interface CregisExceptionRefundMapper extends BaseMapper<Object> {
     @Select("SELECT mode,fee_usdt feeUsdt,version FROM nx_cregis_exception_refund_policy WHERE project_id=#{project} FOR UPDATE")
     @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE)
     Map<String,Object> lockPolicy(long project);
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_cregis_exception_refund_policy_case
+                           WHERE project_id=#{project} AND state='MAKER_DONE')
+            """)
+    boolean hasPendingPolicyCase(long project);
     @Insert("INSERT INTO nx_cregis_exception_refund_policy_case(project_id,expected_policy_version,mode,fee_usdt,maker_id,state,reason) VALUES(#{project},#{version},#{mode},#{fee},#{actor},'MAKER_DONE',#{reason})")
     int proposePolicy(@Param("project") long project,@Param("version") long version,@Param("mode") String mode,
                       @Param("fee") java.math.BigDecimal fee,@Param("actor") long actor,@Param("reason") String reason);
