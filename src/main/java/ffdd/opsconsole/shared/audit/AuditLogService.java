@@ -805,8 +805,10 @@ public class AuditLogService {
             String actor = settlementActor.get(entry.getKey());
             String approver = operationId != null && actor != null && actors != null
                     && actors.size() == 1 && actors.contains(actor) ? names.get(actor) : null;
-            String proposer = approver == null ? null : names.get(proposers.get(operationId));
+            String proposerUsername = proposers.get(operationId);
+            String proposer = approver == null ? null : names.get(proposerUsername);
             result.put(entry.getKey(), new H8SettlementBatch(trace, proposer, approver,
+                    proposer == null ? null : proposerUsername, approver == null ? null : actor,
                     List.copyOf(siblings), true));
         }
         return result;
@@ -829,5 +831,6 @@ public class AuditLogService {
     }
 
     public record H8SettlementBatch(String traceId, String proposerName, String approverName,
+                                    String proposerAccount, String approverAccount,
                                     List<String> settlementNos, boolean complete) { }
 }

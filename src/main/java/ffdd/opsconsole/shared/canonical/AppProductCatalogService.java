@@ -299,7 +299,7 @@ public class AppProductCatalogService {
         item.put("videoUrl", approvedProductVideoUrl(target));
         item.put("productType", productType);
         item.put("inventoryMode", target.inventoryMode());
-        item.put("stock", ProductInventoryMode.isUnlimited(target.inventoryMode()) ? null : target.stock());
+        item.put("stock", displayedStock(target));
         item.put("features", StorefrontSeriesRepresentatives.features(objectMapper, target.featuresJson()));
         item.put("ai", ai(target));
         item.put("status", "active");
@@ -318,6 +318,13 @@ public class AppProductCatalogService {
         item.put("purchaseBlocked", purchaseStatus.blockedReason() != null);
         item.put("purchaseBlockedReason", purchaseStatus.blockedReason());
         return item;
+    }
+
+    private static Integer displayedStock(AppTradeinMapper.CatalogTargetProduct target) {
+        if (ProductInventoryMode.isUnlimited(target.inventoryMode())) return null;
+        int stock = target.stock();
+        int step = stock >= 1_000_000 ? 100_000 : stock >= 10_000 ? 1_000 : stock >= 100 ? 100 : 1;
+        return stock - stock % step;
     }
 
     private String catalogLocale(Long userId, String requestedLanguage) {

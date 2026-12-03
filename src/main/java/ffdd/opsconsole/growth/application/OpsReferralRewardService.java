@@ -181,9 +181,11 @@ public class OpsReferralRewardService {
                 publicRow.put("frozenCount", frozenByTrace.computeIfAbsent(batch.traceId(),
                         ignored -> mapper.countHoldsBySettlementNos(batch.settlementNos())));
             }
-            boolean automaticRow = "AUTO".equals(publicRow.get("trigger"));
-            publicRow.put("proposerName", automaticRow || batch == null ? null : batch.proposerName());
-            publicRow.put("approverName", automaticRow || batch == null ? null : batch.approverName());
+            boolean showActors = batch != null && !"AUTO".equals(publicRow.get("trigger"));
+            publicRow.put("proposerName", showActors ? batch.proposerName() : null);
+            publicRow.put("approverName", showActors ? batch.approverName() : null);
+            publicRow.put("proposerAccount", showActors ? batch.proposerAccount() : null);
+            publicRow.put("approverAccount", showActors ? batch.approverAccount() : null);
             return publicRow;
         }).toList();
         String nextCursor = hasMore && !fetched.isEmpty()
