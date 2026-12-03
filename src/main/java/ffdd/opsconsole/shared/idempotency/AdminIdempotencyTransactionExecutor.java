@@ -359,7 +359,8 @@ public class AdminIdempotencyTransactionExecutor {
                 return Claim.replayed(readJson(record.getResponseJson(), responseType));
             }
         }
-        if ((conversationSendScope(record.getScope()) || AdminIdempotencyService.salaryClaimReceiptScope(record.getScope())
+        if ((conversationSendScope(record.getScope()) || AdminIdempotencyService.m3ChangeReceiptScope(record.getScope())
+                || AdminIdempotencyService.salaryClaimReceiptScope(record.getScope())
                 || AdminIdempotencyService.trialLifecycleReceiptScope(record.getScope()))
                 && STATUS_FAILED.equals(record.getStatus())
                 && StringUtils.hasText(record.getResponseJson())) {

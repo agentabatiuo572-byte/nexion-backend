@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -23,6 +24,14 @@ import org.springframework.util.StringUtils;
 @Slf4j
 public class AdminIdempotencyService {
     private static final Duration DEFAULT_TTL = Duration.ofHours(24);
+    private static final Set<String> M3_CHANGE_SCOPES = Set.of(
+            "M3_CONVERSATION_STATUS", "M3_CONVERSATION_ARCHIVE", "M3_CONVERSATION_ARCHIVE_BATCH",
+            "M3_CUSTOMER_TAG_ADD", "M3_CUSTOMER_TAG_REMOVE", "M3_CUSTOMER_NOTE_ADD", "M3_CUSTOMER_NOTE_REMOVE");
+
+    public static boolean m3ChangeReceiptScope(String scope) {
+        int actorSeparator = scope.indexOf(':');
+        return actorSeparator > 0 && M3_CHANGE_SCOPES.contains(scope.substring(0, actorSeparator));
+    }
     /** Must stay aligned with nx_admin_idempotency_record.idempotency_key VARCHAR(128). */
     private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 128;
     private final AdminIdempotencyTransactionExecutor transactionExecutor;

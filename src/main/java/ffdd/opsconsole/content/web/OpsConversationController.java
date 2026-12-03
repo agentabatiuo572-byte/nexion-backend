@@ -1,6 +1,7 @@
 package ffdd.opsconsole.content.web;
 
 import ffdd.opsconsole.common.api.OpsAdminApi;
+import ffdd.opsconsole.common.api.OpsErrorCode;
 import ffdd.opsconsole.content.application.ConversationMessageEvent;
 import ffdd.opsconsole.content.application.OpsConversationService;
 import ffdd.opsconsole.content.application.ProductionSupportPathGuard;
@@ -20,6 +21,8 @@ import ffdd.opsconsole.content.dto.CustomerNoteRequest;
 import ffdd.opsconsole.content.dto.CustomerTagRequest;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
+import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.shared.idempotency.AdminCommandBusinessRejection;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -27,12 +30,15 @@ import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -48,6 +54,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping(OpsAdminApi.ADMIN_PREFIX + "/content/conversations")
 @RequiredArgsConstructor
 public class OpsConversationController {
+    static final String CHANGE_REJECTION_TYPE = "M3_CONVERSATION_CHANGE_REJECTED";
+
     private final OpsConversationService conversationService;
     private final ffdd.opsconsole.content.application.SupportSessionService sessions;
     private final ffdd.opsconsole.content.application.SupportOwnershipService ownership;
@@ -75,6 +83,61 @@ public class OpsConversationController {
         } catch (OpsConversationService.ConversationStateConflictException ignored) {
             return ApiResult.fail(ffdd.opsconsole.common.api.OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(),
                     ffdd.opsconsole.common.api.OpsErrorCode.INVALID_STATE_TRANSITION.name());
+        }
+    }
+
+    private <T> ApiResult<T> executeConversationChange(String scope, String conversationNo, String key, String hash,
+                                                       Supplier<ApiResult<T>> action) {
+        long customer = ownership.conversationCustomer(conversationNo);
+        ownership.requireWriter(customer, true);
+        return executeConversationChange(scope, List.of(customer), key, hash, action);
+    }
+
+    private <T> ApiResult<T> executeConversationChange(String scope, List<Long> customers, String key, String hash,
+                                                       Supplier<ApiResult<T>> action) {
+        ApiResult<T> result = executeCommand(scope, key, hash, () -> {
+            ApiResult<T> reply;
+            try {
+                reply = action.get();
+            } catch (OpsConversationService.ConversationStateConflictException conflict) {
+                throw new ConversationChangeRejected(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(),
+                        OpsErrorCode.INVALID_STATE_TRANSITION.name(), customers, false);
+            } catch (BizException rejected) {
+                if (!customers.isEmpty() && rejected.getCode() >= 400 && rejected.getCode() < 500
+                        && rejected.errorData() == null) {
+                    throw new ConversationChangeRejected(rejected.getCode(), rejected.getMessage(), customers, true);
+                }
+                throw rejected;
+            }
+            if (!customers.isEmpty() && reply.getCode() >= 400 && reply.getCode() < 500) {
+                throw new ConversationChangeRejected(reply.getCode(), reply.getMessage(), customers, false);
+            }
+            return reply;
+        });
+        if (result.getData() instanceof Map<?, ?> receipt
+                && CHANGE_REJECTION_TYPE.equals(receipt.get("receiptType"))) {
+            if (Boolean.TRUE.equals(receipt.get("httpFailure"))) {
+                throw new BizException(result.getCode(), result.getMessage());
+            }
+            return ApiResult.fail(result.getCode(), result.getMessage());
+        }
+        return result;
+    }
+
+    @ExceptionHandler(ConversationChangeRejected.class)
+    public ApiResult<Void> handleConversationChangeRejected(ConversationChangeRejected rejected,
+                                                            HttpServletResponse response) {
+        if (rejected.httpFailure) response.setStatus(rejected.getCode());
+        return ApiResult.fail(rejected.getCode(), rejected.getMessage());
+    }
+
+    static final class ConversationChangeRejected extends AdminCommandBusinessRejection {
+        private final boolean httpFailure;
+
+        ConversationChangeRejected(int code, String reason, List<Long> customers, boolean httpFailure) {
+            super(code, reason, ApiResult.fail(code, reason, Map.of("receiptType", CHANGE_REJECTION_TYPE,
+                    "customerIds", customers, "httpFailure", httpFailure)));
+            this.httpFailure = httpFailure;
         }
     }
 
@@ -230,9 +293,11 @@ public class OpsConversationController {
     public ApiResult<List<ContentConversationView>> archiveBatch(
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody ConversationArchiveBatchRequest request) {
-        if(request!=null && request.conversationNos()!=null) ownership.lockWriters(request.conversationNos().stream()
-                .map(ownership::conversationCustomer));
-        return executeCommand("M3_CONVERSATION_ARCHIVE_BATCH", idempotencyKey, requestHash(String.valueOf(request)), () -> {
+        List<Long> customers = request == null || request.conversationNos() == null ? List.of()
+                : request.conversationNos().stream().map(ownership::conversationCustomer).distinct().sorted().toList();
+        ownership.lockWriters(customers.stream());
+        return executeConversationChange("M3_CONVERSATION_ARCHIVE_BATCH", customers, idempotencyKey,
+                requestHash(String.valueOf(request)), () -> {
             ApiResult<List<ContentConversationView>> result = conversationService.archiveBatch(idempotencyKey, request);
             if (result.getData() != null) result.getData().forEach(view -> publishStatus(view, "ARCHIVED"));
             return result;
@@ -277,8 +342,7 @@ public class OpsConversationController {
             @PathVariable String conversationNo,
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody ConversationStatusRequest request) {
-        ownership.writeConversation(conversationNo,true);
-        return executeCommand("M3_CONVERSATION_STATUS", idempotencyKey, requestHash(conversationNo, String.valueOf(request)), () -> {
+        return executeConversationChange("M3_CONVERSATION_STATUS", conversationNo, idempotencyKey, requestHash(conversationNo, String.valueOf(request)), () -> {
             ApiResult<ContentConversationView> result = conversationService.updateStatus(conversationNo, idempotencyKey, request);
             publishStatus(result.getData(), "STATUS_UPDATE");
             return result;
@@ -292,8 +356,7 @@ public class OpsConversationController {
             @PathVariable String conversationNo,
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody ConversationArchiveRequest request) {
-        ownership.writeConversation(conversationNo,true);
-        return executeCommand("M3_CONVERSATION_ARCHIVE", idempotencyKey, requestHash(conversationNo, String.valueOf(request)), () -> {
+        return executeConversationChange("M3_CONVERSATION_ARCHIVE", conversationNo, idempotencyKey, requestHash(conversationNo, String.valueOf(request)), () -> {
             ApiResult<ContentConversationView> result = conversationService.archive(conversationNo, idempotencyKey, request);
             publishStatus(result.getData(), "ARCHIVED");
             return result;
@@ -352,8 +415,7 @@ public class OpsConversationController {
             @PathVariable String conversationNo,
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody CustomerTagRequest request) {
-        ownership.writeConversation(conversationNo,true);
-        return executeCommand("M3_CUSTOMER_TAG_ADD", idempotencyKey, requestHash(conversationNo, String.valueOf(request)), () -> conversationService.addCustomTag(conversationNo, idempotencyKey, request));
+        return executeConversationChange("M3_CUSTOMER_TAG_ADD", conversationNo, idempotencyKey, requestHash(conversationNo, String.valueOf(request)), () -> conversationService.addCustomTag(conversationNo, idempotencyKey, request));
     }
 
     // 移除客户标签 — M3 即时会话台 写
@@ -363,8 +425,7 @@ public class OpsConversationController {
             @PathVariable String conversationNo,
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody CustomerTagRequest request) {
-        ownership.writeConversation(conversationNo,true);
-        return executeCommand("M3_CUSTOMER_TAG_REMOVE", idempotencyKey, requestHash(conversationNo, String.valueOf(request)), () -> conversationService.removeCustomTag(conversationNo, idempotencyKey, request));
+        return executeConversationChange("M3_CUSTOMER_TAG_REMOVE", conversationNo, idempotencyKey, requestHash(conversationNo, String.valueOf(request)), () -> conversationService.removeCustomTag(conversationNo, idempotencyKey, request));
     }
 
     // 添加客户备注 — M3 即时会话台 写
@@ -374,8 +435,7 @@ public class OpsConversationController {
             @PathVariable String conversationNo,
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody CustomerNoteRequest request) {
-        ownership.writeConversation(conversationNo,true);
-        return executeCommand("M3_CUSTOMER_NOTE_ADD", idempotencyKey, requestHash(conversationNo, String.valueOf(request)), () -> conversationService.addNote(conversationNo, idempotencyKey, request));
+        return executeConversationChange("M3_CUSTOMER_NOTE_ADD", conversationNo, idempotencyKey, requestHash(conversationNo, String.valueOf(request)), () -> conversationService.addNote(conversationNo, idempotencyKey, request));
     }
 
     // 移除客户备注 — M3 即时会话台 写
@@ -386,8 +446,7 @@ public class OpsConversationController {
             @PathVariable Long noteId,
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody CustomerNoteRemoveRequest request) {
-        ownership.writeConversation(conversationNo,true);
-        return executeCommand("M3_CUSTOMER_NOTE_REMOVE", idempotencyKey, requestHash(conversationNo, String.valueOf(noteId), String.valueOf(request)), () -> conversationService.removeNote(conversationNo, noteId, idempotencyKey, request));
+        return executeConversationChange("M3_CUSTOMER_NOTE_REMOVE", conversationNo, idempotencyKey, requestHash(conversationNo, String.valueOf(noteId), String.valueOf(request)), () -> conversationService.removeNote(conversationNo, noteId, idempotencyKey, request));
     }
 
     /* ============ ConversationMessageEvent 发布辅助 ============ */

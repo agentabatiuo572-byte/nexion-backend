@@ -1762,9 +1762,18 @@ public class OpsAuditCenterService {
                     storeSkuCreateResult(ticket, sku);
                 }
                 if (TeamFundApproval.isSettlement(cmd) && replayResult.getData() instanceof SettlementResult settlement) {
-                    ticket.setAfterValue((settlement.replayed() ? "此结算日已有结果" :
-                            "已结算 " + settlement.amountUsdt().stripTrailingZeros().toPlainString() + " USDT")
-                            + " · 奖励记录 " + settlement.commissionEventId());
+                    Long eventId = settlement.commissionEventId();
+                    String summary;
+                    if (settlement.replayed()) {
+                        summary = "此结算日已有结果";
+                    } else if (eventId != null) {
+                        summary = "已结算 " + settlement.amountUsdt().stripTrailingZeros().toPlainString() + " USDT";
+                    } else if ("F3_PLATFORM_CAP_ZERO".equals(settlement.reason())) {
+                        summary = "本次未结算（平台封顶为 0）";
+                    } else {
+                        summary = "本次未结算" + (StringUtils.hasText(settlement.reason()) ? " · " + settlement.reason() : "");
+                    }
+                    ticket.setAfterValue(eventId == null ? summary : summary + " · 奖励记录 " + eventId);
                 }
                 if ("F".equalsIgnoreCase(cmd.domain()) && "f_reward_payout_action".equalsIgnoreCase(cmd.op())) {
                     String f1After = f1RewardPayoutAfterValue(replayResult.getData());

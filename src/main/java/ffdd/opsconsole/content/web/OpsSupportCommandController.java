@@ -7,6 +7,7 @@ import ffdd.opsconsole.content.application.SupportOwnershipService;
 import ffdd.opsconsole.content.application.SupportUnboundPolicyService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.idempotency.mapper.AdminIdempotencyRecordMapper;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
@@ -132,8 +133,12 @@ public class OpsSupportCommandController {
         if(receipt.getScope().startsWith("SUPPORT_RANDOM:")) return ApiResult.ok(random.recover(key));
         boolean send = receipt.getScope().equals("M3_CONVERSATION_REPLY:"+actor)
                 || receipt.getScope().equals("M3_CONVERSATION_INITIATE:"+actor);
-        boolean rolledBackSend = send && "FAILED".equals(receipt.getStatus()) && receipt.getResponseJson()!=null;
-        if(!"SUCCEEDED".equals(receipt.getStatus()) && !rolledBackSend) return ApiResult.ok(Map.of("status",receipt.getStatus()));
+        boolean conversationChange = AdminIdempotencyService.m3ChangeReceiptScope(receipt.getScope());
+        boolean retainedFailure = (send || conversationChange) && "FAILED".equals(receipt.getStatus())
+                && receipt.getResponseJson() != null;
+        if (!"SUCCEEDED".equals(receipt.getStatus()) && !retainedFailure) {
+            return ApiResult.ok(Map.of("status", receipt.getStatus()));
+        }
         JsonNode response=json.readTree(receipt.getResponseJson());
         JsonNode rejection=response.path("data");
         if(send && ffdd.opsconsole.content.application.SupportSessionService.SEND_REJECTION_RECEIPT
@@ -160,7 +165,32 @@ public class OpsSupportCommandController {
                     "clientMessageId",rejection.path("clientMessageId").textValue(),
                     "businessCode",code.intValue(),"businessReason",response.path("message").textValue()));
         }
-        if (rolledBackSend) return ApiResult.ok(Map.of("status", receipt.getStatus()));
+        if (conversationChange) {
+            if (OpsConversationController.CHANGE_REJECTION_TYPE.equals(rejection.path("receiptType").asText())) {
+                JsonNode code = response.path("code");
+                JsonNode reason = response.path("message");
+                JsonNode targetCustomers = rejection.path("customerIds");
+                if (!code.isIntegralNumber() || !code.canConvertToInt()
+                        || code.intValue() < 400 || code.intValue() >= 500 || !reason.isTextual()
+                        || !targetCustomers.isArray() || targetCustomers.isEmpty()) {
+                    throw new BizException(409, "SUPPORT_COMMAND_RESULT_INVALID");
+                }
+                Set<Long> customers = new TreeSet<>();
+                for (JsonNode customer : targetCustomers) {
+                    if (!customer.isIntegralNumber() || !customer.canConvertToLong() || customer.longValue() <= 0) {
+                        throw new BizException(409, "SUPPORT_COMMAND_RESULT_INVALID");
+                    }
+                    customers.add(customer.longValue());
+                }
+                customers.forEach(ownership::lockCustomer);
+                customers.forEach(ownership::requireRead);
+                return ApiResult.ok(Map.of("status", "FAILED", "resultType", receipt.getScope().split(":")[0],
+                        "rejection", Map.of("executed", false, "code", code.intValue(), "reason", reason.textValue())));
+            }
+            // Legacy failure envelopes contain no target linking the refusal to the current read scope.
+            if (response.path("code").asInt() != 0) return ApiResult.ok(Map.of("status", "UNKNOWN"));
+        }
+        if (retainedFailure) return ApiResult.ok(Map.of("status", receipt.getStatus()));
         Set<Long> customers=new TreeSet<>();
         collect(response.path("data"),customers);
         customers.forEach(ownership::lockCustomer);
