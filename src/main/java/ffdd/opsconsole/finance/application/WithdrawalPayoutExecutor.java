@@ -42,8 +42,8 @@ public class WithdrawalPayoutExecutor {
     @Scheduled(fixedDelayString = "${nexion.finance.withdrawal-payout-poll-ms:30000}")
     public synchronized void process() {
         CregisProperties.Mode mode = router.mode();
-        // The local gateway is an acceptance probe only. It must never consume real wallet orders.
-        if (mode == CregisProperties.Mode.LOCAL_SANDBOX) return;
+        // The local gateway is an acceptance probe. Disabled mode has no payouts to claim.
+        if (mode == CregisProperties.Mode.LOCAL_SANDBOX || mode == CregisProperties.Mode.DISABLED) return;
         if (mode == CregisProperties.Mode.PROVIDER) {
             for (var expired : mapper.expiredProviderAttempts(LocalDateTime.now(BusinessCalendar.STORAGE_ZONE), 50))
                 finalizer.orphaned(expired,expired.providerCid(),"provider","CREGIS_SUBMISSION_UNKNOWN");

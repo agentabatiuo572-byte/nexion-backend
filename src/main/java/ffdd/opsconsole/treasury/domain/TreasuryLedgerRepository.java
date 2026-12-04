@@ -158,6 +158,12 @@ public interface TreasuryLedgerRepository {
         refundWithdrawal(withdrawalNo, userId, amount, asset, reason);
     }
 
+    /** Returns a verified, undispatched reservation after D2 transitions the locked order to REFUNDED. */
+    default void refundFrozenWithdrawal(
+            String withdrawalNo, Long userId, BigDecimal amount, String asset, BigDecimal nexBurned, String reason) {
+        throw new UnsupportedOperationException("FROZEN_WITHDRAWAL_REFUND_WRITER_NOT_IMPLEMENTED");
+    }
+
     default void recordTopupReserve(String paymentNo, BigDecimal amountUsd, String eventId) {
         throw new UnsupportedOperationException("TOPUP_RESERVE_WRITER_NOT_IMPLEMENTED");
     }

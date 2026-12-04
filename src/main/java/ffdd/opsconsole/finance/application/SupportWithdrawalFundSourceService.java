@@ -6,7 +6,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.finance.domain.SupportFundAllocation.Account;
 import ffdd.opsconsole.finance.domain.SupportFundAllocation.Action;
 import ffdd.opsconsole.finance.domain.SupportFundAllocation.Event;
+import ffdd.opsconsole.finance.domain.WithdrawalOrderView;
 import ffdd.opsconsole.finance.facade.SupportFundJournalFacade;
+import ffdd.opsconsole.finance.hdpay.AllPayPayoutGateway;
+import ffdd.opsconsole.finance.mapper.BankWithdrawalMapper;
 import ffdd.opsconsole.finance.mapper.SupportFundJournalMapper;
 import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper;
 import java.math.BigDecimal;
@@ -18,6 +21,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 /** Records actual withdrawal cash revisions; missing old fund lots remain unknown. */
 @Service
@@ -47,6 +51,79 @@ public class SupportWithdrawalFundSourceService {
         if(!(order.get("amount") instanceof Number) || !(order.get("nexBurned") instanceof Number))return false;
         if(!same(order.get("amount"),gross) || !same(order.get("nexBurned"),nz(nex)))throw failure("ORDER_IDENTITY_MISMATCH");
         return cashReservation(order, mapper.fundReservationLedgers(withdrawalNo));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public String refundCloseBlockedReason(WithdrawalOrderView order, BankWithdrawalMapper.Order bank) {
+        String no = order.withdrawalNo();
+        var facts = mapper.lockFrozenRefundFacts(no, operationKey(no, "CONFIRM"), operationKey(no, "RETURN"));
+        String blocked = frozenRefundFactsBlock(order, bank, facts);
+        if (blocked != null) return blocked;
+        var original = mapper.fundOrder(no);
+        if (original == null || !no.equals(original.get("withdrawalNo")) || number(original, "userId") != order.userId()
+                || !same(original.get("amount"), order.amount()) || !same(original.get("nexBurned"), nz(order.nexBurned()))) {
+            return "RESERVATION_UNPROVEN";
+        }
+        return cashReservation(original, mapper.fundReservationLedgers(no)) ? null : "RESERVATION_UNPROVEN";
+    }
+
+    static String frozenRefundFactsBlock(WithdrawalOrderView order, BankWithdrawalMapper.Order bank,
+                                         WithdrawalPayoutMapper.FrozenRefundFacts facts) {
+        if (facts == null || !Objects.equals(facts.userId(), order.userId()) || !Objects.equals(facts.chain(), order.chain())
+                || D2WithdrawalStateMachine.next(facts.status(), "REFUND_CLOSE") == null) {
+            return "INVALID_STATE_TRANSITION";
+        }
+        String accountPrevious = D2WithdrawalStateMachine.canonical(facts.accountPreviousStatus());
+        String reviewPrevious = D2WithdrawalStateMachine.canonical(facts.reviewPreviousStatus());
+        if ("USDT-ERC20".equals(facts.chain()) && ("DEAD".equals(facts.accountPreviousStatus())
+                || "DEAD".equals(facts.reviewPreviousStatus())
+                || "ERC20_CONFIRMATION_LOST".equals(facts.lastBroadcastError())
+                || "ERC20_CONFIRMATION_LOST".equals(facts.preFreezeReason())
+                || "ERC20_CONFIRMATION_LOST".equals(facts.failureReason())
+                || ("TX_ORPHANED".equals(accountPrevious) || "TX_ORPHANED".equals(reviewPrevious))
+                        && StringUtils.hasText(facts.txid()))) {
+            return "ERC20_CONFIRMATION_LOST";
+        }
+        if ("PAYOUT_EVIDENCE_CONFLICT".equals(facts.lastBroadcastError())
+                || (facts.lastBroadcastError() != null && facts.lastBroadcastError().startsWith("CREGIS_FAILURE_WITH_TXID_STATUS_"))) {
+            return "PAYOUT_EVIDENCE_CONFLICT";
+        }
+        boolean bankRail = "BANK-VND".equals(facts.chain());
+        if (bankRail) {
+            if (bank == null || !order.withdrawalNo().equals(bank.withdrawalNo()) || !Objects.equals(facts.userId(), bank.userId())
+                    || !AllPayPayoutGateway.SOURCE.equals(bank.provider())) {
+                return "RESERVATION_UNPROVEN";
+            }
+            if ("MANUAL_REVIEW".equals(bank.state())) return "BANK_MANUAL_REVIEW";
+            if (!"READY".equals(bank.state()) || bank.providerOrderId() != null || bank.providerStatus() != null) {
+                return "WAITING_BANK_RESULT";
+            }
+        } else {
+            if (!WithdrawalCompliancePolicy.supports(facts.chain())) return "RESERVATION_UNPROVEN";
+            if (facts.providerCid() != null) return "WAITING_CREGIS_RESULT";
+            if ("provider".equals(facts.payoutSource())) return "CREGIS_CID_MISSING";
+        }
+        // A completed local retry with Cregis disabled can leave attempts without any provider evidence.
+        boolean disabledCregisRetry = !bankRail && "CREGIS_PROVIDER_DISABLED".equals(facts.lastBroadcastError());
+        Set<String> payoutStates = Set.of("PROCESSING", "SENT", "TX_ORPHANED", "CONFIRMED", "TX_FAILED", "REFUNDED");
+        if (StringUtils.hasText(facts.payoutSource()) || facts.providerCid() != null || facts.payoutLedger()
+                || facts.payoutCallback() || facts.submittedAt() != null || facts.completedAt() != null
+                || facts.failedAt() != null || facts.broadcastDeadAt() != null
+                || facts.payoutLeaseUntil() != null || StringUtils.hasText(facts.txid())
+                || (!disabledCregisRetry && facts.attempts() != null && facts.attempts() != 0)
+                || payoutStates.contains(accountPrevious) || payoutStates.contains(reviewPrevious)) {
+            return "PAYOUT_EVIDENCE_CONFLICT";
+        }
+        if (!"USDT".equals(facts.asset()) || !facts.asset().equals(order.asset()) || order.amount() == null
+                || !StringUtils.hasText(order.targetAddress()) || facts.refundLedger() || facts.settledFund()) {
+            return "RESERVATION_UNPROVEN";
+        }
+        return null;
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean closeFrozenRefund(String withdrawalNo, Long userId, String reason) {
+        return mapper.closeFrozenRefund(withdrawalNo, userId, reason) == 1;
     }
 
     @Transactional(propagation = Propagation.MANDATORY)

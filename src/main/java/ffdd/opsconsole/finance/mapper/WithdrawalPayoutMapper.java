@@ -103,6 +103,50 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
     List<java.util.Map<String,Object>> fundSubmissionAudits(@Param("withdrawalNo") String withdrawalNo);
 
     @Select("""
+            SELECT w.user_id userId,w.status,w.chain,w.asset,w.d5_payout_source payoutSource,w.d5_provider_cid providerCid,
+                   w.c2_previous_status accountPreviousStatus,w.d2_previous_status reviewPreviousStatus,
+                   w.chain_broadcast_attempts attempts,w.chain_tx_hash txid,w.chain_submitted_at submittedAt,
+                   w.completed_at completedAt,w.failed_at failedAt,w.broadcast_dead_at broadcastDeadAt,
+                   w.d5_payout_lease_until payoutLeaseUntil,
+                   w.failure_reason failureReason,w.d2_pre_freeze_reason preFreezeReason,w.last_broadcast_error lastBroadcastError,
+                   EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no FOR SHARE) payoutLedger,
+                   (EXISTS(SELECT 1 FROM nx_withdrawal_payout_callback_inbox i WHERE i.withdrawal_no=w.withdrawal_no FOR SHARE)
+                       OR (w.chain='BANK-VND' AND EXISTS(SELECT 1 FROM nx_hdpay_payout_callback b
+                           WHERE b.withdrawal_no=w.withdrawal_no FOR SHARE))) payoutCallback,
+                   EXISTS(SELECT 1 FROM nx_wallet_ledger r WHERE r.biz_no IN (
+                       CONCAT('D2-REFUND-',w.withdrawal_no),CONCAT('D2-NEX-REFUND-',w.withdrawal_no),
+                       CONCAT('D2-REFUND-',SHA2(w.withdrawal_no,256)),CONCAT('D2-NEX-REFUND-',SHA2(w.withdrawal_no,256)),
+                       CONCAT(w.withdrawal_no,':PAYOUT:USDT:REFUND'),CONCAT(w.withdrawal_no,':PAYOUT:NEX:REFUND'))
+                       FOR SHARE) refundLedger,
+                   EXISTS(SELECT 1 FROM nx_support_fund_operation f WHERE f.op_key IN (#{confirmKey},#{returnKey}) FOR SHARE) settledFund
+              FROM nx_withdrawal_order w
+             WHERE w.withdrawal_no=#{withdrawalNo} AND w.is_deleted=0
+             FOR UPDATE
+            """)
+    @org.apache.ibatis.annotations.Options(useCache=false, flushCache=org.apache.ibatis.annotations.Options.FlushCachePolicy.TRUE)
+    FrozenRefundFacts lockFrozenRefundFacts(@Param("withdrawalNo") String withdrawalNo,
+                                            @Param("confirmKey") String confirmKey, @Param("returnKey") String returnKey);
+
+    @Update("""
+            UPDATE nx_withdrawal_order
+               SET status='REFUNDED',failure_reason=#{reason},c2_frozen_by_user_status=0,c2_previous_status=NULL,
+                   d2_hold_until=NULL,d2_lifecycle_owner=NULL,d2_freeze_period=NULL,d2_previous_status=NULL,
+                   d2_pre_freeze_reason=NULL,next_broadcast_at=NULL,d5_payout_lease_until=NULL,
+                   d2_version=d2_version+1,updated_at=CURRENT_TIMESTAMP
+             WHERE withdrawal_no=#{withdrawalNo} AND user_id=#{userId} AND status='FROZEN' AND is_deleted=0
+            """)
+    int closeFrozenRefund(@Param("withdrawalNo") String withdrawalNo, @Param("userId") Long userId,
+                          @Param("reason") String reason);
+
+    record FrozenRefundFacts(Long userId, String status, String chain, String asset, String payoutSource,
+                             Long providerCid, String accountPreviousStatus, String reviewPreviousStatus,
+                             Integer attempts, String txid, LocalDateTime submittedAt, LocalDateTime completedAt,
+                             LocalDateTime failedAt, LocalDateTime broadcastDeadAt,
+                             LocalDateTime payoutLeaseUntil, String failureReason, String preFreezeReason,
+                             String lastBroadcastError, boolean payoutLedger, boolean payoutCallback,
+                             boolean refundLedger, boolean settledFund) {}
+
+    @Select("""
             SELECT withdrawal_no withdrawalNo,user_id userId,chain,target_address targetAddress,
                    amount,d2_net_receive netReceive,d2_nex_burned nexBurned,
                    CASE WHEN status='FROZEN' AND c2_frozen_by_user_status=1 AND d5_payout_source='provider'

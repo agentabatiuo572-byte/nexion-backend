@@ -11,6 +11,14 @@ final class WithdrawalSettlementEventContract {
         boolean confirmed = "withdraw.confirmed".equals(event);
         if (!confirmed && !"withdraw.refunded".equals(event)) return;
         boolean bank = "BANK-VND".equals(payload.path("rail").asText());
+        if (!confirmed && "REFUNDED".equals(payload.path("state").asText())) {
+            require(!payload.has("provider") && !payload.has("provider_order_id") && !payload.has("chain_tx_hash")
+                    && positive(payload.path("amount")) && "USDT".equals(payload.path("currency").asText())
+                    && text(payload, "operator") && text(payload, "reason") && text(payload, "address_hash"));
+            require(bank ? positive(payload.path("amount_vnd")) : !payload.has("rail") && !payload.has("amount_vnd"));
+            requireRefundRisk(payload);
+            return;
+        }
         if (!bank) {
             // Legacy chain producers omit rail; a bank proof must never substitute for a chain hash.
             require(!payload.has("rail") && !payload.has("provider") && !payload.has("provider_order_id")
@@ -29,10 +37,14 @@ final class WithdrawalSettlementEventContract {
             require("CONFIRMED".equals(payload.path("state").asText()) && text(payload, "confirmed_at"));
         } else {
             require("FAILED".equals(payload.path("state").asText()) && text(payload, "address_hash"));
-            boolean scored = payload.path("risk_score").isNumber();
-            require(scored ? !payload.has("risk_score_status")
-                    : !payload.has("risk_score") && "UNAVAILABLE".equals(payload.path("risk_score_status").asText()));
+            requireRefundRisk(payload);
         }
+    }
+
+    private static void requireRefundRisk(JsonNode payload) {
+        boolean scored = payload.path("risk_score").isNumber();
+        require(scored ? !payload.has("risk_score_status")
+                : !payload.has("risk_score") && "UNAVAILABLE".equals(payload.path("risk_score_status").asText()));
     }
 
     private static boolean text(JsonNode node, String field) {

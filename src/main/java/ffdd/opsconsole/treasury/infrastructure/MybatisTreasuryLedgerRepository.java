@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Repository
@@ -356,6 +357,19 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
             String asset,
             BigDecimal nexBurned,
             String reason) {
+        refundWithdrawal(withdrawalNo, userId, amount, asset, nexBurned, reason, false);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void refundFrozenWithdrawal(
+            String withdrawalNo, Long userId, BigDecimal amount, String asset, BigDecimal nexBurned, String reason) {
+        refundWithdrawal(withdrawalNo, userId, amount, asset, nexBurned, reason, true);
+    }
+
+    private void refundWithdrawal(
+            String withdrawalNo, Long userId, BigDecimal amount, String asset, BigDecimal nexBurned, String reason,
+            boolean frozenClose) {
         if (!"USDT".equalsIgnoreCase(trim(asset))) {
             throw new IllegalStateException("WITHDRAWAL_REFUND_ASSET_UNSUPPORTED");
         }
@@ -371,15 +385,27 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
         if (order == null || !java.util.Objects.equals(userId, order.userId()) || order.amount() == null
                 || order.amount().compareTo(safeAmount) != 0)
             throw new IllegalStateException("WITHDRAWAL_REFUND_ORDER_MISMATCH");
-        if (java.util.Set.of("USDT-BEP20","USDT-ERC20","USDT-TRC20").contains(order.chain())) {
-            WalletLedgerEntity manualRefund = mapper.findLedgerEntry(
-                    compactKey("D2-REFUND-", safeBiz(withdrawalNo), 96), "USDT", "IN");
+        boolean crypto = java.util.Set.of("USDT-BEP20", "USDT-ERC20", "USDT-TRC20").contains(order.chain());
+        String key = safeBiz(withdrawalNo);
+        String refundNo = compactKey("D2-REFUND-", key, 96);
+        String nexRefundNo = compactKey("D2-NEX-REFUND-", key, 96);
+        if (frozenClose || crypto) {
+            WalletLedgerEntity manualRefund = mapper.findLedgerEntry(refundNo, "USDT", "IN");
             if (manualRefund != null) {
                 assertSameLedgerFingerprint(manualRefund, userId, "WITHDRAW_REFUND", safeAmount, "SUCCESS", trim(reason));
                 throw new BizException(409, "WITHDRAWAL_ALREADY_REFUNDED");
             }
         }
-        if (java.util.Set.of("USDT-BEP20","USDT-ERC20","USDT-TRC20").contains(order.chain())) {
+        if (frozenClose) {
+            if (!"REFUNDED".equals(order.status()) || !(crypto || "BANK-VND".equals(order.chain()))) {
+                throw new IllegalStateException("FROZEN_WITHDRAWAL_REFUND_STATE_INVALID");
+            }
+            if (mapper.findLedgerEntry(nexRefundNo, "UVT", "IN") != null
+                    || mapper.findLedgerEntry(withdrawalNo + ":PAYOUT:NEX:REFUND", "UVT", "IN") != null) {
+                throw new BizException(409, "WITHDRAWAL_ALREADY_REFUNDED");
+            }
+            reverseFrozenWithdrawalReserve(key, safeAmount, reason);
+        } else if (crypto) {
             if (!("REVIEW_REJECTED".equals(order.status()) || "REFUNDED".equals(order.status()))
                     || (order.txid() != null && !order.txid().isBlank())
                     || (order.payoutSource() != null && !order.payoutSource().isBlank()))
@@ -387,13 +413,15 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
             returnBep20Reserve(withdrawalNo, order, safeAmount, LocalDateTime.now(),
                     "REVIEW_REJECTED".equals(order.status()));
         }
-        BigDecimal usdtBefore = actualUserBalance(userId, "USDT").orElse(BigDecimal.ZERO);
-        BigDecimal nexBefore = actualUserBalance(userId, "UVT").orElse(BigDecimal.ZERO);
+        BigDecimal usdtBefore = frozenClose ? mapper.lockCommissionWallet(userId, "USDT")
+                : actualUserBalance(userId, "USDT").orElse(BigDecimal.ZERO);
+        BigDecimal nexBefore = frozenClose ? mapper.lockCommissionWallet(userId, "UVT")
+                : actualUserBalance(userId, "UVT").orElse(BigDecimal.ZERO);
         if (mapper.releasePendingWithdrawalWithNex(userId, safeAmount, safeNexBurned) != 1) {
             throw new IllegalStateException("WITHDRAWAL_PENDING_FUNDS_INCONSISTENT");
         }
         insertImmutableLedgerEntry(
-                compactKey("D2-REFUND-", safeBiz(withdrawalNo), 96),
+                refundNo,
                 userId,
                 "WITHDRAW_REFUND",
                 "USDT",
@@ -404,7 +432,7 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
                 trim(reason));
         if (safeNexBurned.signum() > 0) {
             insertImmutableLedgerEntry(
-                    compactKey("D2-NEX-REFUND-", safeBiz(withdrawalNo), 96),
+                    nexRefundNo,
                     userId,
                     "WITHDRAW_FEE_OFFSET_REFUND",
                     "UVT",
@@ -413,6 +441,25 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
                     nexBefore.add(safeNexBurned),
                     "SUCCESS",
                     trim(reason));
+        }
+    }
+
+    private void reverseFrozenWithdrawalReserve(String key, BigDecimal amount, String reason) {
+        String reserveNo = compactKey("RSV-WD-", key, 64), voucherNo = compactKey("WD-", key, 96);
+        String reversalNo = compactKey("RSV-WD-REV-", key, 64), reversalVoucher = compactKey("WD-REV-", key, 96);
+        var original = mapper.lockReserveEntries(reserveNo, voucherNo);
+        var reversal = mapper.lockReserveEntries(reversalNo, reversalVoucher);
+        if (original.isEmpty() && reversal.isEmpty()) return;
+
+        requireReserveEntry(original, reserveNo, voucherNo, "OUT", amount, null);
+        String evidence = "reverse:" + voucherNo;
+        if (!reversal.isEmpty()) {
+            requireReserveEntry(reversal, reversalNo, reversalVoucher, "IN", amount, evidence);
+            return;
+        }
+        if (mapper.insertTopupReserveEntry(reversalNo, reversalVoucher, "IN", amount,
+                trim(reason), "d2-refund-close", evidence) != 1) {
+            throw new IllegalStateException("FROZEN_WITHDRAWAL_RESERVE_RETURN_WRITE_FAILED");
         }
     }
 

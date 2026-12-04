@@ -868,7 +868,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                 .contains(order.withdrawalNo());
     }
 
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public ApiResult<WithdrawalOrderView> reviewWithdrawal(
             String withdrawalNo,
             String idempotencyKey,
@@ -877,7 +877,8 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         if (guard != null) {
             return guard;
         }
-        if ("CLOSE".equalsIgnoreCase(request.action().trim()) && !isD2RoleAllowed("CLOSE", false)) {
+        String action = request.action().trim().toUpperCase(Locale.ROOT);
+        if (Set.of("CLOSE", "REFUND_CLOSE").contains(action) && !isD2RoleAllowed(action, false)) {
             return ApiResult.fail(403, "WITHDRAWAL_ROLE_NOT_ALLOWED");
         }
         if (isWithdrawalLockedByA2(withdrawalNo.trim())) {
@@ -1133,6 +1134,9 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         if ("CLOSE".equals(action)) {
             return closeReturnedWithdrawal(order, idempotencyKey, request);
         }
+        if ("REFUND_CLOSE".equals(action)) {
+            return refundAndCloseFrozenWithdrawal(order, idempotencyKey, request);
+        }
         D2CurrentRisk currentRisk = null;
         WithdrawalCompliancePolicy compliance = null;
         boolean strongReview = false;
@@ -1317,6 +1321,57 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                         "from", D2WithdrawalStateMachine.canonical(order.status()), "to", newStatus,
                         "reason", request.reason().trim(), "idempotencyKey", idempotencyKey));
         return ApiResult.ok(updated);
+    }
+
+    private ApiResult<WithdrawalOrderView> refundAndCloseFrozenWithdrawal(
+            WithdrawalOrderView order, String idempotencyKey, WithdrawalReviewRequest request) {
+        String no = order.withdrawalNo();
+        withdrawalPayoutFinalizer.lockCashCustomer(order.userId());
+        var eligibility = refundCloseEligibility(order);
+        if (eligibility.blockedReason() != null) return ApiResult.fail(409, eligibility.blockedReason());
+        String reason = request.reason().trim();
+        String operator = AdminActorResolver.resolve(request.operator());
+        if (!withdrawalFunds.closeFrozenRefund(no, order.userId(), reason)) {
+            return ApiResult.fail(409, "WITHDRAWAL_STATE_CONFLICT");
+        }
+        var returnBefore = withdrawalFunds.begin(order.userId());
+        treasuryLedgerRepository.refundFrozenWithdrawal(no, order.userId(), order.amount(), order.asset(),
+                order.nexBurned(), reason);
+        withdrawalFunds.returned(returnBefore, no);
+        auditRequired("D2_WITHDRAWAL_REVIEW_REFUND_CLOSE", "WITHDRAWAL", no, operator, Map.of(
+                "from", D2WithdrawalStateMachine.FROZEN, "to", D2WithdrawalStateMachine.REFUNDED,
+                "reason", reason, "idempotencyKey", idempotencyKey));
+        var payload = linked("withdrawal_id", no, "user_id", order.userId(), "amount", order.amount(),
+                "currency", order.asset(), "state", D2WithdrawalStateMachine.REFUNDED, "operator", operator,
+                "reason", reason, "address_hash", sha256(trimToEmpty(order.targetAddress())));
+        if (order.riskScore() == null) payload.put("risk_score_status", "UNAVAILABLE");
+        else payload.put("risk_score", order.riskScore());
+        if (eligibility.bankAmountVnd() != null) {
+            payload.put("rail", "BANK-VND");
+            payload.put("amount_vnd", eligibility.bankAmountVnd());
+        }
+        eventOutboxService.publish("WITHDRAWAL", no, "withdraw.refunded", payload);
+        return ApiResult.ok(withdrawalRepository.findByWithdrawalNo(no)
+                .orElseThrow(() -> new BizException(409, "WITHDRAWAL_RELOAD_FAILED")));
+    }
+
+    private record RefundCloseEligibility(String blockedReason, BigDecimal bankAmountVnd) {}
+
+    private RefundCloseEligibility refundCloseEligibility(WithdrawalOrderView order) {
+        String no = order.withdrawalNo();
+        boolean bankRail = "BANK-VND".equals(order.chain());
+        // Native bank admission takes the cash owner and bank suborder before updating the main order.
+        var bank = bankRail ? bankWithdrawalMapper.lockOrder(no) : null;
+        String blocked = withdrawalFunds.refundCloseBlockedReason(order, bank);
+        if (blocked != null || !bankRail) return new RefundCloseEligibility(blocked, null);
+        var quote = bankWithdrawalMapper.lockQuote(bank.quoteNo(), order.userId());
+        if (quote == null || !no.equals(quote.withdrawalNo()) || !order.userId().equals(quote.userId())
+                || quote.amountVnd() == null || quote.amountVnd().signum() <= 0
+                || quote.amountUsdt().compareTo(order.amount()) != 0 || quote.feeUsdt().compareTo(order.actualFee()) != 0
+                || quote.netUsdt().compareTo(order.netReceive()) != 0) {
+            return new RefundCloseEligibility("RESERVATION_UNPROVEN", null);
+        }
+        return new RefundCloseEligibility(null, quote.amountVnd());
     }
 
     /** Releases due lifecycles. H1 low-risk fast-track is re-evaluated, never blindly restored. */
@@ -1990,6 +2045,9 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         String role = trimToEmpty(operatorRoleResolver.resolveCode()).toUpperCase(Locale.ROOT);
         if ("CLOSE".equals(action)) {
             return Set.of("FINANCE_LEAD", "SUPER_ADMIN").contains(role);
+        }
+        if ("REFUND_CLOSE".equals(action)) {
+            return Set.of("FINANCE_LEAD", "RISK_LEAD", "SUPER_ADMIN").contains(role);
         }
         if (!StringUtils.hasText(role)) {
             // Endpoint authorization remains the first gate. Blank role is only expected for direct-construction

@@ -15,25 +15,29 @@ public class D2WithdrawalAuthorization {
 
     public boolean canBatch(Authentication authentication, WithdrawalBatchReviewRequest request) {
         return request != null
-                && !"CLOSE".equalsIgnoreCase(request.action() == null ? "" : request.action().trim())
+                && !java.util.Set.of("CLOSE", "REFUND_CLOSE").contains(normalize(request.action()))
                 && has(authentication, "finance_d2_withdrawal_batch")
                 && has(authentication, permission(request.action()));
     }
 
     private String permission(String action) {
-        return switch (action == null ? "" : action.trim().toUpperCase(Locale.ROOT)) {
+        return switch (normalize(action)) {
             case "APPROVE" -> "finance_d2_withdrawal_approve";
             case "DELAY" -> "finance_d2_withdrawal_delay";
             case "FREEZE" -> "finance_d2_withdrawal_freeze";
-            case "UNFREEZE" -> "finance_d2_withdrawal_unfreeze";
+            case "UNFREEZE", "REFUND_CLOSE" -> "finance_d2_withdrawal_unfreeze";
             case "REJECT" -> "finance_d2_withdrawal_reject";
             case "REFUND", "CLOSE" -> "finance_d2_withdrawal_refund";
-            default -> "D2_ACTION_INVALID";
+            default -> null;
         };
     }
 
+    private String normalize(String action) {
+        return action == null ? "" : action.trim().toUpperCase(Locale.ROOT);
+    }
+
     private boolean has(Authentication authentication, String authority) {
-        return authentication != null
+        return authority != null && authentication != null
                 && authentication.isAuthenticated()
                 && authentication.getAuthorities().stream()
                 .anyMatch(granted -> authority.equals(granted.getAuthority()));
