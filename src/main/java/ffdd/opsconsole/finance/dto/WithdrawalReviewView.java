@@ -1,6 +1,7 @@
 package ffdd.opsconsole.finance.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import ffdd.opsconsole.finance.domain.WithdrawalOrderView;
 import java.math.BigDecimal;
@@ -19,5 +20,31 @@ public record WithdrawalReviewView(
 
     public WithdrawalReviewView withAdvisor(String name, String account) {
         return new WithdrawalReviewView(order, strongReviewThresholdUsdt, addressVerificationRequired, name, account);
+    }
+
+    @JsonProperty
+    public boolean frozenByAccount() {
+        return order.accountFreezeTakeover();
+    }
+
+    @JsonProperty
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    public String frozenSource() {
+        if (!frozenByAccount()) return null;
+        if (order.accountFreezeSource() == null) return "UNKNOWN";
+        return switch (order.accountFreezeSource()) {
+            case "C2_DIRECT" -> "C2";
+            case "K1_MULTI_ACCOUNT_CLUSTER" -> "K1_CLUSTER";
+            case "CREGIS_DEPOSIT_INCIDENT" -> "DEPOSIT_INCIDENT";
+            default -> "UNKNOWN";
+        };
+    }
+
+    @JsonProperty
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    public String depositIncidentKind() {
+        if (!frozenByAccount() || !"CREGIS_DEPOSIT_INCIDENT".equals(order.accountFreezeSource())) return null;
+        String reason = order.accountFreezeReason();
+        return "REORG_INVESTIGATING".equals(reason) || "PROVIDER_CONFLICT_HOLD".equals(reason) ? reason : null;
     }
 }

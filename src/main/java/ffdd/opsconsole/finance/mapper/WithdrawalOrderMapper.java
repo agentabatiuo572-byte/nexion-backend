@@ -13,6 +13,11 @@ import org.apache.ibatis.annotations.Update;
 
 public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity> {
     String NOT_HELD_BY_ACCOUNT_FREEZE = " COALESCE(c2_frozen_by_user_status, 0) = 0 ";
+    String D2_ACCOUNT_FREEZE_COLUMNS = """
+                   CASE WHEN w.status = 'FROZEN' AND w.c2_frozen_by_user_status = 1 THEN 1 ELSE 0 END AS accountFreezeTakeover,
+                   u.c2_freeze_source AS accountFreezeSource,
+                   u.c2_freeze_reason AS accountFreezeReason
+            """;
     String SUPPORT_PROCESSING_WITHDRAWAL_STATUSES =
             "('SUBMITTED','PENDING','REVIEW_PENDING','REVIEWING','EXTENDED_HOLD','DELAYED',"
                     + "'REVIEW_PASSED','PENDING_CHAIN','PROCESSING','SENT','CHAIN_SUBMITTED') ";
@@ -279,7 +284,8 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                    w.d2_network_fee_rate AS networkFeeRate,
                    w.d2_network_fee_min AS networkFeeMin,
                    w.d2_network_fee_max AS networkFeeMax,
-                   w.d2_network_fee AS networkFee
+                   w.d2_network_fee AS networkFee,
+            """ + D2_ACCOUNT_FREEZE_COLUMNS + """
               FROM nx_withdrawal_order w
               LEFT JOIN nx_user u ON u.id = w.user_id AND u.is_deleted = 0
               LEFT JOIN nx_risk_decision rd ON rd.id = w.risk_decision_id AND rd.is_deleted = 0
@@ -482,7 +488,8 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                    w.d2_network_fee_rate AS networkFeeRate,
                    w.d2_network_fee_min AS networkFeeMin,
                    w.d2_network_fee_max AS networkFeeMax,
-                   w.d2_network_fee AS networkFee
+                   w.d2_network_fee AS networkFee,
+            """ + D2_ACCOUNT_FREEZE_COLUMNS + """
               FROM nx_withdrawal_order w
               LEFT JOIN nx_user u ON u.id = w.user_id AND u.is_deleted = 0
               LEFT JOIN nx_risk_decision rd ON rd.id = w.risk_decision_id AND rd.is_deleted = 0

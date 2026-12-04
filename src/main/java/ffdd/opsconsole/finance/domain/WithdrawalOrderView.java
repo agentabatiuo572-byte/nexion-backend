@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.domain;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
@@ -60,7 +61,10 @@ public record WithdrawalOrderView(
         BigDecimal networkFeeRate,
         BigDecimal networkFeeMin,
         BigDecimal networkFeeMax,
-        BigDecimal networkFee) {
+        BigDecimal networkFee,
+        @JsonIgnore boolean accountFreezeTakeover,
+        @JsonIgnore String accountFreezeSource,
+        @JsonIgnore String accountFreezeReason) {
 
     public WithdrawalOrderView(
             Long id,
@@ -101,7 +105,7 @@ public record WithdrawalOrderView(
                 withdrawalCount24h, statusHistory, auditTrail,
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null, null, null, null,
-                null, null, null, null);
+                null, null, null, null, false, null, null);
     }
 
     public WithdrawalOrderView(
@@ -132,6 +136,6 @@ public record WithdrawalOrderView(
                 null, null, null, null, null, null, null, null, null, null,
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null, null, null, null,
-                null, null, null, null);
+                null, null, null, null, false, null, null);
     }
 }

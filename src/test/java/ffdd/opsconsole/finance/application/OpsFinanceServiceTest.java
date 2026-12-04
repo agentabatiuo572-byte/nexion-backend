@@ -2372,7 +2372,8 @@ class OpsFinanceServiceTest {
                 new BigDecimal("0.40"), new BigDecimal("0.60"), order.amount().subtract(new BigDecimal("0.60")),
                 "10.0.0", holdUntil, owner, period, "REVIEW_PASSED",
                 "LOW", 41, 73, 91, "pass",
-                order.networkFeeRate(), order.networkFeeMin(), order.networkFeeMax(), order.networkFee());
+                order.networkFeeRate(), order.networkFeeMin(), order.networkFeeMax(), order.networkFee(),
+                order.accountFreezeTakeover(), order.accountFreezeSource(), order.accountFreezeReason());
     }
 
     private static final class FakePlatformConfigFacade implements PlatformConfigFacade {
