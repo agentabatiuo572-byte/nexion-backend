@@ -19,6 +19,7 @@ TABLES = {
     "nx_deposit_order": {"amount": "NOT NULL"},
     "nx_treasury_reserve_ledger": {"amount_usd": "NOT NULL DEFAULT 0"},
     "nx_support_payment_attribution": {"amount": "NOT NULL"},
+    "nx_cregis_deposit_delivery": {"gross_amount": "NULL"},
     "nx_cregis_deposit_event": {"gross_amount": "NOT NULL", "net_amount": "NOT NULL"},
     "nx_cregis_exception_source": {"gross_amount": "NOT NULL"},
     "nx_cregis_deposit_incident": {"held_amount": "NOT NULL"},

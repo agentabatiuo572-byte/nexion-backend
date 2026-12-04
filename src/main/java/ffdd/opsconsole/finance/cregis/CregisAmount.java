@@ -10,11 +10,11 @@ final class CregisAmount {
     private CregisAmount() { }
 
     static int reconciliationScale(CregisNetwork network) {
-        return network == CregisNetwork.BEP20 ? 8 : 6;
+        return network.sharesEvmAddress() ? 8 : 6;
     }
 
     static boolean validReconciliationAmount(CregisNetwork network, BigDecimal amount) {
-        return amount.signum() > 0 && amount.scale() <= reconciliationScale(network)
+        return amount != null && amount.signum() > 0 && amount.scale() <= reconciliationScale(network)
                 && (long) amount.precision() - amount.scale() <= 12;
     }
 
