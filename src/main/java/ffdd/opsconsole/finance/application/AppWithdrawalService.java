@@ -340,7 +340,7 @@ public class AppWithdrawalService {
                 "dailyCountResetAt", java.time.Instant.ofEpochMilli(day.resetAt()).toString(), "withdrawalEnabled", withdrawGateEnabled());
     }
 
-    private BigDecimal maximumWithdrawable(Long userId, BigDecimal walletAvailable, BigDecimal ratio, boolean lock) {
+    BigDecimal maximumWithdrawable(Long userId, BigDecimal walletAvailable, BigDecimal ratio, boolean lock) {
         BigDecimal available = safe(walletAvailable).max(BigDecimal.ZERO);
         BigDecimal released = earningsReleaseService == null ? available
                 : lock ? earningsReleaseService.withdrawableAmountForUpdate(userId, available)
@@ -738,7 +738,7 @@ public class AppWithdrawalService {
         }
 
         if (bankQuote == null) postWithdrawalLedgers(
-                withdrawalNo, userId, amount, netReceive, actualNetworkFee, actualPenaltyFee, nexBurned);
+                withdrawalNo, userId, amount, netReceive, actualNetworkFee, actualPenaltyFee, nexBurned, null);
         else {
             if (netReceive.compareTo(bankQuote.netUsdt()) != 0 || netReceive.add(actualFee).compareTo(amount) != 0)
                 throw new BizException(409, "BANK_QUOTE_FEE_MISMATCH");
@@ -859,7 +859,7 @@ public class AppWithdrawalService {
         }
     }
 
-    private BigDecimal validatedBalanceMaxRatio() {
+    BigDecimal validatedBalanceMaxRatio() {
         return validatedBalanceMaxRatio(() -> requiredDecimal("withdrawal.max_balance_pct"));
     }
 
@@ -919,30 +919,35 @@ public class AppWithdrawalService {
                         java.util.stream.Collectors.joining(";"), value -> value.isEmpty() ? null : value));
     }
 
-    private void postWithdrawalLedgers(
+    void postWithdrawalLedgers(
             String withdrawalNo,
             Long userId,
             BigDecimal amount,
             BigDecimal netReceive,
             BigDecimal actualNetworkFee,
             BigDecimal actualPenaltyFee,
-            BigDecimal nexBurned) {
+            BigDecimal nexBurned,
+            WalletRow walletBefore) {
         BigDecimal totalUsdtOut = netReceive.add(actualNetworkFee).add(actualPenaltyFee);
         if (totalUsdtOut.compareTo(amount) != 0) {
             throw new BizException(503, "D5_LEDGER_COMPONENT_INVARIANT_BROKEN");
         }
+        BigDecimal afterPrincipal = walletBefore == null ? null : walletBefore.usdtAvailable().subtract(netReceive);
+        BigDecimal afterNetworkFee = afterPrincipal == null ? null : afterPrincipal.subtract(actualNetworkFee);
+        BigDecimal afterPenaltyFee = afterNetworkFee == null ? null : afterNetworkFee.subtract(actualPenaltyFee);
+        BigDecimal afterNex = walletBefore == null ? null : safe(walletBefore.nexAvailable()).subtract(nexBurned);
         postPositiveLedger(
                 withdrawalNo + ":USDT:PRINCIPAL", userId, "WITHDRAW_NET_PRINCIPAL", "USDT",
-                netReceive, "D2 withdrawal net principal");
+                netReceive, "D2 withdrawal net principal", afterPrincipal);
         postPositiveLedger(
                 withdrawalNo + ":USDT:NETWORK_FEE", userId, "WITHDRAW_NETWORK_FEE", "USDT",
-                actualNetworkFee, "D5 actual network fee after UVT offset");
+                actualNetworkFee, "D5 actual network fee after UVT offset", afterNetworkFee);
         postPositiveLedger(
                 withdrawalNo + ":USDT:PENALTY_FEE", userId, "WITHDRAW_PENALTY_FEE", "USDT",
-                actualPenaltyFee, "H1 actual withdrawal penalty after UVT offset");
+                actualPenaltyFee, "H1 actual withdrawal penalty after UVT offset", afterPenaltyFee);
         postPositiveLedger(
                 withdrawalNo + ":NEX:OFFSET", userId, "WITHDRAW_FEE_OFFSET", "UVT",
-                nexBurned, "D5 UVT fee offset; penalty first, then network fee");
+                nexBurned, "D5 UVT fee offset; penalty first, then network fee", afterNex);
     }
 
     private void postPositiveLedger(
@@ -952,9 +957,18 @@ public class AppWithdrawalService {
             String asset,
             BigDecimal amount,
             String remark) {
+        postPositiveLedger(bizNo, userId, bizType, asset, amount, remark, null);
+    }
+
+    private void postPositiveLedger(String bizNo, Long userId, String bizType, String asset,
+                                    BigDecimal amount, String remark, BigDecimal balanceAfter) {
         if (amount.signum() <= 0) return;
-        ledgerPostingFacade.postLedgerEntry(
-                bizNo, userId, bizType, asset, "OUT", amount, "POSTED", remark);
+        if (balanceAfter == null) {
+            ledgerPostingFacade.postLedgerEntry(bizNo, userId, bizType, asset, "OUT", amount, "POSTED", remark);
+        } else {
+            ledgerPostingFacade.postLedgerEntryWithBalanceAfter(bizNo, userId, bizType, asset, "OUT", amount,
+                    balanceAfter, "POSTED", remark);
+        }
     }
 
     private PolicySnapshot currentPolicy() {

@@ -125,6 +125,11 @@ public interface TreasuryLedgerRepository {
         throw new UnsupportedOperationException("WITHDRAWAL_RESERVE_WRITER_NOT_IMPLEMENTED");
     }
 
+    default void recordWithdrawalReserve(String withdrawalNo, int payoutAttemptNo, BigDecimal amountUsd,
+                                         String reason, String operator, String idempotencyKey) {
+        throw new UnsupportedOperationException("CREGIS_ROUND_RESERVE_NOT_IMPLEMENTED");
+    }
+
     default void settleBankWithdrawalReserve(String withdrawalNo, BigDecimal amountUsd, long providerId, LocalDateTime now) {
         throw new UnsupportedOperationException("BANK_RESERVE_SETTLEMENT_NOT_IMPLEMENTED");
     }
@@ -139,6 +144,10 @@ public interface TreasuryLedgerRepository {
 
     /** Proves the current Cregis round has an unreversed D3 OUT for the gross withdrawal amount. */
     default boolean hasActiveCregisPayoutReserve(String withdrawalNo, int payoutAttemptNo, BigDecimal amountUsd) {
+        return false;
+    }
+
+    default boolean hasActiveCregisPayoutReserveForRead(String withdrawalNo, int payoutAttemptNo, BigDecimal amountUsd) {
         return false;
     }
 
@@ -157,6 +166,11 @@ public interface TreasuryLedgerRepository {
 
     default void refundWithdrawal(String withdrawalNo, Long userId, BigDecimal amount, String asset, String reason) {
         throw new UnsupportedOperationException("WITHDRAWAL_REFUND_WRITER_NOT_IMPLEMENTED");
+    }
+
+    default void refundCregisWithdrawalRound(String withdrawalNo, int payoutAttemptNo, Long userId,
+                                               BigDecimal amount, BigDecimal nexBurned, String reason) {
+        throw new UnsupportedOperationException("CREGIS_ROUND_REFUND_NOT_IMPLEMENTED");
     }
 
     default Set<String> withdrawalRefundReserveProofs(Map<String, BigDecimal> withdrawalAmounts,

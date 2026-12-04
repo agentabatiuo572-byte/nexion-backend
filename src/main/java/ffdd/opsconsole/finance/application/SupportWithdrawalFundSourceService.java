@@ -67,25 +67,36 @@ public class SupportWithdrawalFundSourceService {
         if (payoutAttemptNo == 1) return hasCashReservation(withdrawalNo, customerId, gross, nex);
         if (payoutAttemptNo < 1) return false;
 
-        var order = mapper.fundRoundOrder(withdrawalNo);
+        return hasRoundCashReservation(mapper.fundRoundOrder(withdrawalNo), withdrawalNo, customerId, gross, nex,
+                payoutAttemptNo, true);
+    }
+
+    private boolean hasRoundCashReservation(Map<String,Object> order, String withdrawalNo, long customerId,
+                                            BigDecimal gross, BigDecimal nex, int payoutAttemptNo, boolean lock) {
         if (!matchesRound(order, withdrawalNo, customerId, payoutAttemptNo)) return false;
         if (gross == null || !same(order.get("amount"), gross) || !same(order.get("nexBurned"), nz(nex))) return false;
         String roundKey = roundKey(withdrawalNo, payoutAttemptNo);
-        var ledgers = mapper.fundReservationLedgers(roundKey);
+        var ledgers = lock ? mapper.fundReservationLedgers(roundKey) : mapper.readRoundReservationLedgers(roundKey);
         if (!reservationLedgers(order, ledgers, roundKey)
-                || verifiedRoundReserve(order, ledgers, wallet(customerId), roundKey, payoutAttemptNo) == null) return false;
+                || verifiedRoundReserve(order, ledgers, wallet(customerId, lock), roundKey, payoutAttemptNo, lock) == null)
+            return false;
 
         String reviewKey = "R" + payoutAttemptNo + "-" + withdrawalNo.trim().replaceAll("[^A-Za-z0-9_.-]", "-");
         return !mapper.fundRoundAlreadySettled(withdrawalNo, (String) order.get("providerCid"), roundKey, reviewKey,
-                operationKey(roundKey, "CONFIRM"), operationKey(roundKey, "RETURN"));
+                operationKey(roundKey, "CONFIRM"), operationKey(roundKey, "RETURN"), lock);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
     public String refundCloseBlockedReason(WithdrawalOrderView order, BankWithdrawalMapper.Order bank) {
         String no = order.withdrawalNo();
-        var facts = mapper.lockFrozenRefundFacts(no, operationKey(no, "CONFIRM"), operationKey(no, "RETURN"));
+        var round = mapper.currentAttemptNo(no, true);
+        if (round == null || round < 1) return "INVALID_STATE_TRANSITION";
+        String roundKey = roundKey(no, round);
+        var facts = mapper.lockFrozenRefundFacts(no, operationKey(roundKey, "CONFIRM"), operationKey(roundKey, "RETURN"));
         String blocked = frozenRefundFactsBlock(order, bank, facts);
         if (blocked != null) return blocked;
+        if (round > 1) return hasCashReservation(no, order.userId(), order.amount(), order.nexBurned(), round)
+                ? null : "RESERVATION_UNPROVEN";
         var original = mapper.fundOrder(no);
         return originalReservationMatches(order, original) && cashReservation(original, mapper.fundReservationLedgers(no))
                 ? null : "RESERVATION_UNPROVEN";
@@ -123,9 +134,20 @@ public class SupportWithdrawalFundSourceService {
         if (orders.isEmpty()) return Set.of();
         var numbers = orders.stream().map(WithdrawalOrderView::withdrawalNo).toList();
         var originals = mapper.readFundOrders(numbers);
-        var candidates = orders.stream().filter(order -> originalReservationMatches(order, originals.get(order.withdrawalNo())))
-                .toList();
-        if (candidates.isEmpty()) return Set.of();
+        var candidates = new ArrayList<WithdrawalOrderView>();
+        var proven = new HashSet<String>();
+        for (var order : orders) {
+            String no = order.withdrawalNo();
+            var original = originals.get(no);
+            if (!originalReservationMatches(order, original)) continue;
+            if (number(original, "payoutAttemptNo") > 1) {
+                if (hasRoundCashReservation(original, no, order.userId(), order.amount(), order.nexBurned(),
+                        ((Number) original.get("payoutAttemptNo")).intValue(), false)) proven.add(no);
+            } else {
+                candidates.add(order);
+            }
+        }
+        if (candidates.isEmpty()) return proven;
 
         var ledgers = mapper.readFundReservationLedgers(candidates.stream().map(WithdrawalOrderView::withdrawalNo).toList())
                 .stream().collect(groupingBy(row -> (String) row.get("withdrawalNo")));
@@ -141,7 +163,6 @@ public class SupportWithdrawalFundSourceService {
         var audits = legacyAuditNumbers.isEmpty() ? Map.<String,List<Map<String,Object>>>of()
                 : mapper.readFundSubmissionAudits(legacyAuditNumbers).stream()
                         .collect(groupingBy(row -> (String) row.get("withdrawalNo")));
-        var proven = new HashSet<String>();
         for (var order : candidates) {
             String no = order.withdrawalNo();
             if (cashReservation(originals.get(no), ledgers.getOrDefault(no, List.of()),
@@ -284,7 +305,7 @@ public class SupportWithdrawalFundSourceService {
             if(!matchesRound(order, withdrawalNo, token.customerId(), payoutAttemptNo)
                     || !reservationLedgers(order, ledgers, roundKey)) throw failure("RESERVATION_SOURCE_MISMATCH");
             if(!reserve) {
-                original = verifiedRoundReserve(order, ledgers, token.wallet(), roundKey, payoutAttemptNo);
+                original = verifiedRoundReserve(order, ledgers, token.wallet(), roundKey, payoutAttemptNo, true);
                 if(original==null)throw failure("RESERVATION_SOURCE_MISMATCH");
             }
         } else if(reserve && !cashReservation(order,ledgers)) throw failure("RESERVATION_SOURCE_MISMATCH");
@@ -339,9 +360,11 @@ public class SupportWithdrawalFundSourceService {
     }
 
     private Map<String,Object> verifiedRoundReserve(Map<String,Object> order, List<Map<String,Object>> ledgers,
-                                                  Map<String,Object> currentWallet, String roundKey, int payoutAttemptNo) {
+                                                  Map<String,Object> currentWallet, String roundKey, int payoutAttemptNo,
+                                                  boolean lock) {
+        if (currentWallet == null) return null;
         String reserveKey = operationKey(roundKey,"RESERVE");
-        var original = journal.operation(reserveKey);
+        var original = lock ? journal.operation(reserveKey) : journal.readOperation(reserveKey);
         if(original==null || !reserveKey.equals(original.get("operationKey"))
                 || !ROUND_BUSINESS_TYPE.equals(original.get("businessType")) || !"RESERVE".equals(original.get("phase"))
                 || !SOURCE_TABLE.equals(original.get("sourceTable")) || !ENVIRONMENT.equals(original.get("sourceEnvironment"))
@@ -381,9 +404,15 @@ public class SupportWithdrawalFundSourceService {
             if(incarnation==null || !incarnation.equals(after.get("incarnation")) || revision<1
                     || revision>number(currentWallet,"revision") || number(after,"id")!=number(currentWallet,"id")
                     || number(before,"userId")!=customerId || number(after,"userId")!=customerId
-                    || flag(currentWallet,"sandbox")!=0 || flag(after,"sandbox")!=0 || flag(after,"isDeleted")!=0
-                    || !fund.verifiesBinding(reserveKey,customerId,incarnation,revision)) return null;
-            var trace = cashTrace(before,after,customerId,gross.negate(),nex.negate(),gross);
+                    || flag(currentWallet,"sandbox")!=0 || flag(after,"sandbox")!=0 || flag(after,"isDeleted")!=0)
+                return null;
+            boolean authentic = lock ? fund.verifiesBinding(reserveKey,customerId,incarnation,revision)
+                    : fund.verifiesReadBinding(reserveKey,customerId,incarnation,revision);
+            if (!authentic) return null;
+            long beforeRevision = number(before, "revision");
+            var rows = lock ? journal.journal(incarnation,beforeRevision,revision)
+                    : journal.readJournal(incarnation,beforeRevision,revision);
+            var trace = cashTrace(before,after,customerId,gross.negate(),nex.negate(),gross,rows);
             return matchesNode(proof.path("cashTrace"),traceEvidence(roundKey,events,trace)) ? original : null;
         } catch (IOException | IllegalStateException | IllegalArgumentException malformed) {
             return null;
@@ -521,9 +550,14 @@ public class SupportWithdrawalFundSourceService {
         return cashTrace(before,after,customer,usdt,nex,pending,journal.journal(Objects.toString(before.get("incarnation")),number(before,"revision"),number(after,"revision")));
     }
     private Map<String,Object> wallet(long customer) {
-        var rows=journal.lockWallet(customer);
-        if(rows==null || rows.size()!=1 || number(rows.get(0),"userId")!=customer || flag(rows.get(0),"isDeleted")!=0)throw failure("WALLET_IDENTITY_MISMATCH");
-        return rows.get(0);
+        var wallet = wallet(customer, true);
+        if (wallet == null) throw failure("WALLET_IDENTITY_MISMATCH");
+        return wallet;
+    }
+    private Map<String,Object> wallet(long customer, boolean lock) {
+        var rows = lock ? journal.lockWallet(customer) : journal.readWallet(customer);
+        return rows != null && rows.size() == 1 && number(rows.get(0),"userId") == customer
+                && flag(rows.get(0),"isDeleted") == 0 ? rows.get(0) : null;
     }
     public static String operationKey(String no,String phase) {
         try{return "WITHDRAWAL:"+phase+":"+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(no.getBytes(StandardCharsets.UTF_8)));}

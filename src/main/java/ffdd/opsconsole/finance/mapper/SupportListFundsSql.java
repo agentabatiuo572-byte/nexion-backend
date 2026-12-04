@@ -13,7 +13,7 @@ public final class SupportListFundsSql {
           WHEN 'DEAD' THEN 'TX_ORPHANED' ELSE REPLACE(UPPER(TRIM(COALESCE(w.status,''))), '-', '_')
         END
         """;
-    private static final String REFUND = """
+    private static final String FIRST_REFUND = """
         EXISTS (SELECT 1 FROM nx_wallet_ledger r
           WHERE r.user_id=w.user_id AND r.asset='USDT' AND r.asset=w.asset AND r.direction='IN'
             AND r.amount=w.amount AND r.is_deleted=0
@@ -21,26 +21,58 @@ public final class SupportListFundsSql {
               OR (r.biz_no=CONCAT(w.withdrawal_no,':PAYOUT:USDT:REFUND')
                     AND r.biz_type='WITHDRAW_PAYOUT_REFUND' AND r.status='POSTED' AND r.asset='USDT')))
         """;
+    private static final String CURRENT_CREGIS_ATTEMPT = """
+        EXISTS (SELECT 1 FROM nx_withdrawal_cregis_attempt a
+          WHERE a.withdrawal_no=w.withdrawal_no AND a.payout_attempt_no=w.d5_payout_attempt_no
+            AND a.provider_request_key=w.d5_provider_idempotency_key COLLATE utf8mb4_0900_bin
+            AND a.chain=w.chain AND BINARY a.target_address=BINARY w.target_address
+            AND a.net_receive=w.d2_net_receive AND a.provider_cid &lt;=&gt; w.d5_provider_cid)
+        """;
+    private static final String ROUND_REVIEW_KEY = WithdrawalPayoutMapper.ROUND_REVIEW_KEY;
+    private static final String ROUND_KEY = WithdrawalPayoutMapper.ROUND_WALLET_KEY;
+    private static final String MANUAL_ROUND_REFUND = "(w.d5_payout_source IS NULL AND w.d5_provider_cid IS NULL"
+            + " AND EXISTS (SELECT 1 FROM nx_wallet_ledger r WHERE r.user_id=w.user_id AND r.asset='USDT'"
+            + " AND r.direction='IN' AND r.amount=w.amount AND r.is_deleted=0 AND r.biz_type='WITHDRAW_REFUND' AND r.status='SUCCESS'"
+            + " AND BINARY r.biz_no=BINARY CONCAT('D2-REFUND-',IF(CHAR_LENGTH(" + ROUND_REVIEW_KEY + ")>86,SHA2("
+            + ROUND_REVIEW_KEY + ",256)," + ROUND_REVIEW_KEY + ")))"
+            + " AND (w.d2_nex_burned=0 OR EXISTS (SELECT 1 FROM nx_wallet_ledger r WHERE r.user_id=w.user_id AND r.asset='UVT'"
+            + " AND r.direction='IN' AND r.amount=w.d2_nex_burned AND r.is_deleted=0 AND r.biz_type='WITHDRAW_FEE_OFFSET_REFUND' AND r.status='SUCCESS'"
+            + " AND BINARY r.biz_no=BINARY CONCAT('D2-NEX-REFUND-',IF(CHAR_LENGTH(" + ROUND_REVIEW_KEY + ")>82,SHA2("
+            + ROUND_REVIEW_KEY + ",256)," + ROUND_REVIEW_KEY + ")))))";
+    private static final String CURRENT_REFUND = "(w.d5_payout_attempt_no=1 AND ( (" + STATUS + ")='REFUNDED' OR " + FIRST_REFUND
+            + ")) OR (w.d5_payout_attempt_no>1 AND (" + STATUS + ") IN ('TX_FAILED','REFUNDED','REVIEW_REJECTED','CONFIRMED')"
+            + " AND " + CURRENT_CREGIS_ATTEMPT
+            + " AND EXISTS (SELECT 1 FROM nx_wallet_ledger d WHERE d.user_id=w.user_id AND d.asset='USDT'"
+            + " AND d.biz_type='WITHDRAW_NET_PRINCIPAL' AND d.direction='OUT' AND d.status='POSTED' AND d.is_deleted=0"
+            + " AND d.amount=w.d2_net_receive AND BINARY d.biz_no=BINARY CONCAT(" + ROUND_KEY + ",':USDT:PRINCIPAL'))"
+            + " AND (" + WithdrawalPayoutMapper.CREGIS_RETURNED_PAYOUT + " OR " + MANUAL_ROUND_REFUND + "))";
     private static final String LEGACY_REFUND_EVIDENCE_LOST = """
         EXISTS (SELECT 1 FROM nx_config_item cutover WHERE cutover.config_key='E.catalog.b140.numbered'
           AND cutover.status=1 AND cutover.is_deleted=0 AND cutover.config_value='true'
           AND COALESCE(w.failed_at,w.updated_at,w.created_at)&lt;CONVERT_TZ(cutover.created_at,'+08:00',@@session.time_zone))
         """;
-    private static final String PROVIDER_SUCCESS = """
+    private static final String FIRST_PROVIDER_SUCCESS = """
         EXISTS (SELECT 1 FROM nx_hdpay_payout p WHERE p.withdrawal_no=w.withdrawal_no
           AND p.user_id=w.user_id AND p.state='PAID' AND p.provider_status=3)
         OR EXISTS (SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no
           AND (l.status='PROVIDER_6' OR (l.status='CONFIRMED' AND l.event_type='CALLBACK'
                AND l.amount_usdt=w.d2_net_receive)))
         """;
+    private static final String CURRENT_PROVIDER_SUCCESS = "(w.d5_payout_attempt_no=1 AND (" + FIRST_PROVIDER_SUCCESS + "))"
+            + " OR (w.d5_payout_attempt_no>1 AND w.d5_payout_source='provider' AND " + CURRENT_CREGIS_ATTEMPT
+            + " AND EXISTS (SELECT 1 FROM nx_withdrawal_payout_ledger l"
+            + " WHERE l.withdrawal_no=w.withdrawal_no AND l.provider_cid=w.d5_provider_cid AND l.source='provider'"
+            + " AND (l.status='PROVIDER_6' OR (l.status='CONFIRMED' AND l.event_type='CALLBACK'"
+            + " AND l.amount_usdt=w.d2_net_receive))))";
     static final String STAGE = "CASE WHEN (" + STATUS + ") NOT IN ("
             + "'SUBMITTED','REVIEW_PENDING','EXTENDED_HOLD','REVIEW_PASSED','PROCESSING','SENT','CONFIRMED',"
             + "'REVIEW_REJECTED','ADDRESS_INVALID','TX_FAILED','TX_ORPHANED','REFUNDED','FROZEN') THEN 'UNKNOWN'"
-            + " WHEN ((" + STATUS + ")='CONFIRMED' OR " + PROVIDER_SUCCESS + ") AND "
-            + "((" + STATUS + ")='REFUNDED' OR " + REFUND + ") THEN 'UNKNOWN'"
+            + " WHEN ((" + STATUS + ")='CONFIRMED' OR " + CURRENT_PROVIDER_SUCCESS + ") AND "
+            + "(" + CURRENT_REFUND + ") THEN 'UNKNOWN'"
             + " WHEN (" + STATUS + ")='CONFIRMED' THEN 'SUCCEEDED'"
-            + " WHEN (" + STATUS + ")='REFUNDED' OR " + REFUND + " THEN 'RETURNED'"
-            + " WHEN " + LEGACY_REFUND_EVIDENCE_LOST + " THEN 'UNKNOWN'"
+            + " WHEN " + CURRENT_REFUND + " THEN 'RETURNED'"
+            + " WHEN (" + STATUS + ")='REFUNDED' THEN 'UNKNOWN'"
+            + " WHEN w.d5_payout_attempt_no=1 AND " + LEGACY_REFUND_EVIDENCE_LOST + " THEN 'UNKNOWN'"
             + " ELSE CASE (" + STATUS + ")"
             + " WHEN 'SUBMITTED' THEN 'REVIEW' WHEN 'REVIEW_PENDING' THEN 'REVIEW'"
             + " WHEN 'EXTENDED_HOLD' THEN 'WAITING' WHEN 'REVIEW_PASSED' THEN 'APPROVED'"

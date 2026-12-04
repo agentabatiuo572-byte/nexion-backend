@@ -190,11 +190,20 @@ public class SupportFundJournalBindingService implements SupportFundJournalFacad
     @Transactional(propagation=Propagation.MANDATORY)
     public boolean verifiesBinding(String operationKey, long customerId, String incarnation, long revision) {
         transaction();
-        var operation = mapper.operation(operationKey);
+        return verifiesBinding(operationKey, customerId, incarnation, revision, true);
+    }
+
+    @Override
+    public boolean verifiesReadBinding(String operationKey, long customerId, String incarnation, long revision) {
+        return verifiesBinding(operationKey, customerId, incarnation, revision, false);
+    }
+
+    private boolean verifiesBinding(String operationKey, long customerId, String incarnation, long revision, boolean lock) {
+        var operation = lock ? mapper.operation(operationKey) : mapper.readOperation(operationKey);
         if (operation == null || !operationKey.equals(operation.get("operationKey"))) return false;
         long id = positive(operation, "id");
-        var parties = mapper.parties(id);
-        var legs = mapper.legs(id);
+        var parties = lock ? mapper.parties(id) : mapper.newlyInsertedParties(id);
+        var legs = lock ? mapper.legs(id) : mapper.newlyInsertedLegs(id);
         try {
             if (parties.size() != 1 || number(parties.get(0), "operationId") != id
                     || number(parties.get(0), "customerId") != customerId

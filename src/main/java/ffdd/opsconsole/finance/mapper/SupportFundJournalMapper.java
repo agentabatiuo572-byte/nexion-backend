@@ -14,7 +14,7 @@ public interface SupportFundJournalMapper {
     String WALLET = "SELECT id,user_id userId,usdt_available usdtAvailable,nex_available nexAvailable,"
         + "pending_withdraw pendingWithdraw,cregis_risk_held cregisRiskHeld,version,sandbox,"
         + "is_deleted isDeleted,created_at createdAt,fund_incarnation incarnation,fund_revision revision "
-        + "FROM nx_user_wallet WHERE user_id=#{customerId} ORDER BY id FOR UPDATE";
+        + "FROM nx_user_wallet WHERE user_id=#{customerId} ORDER BY id";
     String JOURNAL = "SELECT id,wallet_incarnation incarnation,revision,observation,"
         + "old_id oldId,new_id newId,old_user_id oldUserId,new_user_id newUserId,"
         + "old_usdt_available oldUsdtAvailable,new_usdt_available newUsdtAvailable,"
@@ -26,12 +26,12 @@ public interface SupportFundJournalMapper {
         + "old_created_at oldCreatedAt,new_created_at newCreatedAt,"
         + "recorded_db_utc recordedDbUtc,protocol_sha256 protocolSha256 "
         + "FROM nx_support_wallet_journal WHERE wallet_incarnation=#{incarnation} "
-        + "AND revision>#{beforeRevision} AND revision<=#{afterRevision} ORDER BY revision FOR SHARE";
+        + "AND revision>#{beforeRevision} AND revision<=#{afterRevision} ORDER BY revision";
     String OPERATION = "SELECT id,op_key operationKey,business_type businessType,phase,source_table sourceTable,"
         + "source_key sourceKey,source_environment sourceEnvironment,ordered_events orderedEventsJson,"
         + "source_snapshot sourceSnapshotJson,source_proof sourceProofJson,receipt_sha256 receiptSha256,"
         + "protocol_version protocolVersion,recorded_db_utc recordedDbUtc "
-        + "FROM nx_support_fund_operation WHERE op_key=#{operationKey} FOR SHARE";
+        + "FROM nx_support_fund_operation WHERE op_key=#{operationKey}";
     String LEG_ROWS = "SELECT operation_id operationId,wallet_incarnation incarnation,revision "
         + "FROM nx_support_fund_operation_leg WHERE operation_id=#{operationId} "
         + "ORDER BY wallet_incarnation,revision";
@@ -40,13 +40,20 @@ public interface SupportFundJournalMapper {
         + "FROM nx_support_fund_operation_party WHERE operation_id=#{operationId} ORDER BY customer_id";
     String PARTIES = PARTY_ROWS + " FOR SHARE";
 
-    @Select(WALLET)
+    @Select(WALLET + " FOR UPDATE")
     @Options(useCache=false, flushCache=Options.FlushCachePolicy.TRUE)
     List<Map<String,Object>> lockWallet(@Param("customerId") long customerId);
 
-    @Select(JOURNAL)
+    @Select(WALLET)
+    List<Map<String,Object>> readWallet(@Param("customerId") long customerId);
+
+    @Select(JOURNAL + " FOR SHARE")
     @Options(useCache=false, flushCache=Options.FlushCachePolicy.TRUE)
     List<Map<String,Object>> journal(@Param("incarnation") String incarnation,
+        @Param("beforeRevision") long beforeRevision, @Param("afterRevision") long afterRevision);
+
+    @Select(JOURNAL)
+    List<Map<String,Object>> readJournal(@Param("incarnation") String incarnation,
         @Param("beforeRevision") long beforeRevision, @Param("afterRevision") long afterRevision);
 
     @Select("SELECT wallet_incarnation incarnation,revision FROM nx_support_wallet_journal "
@@ -55,9 +62,12 @@ public interface SupportFundJournalMapper {
     @Options(useCache=false, flushCache=Options.FlushCachePolicy.TRUE)
     List<Map<String,Object>> birthCandidates(@Param("walletId") long walletId, @Param("customerId") long customerId);
 
-    @Select(OPERATION)
+    @Select(OPERATION + " FOR SHARE")
     @Options(useCache=false, flushCache=Options.FlushCachePolicy.TRUE)
     Map<String,Object> operation(@Param("operationKey") String operationKey);
+
+    @Select(OPERATION)
+    Map<String,Object> readOperation(@Param("operationKey") String operationKey);
 
     @Select(LEG_ROWS)
     @Options(useCache=false, flushCache=Options.FlushCachePolicy.TRUE)

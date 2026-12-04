@@ -55,6 +55,7 @@ public final class D2WithdrawalStateMachine {
             case "REJECT" -> REVIEW_PENDING.equals(current) ? REVIEW_REJECTED : null;
             case "REFUND" -> REFUNDABLE.contains(current) ? REFUNDED : null;
             case "CLOSE" -> TX_FAILED.equals(current) ? REFUNDED : null;
+            case "RETRY_PAYOUT" -> TX_FAILED.equals(current) ? REVIEW_PASSED : null;
             case "REFUND_CLOSE" -> FROZEN.equals(current) ? REFUNDED : null;
             case "CONFIRM" -> SENT.equals(current) ? CONFIRMED : null;
             default -> null;

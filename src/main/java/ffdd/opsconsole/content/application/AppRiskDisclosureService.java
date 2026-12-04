@@ -133,6 +133,16 @@ public class AppRiskDisclosureService implements RiskDisclosureGateFacade {
     @Override
     @Transactional
     public ApiResult<Void> checkUserGate(Long userId, String actionKey, String businessFlowId) {
+        return evaluateUserGate(userId, actionKey, businessFlowId, true);
+    }
+
+    @Override
+    public ApiResult<Void> previewUserGate(Long userId, String actionKey) {
+        return evaluateUserGate(userId, actionKey, null, false);
+    }
+
+    private ApiResult<Void> evaluateUserGate(Long userId, String actionKey, String businessFlowId,
+                                             boolean recordBlocked) {
         if (!StringUtils.hasText(actionKey)) return ApiResult.fail(422, "DISCLOSURE_GATE_ACTION_REQUIRED");
         if (StringUtils.hasText(businessFlowId) && businessFlowId.trim().length() > MAX_BUSINESS_FLOW_ID_LENGTH) {
             return ApiResult.fail(422, "DISCLOSURE_GATE_BUSINESS_FLOW_ID_INVALID");
@@ -145,8 +155,8 @@ public class AppRiskDisclosureService implements RiskDisclosureGateFacade {
         ApiResult<AppRiskDisclosureView> current = loadCurrent(userId, null, false, null);
         if (current.getCode() != 0) return ApiResult.fail(current.getCode(), current.getMessage());
         if (!current.getData().acknowledged()) {
-            recordBlockedOnce(userId, current.getData().jurisdiction(), current.getData().version(),
-                    action.key(), businessFlowId);
+            if (recordBlocked) recordBlockedOnce(userId, current.getData().jurisdiction(),
+                    current.getData().version(), action.key(), businessFlowId);
             return ApiResult.fail(409, "RISK_DISCLOSURE_ACK_REQUIRED");
         }
         return ApiResult.ok(null);

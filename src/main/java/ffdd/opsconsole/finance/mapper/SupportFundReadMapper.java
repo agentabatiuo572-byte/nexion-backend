@@ -76,9 +76,20 @@ public interface SupportFundReadMapper {
     List<Map<String,Object>> legs(@Param("ids") List<Long> ids);
     @Select("<script>SELECT id,user_id userId,withdrawal_no withdrawalNo,asset,chain,amount,d2_net_receive netReceive,"
         +"d2_actual_fee actualFee,d2_nex_burned nexBurned,d2_idempotency_key idempotencyKey,status,created_at createdAt,"
-        +"completed_at completedAt,failed_at failedAt,is_deleted isDeleted FROM nx_withdrawal_order WHERE user_id IN "
+        +"completed_at completedAt,failed_at failedAt,is_deleted isDeleted,d5_payout_attempt_no payoutAttemptNo,"
+        +"d2_network_fee networkFee,CAST(d5_provider_cid AS CHAR) providerCid,d5_payout_source payoutSource,chain_tx_hash chainTxHash"
+        +" FROM nx_withdrawal_order WHERE user_id IN "
         +IDS+" ORDER BY user_id,id</script>") @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE)
     List<Map<String,Object>> withdrawals(@Param("ids") List<Long> ids);
+    @Select("""
+        SELECT EXISTS (SELECT 1 FROM nx_withdrawal_order w JOIN nx_withdrawal_cregis_attempt a
+          ON a.withdrawal_no=w.withdrawal_no AND BINARY a.withdrawal_no=BINARY w.withdrawal_no
+         AND a.payout_attempt_no=w.d5_payout_attempt_no AND a.provider_cid=w.d5_provider_cid
+         AND a.provider_request_key=w.d5_provider_idempotency_key COLLATE utf8mb4_0900_bin
+         AND BINARY a.chain=BINARY w.chain AND BINARY a.target_address=BINARY w.target_address AND a.net_receive=w.d2_net_receive
+         WHERE w.withdrawal_no=#{withdrawalNo} AND w.d5_payout_attempt_no=#{round} AND w.is_deleted=0)
+        """)
+    boolean registeredCregisRound(@Param("withdrawalNo") String withdrawalNo, @Param("round") int round);
     @Select("<script>SELECT id,user_id userId,biz_no bizNo,biz_type bizType,asset,direction,amount,balance_after balanceAfter,"
         +"status,created_at createdAt,is_deleted isDeleted FROM nx_wallet_ledger WHERE user_id IN "+IDS+" ORDER BY user_id,id</script>")
     @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE) List<Map<String,Object>> ledgers(@Param("ids") List<Long> ids);

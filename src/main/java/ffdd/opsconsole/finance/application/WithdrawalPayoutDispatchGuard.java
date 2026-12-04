@@ -9,6 +9,7 @@ import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper;
 import ffdd.opsconsole.growth.facade.GrowthRhythmFacade;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
+import ffdd.opsconsole.treasury.facade.TreasuryLedgerPostingFacade;
 import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.Objects;
@@ -28,10 +29,12 @@ public class WithdrawalPayoutDispatchGuard {
     private final GrowthRhythmFacade growthRhythm;
     private final AuditLogService audit;
     @Autowired private CregisProviderAttemptMapper providerAttempts;
+    @Autowired private SupportWithdrawalFundSourceService withdrawalFunds;
+    @Autowired private TreasuryLedgerPostingFacade treasury;
 
     @Transactional(isolation = Isolation.REPEATABLE_READ, rollbackFor = Exception.class)
     public WithdrawalPayoutMapper.PayoutRow begin(WithdrawalPayoutMapper.PayoutRow candidate,LocalDateTime now) {
-        if (candidate.payoutAttemptNo() != 1) return null;
+        if (candidate.payoutAttemptNo() < 1) return null;
         var gate=deposits.lockProvisionGate();
         if(gate==null || !"IDLE".equals(gate.get("state")) || !on(gate.get("payoutEnabled")) || !payouts.enabled())return null;
         if(candidate.userId()==null || !java.util.Set.of("USDT-BEP20","USDT-ERC20","USDT-TRC20").contains(candidate.chain()))return null;
@@ -41,6 +44,17 @@ public class WithdrawalPayoutDispatchGuard {
                 || !payouts.enabled(network)
                 || !candidate.userId().equals(mapper.lockCashCustomer(candidate.userId())))return null;
         if (!withdrawalSwitchOpen()) return null;
+        if (candidate.payoutAttemptNo() > 1) {
+            var current = mapper.lockPayout(candidate.withdrawalNo());
+            if (current == null || current.payoutAttemptNo() != candidate.payoutAttemptNo()
+                    || !candidate.userId().equals(current.userId()) || !"REVIEW_PASSED".equals(current.status())
+                    || current.providerCid() != null || current.payoutSource() != null
+                    || !withdrawalFunds.hasCashReservation(current.withdrawalNo(), current.userId(),
+                            current.amount(), current.nexBurned(), current.payoutAttemptNo())
+                    || !treasury.hasActiveCregisPayoutReserve(current.withdrawalNo(), current.payoutAttemptNo(), current.amount())) {
+                return null;
+            }
+        }
         if (!complianceAllowsFirstPayout(candidate, now)) return null;
         if(mapper.claimNewPayout(candidate.withdrawalNo(),now,now.plusMinutes(2))!=1)return null;
         if(mapper.markProviderIntent(candidate.withdrawalNo(),now)!=1)
@@ -65,7 +79,7 @@ public class WithdrawalPayoutDispatchGuard {
     @Transactional(isolation = Isolation.REPEATABLE_READ, rollbackFor = Exception.class)
     public WithdrawalPayoutMapper.PayoutRow claimWithoutProvider(WithdrawalPayoutMapper.PayoutRow candidate,
                                                                  LocalDateTime now) {
-        if (!withdrawalSwitchOpen()
+        if (candidate.payoutAttemptNo() != 1 || !withdrawalSwitchOpen()
                 || !complianceAllowsFirstPayout(candidate, now)
                 || mapper.claimNewPayout(candidate.withdrawalNo(), now, now.plusMinutes(2)) != 1) {
             return null;
@@ -76,7 +90,7 @@ public class WithdrawalPayoutDispatchGuard {
     @Transactional(isolation = Isolation.REPEATABLE_READ, rollbackFor = Exception.class)
     public WithdrawalPayoutMapper.PayoutRow claimDevelopment(WithdrawalPayoutMapper.PayoutRow candidate,
                                                               LocalDateTime now) {
-        if (!withdrawalSwitchOpen()
+        if (candidate.payoutAttemptNo() != 1 || !withdrawalSwitchOpen()
                 || ("REVIEW_PASSED".equals(candidate.status()) && !complianceAllowsFirstPayout(candidate, now))
                 || mapper.claim(candidate.withdrawalNo(), now, now.plusMinutes(2)) != 1) return null;
         return mapper.payout(candidate.withdrawalNo());

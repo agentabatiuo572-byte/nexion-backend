@@ -526,21 +526,29 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
             """)
     ReserveWithdrawal lockReserveWithdrawal(@Param("order") String order);
 
-    @Select("""
+    String CREGIS_RESERVE_WITHDRAWAL = """
             SELECT user_id userId,chain,amount,status,chain_tx_hash txid,d5_payout_source payoutSource
             FROM nx_withdrawal_order
-            WHERE withdrawal_no=#{order} AND d5_payout_attempt_no=#{payoutAttemptNo} AND is_deleted=0 FOR UPDATE
-            """)
+            WHERE withdrawal_no=#{order} AND d5_payout_attempt_no=#{payoutAttemptNo} AND is_deleted=0
+            """;
+    @Select(CREGIS_RESERVE_WITHDRAWAL + " FOR UPDATE")
     ReserveWithdrawal lockCregisReserveWithdrawal(@Param("order") String order, @Param("payoutAttemptNo") int payoutAttemptNo);
+
+    @Select(CREGIS_RESERVE_WITHDRAWAL)
+    ReserveWithdrawal readCregisReserveWithdrawal(@Param("order") String order, @Param("payoutAttemptNo") int payoutAttemptNo);
 
     record ReserveWithdrawal(Long userId, String chain, BigDecimal amount, String status, String txid, String payoutSource) { }
 
-    @Select("""
+    String RESERVE_ENTRIES = """
             SELECT reserve_no reserveNo,voucher_no voucherNo,direction,amount_usd amountUsd,
               idempotency_key idempotencyKey,status,is_deleted deleted
-            FROM nx_treasury_reserve_ledger WHERE reserve_no=#{reserveNo} OR voucher_no=#{voucherNo} FOR UPDATE
-            """)
+            FROM nx_treasury_reserve_ledger WHERE reserve_no=#{reserveNo} OR voucher_no=#{voucherNo}
+            """;
+    @Select(RESERVE_ENTRIES + " FOR UPDATE")
     List<ReserveEntry> lockReserveEntries(@Param("reserveNo") String reserveNo, @Param("voucherNo") String voucherNo);
+
+    @Select(RESERVE_ENTRIES)
+    List<ReserveEntry> readReserveEntries(@Param("reserveNo") String reserveNo, @Param("voucherNo") String voucherNo);
 
     @Select("""
             <script>

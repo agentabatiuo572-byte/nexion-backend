@@ -11,6 +11,8 @@ public interface SupportFundJournalFacade extends DomainFacade {
     BoundReceipt bind(Before before, ReceiptInput input);
     /** Authenticates an existing receipt bound to one customer and one specific wallet revision. */
     boolean verifiesBinding(String operationKey, long customerId, String incarnation, long revision);
+    /** Same receipt verification using consistent, non-locking reads for operator previews. */
+    boolean verifiesReadBinding(String operationKey, long customerId, String incarnation, long revision);
 
     /** Only the private service-issued implementation is accepted, once, in its issuing transaction. */
     interface Before {}

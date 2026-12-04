@@ -1,5 +1,8 @@
 package ffdd.opsconsole.finance.dto;
 
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import ffdd.opsconsole.shared.api.StrictVersionDeserializer;
+
 public record WithdrawalReviewRequest(
         String action,
         String operator,
@@ -10,7 +13,13 @@ public record WithdrawalReviewRequest(
         String owner,
         String reviewAt,
         Boolean fundsVerified,
-        Boolean addressVerified) {
+        Boolean addressVerified,
+        @JsonDeserialize(using = StrictVersionDeserializer.class) Long payoutAttemptNo) {
+
+    public WithdrawalReviewRequest(String action, String operator, String reason, String reasonCode, Integer holdDays,
+                                   String period, String owner, String reviewAt, Boolean fundsVerified, Boolean addressVerified) {
+        this(action, operator, reason, reasonCode, holdDays, period, owner, reviewAt, fundsVerified, addressVerified, null);
+    }
 
     public WithdrawalReviewRequest(String action, String operator, String reason) {
         this(

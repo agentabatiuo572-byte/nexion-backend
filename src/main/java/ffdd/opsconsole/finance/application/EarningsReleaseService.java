@@ -552,7 +552,7 @@ public class EarningsReleaseService {
 
     /** Read-only preflight; submission re-reads current rows with locks. */
     public BigDecimal withdrawableAmount(Long userId, BigDecimal walletAvailable) {
-        if (clusterRestricted(mapper.riskCluster(userId))) return BigDecimal.ZERO;
+        if (withdrawalClusterRestricted(userId, false)) return BigDecimal.ZERO;
         BigDecimal protectedAmount = mapper.protectedAmount(userId);
         if (protectedAmount == null) protectedAmount = BigDecimal.ZERO;
         return walletAvailable.subtract(protectedAmount.max(BigDecimal.ZERO)).max(BigDecimal.ZERO);
@@ -561,12 +561,16 @@ public class EarningsReleaseService {
     /** Locks remain held by the withdrawal transaction through wallet reservation. */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public BigDecimal withdrawableAmountForUpdate(Long userId, BigDecimal walletAvailable) {
-        if (clusterRestricted(mapper.lockRiskCluster(userId))) {
+        if (withdrawalClusterRestricted(userId, true)) {
             throw new BizException(409, "WITHDRAWAL_CLUSTER_RESTRICTED");
         }
         BigDecimal protectedAmount = mapper.lockProtectedUsdtAmounts(userId).stream()
                 .map(amount -> amount.max(BigDecimal.ZERO)).reduce(BigDecimal.ZERO, BigDecimal::add);
         return walletAvailable.subtract(protectedAmount).max(BigDecimal.ZERO);
+    }
+
+    boolean withdrawalClusterRestricted(Long userId, boolean lock) {
+        return clusterRestricted(lock ? mapper.lockRiskCluster(userId) : mapper.riskCluster(userId));
     }
 
     private boolean clusterRestricted(RiskCluster cluster) {

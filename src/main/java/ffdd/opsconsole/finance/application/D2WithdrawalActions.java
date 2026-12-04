@@ -7,6 +7,7 @@ import ffdd.opsconsole.finance.hdpay.AllPayPayoutGateway;
 import ffdd.opsconsole.finance.mapper.BankWithdrawalMapper;
 import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper.PayoutReviewFacts;
 import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper.ProviderEvidence;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -18,6 +19,17 @@ record D2WithdrawalActions(List<String> allowedActions, String blockedReason) {
     private static final String PAYOUT_EVIDENCE_CONFLICT = "PAYOUT_EVIDENCE_CONFLICT";
     private static final Set<String> BANK_CONFLICTS = Set.of("BANK_PAYOUT_EVIDENCE_CONFLICT",
             "BANK_PAYOUT_CALLBACK_CONFLICT", "BANK_PAYOUT_TERMINAL_CONFLICT", "BANK_PAYOUT_CANONICAL_STATE_CONFLICT");
+
+    static boolean isRetryStatus(WithdrawalOrderView order) {
+        return "USDT".equals(order.asset()) && order.chain() != null
+                && WithdrawalCompliancePolicy.supports(order.chain()) && next(order.status(), "RETRY_PAYOUT") != null;
+    }
+
+    D2WithdrawalActions withRetryPayout() {
+        var actions = new ArrayList<>(allowedActions);
+        actions.add("RETRY_PAYOUT");
+        return new D2WithdrawalActions(List.copyOf(actions), blockedReason);
+    }
 
     static boolean needsPayoutFacts(WithdrawalOrderView order) {
         return switch (canonical(order.status())) {

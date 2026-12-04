@@ -233,9 +233,29 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
     @Override
     public void recordWithdrawalReserve(
             String withdrawalNo, BigDecimal amountUsd, String reason, String operator, String idempotencyKey) {
-        String safeWithdrawalNo = safeBiz(withdrawalNo);
-        String reserveNo = compactKey("RSV-WD-", safeWithdrawalNo, 64);
-        String voucherNo = compactKey("WD-", safeWithdrawalNo, 96);
+        writeWithdrawalReserve(withdrawalReserveKeys(withdrawalNo), amountUsd, reason, operator, idempotencyKey);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void recordWithdrawalReserve(String withdrawalNo, int payoutAttemptNo, BigDecimal amountUsd,
+                                        String reason, String operator, String idempotencyKey) {
+        var order = mapper.lockCregisReserveWithdrawal(withdrawalNo, payoutAttemptNo);
+        if (payoutAttemptNo < 2 || order == null || !isCregisChain(order.chain())
+                || !"REVIEW_PASSED".equals(order.status()) || order.payoutSource() != null && !order.payoutSource().isBlank()
+                || order.txid() != null && !order.txid().isBlank() || order.amount() == null || amountUsd == null
+                || order.amount().compareTo(amountUsd) != 0 || amountUsd.signum() <= 0) {
+            throw new BizException(409, "CREGIS_ROUND_RESERVE_ORDER_MISMATCH");
+        }
+        var keys = withdrawalReserveKeys(withdrawalNo, payoutAttemptNo);
+        if (!mapper.lockReserveEntries(keys.reversalNo(), keys.reversalVoucher()).isEmpty())
+            throw new BizException(409, "CREGIS_ROUND_RESERVE_ALREADY_RETURNED");
+        writeWithdrawalReserve(keys, amountUsd, reason, operator, idempotencyKey);
+    }
+
+    private void writeWithdrawalReserve(WithdrawalReserveKeys keys, BigDecimal amountUsd, String reason,
+                                        String operator, String idempotencyKey) {
+        String reserveNo = keys.reserveNo(), voucherNo = keys.voucherNo();
         BigDecimal amount = nz(amountUsd).setScale(6, java.math.RoundingMode.UNNECESSARY);
         var existing = mapper.lockReserveEntries(reserveNo, voucherNo);
         if (!existing.isEmpty()) {
@@ -298,14 +318,26 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean hasActiveCregisPayoutReserve(String withdrawalNo, int payoutAttemptNo, BigDecimal amountUsd) {
+        return hasActiveCregisPayoutReserve(withdrawalNo, payoutAttemptNo, amountUsd, true);
+    }
+
+    @Override
+    public boolean hasActiveCregisPayoutReserveForRead(String withdrawalNo, int payoutAttemptNo, BigDecimal amountUsd) {
+        return hasActiveCregisPayoutReserve(withdrawalNo, payoutAttemptNo, amountUsd, false);
+    }
+
+    private boolean hasActiveCregisPayoutReserve(String withdrawalNo, int payoutAttemptNo, BigDecimal amountUsd, boolean lock) {
         if (payoutAttemptNo < 1 || amountUsd == null || amountUsd.signum() <= 0) return false;
-        var order = mapper.lockCregisReserveWithdrawal(withdrawalNo, payoutAttemptNo);
+        var order = lock ? mapper.lockCregisReserveWithdrawal(withdrawalNo, payoutAttemptNo)
+                : mapper.readCregisReserveWithdrawal(withdrawalNo, payoutAttemptNo);
         if (order == null || !isCregisChain(order.chain()) || order.amount() == null
                 || order.amount().compareTo(amountUsd) != 0) return false;
         var keys = withdrawalReserveKeys(withdrawalNo, payoutAttemptNo);
-        var original = mapper.lockReserveEntries(keys.reserveNo(), keys.voucherNo());
+        var original = lock ? mapper.lockReserveEntries(keys.reserveNo(), keys.voucherNo())
+                : mapper.readReserveEntries(keys.reserveNo(), keys.voucherNo());
         return matchesReserveEntry(original, keys.reserveNo(), keys.voucherNo(), "OUT", amountUsd, null)
-                && mapper.lockReserveEntries(keys.reversalNo(), keys.reversalVoucher()).isEmpty();
+                && (lock ? mapper.lockReserveEntries(keys.reversalNo(), keys.reversalVoucher())
+                        : mapper.readReserveEntries(keys.reversalNo(), keys.reversalVoucher())).isEmpty();
     }
 
     @Override
@@ -455,36 +487,48 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
             String asset,
             BigDecimal nexBurned,
             String reason) {
-        refundWithdrawal(withdrawalNo, userId, amount, asset, nexBurned, reason, false);
+        refundWithdrawal(withdrawalNo, 1, userId, amount, asset, nexBurned, reason, false);
     }
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
     public void refundFrozenWithdrawal(
             String withdrawalNo, Long userId, BigDecimal amount, String asset, BigDecimal nexBurned, String reason) {
-        refundWithdrawal(withdrawalNo, userId, amount, asset, nexBurned, reason, true);
+        refundWithdrawal(withdrawalNo, 1, userId, amount, asset, nexBurned, reason, true);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void refundCregisWithdrawalRound(String withdrawalNo, int payoutAttemptNo, Long userId,
+                                              BigDecimal amount, BigDecimal nexBurned, String reason) {
+        if (payoutAttemptNo < 2 || !hasActiveCregisPayoutReserve(withdrawalNo, payoutAttemptNo, amount))
+            throw new BizException(409, "RESERVATION_UNPROVEN");
+        refundWithdrawal(withdrawalNo, payoutAttemptNo, userId, amount, "USDT", nexBurned, reason, false);
     }
 
     private void refundWithdrawal(
-            String withdrawalNo, Long userId, BigDecimal amount, String asset, BigDecimal nexBurned, String reason,
+            String withdrawalNo, int payoutAttemptNo, Long userId, BigDecimal amount, String asset, BigDecimal nexBurned, String reason,
             boolean frozenClose) {
         if (!"USDT".equalsIgnoreCase(trim(asset))) {
             throw new IllegalStateException("WITHDRAWAL_REFUND_ASSET_UNSUPPORTED");
         }
         BigDecimal safeAmount = nz(amount).abs().setScale(6, java.math.RoundingMode.UNNECESSARY);
         BigDecimal safeNexBurned = nz(nexBurned).abs().setScale(6, java.math.RoundingMode.UNNECESSARY);
-        WalletLedgerEntity providerRefund = mapper.findLedgerEntry(withdrawalNo + ":PAYOUT:USDT:REFUND", "USDT", "IN");
+        boolean laterAttempt = payoutAttemptNo > 1;
+        String walletReference = laterAttempt ? withdrawalNo + ":R" + payoutAttemptNo : withdrawalNo;
+        WalletLedgerEntity providerRefund = mapper.findLedgerEntry(walletReference + ":PAYOUT:USDT:REFUND", "USDT", "IN");
         if (providerRefund != null) {
             assertSameLedgerFingerprint(providerRefund, userId, "WITHDRAW_PAYOUT_REFUND", safeAmount, "POSTED",
                     "Provider payout failed; reserved withdrawal returned");
             throw new BizException(409, "WITHDRAWAL_ALREADY_REFUNDED_BY_PROVIDER");
         }
-        var order = mapper.lockReserveWithdrawal(withdrawalNo);
+        var order = laterAttempt ? mapper.lockCregisReserveWithdrawal(withdrawalNo, payoutAttemptNo)
+                : mapper.lockReserveWithdrawal(withdrawalNo);
         if (order == null || !java.util.Objects.equals(userId, order.userId()) || order.amount() == null
                 || order.amount().compareTo(safeAmount) != 0)
             throw new IllegalStateException("WITHDRAWAL_REFUND_ORDER_MISMATCH");
         boolean crypto = java.util.Set.of("USDT-BEP20", "USDT-ERC20", "USDT-TRC20").contains(order.chain());
-        String key = safeBiz(withdrawalNo);
+        String key = laterAttempt ? "R" + payoutAttemptNo + "-" + safeBiz(withdrawalNo) : safeBiz(withdrawalNo);
         String refundNo = compactKey("D2-REFUND-", key, 96);
         String nexRefundNo = compactKey("D2-NEX-REFUND-", key, 96);
         if (frozenClose || crypto) {
@@ -493,6 +537,10 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
                 assertSameLedgerFingerprint(manualRefund, userId, "WITHDRAW_REFUND", safeAmount, "SUCCESS", trim(reason));
                 throw new BizException(409, "WITHDRAWAL_ALREADY_REFUNDED");
             }
+        }
+        if (laterAttempt && (!crypto || mapper.findLedgerEntry(nexRefundNo, "UVT", "IN") != null
+                || mapper.findLedgerEntry(walletReference + ":PAYOUT:NEX:REFUND", "UVT", "IN") != null)) {
+            throw new BizException(409, "WITHDRAWAL_ALREADY_REFUNDED");
         }
         if (frozenClose) {
             if (!"REFUNDED".equals(order.status()) || !(crypto || "BANK-VND".equals(order.chain()))) {
@@ -508,13 +556,14 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
                     || (order.txid() != null && !order.txid().isBlank())
                     || (order.payoutSource() != null && !order.payoutSource().isBlank()))
                 throw new BizException(409, "BEP20_RESERVE_RETURN_STATE_INVALID");
-            returnBep20Reserve(withdrawalNo, 1, order, safeAmount, LocalDateTime.now(),
-                    "REVIEW_REJECTED".equals(order.status()));
+            returnBep20Reserve(withdrawalNo, payoutAttemptNo, order, safeAmount, LocalDateTime.now(),
+                    !laterAttempt && "REVIEW_REJECTED".equals(order.status()));
         }
-        BigDecimal usdtBefore = frozenClose ? mapper.lockCommissionWallet(userId, "USDT")
+        BigDecimal usdtBefore = frozenClose || laterAttempt ? mapper.lockCommissionWallet(userId, "USDT")
                 : actualUserBalance(userId, "USDT").orElse(BigDecimal.ZERO);
-        BigDecimal nexBefore = frozenClose ? mapper.lockCommissionWallet(userId, "UVT")
+        BigDecimal nexBefore = frozenClose || laterAttempt ? mapper.lockCommissionWallet(userId, "UVT")
                 : actualUserBalance(userId, "UVT").orElse(BigDecimal.ZERO);
+        if (usdtBefore == null || nexBefore == null) throw new BizException(409, "WITHDRAWAL_WALLET_UNAVAILABLE");
         if (mapper.releasePendingWithdrawalWithNex(userId, safeAmount, safeNexBurned) != 1) {
             throw new IllegalStateException("WITHDRAWAL_PENDING_FUNDS_INCONSISTENT");
         }

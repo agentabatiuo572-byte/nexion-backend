@@ -79,6 +79,8 @@ import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -119,6 +121,8 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
     private static final String WITHDRAW_GEO_EMERGENCY_KEY = "emergency.geo.j4.block.required";
     private static final String WITHDRAW_GEO_ENDPOINT_KEY = "withdraw";
     private static final String D2_SCHEDULED_EXPIRY = "SCHEDULED_EXPIRY";
+    private static final String RETRY_PAYOUT = "RETRY_PAYOUT";
+    private static final String RETRY_PAYOUT_PREFLIGHT_UNAVAILABLE = "RETRY_PAYOUT_PREFLIGHT_UNAVAILABLE";
     private static final String DEVELOPMENT_SIMULATED_DUE = "DEVELOPMENT_SIMULATED_DUE";
     private static final Pattern FIRST_DECIMAL = Pattern.compile("(\\d+(?:\\.\\d+)?)");
     private final PlatformConfigFacade configFacade;
@@ -146,6 +150,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
     private final WithdrawalRiskTimePolicy riskTimePolicy;
     private final ffdd.opsconsole.finance.cregis.CregisDepositPolicyService depositPolicies;
     private final WithdrawalNetworkPolicy networkPolicy;
+    @Autowired private WithdrawalRetryFundingService retryFunding;
 
     public ApiResult<Map<String, Object>> topupOverview() {
         ensureD1FallbackSeedData();
@@ -757,7 +762,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
     public ApiResult<PageResult<WithdrawalReviewView>> withdrawalsForReview(WithdrawalQueryRequest request,
             ReadScope scope, Long advisorAdminId) {
         PageResult<WithdrawalOrderView> page = withdrawals(request, scope, advisorAdminId).getData();
-        BigDecimal threshold = D2WithdrawalReviewThreshold.read(configFacade);
+        BigDecimal threshold = readReviewThreshold();
         return ApiResult.ok(new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(),
                 withdrawalReviewViews(page.getRecords(), threshold)));
     }
@@ -851,8 +856,16 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         ensureD2FallbackSeedData();
         return withdrawalRepository.findByWithdrawalNo(withdrawalNo.trim())
                 .filter(order -> scope == null || ownership.canReadCustomerOrder(scope, order.userId()))
-                .map(order -> ApiResult.ok(withdrawalReviewViews(List.of(order), D2WithdrawalReviewThreshold.read(configFacade)).get(0)))
+                .map(order -> ApiResult.ok(withdrawalReviewViews(List.of(order), readReviewThreshold()).get(0)))
                 .orElseGet(() -> ApiResult.fail(404, "WITHDRAWAL_NOT_FOUND"));
+    }
+
+    private BigDecimal readReviewThreshold() {
+        try {
+            return D2WithdrawalReviewThreshold.read(configFacade);
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
     }
 
     private List<WithdrawalReviewView> withdrawalReviewViews(List<WithdrawalOrderView> orders, BigDecimal threshold) {
@@ -881,15 +894,18 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                 .filter(order -> !returned.contains(order.withdrawalNo()))
                 .filter(order -> D2WithdrawalStateMachine.REVIEW_PENDING.equals(D2WithdrawalStateMachine.canonical(order.status()))
                         || D2WithdrawalStateMachine.isRefundable(order.status())).toList());
-        var manualAmounts = actionable.stream().filter(order -> cashProofs.contains(order.withdrawalNo())
+        var manualAmounts = actionable.stream().filter(order -> attemptNumbers.getOrDefault(order.withdrawalNo(), 1) == 1
+                && cashProofs.contains(order.withdrawalNo())
                 && WithdrawalCompliancePolicy.supports(order.chain())
                 && D2WithdrawalActions.isLegacyRefundCandidate(order, payouts.get(order.withdrawalNo())))
                 .collect(Collectors.toMap(WithdrawalOrderView::withdrawalNo, WithdrawalOrderView::amount));
         var treasuryAmounts = new HashMap<>(manualAmounts);
         var bankRejects = new HashSet<String>();
-        frozen.stream().filter(order -> !frozenBlocks.containsKey(order.withdrawalNo()))
+        frozen.stream().filter(order -> attemptNumbers.getOrDefault(order.withdrawalNo(), 1) == 1)
+                .filter(order -> !frozenBlocks.containsKey(order.withdrawalNo()))
                 .forEach(order -> treasuryAmounts.put(order.withdrawalNo(), order.amount()));
-        actionable.stream().filter(order -> D2WithdrawalStateMachine.REVIEW_PENDING.equals(D2WithdrawalStateMachine.canonical(order.status()))
+        actionable.stream().filter(order -> attemptNumbers.getOrDefault(order.withdrawalNo(), 1) == 1
+                        && D2WithdrawalStateMachine.REVIEW_PENDING.equals(D2WithdrawalStateMachine.canonical(order.status()))
                         && cashProofs.contains(order.withdrawalNo()))
                 .forEach(order -> {
                     if ("BANK-VND".equals(order.chain())) bankRejects.add(order.withdrawalNo());
@@ -900,14 +916,47 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         var treasuryProofs = treasuryLedgerRepository.withdrawalRefundReserveProofs(treasuryAmounts, manualAmounts.keySet(), bankRejects);
         return orders.stream().map(order -> {
             String no = order.withdrawalNo();
-            var actions = D2WithdrawalActions.resolve(order, payouts.get(no), bankOrders.get(no), frozenBlocks.get(no),
-                    cashProofs.contains(no), treasuryProofs.contains(no));
+            int attemptNo = attemptNumbers.getOrDefault(no, 1);
+            var payout = payouts.get(no);
+            boolean cash = cashProofs.contains(no);
+            boolean treasury = treasuryProofs.contains(no);
+            boolean frozenCash = D2WithdrawalStateMachine.FROZEN.equals(D2WithdrawalStateMachine.canonical(order.status()))
+                    && !frozenBlocks.containsKey(no);
+            if (attemptNo > 1 && (cash || frozenCash)) {
+                treasury = treasuryLedgerRepository.hasActiveCregisPayoutReserveForRead(no, attemptNo, order.amount());
+            }
+            var actions = D2WithdrawalActions.resolve(order, payout, bankOrders.get(no), frozenBlocks.get(no), cash, treasury);
             Boolean verificationRequired = threshold == null || order.amount() == null
                     ? null : D2WithdrawalReviewThreshold.applies(threshold, order.amount());
+            var retry = previewRetryPayout(order, attemptNo, threshold);
+            if (retry.candidate()) actions = actions.withRetryPayout();
             return new WithdrawalReviewView(order, threshold, verificationRequired, returned.contains(no),
-                    attemptNumbers.getOrDefault(no, 1),
-                    actions.allowedActions(), actions.blockedReason());
+                    attemptNo, actions.allowedActions(), actions.blockedReason(), retry.blockedReason());
         }).toList();
+    }
+
+    private RetryPayoutPreview previewRetryPayout(WithdrawalOrderView order, int attemptNo, BigDecimal threshold) {
+        if (retryFunding == null || !D2WithdrawalActions.isRetryStatus(order)) return RetryPayoutPreview.NONE;
+        var candidate = retryCandidateForRead(order.withdrawalNo());
+        if (candidate == null || candidate.payoutAttemptNo() != attemptNo) return RetryPayoutPreview.NONE;
+        try {
+            var preflight = retryPayoutPreflight(order, candidate, () -> threshold, null, LocalDateTime.now(clock));
+            return new RetryPayoutPreview(true, preflight.rejection() == null ? null : preflight.rejection().getMessage());
+        } catch (RuntimeException unavailable) {
+            return new RetryPayoutPreview(true, RETRY_PAYOUT_PREFLIGHT_UNAVAILABLE);
+        }
+    }
+
+    private WithdrawalRetryFundingService.Candidate retryCandidateForRead(String no) {
+        try {
+            return retryFunding.candidate(no, false);
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private record RetryPayoutPreview(boolean candidate, String blockedReason) {
+        private static final RetryPayoutPreview NONE = new RetryPayoutPreview(false, null);
     }
 
     private boolean canHavePayoutRefund(WithdrawalOrderView order) {
@@ -928,7 +977,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         if (Set.of("CLOSE", "REFUND_CLOSE").contains(action) && !isD2RoleAllowed(action, false)) {
             return ApiResult.fail(403, "WITHDRAWAL_ROLE_NOT_ALLOWED");
         }
-        if (isWithdrawalLockedByA2(withdrawalNo.trim())) {
+        if (!RETRY_PAYOUT.equals(action) && isWithdrawalLockedByA2(withdrawalNo.trim())) {
             return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
         }
         ensureD2FallbackSeedData();
@@ -1000,6 +1049,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         }
         LocalDateTime confirmedAt = LocalDateTime.now(clock).withNano(0);
         withdrawalPayoutFinalizer.lockCashCustomer(order.userId());
+        if (currentPayoutAttempt(order) > 1) return ApiResult.fail(409, "PROVIDER_CHAIN_CONFIRMATION_REQUIRED");
         if (!withdrawalRepository.confirmSent(
                 withdrawalNo, order.status(), chainTxHash, confirmedAt)) {
             return ApiResult.fail(409, "WITHDRAWAL_STATE_CONFLICT");
@@ -1037,7 +1087,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         return ApiResult.ok(updated);
     }
 
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public ApiResult<Map<String, Object>> reviewWithdrawalsBatch(
             String idempotencyKey,
             WithdrawalBatchReviewRequest request) {
@@ -1184,11 +1234,19 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         if ("REFUND_CLOSE".equals(action)) {
             return refundAndCloseFrozenWithdrawal(order, idempotencyKey, request);
         }
+        if (RETRY_PAYOUT.equals(action)) {
+            return retryReturnedPayout(order, idempotencyKey, request);
+        }
         D2CurrentRisk currentRisk = null;
         WithdrawalCompliancePolicy compliance = null;
         boolean strongReview = false;
         if (withdrawalPayoutFinalizer.providerDispatchStarted(withdrawalNo,order.userId()))
             return ApiResult.fail(409,"CREGIS_PAYOUT_ALREADY_DISPATCHED");
+        int attemptNo = currentPayoutAttempt(order);
+        if (attemptNo > 1) {
+            order = withdrawalRepository.findByWithdrawalNo(order.withdrawalNo()).orElse(null);
+            if (order == null) return ApiResult.fail(409, "WITHDRAWAL_STATE_CONFLICT");
+        }
         // A bank failure is already atomically refunded by its provider finalizer. An unknown
         // result may still be paid: the generic D2 refund must never consume another order's reserve.
         if ("BANK-VND".equals(order.chain()) && "REFUND".equals(action))
@@ -1273,7 +1331,12 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                 : compliance != null && compliance.reviewRequired(order.chain()) ? compliance.approvalOwner() : null;
         String period = "FREEZE".equals(action) ? request.period().trim().toUpperCase(Locale.ROOT) : null;
         String previousStatus = "FREEZE".equals(action) ? D2WithdrawalStateMachine.canonical(order.status()) : null;
-        if (Set.of("REJECT", "REFUND").contains(action)) {
+        boolean refundsCash = Set.of("REJECT", "REFUND").contains(action);
+        if (attemptNo > 1 && (refundsCash || "APPROVE".equals(action))
+                && (!hasRoundCashReservation(order, attemptNo) || !hasRoundTreasuryReserve(order, attemptNo))) {
+            return ApiResult.fail(409, "RESERVATION_UNPROVEN");
+        }
+        if (attemptNo == 1 && refundsCash) {
             withdrawalPayoutFinalizer.lockCashCustomer(order.userId());
             if (!withdrawalFunds.hasCashReservation(order.withdrawalNo(),order.userId(),order.amount(),order.nexBurned()))
                 return ApiResult.fail(409,"该笔提现的预留资金尚未核实，请复核后重试");
@@ -1288,12 +1351,8 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                     Map.of("from", D2WithdrawalStateMachine.canonical(order.status()),
                             "to", D2WithdrawalStateMachine.REVIEW_REJECTED,
                             "reasonCode", request.reasonCode().trim(), "reason", request.reason().trim()));
-            publishD2Event(order, "withdraw.rejected", D2WithdrawalStateMachine.REVIEW_REJECTED, request.reason().trim(), request);
-            var returnBefore = withdrawalFunds.begin(order.userId());
-            treasuryLedgerRepository.refundWithdrawal(
-                    order.withdrawalNo(), order.userId(), order.amount(), order.asset(),
-                    order.nexBurned(), request.reason().trim());
-            withdrawalFunds.returned(returnBefore,order.withdrawalNo());
+            publishD2Event(order, "withdraw.rejected", D2WithdrawalStateMachine.REVIEW_REJECTED, request.reason().trim(), request, attemptNo);
+            refundD2Cash(order, attemptNo, request.reason().trim(), false);
             if ("BANK-VND".equals(order.chain()))
                 treasuryLedgerRepository.reverseLegacyBankWithdrawalReserve(
                         order.withdrawalNo(), order.amount(), LocalDateTime.now(clock));
@@ -1302,7 +1361,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                     failureReason, null, null, null, null)) {
                 throw new IllegalStateException("D2_REJECT_REFUND_STATE_CONFLICT");
             }
-            publishD2Event(order, "withdraw.refunded", D2WithdrawalStateMachine.REFUNDED, request.reason().trim(), request);
+            publishD2Event(order, "withdraw.refunded", D2WithdrawalStateMachine.REFUNDED, request.reason().trim(), request, attemptNo);
             newStatus = D2WithdrawalStateMachine.REFUNDED;
         } else if (!withdrawalRepository.transitionStatusWithLifecycle(
                 order.withdrawalNo(), order.status(), newStatus, failureReason,
@@ -1315,16 +1374,12 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                 throw new IllegalStateException("BANK_PAYOUT_APPROVAL_SNAPSHOT_UNAVAILABLE");
             // Bank funds are already reserved in wallet.pending_withdraw and the canonical
             // order/quote. D3 cash is posted only after verified HDPay success.
-            if (!"BANK-VND".equals(order.chain()))
+            if (attemptNo == 1 && !"BANK-VND".equals(order.chain()))
                 treasuryLedgerRepository.recordWithdrawalReserve(
                         order.withdrawalNo(), order.amount(), request.reason().trim(), authenticatedOperator, idempotencyKey);
         }
         if ("REFUND".equals(action)) {
-            var returnBefore = withdrawalFunds.begin(order.userId());
-            treasuryLedgerRepository.refundWithdrawal(
-                    order.withdrawalNo(), order.userId(), order.amount(), order.asset(),
-                    order.nexBurned(), request.reason().trim());
-            withdrawalFunds.returned(returnBefore,order.withdrawalNo());
+            refundD2Cash(order, attemptNo, request.reason().trim(), false);
         }
         WithdrawalOrderView updated = withdrawalRepository.findByWithdrawalNo(order.withdrawalNo())
                 .orElse(null);
@@ -1338,6 +1393,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         detail.put("period", trimToEmpty(request.period()));
         detail.put("owner", trimToEmpty(request.owner()));
         detail.put("reviewAt", trimToEmpty(request.reviewAt()));
+        if (attemptNo > 1) detail.put("payoutAttemptNo", attemptNo);
         if (compliance != null) {
             detail.put("complianceReviewRequired", compliance.reviewRequired(order.chain()));
             detail.put("complianceRuleVersion", compliance.versionMaterial());
@@ -1345,9 +1401,143 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         }
         auditRequired("D2_WITHDRAWAL_REVIEW_" + action, "WITHDRAWAL", order.withdrawalNo(), authenticatedOperator, detail);
         if (!"REJECT".equals(action)) {
-            publishD2Event(order, "withdraw." + d2EventAction(action), newStatus, request.reason().trim(), request);
+            publishD2Event(order, "withdraw." + d2EventAction(action), newStatus, request.reason().trim(), request, attemptNo);
         }
         return ApiResult.ok(updated);
+    }
+
+    private int currentPayoutAttempt(WithdrawalOrderView order) {
+        if (retryFunding == null || order.chain() == null || !WithdrawalCompliancePolicy.supports(order.chain())) return 1;
+        Integer attemptNo = retryFunding.currentAttemptNo(order.withdrawalNo(), true);
+        if (attemptNo == null || attemptNo < 1) throw new BizException(409, "WITHDRAWAL_STATE_CONFLICT");
+        return attemptNo;
+    }
+
+    private boolean hasRoundCashReservation(WithdrawalOrderView order, int attemptNo) {
+        return withdrawalFunds.hasCashReservation(order.withdrawalNo(), order.userId(), order.amount(), order.nexBurned(), attemptNo);
+    }
+
+    private boolean hasRoundTreasuryReserve(WithdrawalOrderView order, int attemptNo) {
+        return treasuryLedgerRepository.hasActiveCregisPayoutReserve(order.withdrawalNo(), attemptNo, order.amount());
+    }
+
+    private void refundD2Cash(WithdrawalOrderView order, int attemptNo, String reason, boolean frozenClose) {
+        String no = order.withdrawalNo();
+        var before = withdrawalFunds.begin(order.userId());
+        if (attemptNo > 1) {
+            treasuryLedgerRepository.refundCregisWithdrawalRound(no, attemptNo, order.userId(), order.amount(), order.nexBurned(), reason);
+            withdrawalFunds.returned(before, no, attemptNo);
+        } else {
+            if (frozenClose) {
+                treasuryLedgerRepository.refundFrozenWithdrawal(no, order.userId(), order.amount(), order.asset(), order.nexBurned(), reason);
+            } else {
+                treasuryLedgerRepository.refundWithdrawal(no, order.userId(), order.amount(), order.asset(), order.nexBurned(), reason);
+            }
+            withdrawalFunds.returned(before, no);
+        }
+    }
+
+    private ApiResult<WithdrawalOrderView> retryReturnedPayout(
+            WithdrawalOrderView original, String idempotencyKey, WithdrawalReviewRequest request) {
+        if (request.payoutAttemptNo() == null || request.payoutAttemptNo() < 1
+                || request.payoutAttemptNo() > Integer.MAX_VALUE) {
+            return ApiResult.fail(422, "RETRY_ROUND_REQUIRED");
+        }
+        String no = original.withdrawalNo();
+        if (retryFunding.lockCustomer(original.userId()) == null) {
+            return ApiResult.fail(409, "WITHDRAWAL_USER_STATUS_BLOCKED");
+        }
+        Integer currentAttempt = retryFunding.currentAttemptNo(no, true);
+        var order = withdrawalRepository.findByWithdrawalNo(no).orElse(null);
+        if (currentAttempt == null || order == null || !D2WithdrawalActions.isRetryStatus(order)) {
+            return ApiResult.fail(409, OpsErrorCode.INVALID_STATE_TRANSITION.name());
+        }
+        if (request.payoutAttemptNo().longValue() != currentAttempt.longValue()) {
+            return ApiResult.fail(409, "RETRY_ROUND_STALE");
+        }
+        if (isWithdrawalLockedByA2(no)) {
+            return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
+        }
+        var candidate = retryFunding.candidate(no, true);
+        if (candidate == null || candidate.payoutAttemptNo() != currentAttempt) {
+            return ApiResult.fail(409, OpsErrorCode.INVALID_STATE_TRANSITION.name());
+        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        var preflight = retryPayoutPreflight(order, candidate, this::readReviewThreshold, request, now);
+        if (preflight.rejection() != null) {
+            return ApiResult.fail(preflight.rejection().getCode(), preflight.rejection().getMessage());
+        }
+        String reason = request.reason().trim();
+        String operator = AdminActorResolver.resolve(request.operator());
+        var compliance = preflight.compliance();
+        String owner = compliance.reviewRequired(order.chain()) ? compliance.approvalOwner() : null;
+        int acceptedAttempt = retryFunding.accept(preflight.funding(), reason, operator, idempotencyKey, owner, now);
+        var updated = withdrawalRepository.findByWithdrawalNo(no)
+                .orElseThrow(() -> new BizException(409, "WITHDRAWAL_RELOAD_FAILED"));
+        auditRequired("D2_WITHDRAWAL_REVIEW_RETRY_PAYOUT", "WITHDRAWAL", no, operator, Map.of(
+                "from", D2WithdrawalStateMachine.TX_FAILED, "to", D2WithdrawalStateMachine.REVIEW_PASSED,
+                "previousPayoutAttemptNo", currentAttempt, "payoutAttemptNo", acceptedAttempt,
+                "reason", reason, "idempotencyKey", idempotencyKey));
+        eventOutboxService.publish("WITHDRAWAL", no, "withdraw.approved", canonicalApprovedPayload(updated, reason, operator));
+        return ApiResult.ok(updated);
+    }
+
+    private RetryPayoutPreflight retryPayoutPreflight(
+            WithdrawalOrderView order, WithdrawalRetryFundingService.Candidate candidate,
+            Supplier<BigDecimal> readThreshold, WithdrawalReviewRequest request, LocalDateTime now) {
+        WithdrawalCompliancePolicy compliance;
+        try {
+            compliance = WithdrawalCompliancePolicy.read(growthRhythmFacade.snapshot());
+        } catch (RuntimeException unavailable) {
+            return RetryPayoutPreflight.blocked(409, "H1_WITHDRAWAL_DIAL_UNAVAILABLE");
+        }
+        if (compliance == null) return RetryPayoutPreflight.blocked(409, "H1_WITHDRAWAL_DIAL_UNAVAILABLE");
+        BigDecimal threshold = readThreshold.get();
+        if (threshold == null) return RetryPayoutPreflight.blocked(409, D2WithdrawalReviewThreshold.UNAVAILABLE);
+        boolean locked = request != null;
+        if (locked) {
+            boolean strong = D2WithdrawalReviewThreshold.applies(threshold, order.amount());
+            if (!isD2RoleAllowed(RETRY_PAYOUT, strong)) {
+                return RetryPayoutPreflight.blocked(403, "WITHDRAWAL_ROLE_NOT_ALLOWED");
+            }
+            if (strong && !Boolean.TRUE.equals(request.addressVerified())) {
+                return RetryPayoutPreflight.blocked(422, "WITHDRAWAL_ADDRESS_CONFIRMATION_REQUIRED");
+            }
+        }
+        D2CurrentRisk risk;
+        try {
+            risk = currentD2Risk(order, now);
+        } catch (DataAccessException unavailable) {
+            return RetryPayoutPreflight.blocked(409, "K3_WITHDRAWAL_FACTS_UNAVAILABLE");
+        }
+        if (risk.failureReason() != null) return RetryPayoutPreflight.blocked(409, risk.failureReason());
+        if ("freeze".equals(risk.k3Action())) return RetryPayoutPreflight.blocked(422, "K3_CURRENT_ROUTE_REQUIRES_FREEZE");
+        if ("delay".equals(risk.k3Action())) return RetryPayoutPreflight.blocked(422, "K3_CURRENT_ROUTE_REQUIRES_DELAY");
+        var disclosure = locked ? disclosureGateFacade.checkUserGate(order.userId(), "withdraw", order.withdrawalNo())
+                : disclosureGateFacade.previewUserGate(order.userId(), "withdraw");
+        if (disclosure.getCode() != 0) {
+            return RetryPayoutPreflight.blocked(disclosure.getCode(), disclosure.getMessage());
+        }
+        String blocked;
+        try {
+            blocked = approvalBlockReason(order, withdrawalDailyLimitCount(), now, compliance);
+        } catch (BizException unavailable) {
+            return RetryPayoutPreflight.blocked(unavailable.getCode(), unavailable.getMessage());
+        }
+        if (blocked != null) {
+            int status = OpsErrorCode.COVERAGE_UNAVAILABLE.name().equals(blocked) ? 409 : 422;
+            return RetryPayoutPreflight.blocked(status, blocked);
+        }
+        var funding = retryFunding.check(candidate, locked);
+        return funding.blockedReason() == null ? new RetryPayoutPreflight(null, compliance, funding)
+                : RetryPayoutPreflight.blocked(409, funding.blockedReason());
+    }
+
+    private record RetryPayoutPreflight(ApiResult<Void> rejection, WithdrawalCompliancePolicy compliance,
+                                       WithdrawalRetryFundingService.FundingCheck funding) {
+        private static RetryPayoutPreflight blocked(int status, String reason) {
+            return new RetryPayoutPreflight(ApiResult.fail(status >= 500 ? 409 : status, reason), null, null);
+        }
     }
 
     private ApiResult<WithdrawalOrderView> closeReturnedWithdrawal(
@@ -1363,10 +1553,12 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         }
         var updated = withdrawalRepository.findByWithdrawalNo(orderNo)
                 .orElseThrow(() -> new BizException(409, "WITHDRAWAL_RELOAD_FAILED"));
+        int attemptNo = currentPayoutAttempt(order);
         auditRequired("D2_WITHDRAWAL_REVIEW_CLOSE", "WITHDRAWAL", orderNo,
                 AdminActorResolver.resolve(request.operator()), Map.of(
                         "from", D2WithdrawalStateMachine.canonical(order.status()), "to", newStatus,
-                        "reason", request.reason().trim(), "idempotencyKey", idempotencyKey));
+                        "reason", request.reason().trim(), "idempotencyKey", idempotencyKey,
+                        "payoutAttemptNo", attemptNo));
         return ApiResult.ok(updated);
     }
 
@@ -1374,25 +1566,28 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
             WithdrawalOrderView order, String idempotencyKey, WithdrawalReviewRequest request) {
         String no = order.withdrawalNo();
         withdrawalPayoutFinalizer.lockCashCustomer(order.userId());
-        var eligibility = refundCloseEligibility(order);
+        int attemptNo = currentPayoutAttempt(order);
+        if (attemptNo > 1) {
+            order = withdrawalRepository.findByWithdrawalNo(no).orElse(null);
+            if (order == null) return ApiResult.fail(409, "WITHDRAWAL_STATE_CONFLICT");
+        }
+        var eligibility = refundCloseEligibility(order, attemptNo);
         if (eligibility.blockedReason() != null) return ApiResult.fail(409, eligibility.blockedReason());
         String reason = request.reason().trim();
         String operator = AdminActorResolver.resolve(request.operator());
         if (!withdrawalFunds.closeFrozenRefund(no, order.userId(), reason)) {
             return ApiResult.fail(409, "WITHDRAWAL_STATE_CONFLICT");
         }
-        var returnBefore = withdrawalFunds.begin(order.userId());
-        treasuryLedgerRepository.refundFrozenWithdrawal(no, order.userId(), order.amount(), order.asset(),
-                order.nexBurned(), reason);
-        withdrawalFunds.returned(returnBefore, no);
+        refundD2Cash(order, attemptNo, reason, true);
         auditRequired("D2_WITHDRAWAL_REVIEW_REFUND_CLOSE", "WITHDRAWAL", no, operator, Map.of(
                 "from", D2WithdrawalStateMachine.FROZEN, "to", D2WithdrawalStateMachine.REFUNDED,
-                "reason", reason, "idempotencyKey", idempotencyKey));
+                "reason", reason, "idempotencyKey", idempotencyKey, "payoutAttemptNo", attemptNo));
         var payload = linked("withdrawal_id", no, "user_id", order.userId(), "amount", order.amount(),
                 "currency", order.asset(), "state", D2WithdrawalStateMachine.REFUNDED, "operator", operator,
                 "reason", reason, "address_hash", sha256(trimToEmpty(order.targetAddress())));
         if (order.riskScore() == null) payload.put("risk_score_status", "UNAVAILABLE");
         else payload.put("risk_score", order.riskScore());
+        if (attemptNo > 1) payload.put("payout_attempt_no", attemptNo);
         if (eligibility.bankAmountVnd() != null) {
             payload.put("rail", "BANK-VND");
             payload.put("amount_vnd", eligibility.bankAmountVnd());
@@ -1404,7 +1599,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
 
     private record RefundCloseEligibility(String blockedReason, BigDecimal bankAmountVnd) {}
 
-    private RefundCloseEligibility refundCloseEligibility(WithdrawalOrderView order) {
+    private RefundCloseEligibility refundCloseEligibility(WithdrawalOrderView order, int attemptNo) {
         String no = order.withdrawalNo();
         boolean bankRail = "BANK-VND".equals(order.chain());
         // Native bank admission takes the cash owner and bank suborder before updating the main order.
@@ -1417,7 +1612,9 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
             bankAmount = SupportWithdrawalFundSourceService.matchingAllPayQuoteAmount(order, quote);
             if (bankAmount == null) return new RefundCloseEligibility("RESERVATION_UNPROVEN", null);
         }
-        if (!treasuryLedgerRepository.frozenWithdrawalReserveProven(no, order.amount())) {
+        boolean treasuryProven = attemptNo > 1 ? hasRoundTreasuryReserve(order, attemptNo)
+                : treasuryLedgerRepository.frozenWithdrawalReserveProven(no, order.amount());
+        if (!treasuryProven) {
             return new RefundCloseEligibility("RESERVATION_UNPROVEN", null);
         }
         return new RefundCloseEligibility(null, bankAmount);
@@ -1481,6 +1678,10 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         boolean h1FastTrack = Set.of("H1_PHASE_COOLDOWN", "H1_ZERO_DAY_AUTO_REVIEW").contains(trimToEmpty(order.lifecycleOwner()))
                 && D2WithdrawalStateMachine.REVIEW_PASSED.equals(
                         D2WithdrawalStateMachine.canonical(order.previousStatus()));
+        if (h1FastTrack && retryFunding != null && WithdrawalCompliancePolicy.supports(order.chain())) {
+            withdrawalPayoutFinalizer.lockCashCustomer(order.userId());
+            h1FastTrack = currentPayoutAttempt(order) == 1;
+        }
         D2ExpiryDecision decision = scopedH1Hold && compliance == null
                 ? new D2ExpiryDecision(D2WithdrawalStateMachine.REVIEW_PENDING,
                         "H1_WITHDRAWAL_DIAL_UNAVAILABLE", "withdraw.review_due", null)
@@ -1543,7 +1744,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                 delayedAgain ? "K3_EXPIRY_DELAY" : order.lifecycleOwner(),
                 delayedAgain ? decision.nextReviewAt() : order.holdUntil(),
                 delayedAgain ? "K3_DELAY_ONCE" : order.freezePeriod(),
-                authenticatedOperator);
+                authenticatedOperator, 1);
         return D2LifecycleReleaseResult.RELEASED;
     }
 
@@ -2092,6 +2293,9 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
 
     private boolean isD2RoleAllowed(String action, boolean strongReview) {
         String role = trimToEmpty(operatorRoleResolver.resolveCode()).toUpperCase(Locale.ROOT);
+        if (RETRY_PAYOUT.equals(action)) {
+            return "FINANCE_LEAD".equals(role) || !strongReview && "SUPER_ADMIN".equals(role);
+        }
         if ("CLOSE".equals(action)) {
             return Set.of("FINANCE_LEAD", "SUPER_ADMIN").contains(role);
         }
@@ -2142,21 +2346,24 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
     }
 
     private String d2RequestHash(String withdrawalNo, WithdrawalReviewRequest request) {
-        return sha256(String.join("|",
+        String material = String.join("|",
                 "D2", withdrawalNo, trimToEmpty(request.action()), trimToEmpty(request.reason()),
                 trimToEmpty(request.reasonCode()), String.valueOf(request.holdDays()), trimToEmpty(request.period()),
                 trimToEmpty(request.owner()), trimToEmpty(request.reviewAt()), String.valueOf(request.fundsVerified()),
-                String.valueOf(request.addressVerified())));
+                String.valueOf(request.addressVerified()));
+        return sha256(RETRY_PAYOUT.equalsIgnoreCase(trimToEmpty(request.action()))
+                ? material + "|" + request.payoutAttemptNo() : material);
     }
 
     private void publishD2Event(
-            WithdrawalOrderView order, String eventName, String state, String reason, WithdrawalReviewRequest request) {
+            WithdrawalOrderView order, String eventName, String state, String reason, WithdrawalReviewRequest request,
+            int attemptNo) {
         Integer holdDays = request == null ? null : request.holdDays();
         String owner = request == null ? null : request.owner();
         LocalDateTime reviewAt = request == null ? null : parseD2ReviewAt(request.reviewAt());
         String period = request == null ? null : request.period();
         String operator = request == null ? null : AdminActorResolver.resolve(request.operator());
-        publishD2LifecycleEvent(order, eventName, state, reason, holdDays, owner, reviewAt, period, operator);
+        publishD2LifecycleEvent(order, eventName, state, reason, holdDays, owner, reviewAt, period, operator, attemptNo);
     }
 
     private void publishD2LifecycleEvent(
@@ -2168,7 +2375,8 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
             String owner,
             LocalDateTime reviewAt,
             String period,
-            String operator) {
+            String operator,
+            int attemptNo) {
         if ("withdraw.approved".equals(eventName)) {
             eventOutboxService.publish("WITHDRAWAL", order.withdrawalNo(), eventName,
                     canonicalApprovedPayload(order, reason, operator));
@@ -2180,6 +2388,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         payload.put("currency", order.asset());
         payload.put("state", state);
         payload.put("reason", reason);
+        if (attemptNo > 1 && "withdraw.refunded".equals(eventName)) payload.put("payout_attempt_no", attemptNo);
         payload.put("address_hash", sha256(trimToEmpty(order.targetAddress())));
         if (order.riskScore() == null) {
             payload.put("risk_score_status", "UNAVAILABLE");
@@ -2464,6 +2673,12 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
 
     private String approvalBlockReason(
             WithdrawalOrderView order, int dailyLimitCount, LocalDateTime effectiveNow) {
+        return approvalBlockReason(order, dailyLimitCount, effectiveNow, null);
+    }
+
+    private String approvalBlockReason(
+            WithdrawalOrderView order, int dailyLimitCount, LocalDateTime effectiveNow,
+            WithdrawalCompliancePolicy retryCompliance) {
         if (!withdrawGateEnabled()) {
             return "WITHDRAWAL_KILL_SWITCH_DISABLED";
         }
@@ -2472,8 +2687,11 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         }
         LocalDateTime holdUntil = order.holdUntil();
         if (WithdrawalCompliancePolicy.supports(order.chain())) {
-            LocalDateTime complianceUntil = WithdrawalCompliancePolicy.require(growthRhythmFacade.snapshot())
-                    .withOrderThreshold(withdrawalRepository.findComplianceThreshold(order.withdrawalNo()))
+            if (retryCompliance != null && order.createdAt() == null) return "WITHDRAWAL_SUBMISSION_TIME_UNAVAILABLE";
+            var compliance = retryCompliance == null ? WithdrawalCompliancePolicy.require(growthRhythmFacade.snapshot()) : retryCompliance;
+            BigDecimal orderThreshold = retryCompliance == null || compliance.reviewRequired(order.chain())
+                    ? withdrawalRepository.findComplianceThreshold(order.withdrawalNo()) : null;
+            LocalDateTime complianceUntil = compliance.withOrderThreshold(orderThreshold)
                     .holdUntil(order.chain(), order.amount(), order.createdAt());
             boolean independentHold = StringUtils.hasText(order.lifecycleOwner())
                     && !WithdrawalCompliancePolicy.h1Hold(order.lifecycleOwner(), order.previousStatus())
@@ -2483,14 +2701,16 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         if (holdUntil != null && holdUntil.isAfter(effectiveNow)) {
             return "WITHDRAWAL_COOLDOWN_ACTIVE";
         }
-        String coverageBlockReason = coverageBlockReason();
+        String coverageBlockReason = retryCompliance == null ? coverageBlockReason()
+                : coverageBlockReason(coverageFacade::snapshotIsolated);
         if (coverageBlockReason != null) {
             return coverageBlockReason;
         }
         if (exceedsDailyLimit(order, dailyLimitCount)) {
             return "WITHDRAWAL_DAILY_LIMIT_EXCEEDED";
         }
-        if (!"ACTIVE".equalsIgnoreCase(trimToEmpty(order.userStatus()))) {
+        if (!"ACTIVE".equalsIgnoreCase(trimToEmpty(order.userStatus()))
+                || retryCompliance != null && (order.accountFreezeTakeover() || appWithdrawalMapper.findActiveUser(order.userId()) == null)) {
             return "WITHDRAWAL_USER_STATUS_BLOCKED";
         }
         return null;
@@ -2564,8 +2784,12 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
     }
 
     private String coverageBlockReason() {
+        return coverageBlockReason(coverageFacade::snapshot);
+    }
+
+    private String coverageBlockReason(Supplier<TreasuryCoverageSnapshot> readCoverage) {
         try {
-            TreasuryCoverageSnapshot coverage = coverageFacade.snapshot();
+            TreasuryCoverageSnapshot coverage = readCoverage.get();
             if (coverage == null || !coverage.reliable()
                     || coverage.coverageRatio() == null || coverage.redlinePct() == null
                     || coverage.coverageRatio().signum() <= 0 || coverage.redlinePct().signum() <= 0) {

@@ -11,6 +11,8 @@ import ffdd.opsconsole.finance.domain.SupportFundReplay.*;
 import ffdd.opsconsole.finance.facade.FinanceSupportPaymentFactsFacade;
 import ffdd.opsconsole.finance.facade.SupportFundsReadFacade.*;
 import ffdd.opsconsole.finance.facade.SupportPaymentFacts;
+import ffdd.opsconsole.finance.mapper.AppWithdrawalMapper;
+import ffdd.opsconsole.finance.mapper.AppWithdrawalMapper.WithdrawalRefundFact;
 import ffdd.opsconsole.finance.mapper.SupportFundReadMapper;
 import ffdd.opsconsole.finance.mapper.SupportFundReadMapper.BankSettlementEvent;
 import ffdd.opsconsole.finance.mapper.ComputeV2SettlementMapper;
@@ -43,6 +45,7 @@ public class SupportFundReadService {
     private static final long OPERATION_JSON_CACHE_BYTES=8L*1024*1024;
     private static final String RAW_SHA=sha("SUPPORT_WALLET_JOURNAL_V1");
     private static final Set<String> CHAIN_WITHDRAWAL_NETWORKS=Set.of("USDT-BEP20","USDT-ERC20","USDT-TRC20");
+    private static final Set<String> WITHDRAWAL_RETURN_STATES=Set.of("FAILED","TX_FAILED","REFUNDED","REVIEW_REJECTED");
     private final SupportFundReadMapper mapper;
     private final SupportFundBirthReadFacade auth;
     private final FinanceSupportPaymentFactsFacade payments;
@@ -62,6 +65,7 @@ public class SupportFundReadService {
     private final SupportFundCommissionEvidence commissionEvidence;
     private final SupportFundDirectReferralEvidence directEvidence;
     private final ComputeV2FundEvidence computeV2;
+    @Autowired private AppWithdrawalMapper appWithdrawals;
     private record TrialRefundInputs(SupportPaymentFacts.Snapshot history,List<Map<String,Object>> orders,
                                      Map<String,SupportFundEarningsEvidence.TrialRecovery> recoveries) { }
     public SupportFundReadService(SupportFundReadMapper mapper,SupportFundBirthReadFacade auth,
@@ -168,6 +172,7 @@ public class SupportFundReadService {
             var raw=mapper.raw(ids,walletIds.isEmpty()?List.of(-1L):walletIds);
             var birth=auth.read(ids);var paymentHistory=payments.readHistory(ids);
             var withdrawalRows=mapper.withdrawals(ids);var ledgers=mapper.ledgers(ids);
+            var roundRefunds=withdrawalRoundRefunds(withdrawalRows);
             Integer withdrawalPrecision=withdrawalRows.isEmpty()?Integer.valueOf(0):mapper.withdrawalSuccessPrecision();
             var audits=mapper.withdrawalAudits(ids);var banks=mapper.bankReservations(ids);var attempts=mapper.withdrawalAttempts(ids);
             var bankEvents=performance!=null && withdrawalRows.stream().anyMatch(row->
@@ -250,7 +255,9 @@ public class SupportFundReadService {
                                 if(capture!=null)observeDepositCorrection(capture,stamp,source);
                             }
                             case "SUPPORT_PAYMENT" -> stamp=payment(row,source,proof,events,paymentHistory,paymentLedgers,paymentSources,paymentAudits,trials,earnings,representedEarnings,originFacts,represented,trialRefunds);
-                            case "SUPPORT_WITHDRAWAL" -> stamp=withdrawal(row,source,proof,events,withdrawalRows,ledgers,audits,banks,attempts,withdrawalPhases,withdrawalPrecision,componentOps,capture,bankEvents);
+                            case "SUPPORT_WITHDRAWAL" -> stamp=withdrawal(row,source,proof,events,withdrawalRows,ledgers,audits,banks,attempts,withdrawalPhases,withdrawalPrecision,componentOps,capture,bankEvents,roundRefunds);
+                            case "SUPPORT_WITHDRAWAL_ROUND" -> stamp=withdrawalRound(row,source,proof,events,withdrawalRows,ledgers,
+                                    withdrawalPhases,withdrawalPrecision,componentOps,capture,roundRefunds);
                             case "SUPPORT_EARNINGS" -> {
                                 SupportFundEarningsEvidence.Verified earning;
                                 try {earning=earningsEvidence.verify(row,source,proof,events,componentEarnings,trialRefunds.recoveries().get(source.path("entry").path("entryNo").asText()));}
@@ -367,13 +374,8 @@ public class SupportFundReadService {
                         commissionEvidence.verifyCoverage(component,commissionInput,commissionPhases);
                         directEvidence.verifyCoverage(component,directInput,directPhases);
                     }catch(IllegalArgumentException ex){throw bad(Gap.SOURCE_COVERAGE);}
-                    for(var order:withdrawalRows)if(component.contains(number(order,"userId"))) {
-                        String no=text(order,"withdrawalNo");
-                        require(withdrawalPhases.contains(no+":RESERVE"),Gap.SOURCE_COVERAGE);
-                        String status=text(order,"status");
-                        if("CONFIRMED".equals(status))require(withdrawalPhases.contains(no+":CONFIRM"),Gap.SOURCE_COVERAGE);
-                        if(Set.of("FAILED","REFUNDED","REVIEW_REJECTED").contains(status))require(withdrawalPhases.contains(no+":RETURN"),Gap.SOURCE_COVERAGE);
-                    }
+                    for(var order:withdrawalRows)if(component.contains(number(order,"userId")))
+                        verifyWithdrawalCoverage(order,withdrawalPhases);
                 }catch(EvidenceFailure ex) {gaps.add(ex.gap);}
                 catch(IllegalArgumentException | IllegalStateException ex) {gaps.add(Gap.RECEIPT);}
                 var replay=new SupportFundReplay().replay(component,verified,tail,originFacts,gaps,holdings);
@@ -793,10 +795,130 @@ public class SupportFundReadService {
             &&!refund.succeededAt().withNano(0).isBefore(parseTime(source.path("succeededAt")).withNano(0)),Gap.SOURCE);
         return refund;
     }
+    private Map<String,WithdrawalRefundFact> withdrawalRoundRefunds(List<Map<String,Object>> orders) {
+        var byCustomer=new HashMap<Long,List<String>>();
+        for(var order:orders)if(withdrawalAttempt(order)>1)
+            byCustomer.computeIfAbsent(number(order,"userId"),key->new ArrayList<>()).add(text(order,"withdrawalNo"));
+        var facts=new HashMap<String,WithdrawalRefundFact>();
+        for(var entry:byCustomer.entrySet())for(var fact:appWithdrawals.withdrawalRefundFacts(entry.getKey(),entry.getValue())) {
+            String key=SupportWithdrawalFundSourceService.roundKey(fact.withdrawalNo(),fact.payoutAttemptNo());
+            require(facts.putIfAbsent(key,fact)==null,Gap.SOURCE);
+        }
+        return facts;
+    }
+
+    private static void verifyWithdrawalCoverage(Map<String,Object> order,Set<String> represented) {
+        String no=text(order,"withdrawalNo"),status=text(order,"status");
+        int current=withdrawalAttempt(order);
+        for(int round=1;round<current;round++) {
+            String key=SupportWithdrawalFundSourceService.roundKey(no,round);
+            require(represented.contains(key+":RESERVE") && represented.contains(key+":RETURN"),Gap.SOURCE_COVERAGE);
+        }
+        String currentKey=SupportWithdrawalFundSourceService.roundKey(no,current);
+        require(represented.contains(currentKey+":RESERVE"),Gap.SOURCE_COVERAGE);
+        if("CONFIRMED".equals(status))require(represented.contains(currentKey+":CONFIRM"),Gap.SOURCE_COVERAGE);
+        if(WITHDRAWAL_RETURN_STATES.contains(status))require(represented.contains(currentKey+":RETURN"),Gap.SOURCE_COVERAGE);
+    }
+
+    private static int withdrawalAttempt(Map<String,Object> order) {
+        if(order.get("payoutAttemptNo")==null)return 1;
+        long attempt=number(order,"payoutAttemptNo");
+        require(attempt>=1 && attempt<=Integer.MAX_VALUE,Gap.SOURCE);
+        return (int)attempt;
+    }
+
+    private static List<Map<String,Object>> withdrawalReserveLedgers(List<Map<String,Object>> ledgers,String key) {
+        var numbers=Set.of(key+":USDT:PRINCIPAL",key+":USDT:NETWORK_FEE",key+":USDT:PENALTY_FEE",key+":USDT:BANK_FEE",key+":NEX:OFFSET");
+        return ledgers.stream().filter(row->numbers.contains(text(row,"bizNo"))).toList();
+    }
+
+    private static void verifyWithdrawalRefund(WithdrawalRefundFact fact,Map<String,Object> order) {
+        require(fact!=null && fact.refundedAt()!=null && decimal(order.get("amount")).compareTo(fact.usdtRefunded())==0
+                && decimal(order.get("nexBurned")).compareTo(fact.nexRefunded())==0,Gap.SOURCE);
+    }
+
+    private Stamp withdrawalRound(Map<String,Object> op,JsonNode source,JsonNode proof,List<Event> events,
+            List<Map<String,Object>> orders,List<Map<String,Object>> allLedgers,Set<String> represented,Integer precision,
+            List<Map<String,Object>> operations,PerformanceCapture capture,Map<String,WithdrawalRefundFact> roundRefunds) {
+        keys(source,Set.of("schemaVersion","customerId","withdrawalNo","phase","order","reservationLedgers","gross",
+                "netReceive","actualFee","nexBurned","succeededAt","bankReservation","submissionAudits","payoutAttemptNo","roundKey"));
+        keys(proof,Set.of("schemaVersion","cashBefore","cashAfter","cashTrace","reservationSource","originalReserve",
+                "originalFundEvidence","originalReserveOperation","payoutAttemptNo","roundKey"));
+        String no=source.path("withdrawalNo").asText(),phase=text(op,"phase"),schema="SUPPORT_WITHDRAWAL_ROUND_FUND_V1";
+        var order=orders.stream().filter(row->no.equals(row.get("withdrawalNo"))).findFirst().orElseThrow(()->bad(Gap.SOURCE));
+        long customer=number(order,"userId"),round=number(source.path("payoutAttemptNo"),Gap.SOURCE);
+        require(round>=2 && round<=withdrawalAttempt(order) && "USDT".equals(order.get("asset"))
+                && flag(order.get("isDeleted"))==0 && CHAIN_WITHDRAWAL_NETWORKS.contains(order.get("chain")),Gap.SOURCE);
+        String key=SupportWithdrawalFundSourceService.roundKey(no,(int)round);
+        require(schema.equals(source.path("schemaVersion").asText()) && schema.equals(proof.path("schemaVersion").asText())
+                && "nx_withdrawal_order".equals(op.get("sourceTable")) && no.equals(op.get("sourceKey"))
+                && phase.equals(source.path("phase").asText()) && source.path("customerId").asLong()==customer
+                && key.equals(source.path("roundKey").asText()) && key.equals(proof.path("roundKey").asText())
+                && number(proof.path("payoutAttemptNo"),Gap.SOURCE)==round && source.path("bankReservation").isNull()
+                && source.path("submissionAudits").isArray() && source.path("submissionAudits").isEmpty()
+                && SupportWithdrawalFundSourceService.operationKey(key,phase).equals(op.get("operationKey"))
+                && "VERIFIED_CASH_SOURCE".equals(proof.path("reservationSource").asText()) && represented.add(key+":"+phase),Gap.SOURCE);
+        var recorded=source.path("order");
+        for(String field:List.of("id","userId","asset","chain","amount","netReceive","actualFee","networkFee","nexBurned","idempotencyKey","createdAt")) {
+            require(order.containsKey(field)==recorded.has(field),Gap.SOURCE);
+            if(order.containsKey(field))require(nodeEquals(recorded.path(field),order.get(field)),Gap.SOURCE);
+        }
+        require(number(recorded.path("payoutAttemptNo"),Gap.SOURCE)==round && nodeEquals(source.path("gross"),order.get("amount")),Gap.SOURCE);
+        for(String field:List.of("netReceive","actualFee","nexBurned"))require(nodeEquals(source.path(field),order.get(field)),Gap.SOURCE);
+        var debits=withdrawalReserveLedgers(allLedgers,key);
+        var reserveOrder=new HashMap<>(order);reserveOrder.put("withdrawalNo",key);
+        BigDecimal gross=decimal(order.get("amount")),nex=decimal(order.get("nexBurned"));
+        var trace=proof.path("cashTrace");
+        require(SupportWithdrawalFundSourceService.reservationLedgers(reserveOrder,debits)
+                && nodeEquals(source.path("reservationLedgers"),debits)
+                && SupportWithdrawalFundSourceService.events(customer,key,phase,gross,nex).equals(events)
+                && trace.isArray() && trace.size()==1 && ("nx_withdrawal_order:"+key).equals(trace.get(0).path("sourceId").asText())
+                && nodeEquals(trace.get(0).path("eventIds"),events.stream().map(Event::id).toList()),Gap.SOURCE);
+        if("RESERVE".equals(phase)) {
+            require("REVIEW_PASSED".equals(recorded.path("status").asText()) && source.path("succeededAt").isNull()
+                    && proof.path("originalReserve").isNull() && proof.path("originalFundEvidence").isNull()
+                    && proof.path("originalReserveOperation").isNull(),Gap.SOURCE);
+            return null;
+        }
+        String originalKey=SupportWithdrawalFundSourceService.operationKey(key,"RESERVE");
+        var original=operations.stream().filter(row->originalKey.equals(row.get("operationKey"))).toList();
+        require(original.size()==1 && originalKey.equals(proof.path("originalReserve").asText())
+                && "PRESENT".equals(proof.path("originalFundEvidence").asText())
+                && nodeEquals(proof.path("originalReserveOperation"),original.get(0)),Gap.ORIGIN);
+        if("RETURN".equals(phase)) {
+            require(WITHDRAWAL_RETURN_STATES.contains(recorded.path("status").asText()) && source.path("succeededAt").isNull()
+                    && (round<withdrawalAttempt(order) || WITHDRAWAL_RETURN_STATES.contains(order.get("status"))),Gap.SOURCE);
+            verifyWithdrawalRefund(roundRefunds.get(key),order);
+            return null;
+        }
+        require("CONFIRM".equals(phase) && round==withdrawalAttempt(order) && "CONFIRMED".equals(order.get("status"))
+                && "CONFIRMED".equals(recorded.path("status").asText()) && "provider".equals(order.get("payoutSource"))
+                && nodeEquals(recorded.path("providerCid"),order.get("providerCid"))
+                && nodeEquals(recorded.path("chainTxHash"),order.get("chainTxHash"))
+                && nodeEquals(recorded.path("completedAt"),order.get("completedAt"))
+                && precision!=null && precision>=0 && precision<=6,Gap.SOURCE);
+        LocalDateTime at=time(order.get("completedAt"));
+        require(at.equals(parseTime(source.path("succeededAt"))),Gap.SOURCE);
+        long cid=auditIdentity(order,"providerCid");
+        String txid=text(order,"chainTxHash"),chain=text(order,"chain");
+        BigDecimal net=decimal(order.get("netReceive"));
+        var settlements=mapper.chainSettlementEvents(no,customer,cid,txid,net,at);
+        require(cid>0 && !txid.isBlank() && settlements.size()==1 && mapper.registeredCregisRound(no,(int)round),Gap.SOURCE);
+        var completedAt=at.atZone(DateTimeFormatConfig.BUSINESS_ZONE).toInstant();
+        if(capture!=null && capture.contains(completedAt)) {
+            var appliedAt=time(order.get("createdAt")).atZone(DateTimeFormatConfig.BUSINESS_ZONE).toInstant();
+            var networkFee=debits.stream().filter(row->"WITHDRAW_NETWORK_FEE".equals(row.get("bizType")))
+                    .map(row->decimal(row.get("amount"))).reduce(BigDecimal.ZERO,BigDecimal::add);
+            capture.withdrawals().accept(new ConfirmedWithdrawal(no,customer,chain,appliedAt,completedAt,gross,
+                    decimal(order.get("actualFee")),networkFee,net,null,text(op,"operationKey"),settlements.get(0)));
+        }
+        return new Stamp(no,at,DateTimeFormatConfig.BUSINESS_ZONE.getId(),precision);
+    }
+
     private Stamp withdrawal(Map<String,Object> op,JsonNode source,JsonNode proof,List<Event> events,List<Map<String,Object>> orders,
             List<Map<String,Object>> allLedgers,List<Map<String,Object>> audits,List<Map<String,Object>> banks,
             List<Map<String,Object>> attempts,Set<String> represented,Integer precision,List<Map<String,Object>> operations,
-            PerformanceCapture capture,Map<String,List<BankSettlementEvent>> bankEvents) {
+            PerformanceCapture capture,Map<String,List<BankSettlementEvent>> bankEvents,Map<String,WithdrawalRefundFact> roundRefunds) {
         require("SUPPORT_WITHDRAWAL_FUND_V1".equals(source.path("schemaVersion").asText()) &&"nx_withdrawal_order".equals(op.get("sourceTable")),Gap.SOURCE);
         String no=source.path("withdrawalNo").asText(),phase=text(op,"phase");
         keys(source,Set.of("schemaVersion","customerId","withdrawalNo","phase","order","reservationLedgers","gross","netReceive","actualFee","nexBurned","succeededAt","bankReservation","submissionAudits"));
@@ -813,8 +935,7 @@ public class SupportFundReadService {
         require(nodeEquals(source.path("gross"),order.get("amount")),Gap.SOURCE);
         for(String field:List.of("id","userId","asset","chain","amount","netReceive","actualFee","nexBurned","idempotencyKey","createdAt"))
             require(nodeEquals(recorded.path(field),order.get(field)),Gap.SOURCE);
-        var reserveLedgers=allLedgers.stream().filter(row->text(row,"bizNo").startsWith(no+":")
-            &&Set.of("WITHDRAW_NET_PRINCIPAL","WITHDRAW_NETWORK_FEE","WITHDRAW_BANK_FEE","WITHDRAW_PENALTY_FEE","WITHDRAW_FEE_OFFSET").contains(row.get("bizType"))).toList();
+        var reserveLedgers=withdrawalReserveLedgers(allLedgers,no);
         require(SupportWithdrawalFundSourceService.reservationLedgers(order,reserveLedgers),Gap.SOURCE);
         require(nodeEquals(source.path("reservationLedgers"),reserveLedgers),Gap.SOURCE);
         boolean reservation=false;
@@ -849,9 +970,13 @@ public class SupportFundReadService {
         String status=text(order,"status");
         LocalDateTime at;
         if("CONFIRM".equals(phase)) {
-            require("CONFIRMED".equals(status),Gap.SOURCE);at=time(order.get("completedAt"));
+            require(withdrawalAttempt(order)==1 && "CONFIRMED".equals(status),Gap.SOURCE);at=time(order.get("completedAt"));
             require(at.equals(parseTime(source.path("succeededAt"))),Gap.SOURCE);
-        }else if("RETURN".equals(phase)) {require(Set.of("FAILED","REFUNDED","REVIEW_REJECTED").contains(status),Gap.SOURCE);
+        }else if("RETURN".equals(phase)) {
+            if(withdrawalAttempt(order)>1) {
+                require(WITHDRAWAL_RETURN_STATES.contains(recorded.path("status").asText()),Gap.SOURCE);
+                verifyWithdrawalRefund(roundRefunds.get(no),order);
+            } else require(WITHDRAWAL_RETURN_STATES.contains(status),Gap.SOURCE);
             // Return changes no contribution; its causal reference, not guessed success time, orders it.
             return null;
         }else {require("RESERVE".equals(phase),Gap.UNSUPPORTED_SOURCE);return null;}

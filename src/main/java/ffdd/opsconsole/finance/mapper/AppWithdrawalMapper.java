@@ -177,6 +177,17 @@ public interface AppWithdrawalMapper {
                          @Param("fromInclusive") LocalDateTime fromInclusive,
                          @Param("toExclusive") LocalDateTime toExclusive);
 
+    @Select("""
+            <script>
+            SELECT id FROM nx_withdrawal_order
+             WHERE user_id=#{userId} AND id&gt;#{failedOrderId} AND created_at&gt;=#{failedAt}
+             LIMIT 1 <if test="locking">FOR SHARE</if>
+            </script>
+            """)
+    @org.apache.ibatis.annotations.Options(useCache=false, flushCache=org.apache.ibatis.annotations.Options.FlushCachePolicy.TRUE)
+    Long newerWithdrawalAfterFailure(@Param("userId") Long userId, @Param("failedOrderId") Long failedOrderId,
+                                     @Param("failedAt") LocalDateTime failedAt, @Param("locking") boolean locking);
+
     // Convert the order to Vietnam time to find its date, then return that midnight to storage time.
     String VIETNAM_TO_STORAGE_MINUTES = "(" + BusinessPeriodSql.STORAGE_OFFSET_MINUTES + "-420)";
     String VIETNAM_DAY_START_IN_STORAGE = "DATE_ADD(DATE(DATE_SUB(current_order.created_at, INTERVAL "

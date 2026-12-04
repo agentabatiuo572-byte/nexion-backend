@@ -15,19 +15,21 @@ public record WithdrawalReviewView(
         int payoutAttemptNo,
         @JsonInclude(JsonInclude.Include.ALWAYS) List<String> allowedActions,
         @JsonInclude(JsonInclude.Include.ALWAYS) String actionBlockedReason,
+        @JsonInclude(JsonInclude.Include.ALWAYS) String retryPayoutBlockedReason,
         @JsonInclude(JsonInclude.Include.ALWAYS) String supportAdvisorName,
         @JsonInclude(JsonInclude.Include.ALWAYS) String supportAdvisorAccount) {
 
     public WithdrawalReviewView(WithdrawalOrderView order, BigDecimal strongReviewThresholdUsdt,
                                 Boolean addressVerificationRequired, boolean fundsReturned,
-                                int payoutAttemptNo, List<String> allowedActions, String actionBlockedReason) {
+                                int payoutAttemptNo, List<String> allowedActions, String actionBlockedReason,
+                                String retryPayoutBlockedReason) {
         this(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned, payoutAttemptNo,
-                allowedActions, actionBlockedReason, null, null);
+                allowedActions, actionBlockedReason, retryPayoutBlockedReason, null, null);
     }
 
     public WithdrawalReviewView withAdvisor(String name, String account) {
         return new WithdrawalReviewView(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned, payoutAttemptNo,
-                allowedActions, actionBlockedReason, name, account);
+                allowedActions, actionBlockedReason, retryPayoutBlockedReason, name, account);
     }
 
     @JsonProperty
