@@ -246,6 +246,11 @@ public interface OnboardingCalibrationMapper {
                           @Param("dailyUsdt") BigDecimal dailyUsdt, @Param("dailyNex") BigDecimal dailyNex,
                           @Param("sourceEnvironment") String sourceEnvironment, @Param("runId") String runId);
 
+    @Select("SELECT UPPER(TRIM(status)) FROM nx_user_device WHERE user_id=#{userId} AND instance_no=#{instanceNo} "
+            + "AND source_environment=#{sourceEnvironment} AND run_id=#{runId} FOR UPDATE")
+    String lockPhoneDeviceStatus(@Param("userId") Long userId, @Param("instanceNo") String instanceNo,
+                                 @Param("sourceEnvironment") String sourceEnvironment, @Param("runId") String runId);
+
     @Select("SELECT id FROM nx_user_device WHERE user_id=#{userId} AND instance_no=#{instanceNo} "
             + "AND source_channel='ONBOARDING' AND source_environment=#{sourceEnvironment} AND run_id=#{runId} "
             + "AND is_deleted=0 LIMIT 1 FOR UPDATE")
@@ -259,6 +264,7 @@ public interface OnboardingCalibrationMapper {
              WHERE user_id=#{userId} AND instance_no=#{instanceNo} AND source_channel='ONBOARDING'
                AND source_environment=#{sourceEnvironment} AND run_id=#{runId}
                AND UPPER(device_type) IN ('MOBILE','PHONE') AND activated_at IS NOT NULL AND is_deleted=0
+               AND UPPER(TRIM(status)) NOT IN ('RECYCLED','RETIRED')
             """)
     int deactivatePhoneDevice(@Param("userId") Long userId,
                               @Param("instanceNo") String instanceNo,
@@ -272,6 +278,7 @@ public interface OnboardingCalibrationMapper {
              WHERE user_id=#{userId} AND id<>#{keepUserDeviceId} AND source_channel='ONBOARDING'
                AND source_environment=#{sourceEnvironment} AND run_id=#{runId}
                AND UPPER(device_type) IN ('MOBILE','PHONE') AND activated_at IS NOT NULL AND is_deleted=0
+               AND UPPER(TRIM(status)) NOT IN ('RECYCLED','RETIRED')
             """)
     int deactivateOtherPhoneDevices(@Param("userId") Long userId,
                                     @Param("keepUserDeviceId") Long keepUserDeviceId,
@@ -330,6 +337,7 @@ public interface OnboardingCalibrationMapper {
              WHERE d.user_id=#{userId} AND d.id=#{userDeviceId} AND d.source_channel='ONBOARDING'
                AND d.source_environment='PRODUCTION' AND d.run_id='' AND d.is_deleted=0 AND r.is_deleted=0
                AND UPPER(d.device_type) IN ('MOBILE','PHONE') AND r.paused_reason='PHONE_REPLACED'
+               AND UPPER(TRIM(d.status)) NOT IN ('RECYCLED','RETIRED')
             """)
     int restoreBoundPhoneRuntime(@Param("userId") Long userId,@Param("userDeviceId") Long userDeviceId);
 
@@ -635,6 +643,7 @@ public interface OnboardingCalibrationMapper {
              WHERE user_id=#{userId} AND id=#{deviceId} AND source_environment=#{environment}
                AND run_id=#{runId} AND is_deleted=0 AND source_channel='ONBOARDING'
                AND device_type IN ('MOBILE','PHONE') AND ownership_status='OWNED'
+               AND UPPER(TRIM(status)) NOT IN ('RECYCLED','RETIRED')
             """)
     String ownedPhoneInstance(@Param("userId") long userId, @Param("environment") String environment,
                               @Param("runId") String runId, @Param("deviceId") long deviceId);
@@ -644,8 +653,9 @@ public interface OnboardingCalibrationMapper {
              WHERE b.user_id=#{userId} AND b.source_environment=#{environment} AND b.run_id=#{runId}
                AND b.installation_id=#{installationId} AND b.recovery_key_hash IS NOT NULL
                AND d.user_id=b.user_id AND d.source_environment=b.source_environment AND d.run_id=b.run_id
-               AND d.is_deleted=0 AND d.source_channel='ONBOARDING'
-               AND UPPER(d.device_type) IN ('MOBILE','PHONE') AND d.ownership_status='OWNED'
+               AND d.source_channel='ONBOARDING' AND UPPER(d.device_type) IN ('MOBILE','PHONE')
+               AND ((d.is_deleted=0 AND d.ownership_status='OWNED')
+                    OR UPPER(TRIM(d.status)) IN ('RECYCLED','RETIRED'))
             """)
     String currentRecoverablePhoneInstance(@Param("userId") long userId, @Param("environment") String environment,
                                           @Param("runId") String runId, @Param("installationId") String installationId);

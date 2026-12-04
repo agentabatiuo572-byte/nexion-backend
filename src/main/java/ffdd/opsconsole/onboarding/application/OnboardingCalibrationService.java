@@ -242,6 +242,7 @@ public class OnboardingCalibrationService implements ffdd.opsconsole.common.boun
                 ? mapper.findForUpdateScoped(userId, deviceId, scope.sourceEnvironment(), scope.runId())
                 : mapper.findForUpdate(userId, deviceId);
         PhoneReplacementService.ActivationPermit permit;
+        String instanceNo;
         try {
             if (current == null) throw new BizException(409, "ONBOARDING_CALIBRATION_REQUIRED");
             if (!deviceId.equals(current.deviceId())) throw new BizException(409, "PHONE_INSTALLATION_ID_MISMATCH");
@@ -258,6 +259,11 @@ public class OnboardingCalibrationService implements ffdd.opsconsole.common.boun
             permit = replacements.prepareActivation(locked, new PhoneReplacementService.ActivationInput(
                     request.expectedBindingVersion(), request.bindingVersionPresent(), request.expectedPolicyVersion(),
                     Boolean.TRUE.equals(request.replacementConfirmed()), deviceId, hardwareKey(current), request.exceptionGrantId()), hardBlocks);
+            instanceNo = permit.replacement()
+                    ? phoneInstanceNo(userId, scope, deviceId) : currentPhoneInstance(userId, scope, deviceId);
+            String status = mapper.lockPhoneDeviceStatus(userId, instanceNo, scope.sourceEnvironment(), scope.runId());
+            if ("RECYCLED".equals(status) || "RETIRED".equals(status))
+                throw new BizException(409, "DEVICE_NOT_ACTIVATABLE");
             capacity.requireCapacity(userId, previousDevice);
         } catch (BizException rejection) {
             // No device/binding write has occurred. Persist only determinate business rejection receipts.
@@ -265,8 +271,6 @@ public class OnboardingCalibrationService implements ffdd.opsconsole.common.boun
             return ApiResult.fail(rejection.getCode(), rejection.getMessage(),
                     receiptMap(replacements.reject(locked, command, rejection.getMessage())));
         }
-        String instanceNo = permit.replacement()
-                ? phoneInstanceNo(userId, scope, deviceId) : currentPhoneInstance(userId, scope, deviceId);
         Long device = bindPhoneDevice(userId, current, scope, instanceNo);
         if (!scope.sandbox() && previousDevice != null && !previousDevice.equals(device)) {
             capacity.cancelSlotReplacementForPhoneRebind(userId, previousDevice);
