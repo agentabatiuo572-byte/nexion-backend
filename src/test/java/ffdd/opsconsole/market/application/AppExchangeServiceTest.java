@@ -517,4 +517,33 @@ class AppExchangeServiceTest {
                 new AppExchangeService.SwapRequest("USDT_TO_UVT", new BigDecimal("20"), false)))
                 .hasMessageContaining("EXCHANGE_PRODUCTION_USER_REQUIRED");
     }
+
+    @Test
+    void swapPreservesEightDecimalUsdtWalletBalanceInLedgerAndSnapshot() {
+        var before = new AppExchangeMapper.WalletGateRow(
+                new BigDecimal("100.00000012"), new BigDecimal("279.000000"), "VN");
+        var after = new AppExchangeMapper.WalletGateRow(
+                new BigDecimal("102.62664512"), new BigDecimal("0.000000"), "VN");
+        when(mapper.lockWalletGate(7L)).thenReturn(before, after);
+        when(mapper.currentPrice()).thenReturn(new BigDecimal("0.00991000"));
+        when(config.activeValue("wallet.exchange.fee_pct")).thenReturn(Optional.of("5"));
+        when(config.activeValue("wallet.exchange.fee_min_usdt")).thenReturn(Optional.of("0"));
+        when(feeAllocationService.allocate(anyString(), any(BigDecimal.class), any(BigDecimal.class)))
+                .thenReturn(new G2ExchangeFeeAllocationService.Allocation(
+                        new BigDecimal("0.138245"), new BigDecimal("0.041473"), new BigDecimal("0.096772")));
+        var ledgers = new java.util.ArrayList<AppExchangeMapper.LedgerWrite>();
+        when(mapper.insertLedger(any())).thenAnswer(invocation -> {
+            ledgers.add(invocation.getArgument(0));
+            return 1;
+        });
+
+        var result = service.swap(7L, "idem-g2-8dp-usdt",
+                new AppExchangeService.SwapRequest("UVT_TO_USDT", new BigDecimal("279.0"), false));
+
+        assertThat(result.getCode()).isZero();
+        assertThat(ledgers).filteredOn(l -> "USDT".equals(l.asset())).singleElement()
+                .satisfies(l -> assertThat(l.balanceAfter()).isEqualTo(new BigDecimal("102.62664512")));
+        var wallet = (Map<?, ?>) result.getData().get("wallet");
+        assertThat(wallet.get("usdtAvailable")).isEqualTo(new BigDecimal("102.62664512"));
+    }
 }

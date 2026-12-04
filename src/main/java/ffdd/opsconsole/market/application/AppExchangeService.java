@@ -293,9 +293,9 @@ public class AppExchangeService {
         BigDecimal toAfter = "USDT".equals(toAsset)
                 ? wallet.usdtAvailable().add(toAmount) : wallet.nexAvailable().add(toAmount);
         if (mapper.insertLedger(new AppExchangeMapper.LedgerWrite(userId, exchangeNo + "-OUT", request.fromAsset(),
-                "OUT", request.fromAmount(), money(fromAfter), "G2 canonical swap debit")) != 1
+                "OUT", request.fromAmount(), walletBalanceForAsset(request.fromAsset(), fromAfter), "G2 canonical swap debit")) != 1
                 || mapper.insertLedger(new AppExchangeMapper.LedgerWrite(userId, exchangeNo + "-IN", toAsset,
-                "IN", toAmount, money(toAfter), "G2 canonical swap credit; fee allocated server-side")) != 1) {
+                "IN", toAmount, walletBalanceForAsset(toAsset, toAfter), "G2 canonical swap credit; fee allocated server-side")) != 1) {
             throw new BizException(409, "EXCHANGE_LEDGER_CONFLICT");
         }
         G2ExchangeFeeAllocationService.Allocation allocation =
@@ -386,7 +386,7 @@ public class AppExchangeService {
     private BigDecimal walletBalance(Long userId, boolean usdt) {
         AppExchangeMapper.WalletGateRow current = mapper.lockWalletGate(userId);
         if (current == null) throw new BizException(409, "EXCHANGE_WALLET_NOT_FOUND");
-        return money(usdt ? current.usdtAvailable() : current.nexAvailable());
+        return usdt ? usdtBalance(current.usdtAvailable()) : money(current.nexAvailable());
     }
 
     private void refundReservedSource(AppExchangeMapper.QueuedRow queued) {
@@ -430,7 +430,7 @@ public class AppExchangeService {
         long total = Math.max(0L, mapper.countUserOrdersAt(userId, snapshotId));
         long offset = (long) (pageNum - 1) * pageSize;
         Map<String, Object> estimate = queueEstimate(userId);
-        return linked("caps", caps().getData(), "wallet", linked("usdtAvailable", money(wallet.usdtAvailable()),
+        return linked("caps", caps().getData(), "wallet", linked("usdtAvailable", usdtBalance(wallet.usdtAvailable()),
                         "nexAvailable", money(wallet.nexAvailable())),
                 "todayUserUsedUsdt", money(mapper.userTodayUsdt(userId)),
                 "todayPlatformUsedUsdt", money(mapper.platformTodayUsdt()),
@@ -598,6 +598,14 @@ public class AppExchangeService {
 
     private String text(String key, String fallback) { return config.activeValue(key).orElse(fallback).trim(); }
     private BigDecimal money(BigDecimal value) { return nz(value).setScale(6, RoundingMode.HALF_UP); }
+    private BigDecimal usdtBalance(BigDecimal value) {
+        BigDecimal raw = nz(value);
+        int scale = Math.max(6, raw.stripTrailingZeros().scale());
+        return scale <= 8 ? raw.setScale(scale, RoundingMode.UNNECESSARY) : raw.setScale(8, RoundingMode.HALF_UP);
+    }
+    private BigDecimal walletBalanceForAsset(String asset, BigDecimal value) {
+        return "USDT".equals(asset) ? usdtBalance(value) : money(value);
+    }
     private BigDecimal nz(BigDecimal value) { return value == null ? BigDecimal.ZERO : value; }
     private String exchangeNo() { return "EX-" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT); }
     private void requireExchangeSubject(Long userId) {

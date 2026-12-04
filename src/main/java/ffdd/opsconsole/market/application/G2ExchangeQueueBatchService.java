@@ -113,8 +113,8 @@ public class G2ExchangeQueueBatchService {
                     ? (sourceReserved ? wallet.usdtAvailable() : wallet.usdtAvailable().subtract(row.fromAmount()))
                     : (sourceReserved ? wallet.nexAvailable() : wallet.nexAvailable().subtract(row.fromAmount()));
             BigDecimal toAfter = "USDT".equals(toAsset) ? wallet.usdtAvailable().add(toAmount) : wallet.nexAvailable().add(toAmount);
-            if ((!sourceReserved && mapper.insertLedger(new AppExchangeMapper.LedgerWrite(row.userId(),row.exchangeNo()+"-OUT",row.fromAsset(),"OUT",row.fromAmount(),money(fromAfter),"G2 queued swap debit")) != 1)
-                    || mapper.insertLedger(new AppExchangeMapper.LedgerWrite(row.userId(),row.exchangeNo()+"-IN",toAsset,"IN",toAmount,money(toAfter),"G2 queued swap credit")) != 1)
+            if ((!sourceReserved && mapper.insertLedger(new AppExchangeMapper.LedgerWrite(row.userId(),row.exchangeNo()+"-OUT",row.fromAsset(),"OUT",row.fromAmount(),walletBalanceForAsset(row.fromAsset(),fromAfter),"G2 queued swap debit")) != 1)
+                    || mapper.insertLedger(new AppExchangeMapper.LedgerWrite(row.userId(),row.exchangeNo()+"-IN",toAsset,"IN",toAmount,walletBalanceForAsset(toAsset,toAfter),"G2 queued swap credit")) != 1)
                 throw new BizException(409,"EXCHANGE_LEDGER_CONFLICT");
             feeAllocationService.allocate(row.exchangeNo(),fee,price);
             AppExchangeMapper.UserAttribution a = mapper.userAttribution(row.userId());
@@ -141,6 +141,12 @@ public class G2ExchangeQueueBatchService {
         catch(RuntimeException ex){ throw new BizException(503,"EXCHANGE_CONFIG_INVALID:"+key); } }
     private BigDecimal nz(BigDecimal v){ return v==null?BigDecimal.ZERO:v; }
     private BigDecimal money(BigDecimal v){ return nz(v).setScale(6,RoundingMode.HALF_UP); }
+    private BigDecimal usdtBalance(BigDecimal v){
+        BigDecimal raw=nz(v);
+        int scale=Math.max(6,raw.stripTrailingZeros().scale());
+        return scale<=8?raw.setScale(scale,RoundingMode.UNNECESSARY):raw.setScale(8,RoundingMode.HALF_UP);
+    }
+    private BigDecimal walletBalanceForAsset(String asset,BigDecimal v){ return "USDT".equals(asset)?usdtBalance(v):money(v); }
     private String phase(String v){ String p=v==null?"P1":v.trim().toUpperCase(Locale.ROOT); return p.matches("P[1-6]")?p:"P1"; }
     private boolean disclosureGateActive() {
         return config.activeValue(EXCHANGE_DISCLOSURE_GATE)
@@ -171,7 +177,7 @@ public class G2ExchangeQueueBatchService {
         BigDecimal after = "USDT".equals(row.fromAsset())
                 ? wallet.usdtAvailable().add(row.fromAmount()) : wallet.nexAvailable().add(row.fromAmount());
         if (mapper.insertLedger(new AppExchangeMapper.LedgerWrite(row.userId(),row.exchangeNo()+"-REFUND",
-                row.fromAsset(),"IN",row.fromAmount(),money(after),"G2 queued swap source reservation refund")) != 1) {
+                row.fromAsset(),"IN",row.fromAmount(),walletBalanceForAsset(row.fromAsset(),after),"G2 queued swap source reservation refund")) != 1) {
             throw new BizException(409,"EXCHANGE_LEDGER_CONFLICT");
         }
     }
