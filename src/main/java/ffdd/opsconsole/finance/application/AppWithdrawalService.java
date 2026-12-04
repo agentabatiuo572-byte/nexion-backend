@@ -32,6 +32,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -77,6 +78,7 @@ public class AppWithdrawalService {
     private final ffdd.opsconsole.finance.cregis.CregisPayoutControl providerPayout;
     private final WithdrawalNetworkPolicy networkPolicy;
 
+    @Transactional(readOnly = true)
     public ApiResult<Map<String, Object>> list(Long userId) {
         return list(userId, 1, 50);
     }
@@ -89,6 +91,7 @@ public class AppWithdrawalService {
         return listAt(userId, pageNum, pageSize, boundary);
     }
 
+    @Transactional(readOnly = true)
     public ApiResult<Map<String, Object>> list(Long userId, int requestedPageNum, int requestedPageSize) {
         return listAt(userId, requestedPageNum, requestedPageSize, null);
     }
@@ -105,6 +108,7 @@ public class AppWithdrawalService {
         List<Map<String, Object>> withdrawals = snapshotId == null ? mapper.userWithdrawals(userId, offset, pageSize)
                 : mapper.userWithdrawalsAt(userId, offset, pageSize, snapshotId);
         addComplianceSnapshots(userId, withdrawals);
+        addPayoutRefundHistory(userId, withdrawals);
         return ApiResult.ok(linked("withdrawals", withdrawals,
                 "page", page,
                 "source", "nx_withdrawal_order", "sourceEnvironment", "PRODUCTION"));
@@ -118,6 +122,7 @@ public class AppWithdrawalService {
         Map<String, Object> row = mapper.userWithdrawal(userId, withdrawalNo.trim());
         if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND");
         addComplianceSnapshots(userId, List.of(row));
+        addPayoutRefundHistory(userId, List.of(row));
         return ApiResult.ok(linked("withdrawal", row,
                 "source", "nx_withdrawal_order", "sourceEnvironment", "PRODUCTION"));
     }
@@ -1013,6 +1018,32 @@ public class AppWithdrawalService {
     /** D7 keeps its existing D5-only quote contract; USDT compliance policy does not change bank routing. */
     String bankPolicyVersion() {
         return currentPolicy().bankPolicyVersion();
+    }
+
+    private void addPayoutRefundHistory(Long userId, List<Map<String, Object>> withdrawals) {
+        if (withdrawals.isEmpty()) return;
+        List<String> numbers = withdrawals.stream().map(row -> (String) row.get("withdrawalNo")).toList();
+        Map<String, AppWithdrawalMapper.WithdrawalRefundFact> refunds = new LinkedHashMap<>();
+        for (var refund : mapper.withdrawalRefundFacts(userId, numbers)) {
+            refunds.put(refund.withdrawalNo(), refund);
+        }
+        var debits = refunds.isEmpty() ? Map.<String, List<Map<String, Object>>>of()
+                : mapper.withdrawalRefundDebitLedgers(userId, List.copyOf(refunds.keySet())).stream()
+                        .collect(Collectors.groupingBy(row -> (String) row.get("withdrawalNo")));
+        for (var row : withdrawals) {
+            String no = (String) row.get("withdrawalNo");
+            var refund = refunds.get(no);
+            row.put("payoutRefundHistory", List.of());
+            if (refund == null) continue;
+            var reservation = new LinkedHashMap<>(row);
+            reservation.put("userId", userId);
+            if (!SupportWithdrawalFundSourceService.reservationLedgers(reservation, debits.getOrDefault(no, List.of()))) continue;
+            row.put("nexRefunded", refund.nexRefunded());
+            row.put("nexRefundedAt", refund.nexRefundedAt());
+            row.put("payoutRefundHistory", List.of(linked(
+                    "payoutAttemptNo", 1, "usdtRefunded", refund.usdtRefunded(),
+                    "nexRefunded", refund.nexRefunded(), "refundedAt", refund.refundedAt())));
+        }
     }
 
     private void addComplianceSnapshots(Long userId, List<Map<String, Object>> withdrawals) {

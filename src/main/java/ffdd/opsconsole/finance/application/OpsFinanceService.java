@@ -35,6 +35,7 @@ import ffdd.opsconsole.finance.mapper.AppWithdrawalMapper;
 import ffdd.opsconsole.finance.mapper.BankWithdrawalMapper;
 import ffdd.opsconsole.finance.mapper.D1BankOrderMapper;
 import ffdd.opsconsole.finance.mapper.AppWithdrawalMapper.WithdrawalRiskFacts;
+import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper.PayoutAttemptNumber;
 import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper.PayoutReviewFacts;
 import ffdd.opsconsole.growth.facade.GrowthRhythmFacade;
 import ffdd.opsconsole.growth.facade.GrowthRhythmSnapshot;
@@ -855,6 +856,9 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
     }
 
     private List<WithdrawalReviewView> withdrawalReviewViews(List<WithdrawalOrderView> orders, BigDecimal threshold) {
+        var attemptNumbers = withdrawalPayoutFinalizer.payoutAttemptNumbers(orders.stream()
+                .map(WithdrawalOrderView::withdrawalNo).toList()).stream()
+                .collect(Collectors.toMap(PayoutAttemptNumber::withdrawalNo, PayoutAttemptNumber::payoutAttemptNo));
         var returned = withdrawalPayoutFinalizer.returnedPayouts(orders.stream()
                 .filter(this::canHavePayoutRefund).map(WithdrawalOrderView::withdrawalNo).toList());
         var actionable = orders.stream().filter(D2WithdrawalActions::needsPayoutFacts).toList();
@@ -901,6 +905,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
             Boolean verificationRequired = threshold == null || order.amount() == null
                     ? null : D2WithdrawalReviewThreshold.applies(threshold, order.amount());
             return new WithdrawalReviewView(order, threshold, verificationRequired, returned.contains(no),
+                    attemptNumbers.getOrDefault(no, 1),
                     actions.allowedActions(), actions.blockedReason());
         }).toList();
     }

@@ -94,8 +94,7 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
     @org.apache.ibatis.annotations.Options(useCache=false, flushCache=org.apache.ibatis.annotations.Options.FlushCachePolicy.TRUE)
     List<java.util.Map<String,Object>> fundReservationLedgers(@Param("withdrawalNo") String withdrawalNo);
 
-    @Select("""
-            <script>
+    String FUND_RESERVATION_LEDGER_ROWS = """
             SELECT w.withdrawal_no withdrawalNo,l.id,l.user_id userId,l.biz_no bizNo,l.biz_type bizType,
                    l.asset,l.direction,l.amount,l.balance_after balanceAfter,l.status,l.created_at createdAt,l.is_deleted isDeleted
               FROM nx_withdrawal_order w
@@ -103,8 +102,9 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
                    UNION ALL SELECT ':USDT:PENALTY_FEE' UNION ALL SELECT ':USDT:BANK_FEE'
                    UNION ALL SELECT ':NEX:OFFSET') kinds
               JOIN nx_wallet_ledger l ON l.biz_no=CONCAT(w.withdrawal_no,kinds.suffix)
-             WHERE w.withdrawal_no IN
-            """ + WITHDRAWAL_NOS + " ORDER BY l.id </script>")
+            """;
+    @Select("<script>" + FUND_RESERVATION_LEDGER_ROWS + " WHERE w.withdrawal_no IN "
+            + WITHDRAWAL_NOS + " ORDER BY l.id </script>")
     List<Map<String,Object>> readFundReservationLedgers(@Param("withdrawalNos") List<String> withdrawalNos);
 
     String FUND_BANK_RESERVATION = """
@@ -606,6 +606,15 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
                              String accountPreviousStatus, boolean providerConflict,
                              boolean unknownSubmission, boolean closeConflict, boolean closeAllowed,
                              boolean priorSettlement) { }
+
+    @Select("""
+            <script>
+            SELECT withdrawal_no withdrawalNo,d5_payout_attempt_no payoutAttemptNo
+              FROM nx_withdrawal_order WHERE is_deleted=0 AND withdrawal_no IN
+            """ + WITHDRAWAL_NOS + "</script>")
+    List<PayoutAttemptNumber> payoutAttemptNumbers(@Param("withdrawalNos") List<String> withdrawalNos);
+
+    record PayoutAttemptNumber(String withdrawalNo, int payoutAttemptNo) { }
 
     @Select("""
             SELECT EXISTS(SELECT 1 FROM nx_audit_log WHERE resource_type='WITHDRAWAL'

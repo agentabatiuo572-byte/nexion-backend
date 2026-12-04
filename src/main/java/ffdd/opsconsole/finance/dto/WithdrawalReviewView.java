@@ -12,6 +12,7 @@ public record WithdrawalReviewView(
         BigDecimal strongReviewThresholdUsdt,
         Boolean addressVerificationRequired,
         boolean fundsReturned,
+        int payoutAttemptNo,
         @JsonInclude(JsonInclude.Include.ALWAYS) List<String> allowedActions,
         @JsonInclude(JsonInclude.Include.ALWAYS) String actionBlockedReason,
         @JsonInclude(JsonInclude.Include.ALWAYS) String supportAdvisorName,
@@ -19,13 +20,13 @@ public record WithdrawalReviewView(
 
     public WithdrawalReviewView(WithdrawalOrderView order, BigDecimal strongReviewThresholdUsdt,
                                 Boolean addressVerificationRequired, boolean fundsReturned,
-                                List<String> allowedActions, String actionBlockedReason) {
-        this(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned,
+                                int payoutAttemptNo, List<String> allowedActions, String actionBlockedReason) {
+        this(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned, payoutAttemptNo,
                 allowedActions, actionBlockedReason, null, null);
     }
 
     public WithdrawalReviewView withAdvisor(String name, String account) {
-        return new WithdrawalReviewView(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned,
+        return new WithdrawalReviewView(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned, payoutAttemptNo,
                 allowedActions, actionBlockedReason, name, account);
     }
 

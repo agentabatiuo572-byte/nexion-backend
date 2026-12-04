@@ -640,7 +640,8 @@ $migrations = @(
   (Join-Path $root "scripts\migrations\20261203_bug514_i4_i5_permission_menu.sql")
   (Join-Path $root "scripts\migrations\20261203_b214_h8_auto_settlement.sql")
   (Join-Path $root "scripts\migrations\20261203_b217_withdrawal_address_lookup.sql")
-  (Join-Path $root "scripts\migrations\20261205_g2_exchange_fee_accounts.sql")
+  (Join-Path $root "scripts\migrations\20261205_g2_exchange_fee_accounts.sql"),
+  (Join-Path $root "scripts\migrations\20261205_b235_withdrawal_attempt_no.sql")
 )
 
 # Retirement invariant: the normal dev/prod startup chain can apply canonical
@@ -790,7 +791,7 @@ SELECT f.id, f.original_nickname, f.target_nickname
   $databaseSqlLiteral = $database.Replace("'", "''")
   $withdrawalOrderColumns = @(
     'id', 'user_id', 'withdrawal_no', 'asset', 'chain', 'amount', 'fee', 'target_address', 'status',
-    'd2_idempotency_key', 'd2_version', 'd2_hold_until', 'd5_payout_due_at', 'd2_penalty_fee_rate',
+    'd2_idempotency_key', 'd2_version', 'd2_hold_until', 'd5_payout_due_at', 'd5_payout_attempt_no', 'd2_penalty_fee_rate',
     'd2_gross_fee', 'd2_nex_burned', 'd2_network_fee_rate', 'd2_network_fee_min', 'd2_network_fee_max',
     'd2_network_fee', 'd2_nex_fee_offset_rate', 'd2_fee_waived', 'd2_actual_fee', 'd2_net_receive',
     'd5_policy_version', 'd5_use_nex_fee_offset', 'd2_lifecycle_owner', 'd2_freeze_period',
@@ -801,7 +802,7 @@ SELECT f.id, f.original_nickname, f.target_nickname
   $withdrawalOrderColumnSql = ($withdrawalOrderColumns | ForEach-Object { "'$_'" }) -join ','
   $requiredWithdrawalColumnCount = & $MySql @mysqlArgs -N -B -e "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='nx_withdrawal_order' AND COLUMN_NAME IN ($withdrawalOrderColumnSql);"
   if ($LASTEXITCODE -ne 0 -or (@($requiredWithdrawalColumnCount) -join "`n").Trim() -ne [string]$withdrawalOrderColumns.Count) {
-    throw "Withdrawal order schema startup postcondition failed: all $($withdrawalOrderColumns.Count) required columns must exist. Apply the controlled startup prerequisites, including 20261015_withdrawal_order_schema_readiness.sql, 20261105_d2_preserve_review_reason.sql and 20261107_b35_withdrawal_review_route.sql. Backend startup has been stopped."
+    throw "Withdrawal order schema startup postcondition failed: all $($withdrawalOrderColumns.Count) required columns must exist. Apply the controlled startup prerequisites, including 20261015_withdrawal_order_schema_readiness.sql, 20261105_d2_preserve_review_reason.sql, 20261107_b35_withdrawal_review_route.sql and 20261205_b235_withdrawal_attempt_no.sql. Backend startup has been stopped."
   }
   $requiredQuoteExpiryColumnCount = & $MySql @mysqlArgs -N -B -e "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='nx_bank_payout_quote_expiry' AND COLUMN_NAME IN ('quote_no','expired_at');"
   if ($LASTEXITCODE -ne 0 -or (@($requiredQuoteExpiryColumnCount) -join "`n").Trim() -ne "2") {

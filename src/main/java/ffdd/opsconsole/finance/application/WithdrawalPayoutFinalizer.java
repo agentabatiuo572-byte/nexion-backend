@@ -67,6 +67,10 @@ public class WithdrawalPayoutFinalizer {
         return withdrawalNos.isEmpty() ? List.of() : mapper.payoutReviewFacts(withdrawalNos);
     }
 
+    List<WithdrawalPayoutMapper.PayoutAttemptNumber> payoutAttemptNumbers(List<String> withdrawalNos) {
+        return withdrawalNos.isEmpty() ? List.of() : mapper.payoutAttemptNumbers(withdrawalNos);
+    }
+
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public String closeReturnedPayout(String withdrawalNo, Long userId, String expectedStatus) {
         lockCashCustomer(userId);

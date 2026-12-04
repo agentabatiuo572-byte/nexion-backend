@@ -13,7 +13,7 @@ import org.springframework.stereotype.Component;
 public class WithdrawalAttemptSchemaInitializer implements SmartInitializingSingleton {
     static final List<String> REQUIRED_ORDER_COLUMNS = List.of(
             "id", "user_id", "withdrawal_no", "asset", "chain", "amount", "fee", "target_address", "status",
-            "d2_idempotency_key", "d2_version", "d2_hold_until", "d5_payout_due_at", "d2_penalty_fee_rate",
+            "d2_idempotency_key", "d2_version", "d2_hold_until", "d5_payout_due_at", "d5_payout_attempt_no", "d2_penalty_fee_rate",
             "d2_gross_fee", "d2_nex_burned", "d2_network_fee_rate", "d2_network_fee_min", "d2_network_fee_max",
             "d2_network_fee", "d2_nex_fee_offset_rate", "d2_fee_waived", "d2_actual_fee", "d2_net_receive",
             "d5_policy_version", "d5_use_nex_fee_offset", "d2_lifecycle_owner", "d2_freeze_period",
@@ -22,7 +22,8 @@ public class WithdrawalAttemptSchemaInitializer implements SmartInitializingSing
             "d2_previous_status", "d2_pre_freeze_reason", "terminal_reason", "retriable", "created_at", "updated_at",
             "is_deleted");
     private static final String MIGRATION_GUIDANCE = "apply scripts/apply_startup_schema_migrations.ps1 "
-            + "(including 20261015_withdrawal_order_schema_readiness.sql, 20261105_d2_preserve_review_reason.sql and 20261107_b35_withdrawal_review_route.sql) "
+            + "(including 20261015_withdrawal_order_schema_readiness.sql, 20261105_d2_preserve_review_reason.sql, "
+            + "20261107_b35_withdrawal_review_route.sql and 20261205_b235_withdrawal_attempt_no.sql) "
             + "before startup";
     private static final String QUOTE_EXPIRY_MIGRATION_GUIDANCE = "apply "
             + "scripts/migrations/20260916_bank_beneficiary_verification.sql before startup";
