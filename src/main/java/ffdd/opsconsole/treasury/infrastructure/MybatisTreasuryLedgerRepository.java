@@ -10,6 +10,7 @@ import ffdd.opsconsole.treasury.mapper.TreasuryLedgerMapper;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -351,32 +352,55 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
                 && Integer.valueOf(0).equals(row.deleted()) && (evidence == null || evidence.equals(row.idempotencyKey()));
     }
 
+    private record WithdrawalReserveKeys(String reserveNo, String voucherNo, String reversalNo, String reversalVoucher) { }
+
+    private WithdrawalReserveKeys withdrawalReserveKeys(String withdrawalNo) {
+        String key = safeBiz(withdrawalNo);
+        return new WithdrawalReserveKeys(compactKey("RSV-WD-", key, 64), compactKey("WD-", key, 96),
+                compactKey("RSV-WD-REV-", key, 64), compactKey("WD-REV-", key, 96));
+    }
+
+    private static boolean matchesWithdrawalReserve(WithdrawalReserveKeys keys,
+            List<TreasuryLedgerMapper.ReserveEntry> original, List<TreasuryLedgerMapper.ReserveEntry> reversal, BigDecimal amount) {
+        return matchesReserveEntry(original, keys.reserveNo(), keys.voucherNo(), "OUT", amount, null)
+                && (reversal.isEmpty() || matchesReserveEntry(reversal, keys.reversalNo(), keys.reversalVoucher(),
+                        "IN", amount, "reverse:" + keys.voucherNo()));
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean frozenWithdrawalReserveProven(String withdrawalNo, BigDecimal amount) {
+        var keys = withdrawalReserveKeys(withdrawalNo);
+        var original = mapper.lockReserveEntries(keys.reserveNo(), keys.voucherNo());
+        var reversal = mapper.lockReserveEntries(keys.reversalNo(), keys.reversalVoucher());
+        return (original.isEmpty() && reversal.isEmpty()) || matchesWithdrawalReserve(keys, original, reversal, amount);
+    }
+
     @Override
     public Set<String> withdrawalRefundReserveProofs(Map<String, BigDecimal> withdrawalAmounts,
                                                       Set<String> originalRequired, Set<String> bankRejects) {
         if (withdrawalAmounts.isEmpty()) return Set.of();
-        var reserveNos = new ArrayList<String>();
-        var voucherNos = new ArrayList<String>();
-        for (String no : withdrawalAmounts.keySet()) {
-            String key = safeBiz(no);
-            reserveNos.add(compactKey("RSV-WD-", key, 64));
-            reserveNos.add(compactKey("RSV-WD-REV-", key, 64));
-            voucherNos.add(compactKey("WD-", key, 96));
-            voucherNos.add(compactKey("WD-REV-", key, 96));
+        var withdrawals = List.copyOf(withdrawalAmounts.entrySet());
+        var lookups = new ArrayList<TreasuryLedgerMapper.WithdrawalReserveLookup>();
+        for (int index = 0; index < withdrawals.size(); index++) {
+            var keys = withdrawalReserveKeys(withdrawals.get(index).getKey());
+            lookups.add(new TreasuryLedgerMapper.WithdrawalReserveLookup(index * 2, keys.reserveNo(), keys.voucherNo()));
+            lookups.add(new TreasuryLedgerMapper.WithdrawalReserveLookup(index * 2 + 1, keys.reversalNo(), keys.reversalVoucher()));
         }
-        var rows = mapper.withdrawalReserveEntries(reserveNos, voucherNos);
+        // The database groups the evidence using the same comparisons as the locked write query.
+        var entries = new HashMap<Integer, List<TreasuryLedgerMapper.ReserveEntry>>();
+        for (var row : mapper.withdrawalReserveEntries(lookups)) {
+            entries.computeIfAbsent(row.lookupOrdinal(), index -> new ArrayList<>()).add(row.entry());
+        }
         var proven = new HashSet<String>();
-        for (var entry : withdrawalAmounts.entrySet()) {
-            String key = safeBiz(entry.getKey());
-            String reserveNo = compactKey("RSV-WD-", key, 64), voucherNo = compactKey("WD-", key, 96);
-            String reversalNo = compactKey("RSV-WD-REV-", key, 64), reversalVoucher = compactKey("WD-REV-", key, 96);
-            var original = rows.stream().filter(row -> reserveNo.equals(row.reserveNo()) || voucherNo.equals(row.voucherNo())).toList();
-            var reversal = rows.stream().filter(row -> reversalNo.equals(row.reserveNo()) || reversalVoucher.equals(row.voucherNo())).toList();
+        for (int index = 0; index < withdrawals.size(); index++) {
+            var entry = withdrawals.get(index);
+            var keys = withdrawalReserveKeys(entry.getKey());
+            var original = entries.getOrDefault(index * 2, List.of());
+            var reversal = entries.getOrDefault(index * 2 + 1, List.of());
             if (original.isEmpty() && !originalRequired.contains(entry.getKey())
                         && (reversal.isEmpty() || bankRejects.contains(entry.getKey()))
-                    || matchesReserveEntry(original, reserveNo, voucherNo, "OUT", entry.getValue(), null)
-                    && (reversal.isEmpty() || matchesReserveEntry(reversal, reversalNo, reversalVoucher, "IN",
-                            entry.getValue(), "reverse:" + voucherNo))) {
+                    || matchesWithdrawalReserve(keys, original, reversal, entry.getValue())) {
                 proven.add(entry.getKey());
             }
         }
@@ -445,7 +469,7 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
                     || mapper.findLedgerEntry(withdrawalNo + ":PAYOUT:NEX:REFUND", "UVT", "IN") != null) {
                 throw new BizException(409, "WITHDRAWAL_ALREADY_REFUNDED");
             }
-            reverseFrozenWithdrawalReserve(key, safeAmount, reason);
+            reverseFrozenWithdrawalReserve(withdrawalNo, safeAmount, reason);
         } else if (crypto) {
             if (!("REVIEW_REJECTED".equals(order.status()) || "REFUNDED".equals(order.status()))
                     || (order.txid() != null && !order.txid().isBlank())
@@ -485,21 +509,17 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
         }
     }
 
-    private void reverseFrozenWithdrawalReserve(String key, BigDecimal amount, String reason) {
-        String reserveNo = compactKey("RSV-WD-", key, 64), voucherNo = compactKey("WD-", key, 96);
-        String reversalNo = compactKey("RSV-WD-REV-", key, 64), reversalVoucher = compactKey("WD-REV-", key, 96);
-        var original = mapper.lockReserveEntries(reserveNo, voucherNo);
-        var reversal = mapper.lockReserveEntries(reversalNo, reversalVoucher);
+    private void reverseFrozenWithdrawalReserve(String withdrawalNo, BigDecimal amount, String reason) {
+        var keys = withdrawalReserveKeys(withdrawalNo);
+        var original = mapper.lockReserveEntries(keys.reserveNo(), keys.voucherNo());
+        var reversal = mapper.lockReserveEntries(keys.reversalNo(), keys.reversalVoucher());
         if (original.isEmpty() && reversal.isEmpty()) return;
-
-        requireReserveEntry(original, reserveNo, voucherNo, "OUT", amount, null);
-        String evidence = "reverse:" + voucherNo;
-        if (!reversal.isEmpty()) {
-            requireReserveEntry(reversal, reversalNo, reversalVoucher, "IN", amount, evidence);
-            return;
+        if (!matchesWithdrawalReserve(keys, original, reversal, amount)) {
+            throw new BizException(409, "RESERVATION_UNPROVEN");
         }
-        if (mapper.insertTopupReserveEntry(reversalNo, reversalVoucher, "IN", amount,
-                trim(reason), "d2-refund-close", evidence) != 1) {
+        if (!reversal.isEmpty()) return;
+        if (mapper.insertTopupReserveEntry(keys.reversalNo(), keys.reversalVoucher(), "IN", amount,
+                trim(reason), "d2-refund-close", "reverse:" + keys.voucherNo()) != 1) {
             throw new IllegalStateException("FROZEN_WITHDRAWAL_RESERVE_RETURN_WRITE_FAILED");
         }
     }

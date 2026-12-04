@@ -140,16 +140,44 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
     List<Map<String,Object>> readFundSubmissionAudits(@Param("withdrawalNos") List<String> withdrawalNos);
 
     String FROZEN_FACTS_SHARE = "<if test=\"locking\"> FOR SHARE </if>";
+    String PROVIDER_LEDGER_COUNTER_EVIDENCE = """
+            SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no
+              AND l.provider_cid=w.d5_provider_cid AND l.source='provider'
+              AND (l.status='PROVIDER_6' OR l.event_type='AMBIGUOUS_CALLBACK' OR NULLIF(TRIM(l.txid),'') IS NOT NULL)
+            """;
+    String PROVIDER_INBOX_COUNTER_EVIDENCE = """
+            SELECT 1 FROM nx_withdrawal_payout_callback_inbox i WHERE i.withdrawal_no=w.withdrawal_no
+              AND i.provider_cid=w.d5_provider_cid
+              AND (i.provider_status IN (6,7) OR NULLIF(TRIM(i.txid),'') IS NOT NULL)
+            """;
+    String SIGNED_PROVIDER_CONFLICT = """
+            EXISTS(SELECT 1 FROM nx_withdrawal_payout_callback_inbox f WHERE f.withdrawal_no=w.withdrawal_no
+              AND f.provider_cid=w.d5_provider_cid AND (f.provider_status=7 OR (f.provider_status IN (2,3,4)
+                AND (NULLIF(TRIM(w.chain_tx_hash),'') IS NOT NULL OR EXISTS(
+            """ + PROVIDER_LEDGER_COUNTER_EVIDENCE + FROZEN_FACTS_SHARE + ") OR EXISTS("
+            + PROVIDER_INBOX_COUNTER_EVIDENCE + FROZEN_FACTS_SHARE + "))))" + FROZEN_FACTS_SHARE + ")";
+    String REVIEW_PROVIDER_CONFLICT = """
+            (EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no
+              AND l.source='provider' AND l.provider_cid=w.d5_provider_cid AND l.event_type='AMBIGUOUS_CALLBACK'
+            """ + FROZEN_FACTS_SHARE + ") OR " + SIGNED_PROVIDER_CONFLICT + ")";
+    String REVIEW_UNKNOWN_SUBMISSION = """
+            EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no
+              AND l.source='provider' AND (l.provider_cid=0 OR l.provider_cid=w.d5_provider_cid)
+              AND l.event_type='SUBMISSION_UNKNOWN'
+            """ + FROZEN_FACTS_SHARE + ")";
+
     String FROZEN_REFUND_FACTS = """
             <script>
             <bind name="locking" value="_parameter.containsKey('confirmKey')"/>
             SELECT w.withdrawal_no withdrawalNo,w.user_id userId,w.status,w.chain,w.asset,
                    w.d5_payout_source payoutSource,w.d5_provider_cid providerCid,
+                   w.c2_frozen_by_user_status frozenByAccount,
                    w.c2_previous_status accountPreviousStatus,w.d2_previous_status reviewPreviousStatus,
                    w.chain_broadcast_attempts attempts,w.chain_tx_hash txid,w.chain_submitted_at submittedAt,
                    w.completed_at completedAt,w.failed_at failedAt,w.broadcast_dead_at broadcastDeadAt,
                    w.d5_payout_lease_until payoutLeaseUntil,
                    w.failure_reason failureReason,w.d2_pre_freeze_reason preFreezeReason,w.last_broadcast_error lastBroadcastError,
+            """ + REVIEW_PROVIDER_CONFLICT + " providerConflict," + REVIEW_UNKNOWN_SUBMISSION + " unknownSubmission," + """
                    EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no
             """ + FROZEN_FACTS_SHARE + """
                    ) payoutLedger,
@@ -200,11 +228,12 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
                           @Param("reason") String reason);
 
     record FrozenRefundFacts(String withdrawalNo, Long userId, String status, String chain, String asset, String payoutSource,
-                             Long providerCid, String accountPreviousStatus, String reviewPreviousStatus,
+                             Long providerCid, boolean frozenByAccount, String accountPreviousStatus, String reviewPreviousStatus,
                              Integer attempts, String txid, LocalDateTime submittedAt, LocalDateTime completedAt,
                              LocalDateTime failedAt, LocalDateTime broadcastDeadAt,
                              LocalDateTime payoutLeaseUntil, String failureReason, String preFreezeReason,
-                             String lastBroadcastError, boolean payoutLedger, boolean payoutCallback,
+                             String lastBroadcastError, boolean providerConflict, boolean unknownSubmission,
+                             boolean payoutLedger, boolean payoutCallback,
                              boolean refundLedger, boolean settledFund) {}
 
     @Select("""
@@ -527,16 +556,6 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
             """ + CREGIS_RETURNED_PAYOUT + " OR EXISTS(" + ALLPAY_REFUNDED_PAYOUT + "))</script>")
     java.util.Set<String> returnedPayouts(@Param("withdrawalNos") List<String> withdrawalNos);
 
-    String PROVIDER_LEDGER_COUNTER_EVIDENCE = """
-            SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no
-              AND l.provider_cid=w.d5_provider_cid AND l.source='provider'
-              AND (l.status='PROVIDER_6' OR l.event_type='AMBIGUOUS_CALLBACK' OR NULLIF(TRIM(l.txid),'') IS NOT NULL)
-            """;
-    String PROVIDER_INBOX_COUNTER_EVIDENCE = """
-            SELECT 1 FROM nx_withdrawal_payout_callback_inbox i WHERE i.withdrawal_no=w.withdrawal_no
-              AND i.provider_cid=w.d5_provider_cid
-              AND (i.provider_status IN (6,7) OR NULLIF(TRIM(i.txid),'') IS NOT NULL)
-            """;
     String CLOSE_PROVIDER_CONFLICT_PREFIX = """
             (w.d5_payout_source='provider' AND (NULLIF(TRIM(w.chain_tx_hash),'') IS NOT NULL
               OR COALESCE(w.last_broadcast_error,w.failure_reason,'') REGEXP '^(PAYOUT_EVIDENCE_CONFLICT$|CREGIS_FAILURE_WITH_TXID_STATUS_)'
@@ -550,11 +569,6 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
             + ") OR EXISTS(" + PROVIDER_INBOX_COUNTER_EVIDENCE + ")))";
     String CLOSE_BANK_PAYOUT = "EXISTS(" + ALLPAY_REFUNDED_PAYOUT
             + " AND p.state='FAILED' AND p.provider_status IN (4,5))";
-    String SIGNED_PROVIDER_CONFLICT = """
-            EXISTS(SELECT 1 FROM nx_withdrawal_payout_callback_inbox f WHERE f.withdrawal_no=w.withdrawal_no
-              AND f.provider_cid=w.d5_provider_cid AND (f.provider_status=7 OR (f.provider_status IN (2,3,4)
-                AND (NULLIF(TRIM(w.chain_tx_hash),'') IS NOT NULL OR EXISTS(
-            """ + PROVIDER_LEDGER_COUNTER_EVIDENCE + ") OR EXISTS(" + PROVIDER_INBOX_COUNTER_EVIDENCE + ")))))";
 
     @Update("""
             UPDATE nx_withdrawal_order w
@@ -574,14 +588,9 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
 
     @Select("""
             <script>
+            <bind name="locking" value="false"/>
             SELECT w.withdrawal_no withdrawalNo,w.d5_payout_source payoutSource,w.d5_provider_cid providerCid,
-              w.c2_previous_status accountPreviousStatus,
-              (EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no
-                AND l.source='provider' AND l.provider_cid=w.d5_provider_cid AND l.event_type='AMBIGUOUS_CALLBACK') OR
-            """ + SIGNED_PROVIDER_CONFLICT + ") providerConflict, " + """
-              EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no
-                AND l.source='provider' AND (l.provider_cid=0 OR l.provider_cid=w.d5_provider_cid)
-                AND l.event_type='SUBMISSION_UNKNOWN') unknownSubmission,
+            """ + REVIEW_PROVIDER_CONFLICT + " providerConflict," + REVIEW_UNKNOWN_SUBMISSION + " unknownSubmission," + """
               COALESCE(w.status IN ('FAILED','TX_FAILED') AND
             """ + CLOSE_PROVIDER_CONFLICT_READ + ",0) closeConflict,"
             + "COALESCE(w.status IN ('FAILED','TX_FAILED') AND ((" + CREGIS_RETURNED_PAYOUT
@@ -603,8 +612,7 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
     List<PayoutReviewFacts> payoutReviewFacts(@Param("withdrawalNos") List<String> withdrawalNos);
 
     record PayoutReviewFacts(String withdrawalNo, String payoutSource, Long providerCid,
-                             String accountPreviousStatus, boolean providerConflict,
-                             boolean unknownSubmission, boolean closeConflict, boolean closeAllowed,
+                             boolean providerConflict, boolean unknownSubmission, boolean closeConflict, boolean closeAllowed,
                              boolean priorSettlement) { }
 
     @Select("""

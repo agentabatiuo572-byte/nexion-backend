@@ -1410,10 +1410,17 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         // Native bank admission takes the cash owner and bank suborder before updating the main order.
         var bank = bankRail ? bankWithdrawalMapper.lockOrder(no) : null;
         String blocked = withdrawalFunds.refundCloseBlockedReason(order, bank);
-        if (blocked != null || !bankRail) return new RefundCloseEligibility(blocked, null);
-        var quote = bankWithdrawalMapper.lockQuote(bank.quoteNo(), order.userId());
-        BigDecimal bankAmount = SupportWithdrawalFundSourceService.matchingAllPayQuoteAmount(order, quote);
-        return new RefundCloseEligibility(bankAmount == null ? "RESERVATION_UNPROVEN" : null, bankAmount);
+        if (blocked != null) return new RefundCloseEligibility(blocked, null);
+        BigDecimal bankAmount = null;
+        if (bankRail) {
+            var quote = bankWithdrawalMapper.lockQuote(bank.quoteNo(), order.userId());
+            bankAmount = SupportWithdrawalFundSourceService.matchingAllPayQuoteAmount(order, quote);
+            if (bankAmount == null) return new RefundCloseEligibility("RESERVATION_UNPROVEN", null);
+        }
+        if (!treasuryLedgerRepository.frozenWithdrawalReserveProven(no, order.amount())) {
+            return new RefundCloseEligibility("RESERVATION_UNPROVEN", null);
+        }
+        return new RefundCloseEligibility(null, bankAmount);
     }
 
     /** Releases due lifecycles. H1 low-risk fast-track is re-evaluated, never blindly restored. */

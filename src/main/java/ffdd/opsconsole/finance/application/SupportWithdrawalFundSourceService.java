@@ -9,10 +9,10 @@ import ffdd.opsconsole.finance.domain.SupportFundAllocation.Action;
 import ffdd.opsconsole.finance.domain.SupportFundAllocation.Event;
 import ffdd.opsconsole.finance.domain.WithdrawalOrderView;
 import ffdd.opsconsole.finance.facade.SupportFundJournalFacade;
-import ffdd.opsconsole.finance.hdpay.AllPayPayoutGateway;
 import ffdd.opsconsole.finance.mapper.BankWithdrawalMapper;
 import ffdd.opsconsole.finance.mapper.SupportFundJournalMapper;
 import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper;
+import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper.ProviderEvidence;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -152,7 +152,13 @@ public class SupportWithdrawalFundSourceService {
         }
         String accountPrevious = D2WithdrawalStateMachine.canonical(facts.accountPreviousStatus());
         String reviewPrevious = D2WithdrawalStateMachine.canonical(facts.reviewPreviousStatus());
-        if ("USDT-ERC20".equals(facts.chain()) && ("DEAD".equals(facts.accountPreviousStatus())
+        // An account or D2 freeze reason is operator text. Current channel evidence supplies the conflict.
+        boolean providerConflict = facts.providerConflict() || providerConflictReason(facts.lastBroadcastError());
+        String observedStatus = facts.frozenByAccount() ? facts.accountPreviousStatus() : facts.reviewPreviousStatus();
+        String retained = WithdrawalPayoutFinalizer.retainedProviderReason(facts.chain(),
+                new ProviderEvidence(observedStatus, facts.frozenByAccount(), facts.providerCid(), null,
+                        facts.lastBroadcastError(), facts.txid(), providerConflict, facts.unknownSubmission()));
+        if ("ERC20_CONFIRMATION_LOST".equals(retained) || "USDT-ERC20".equals(facts.chain()) && ("DEAD".equals(facts.accountPreviousStatus())
                 || "DEAD".equals(facts.reviewPreviousStatus())
                 || "ERC20_CONFIRMATION_LOST".equals(facts.lastBroadcastError())
                 || "ERC20_CONFIRMATION_LOST".equals(facts.preFreezeReason())
@@ -161,16 +167,11 @@ public class SupportWithdrawalFundSourceService {
                         && StringUtils.hasText(facts.txid()))) {
             return "ERC20_CONFIRMATION_LOST";
         }
-        if ("PAYOUT_EVIDENCE_CONFLICT".equals(facts.lastBroadcastError())
-                || (facts.lastBroadcastError() != null && facts.lastBroadcastError().startsWith("CREGIS_FAILURE_WITH_TXID_STATUS_"))) {
-            return "PAYOUT_EVIDENCE_CONFLICT";
-        }
+        if (providerConflict) return "PAYOUT_EVIDENCE_CONFLICT";
         boolean bankRail = "BANK-VND".equals(facts.chain());
         if (bankRail) {
-            if (bank == null || !order.withdrawalNo().equals(bank.withdrawalNo()) || !Objects.equals(facts.userId(), bank.userId())
-                    || !AllPayPayoutGateway.SOURCE.equals(bank.provider())) {
-                return "RESERVATION_UNPROVEN";
-            }
+            if (!D2WithdrawalActions.isAllPayOrder(order, bank)) return "RESERVATION_UNPROVEN";
+            if (D2WithdrawalActions.bankEvidenceConflict(bank)) return "PAYOUT_EVIDENCE_CONFLICT";
             if ("MANUAL_REVIEW".equals(bank.state())) return "BANK_MANUAL_REVIEW";
             if (!"READY".equals(bank.state()) || bank.providerOrderId() != null || bank.providerStatus() != null) {
                 return "WAITING_BANK_RESULT";
@@ -178,7 +179,9 @@ public class SupportWithdrawalFundSourceService {
         } else {
             if (!WithdrawalCompliancePolicy.supports(facts.chain())) return "RESERVATION_UNPROVEN";
             if (facts.providerCid() != null) return "WAITING_CREGIS_RESULT";
-            if ("provider".equals(facts.payoutSource())) return "CREGIS_CID_MISSING";
+            if (D2WithdrawalActions.providerDispatched(facts.chain(), facts.payoutSource(), null, facts.unknownSubmission())) {
+                return "CREGIS_CID_MISSING";
+            }
         }
         // A completed local retry with Cregis disabled can leave attempts without any provider evidence.
         boolean disabledCregisRetry = !bankRail && "CREGIS_PROVIDER_DISABLED".equals(facts.lastBroadcastError());
@@ -196,6 +199,11 @@ public class SupportWithdrawalFundSourceService {
             return "RESERVATION_UNPROVEN";
         }
         return null;
+    }
+
+    private static boolean providerConflictReason(String reason) {
+        return "PAYOUT_EVIDENCE_CONFLICT".equals(reason)
+                || reason != null && reason.startsWith("CREGIS_FAILURE_WITH_TXID_STATUS_");
     }
 
     @Transactional(propagation = Propagation.MANDATORY)

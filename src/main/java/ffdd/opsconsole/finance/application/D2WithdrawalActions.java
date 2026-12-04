@@ -8,6 +8,7 @@ import ffdd.opsconsole.finance.mapper.BankWithdrawalMapper;
 import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper.PayoutReviewFacts;
 import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper.ProviderEvidence;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import org.springframework.util.StringUtils;
 
@@ -38,16 +39,24 @@ record D2WithdrawalActions(List<String> allowedActions, String blockedReason) {
                                         boolean cashProven, boolean treasuryProven) {
         if (payout == null) return NONE;
         String status = canonical(order.status());
-        String payoutBlock = payoutBlock(order, status, payout, bank, refundCloseBlock);
         if (FROZEN.equals(status)) {
             boolean unfreeze = !order.accountFreezeTakeover() && !providerDispatched(order, payout)
-                    && !ERC20_CONFIRMATION_LOST.equals(payoutBlock);
-            String blocked = payoutBlock == null ? refundCloseBlock : payoutBlock;
+                    && !ERC20_CONFIRMATION_LOST.equals(refundCloseBlock);
+            String blocked = refundCloseBlock;
             if (blocked == null && !treasuryProven) blocked = "RESERVATION_UNPROVEN";
             if (blocked != null) return new D2WithdrawalActions(unfreeze ? List.of("UNFREEZE") : List.of(), blocked);
             return new D2WithdrawalActions(unfreeze ? List.of("UNFREEZE", "REFUND_CLOSE") : List.of("REFUND_CLOSE"), null);
         }
-        if (payoutBlock != null) return new D2WithdrawalActions(List.of(), payoutBlock);
+        String payoutBlock = payoutBlock(order, status, payout, bank);
+        if (payoutBlock != null) {
+            boolean processing = PROCESSING.equals(status);
+            boolean pendingCreate = processing && "CREGIS_CID_MISSING".equals(payoutBlock)
+                    && !payout.unknownSubmission() && !StringUtils.hasText(order.lastBroadcastError());
+            boolean waitingResult = (processing || SENT.equals(status))
+                    && ("WAITING_CREGIS_RESULT".equals(payoutBlock) || "WAITING_BANK_RESULT".equals(payoutBlock));
+            boolean systemWaiting = !order.accountFreezeTakeover() && (pendingCreate || waitingResult);
+            return systemWaiting ? NONE : new D2WithdrawalActions(List.of(), payoutBlock);
+        }
         if (payout.closeAllowed()) return new D2WithdrawalActions(List.of("CLOSE"), null);
         boolean refundProof = cashProven && (!WithdrawalCompliancePolicy.supports(order.chain()) || treasuryProven);
         if (isLegacyRefundCandidate(order, payout) && refundProof) {
@@ -70,22 +79,16 @@ record D2WithdrawalActions(List<String> allowedActions, String blockedReason) {
     }
 
     private static String payoutBlock(WithdrawalOrderView order, String status, PayoutReviewFacts payout,
-                                      BankWithdrawalMapper.Order bank, String refundCloseBlock) {
-        String observedStatus = order.status();
-        if (FROZEN.equals(status)) {
-            observedStatus = order.accountFreezeTakeover() ? payout.accountPreviousStatus() : order.previousStatus();
-        }
-        var evidence = new ProviderEvidence(observedStatus, order.accountFreezeTakeover(), payout.providerCid(),
+                                      BankWithdrawalMapper.Order bank) {
+        var evidence = new ProviderEvidence(order.status(), order.accountFreezeTakeover(), payout.providerCid(),
                 order.failureReason(), order.lastBroadcastError(), order.chainTxHash(), payout.providerConflict(), payout.unknownSubmission());
         String retained = WithdrawalPayoutFinalizer.retainedProviderReason(order.chain(), evidence);
-        if (ERC20_CONFIRMATION_LOST.equals(retained) || ERC20_CONFIRMATION_LOST.equals(refundCloseBlock)
+        if (ERC20_CONFIRMATION_LOST.equals(retained)
                 || "USDT-ERC20".equals(order.chain()) && (ERC20_CONFIRMATION_LOST.equals(order.failureReason())
                     || ERC20_CONFIRMATION_LOST.equals(order.lastBroadcastError()))) return ERC20_CONFIRMATION_LOST;
-        boolean allPay = bank != null && AllPayPayoutGateway.SOURCE.equals(bank.provider())
-                && order.userId().equals(bank.userId());
-        if (PAYOUT_EVIDENCE_CONFLICT.equals(retained) || PAYOUT_EVIDENCE_CONFLICT.equals(refundCloseBlock)
-                || payout.closeConflict() || allPay && "MANUAL_REVIEW".equals(bank.state())
-                    && bank.lastError() != null && BANK_CONFLICTS.contains(bank.lastError())) return PAYOUT_EVIDENCE_CONFLICT;
+        boolean allPay = isAllPayOrder(order, bank);
+        if (PAYOUT_EVIDENCE_CONFLICT.equals(retained) || payout.closeConflict()
+                || allPay && bankEvidenceConflict(bank)) return PAYOUT_EVIDENCE_CONFLICT;
         boolean cregisDispatched = providerDispatched(order, payout);
         if (cregisDispatched && payout.providerCid() == null) return "CREGIS_CID_MISSING";
         if (allPay && "MANUAL_REVIEW".equals(bank.state())) return "BANK_MANUAL_REVIEW";
@@ -95,9 +98,22 @@ record D2WithdrawalActions(List<String> allowedActions, String blockedReason) {
         return null;
     }
 
+    static boolean isAllPayOrder(WithdrawalOrderView order, BankWithdrawalMapper.Order bank) {
+        return bank != null && AllPayPayoutGateway.SOURCE.equals(bank.provider())
+                && order.withdrawalNo().equals(bank.withdrawalNo()) && Objects.equals(order.userId(), bank.userId());
+    }
+
+    static boolean bankEvidenceConflict(BankWithdrawalMapper.Order bank) {
+        return "MANUAL_REVIEW".equals(bank.state()) && bank.lastError() != null && BANK_CONFLICTS.contains(bank.lastError());
+    }
+
     private static boolean providerDispatched(WithdrawalOrderView order, PayoutReviewFacts payout) {
-        return "provider".equals(payout.payoutSource()) || WithdrawalCompliancePolicy.supports(order.chain())
-                && !StringUtils.hasText(payout.payoutSource()) && (payout.providerCid() != null || payout.unknownSubmission());
+        return providerDispatched(order.chain(), payout.payoutSource(), payout.providerCid(), payout.unknownSubmission());
+    }
+
+    static boolean providerDispatched(String chain, String payoutSource, Long providerCid, boolean unknownSubmission) {
+        return "provider".equals(payoutSource) || WithdrawalCompliancePolicy.supports(chain)
+                && !StringUtils.hasText(payoutSource) && (providerCid != null || unknownSubmission);
     }
 
     private static boolean localCryptoFunds(WithdrawalOrderView order, PayoutReviewFacts payout) {

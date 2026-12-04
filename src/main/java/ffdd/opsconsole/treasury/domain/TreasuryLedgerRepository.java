@@ -170,6 +170,11 @@ public interface TreasuryLedgerRepository {
         throw new UnsupportedOperationException("FROZEN_WITHDRAWAL_REFUND_WRITER_NOT_IMPLEMENTED");
     }
 
+    /** Verifies any D3 entries for the frozen refund under the current command's locks. */
+    default boolean frozenWithdrawalReserveProven(String withdrawalNo, BigDecimal amount) {
+        return false;
+    }
+
     default void recordTopupReserve(String paymentNo, BigDecimal amountUsd, String eventId) {
         throw new UnsupportedOperationException("TOPUP_RESERVE_WRITER_NOT_IMPLEMENTED");
     }

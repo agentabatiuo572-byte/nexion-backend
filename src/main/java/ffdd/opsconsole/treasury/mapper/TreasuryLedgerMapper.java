@@ -537,16 +537,23 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
 
     @Select("""
             <script>
-            SELECT reserve_no reserveNo,voucher_no voucherNo,direction,amount_usd amountUsd,
-              idempotency_key idempotencyKey,status,is_deleted deleted
-            FROM nx_treasury_reserve_ledger WHERE reserve_no IN
-            <foreach collection="reserveNos" item="no" open="(" separator="," close=")">#{no}</foreach>
-            OR voucher_no IN
-            <foreach collection="voucherNos" item="no" open="(" separator="," close=")">#{no}</foreach>
+            <foreach collection="lookups" item="lookup" separator=" UNION ALL ">
+              SELECT #{lookup.ordinal} lookupOrdinal,reserve_no reserveNo,voucher_no voucherNo,direction,amount_usd amountUsd,
+                     idempotency_key idempotencyKey,status,is_deleted deleted
+                FROM nx_treasury_reserve_ledger WHERE reserve_no=#{lookup.reserveNo} OR voucher_no=#{lookup.voucherNo}
+            </foreach>
             </script>
             """)
-    List<ReserveEntry> withdrawalReserveEntries(@Param("reserveNos") List<String> reserveNos,
-                                                @Param("voucherNos") List<String> voucherNos);
+    List<WithdrawalReserveEntry> withdrawalReserveEntries(@Param("lookups") List<WithdrawalReserveLookup> lookups);
+
+    record WithdrawalReserveLookup(int ordinal, String reserveNo, String voucherNo) { }
+
+    record WithdrawalReserveEntry(int lookupOrdinal, String reserveNo, String voucherNo, String direction,
+                                  BigDecimal amountUsd, String idempotencyKey, String status, Integer deleted) {
+        public ReserveEntry entry() {
+            return new ReserveEntry(reserveNo, voucherNo, direction, amountUsd, idempotencyKey, status, deleted);
+        }
+    }
 
     @Insert("""
             INSERT INTO nx_treasury_reserve_ledger(reserve_no,voucher_no,direction,amount_usd,reason,operator,
