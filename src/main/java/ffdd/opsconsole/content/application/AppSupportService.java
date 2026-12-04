@@ -12,6 +12,7 @@ import ffdd.opsconsole.content.domain.ContentConversationView;
 import ffdd.opsconsole.content.domain.ConversationRepository;
 import ffdd.opsconsole.content.domain.SupportFaqView;
 import ffdd.opsconsole.content.domain.SupportKnowledgeRepository;
+import ffdd.opsconsole.content.domain.SupportStrongReminderView;
 import ffdd.opsconsole.content.domain.SupportAgentRepository;
 import ffdd.opsconsole.content.domain.DedicatedAdvisorBindingView;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -81,6 +82,30 @@ public class AppSupportService {
         if (!validUser(userId)) return forbidden();
         return ApiResult.ok(supportAgentRepository.findAppAdvisor(userId)
                 .orElseGet(ffdd.opsconsole.content.domain.AppSupportAdvisorView::unbound));
+    }
+
+    public record StrongReminderOpened(Long userId, String conversationNo) {}
+
+    @Transactional(readOnly = true)
+    public ApiResult<SupportStrongReminderView> strongReminder(Long userId) {
+        productionPathGuard.requireAllowed(userId);
+        if (!validUser(userId)) return forbidden();
+        return ApiResult.ok(new SupportStrongReminderView(conversationRepository.pendingStrongReminder(userId)));
+    }
+
+    @Transactional(rollbackFor = Exception.class, isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public ApiResult<SupportStrongReminderView> openStrongReminder(Long userId, long messageId) {
+        productionPathGuard.requireAllowed(userId);
+        if (!validUser(userId)) return forbidden();
+        if (messageId <= 0) return hiddenNotFound("SUPPORT_STRONG_REMINDER_NOT_FOUND");
+        ownership.lockCustomer(userId);
+        var target = conversationRepository.strongReminderOpenTarget(userId, messageId);
+        if (target == null) return hiddenNotFound("SUPPORT_STRONG_REMINDER_NOT_FOUND");
+        if (messageId > target.lastSeenMessageId()) {
+            conversationRepository.advanceStrongReminder(userId, messageId);
+            eventPublisher.publishEvent(new StrongReminderOpened(userId, target.conversationNo()));
+        }
+        return ApiResult.ok(new SupportStrongReminderView(conversationRepository.pendingStrongReminder(userId)));
     }
 
     @Transactional(readOnly = true)

@@ -1,10 +1,13 @@
 package ffdd.opsconsole.content.web;
 
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.common.api.OpsErrorCode;
 import ffdd.opsconsole.content.application.ConversationMessageEvent;
 import ffdd.opsconsole.content.application.OpsConversationService;
+import ffdd.opsconsole.content.application.OpsConversationService.StrongReminderNotAllowed;
 import ffdd.opsconsole.content.application.ProductionSupportPathGuard;
+import ffdd.opsconsole.content.application.SupportSessionService;
 import ffdd.opsconsole.content.domain.ContentConversationDetail;
 import ffdd.opsconsole.content.domain.ContentConversationView;
 import ffdd.opsconsole.content.domain.ConversationCustomerProfile;
@@ -166,6 +169,11 @@ public class OpsConversationController {
                 OpsConversationService.MessageCommandResult command;
                 try {
                     command=action.get();
+                } catch (StrongReminderNotAllowed rejected) {
+                    var receipt = SupportSessionService.sendRejectionDetails(ownership.actorId(), customer, scope,
+                            key.trim(), rejected.clientMessageId(), hash);
+                    receipt.put("reason", rejected.reason());
+                    throw new StrongReminderSendRejected(rejected, receipt);
                 } catch (ffdd.opsconsole.shared.exception.BizException rejected) {
                     if (customer != null && customer > 0 && clientMessageId != null
                             && clientMessageId.matches("[A-Za-z0-9_-]{8,128}")
@@ -188,17 +196,47 @@ public class OpsConversationController {
                             ffdd.opsconsole.content.application.SupportSessionService.sendRejectionDetails(
                                     ownership.actorId(),customer,scope,key.trim(),clientMessageId,hash));
                 }
-                return new ApiResult<>(reply.getCode(),reply.getMessage(),reply.getData());
+                Object data = command.sentMessage() == null ? reply.getData() : new SendResult(reply.getData(), command.sentMessage());
+                return new ApiResult<>(reply.getCode(), reply.getMessage(), data);
             });
             Object data=result.getData();
             if(data instanceof Map<?,?> receipt
                     && ffdd.opsconsole.content.application.SupportSessionService.SEND_REJECTION_RECEIPT.equals(receipt.get("receiptType"))) {
                 if(response!=null) response.setStatus(result.getCode());
+                if (StrongReminderNotAllowed.CODE.equals(result.getMessage()) && receipt.get("reason") instanceof String reason) {
+                    return strongReminderRejection(result.getCode(), result.getMessage(), reason);
+                }
             } else if(result.getCode()!=0) sessions.rejected(customer,scope,result.getMessage());
             return result;
         } catch (ffdd.opsconsole.shared.exception.BizException rejected) {
             sessions.rejected(customer,scope,rejected.getMessage());
             throw rejected;
+        }
+    }
+
+    private record SendResult(@JsonUnwrapped ContentConversationView conversation,
+                              OpsConversationService.SentMessage sentMessage) {}
+
+    @ExceptionHandler(StrongReminderSendRejected.class)
+    public ApiResult<?> handleStrongReminderSendRejected(StrongReminderSendRejected rejected, HttpServletResponse response) {
+        response.setStatus(rejected.getCode());
+        return rejected.reply();
+    }
+
+    private static ApiResult<?> strongReminderRejection(int code, String message, String reason) {
+        return ApiResult.fail(code, message, Map.of("sent", false, "reason", reason));
+    }
+
+    public static final class StrongReminderSendRejected extends AdminCommandBusinessRejection {
+        private final String reason;
+
+        private StrongReminderSendRejected(StrongReminderNotAllowed rejected, Map<String, Object> receipt) {
+            super(rejected.getCode(), rejected.getMessage(), ApiResult.fail(rejected.getCode(), rejected.getMessage(), receipt));
+            reason = rejected.reason();
+        }
+
+        public ApiResult<?> reply() {
+            return strongReminderRejection(getCode(), getMessage(), reason);
         }
     }
 

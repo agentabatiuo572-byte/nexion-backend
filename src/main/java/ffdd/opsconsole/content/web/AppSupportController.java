@@ -5,6 +5,7 @@ import ffdd.opsconsole.content.application.ProductionSupportPathGuard;
 import ffdd.opsconsole.content.domain.ContentConversationDetail;
 import ffdd.opsconsole.content.domain.ContentConversationView;
 import ffdd.opsconsole.content.domain.SupportFaqView;
+import ffdd.opsconsole.content.domain.SupportStrongReminderView;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
 import java.util.List;
@@ -36,6 +37,21 @@ public class AppSupportController {
         if (!guarded(userId)) return forbidden();
         if (!parameters.isEmpty()) return ApiResult.fail(422, "SUPPORT_ADVISOR_PARAMETERS_UNSUPPORTED");
         return service.advisor(userId);
+    }
+
+    @GetMapping("/strong-reminder")
+    public ApiResult<SupportStrongReminderView> strongReminder(Authentication authentication,
+            jakarta.servlet.http.HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        Long userId = userId(authentication);
+        return guarded(userId) ? service.strongReminder(userId) : forbidden();
+    }
+
+    @PostMapping("/strong-reminder/{messageId}/opened")
+    public ApiResult<SupportStrongReminderView> openStrongReminder(@PathVariable long messageId,
+            Authentication authentication) {
+        Long userId = userId(authentication);
+        return guarded(userId) ? service.openStrongReminder(userId, messageId) : forbidden();
     }
 
     @GetMapping("/conversations")

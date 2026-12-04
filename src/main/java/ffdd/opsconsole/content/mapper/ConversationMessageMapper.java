@@ -2,6 +2,8 @@ package ffdd.opsconsole.content.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.content.domain.ContentConversationMessageView;
+import ffdd.opsconsole.content.domain.ConversationRepository.StrongReminderOpenTarget;
+import ffdd.opsconsole.content.domain.SupportStrongReminderView;
 import ffdd.opsconsole.content.infrastructure.ConversationMessageEntity;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -27,6 +29,68 @@ public interface ConversationMessageMapper extends BaseMapper<ConversationMessag
     String TARGET_AVAILABILITY="CASE WHEN h.kind='SKU' THEN CASE WHEN EXISTS(SELECT 1 FROM nx_product p WHERE p.product_no=h.sku_id AND p.is_deleted=0 AND p.store_visible=1 AND p.price_usdt>0 AND ("+
         ffdd.opsconsole.device.mapper.DeviceCatalogMapper.SKU_STATUS_SQL+")='on' AND "+ffdd.opsconsole.shared.canonical.StorefrontProductPublishGate.PUBLISHABLE_SQL+") THEN 'AVAILABLE' ELSE 'UNAVAILABLE' END "+
         "WHEN h.kind='LINK' THEN CASE WHEN JSON_UNQUOTE(JSON_EXTRACT(h.link_target_json,'$.type')) IN ('HOME','WALLET','SUPPORT') THEN 'AVAILABLE' ELSE 'UNAVAILABLE' END ELSE NULL END AS targetAvailability ";
+    String STRONG_REMINDER = "NULLIF(h.strong_reminder,0) AS strongReminder ";
+
+    // Choose the latest before applying visibility, so clearing it cannot revive an older reminder.
+    @Select("""
+            SELECT msg.id AS messageId,msg.conversation_no AS conversationNo,msg.content,msg.created_at AS createdAt,
+                   msg.sender_id AS senderId,
+                   CASE WHEN NULLIF(TRIM(msg.sender_name),'') IS NOT NULL THEN msg.sender_name END AS senderName,
+                   'VERIFIED' AS authorConfidence,
+                   CASE WHEN h.actor_id=av.admin_id THEN av.avatar_asset_id END AS senderAvatarAssetId,
+                   CASE WHEN h.actor_id=av.admin_id THEN av.avatar_version END AS senderAvatarVersion
+            FROM (
+                SELECT message_id,customer_id,actor_type,actor_id
+                FROM nx_support_human_message
+                WHERE customer_id=#{userId} AND strong_reminder=1
+                ORDER BY message_id DESC LIMIT 1
+            ) h
+            JOIN nx_conversation_message msg ON msg.id=h.message_id AND msg.is_deleted=0 AND msg.sender_type='agent'
+            JOIN nx_conversation c ON c.id=msg.conversation_id AND c.conversation_no=msg.conversation_no
+                AND c.user_id=h.customer_id AND c.is_deleted=0
+            LEFT JOIN nx_support_strong_reminder_view viewed ON viewed.customer_id=h.customer_id
+            LEFT JOIN nx_admin_account_state av ON av.admin_id=msg.sender_id AND av.is_deleted=0
+            WHERE h.actor_type='ADMIN' AND msg.id > COALESCE(viewed.last_seen_message_id,0)
+              AND msg.id >
+            """ + AppConversationVisibilitySql.THROUGH)
+    SupportStrongReminderView.Pending pendingStrongReminder(@Param("userId") Long userId);
+
+    @Select("""
+            SELECT msg.conversation_no AS conversationNo,COALESCE(viewed.last_seen_message_id,0) AS lastSeenMessageId
+            FROM nx_support_human_message h
+            JOIN nx_conversation_message msg ON msg.id=h.message_id AND msg.is_deleted=0 AND msg.sender_type='agent'
+            JOIN nx_conversation c ON c.id=msg.conversation_id AND c.conversation_no=msg.conversation_no
+                AND c.user_id=h.customer_id AND c.is_deleted=0
+            LEFT JOIN nx_support_strong_reminder_view viewed ON viewed.customer_id=h.customer_id
+            WHERE h.message_id=#{messageId} AND h.customer_id=#{userId} AND h.strong_reminder=1 AND h.actor_type='ADMIN'
+            """)
+    StrongReminderOpenTarget strongReminderOpenTarget(@Param("userId") Long userId, @Param("messageId") long messageId);
+
+    String ADVANCE_STRONG_REMINDER = " ON DUPLICATE KEY UPDATE "
+            + "last_seen_message_id=GREATEST(last_seen_message_id,VALUES(last_seen_message_id))";
+
+    @Insert("INSERT INTO nx_support_strong_reminder_view(customer_id,last_seen_message_id) "
+            + "VALUES(#{userId},#{messageId})" + ADVANCE_STRONG_REMINDER)
+    void advanceStrongReminder(@Param("userId") Long userId, @Param("messageId") long messageId);
+
+    @Insert("""
+            INSERT INTO nx_support_strong_reminder_view(customer_id,last_seen_message_id)
+            SELECT h.customer_id,h.message_id
+            FROM nx_conversation c
+            JOIN nx_support_human_message h ON h.customer_id=c.user_id AND h.strong_reminder=1 AND h.actor_type='ADMIN'
+            JOIN nx_conversation_message msg ON msg.id=h.message_id AND msg.conversation_id=c.id
+                AND msg.conversation_no=c.conversation_no AND msg.is_deleted=0 AND msg.sender_type='agent'
+            WHERE c.conversation_no=#{conversationNo} AND c.is_deleted=0
+              AND c.status=UPPER(#{expectedStatus}) AND c.version=#{expectedVersion}
+              AND msg.id<=#{lastSeenMessageId}
+              AND msg.id >
+            """ + AppConversationVisibilitySql.THROUGH + " " + """
+            ORDER BY h.message_id DESC LIMIT 1
+            """ + ADVANCE_STRONG_REMINDER)
+    void advanceStrongReminderReadThrough(@Param("conversationNo") String conversationNo,
+            @Param("lastSeenMessageId") Long lastSeenMessageId, @Param("expectedStatus") String expectedStatus,
+            @Param("expectedVersion") Long expectedVersion);
+
     @Insert("""
             INSERT INTO nx_conversation_message_receipt(message_id,conversation_no,receipt_status,read_by,read_at)
             SELECT m.id,m.conversation_no,'read',#{operator},#{now}
@@ -59,7 +123,8 @@ public interface ConversationMessageMapper extends BaseMapper<ConversationMessag
               CASE WHEN ((h.actor_type='ADMIN' AND h.actor_id=av.admin_id) OR (msg.origin='WELCOME' AND msg.sender_id=av.admin_id)) THEN av.avatar_asset_id END AS senderAvatarAssetId,
               CASE WHEN ((h.actor_type='ADMIN' AND h.actor_id=av.admin_id) OR (msg.origin='WELCOME' AND msg.sender_id=av.admin_id)) THEN av.avatar_version END AS senderAvatarVersion,
             """ + TARGET_AVAILABILITY + """
-              ,msg.sender_role senderRole,msg.origin origin
+              ,msg.sender_role senderRole,msg.origin origin,
+            """ + STRONG_REMINDER + """
             FROM nx_conversation_message msg
             LEFT JOIN nx_support_human_message h ON h.message_id=msg.id
               LEFT JOIN nx_admin_account_state av ON av.admin_id=msg.sender_id AND av.is_deleted=0 AND msg.sender_type='agent'
@@ -84,7 +149,8 @@ public interface ConversationMessageMapper extends BaseMapper<ConversationMessag
               CASE WHEN ((h.actor_type='ADMIN' AND h.actor_id=av.admin_id) OR (msg.origin='WELCOME' AND msg.sender_id=av.admin_id)) THEN av.avatar_asset_id END AS senderAvatarAssetId,
               CASE WHEN ((h.actor_type='ADMIN' AND h.actor_id=av.admin_id) OR (msg.origin='WELCOME' AND msg.sender_id=av.admin_id)) THEN av.avatar_version END AS senderAvatarVersion,
             """ + TARGET_AVAILABILITY + """
-              ,NULL senderRole,NULL origin
+              ,NULL senderRole,NULL origin,
+            """ + STRONG_REMINDER + """
               FROM nx_conversation_message msg
               LEFT JOIN nx_support_human_message h ON h.message_id=msg.id
               LEFT JOIN nx_admin_account_state av ON av.admin_id=msg.sender_id AND av.is_deleted=0 AND msg.sender_type='agent'
@@ -113,7 +179,8 @@ public interface ConversationMessageMapper extends BaseMapper<ConversationMessag
               CASE WHEN ((h.actor_type='ADMIN' AND h.actor_id=av.admin_id) OR (recent.origin='WELCOME' AND recent.sender_id=av.admin_id)) THEN av.avatar_asset_id END AS senderAvatarAssetId,
               CASE WHEN ((h.actor_type='ADMIN' AND h.actor_id=av.admin_id) OR (recent.origin='WELCOME' AND recent.sender_id=av.admin_id)) THEN av.avatar_version END AS senderAvatarVersion,
             """ + TARGET_AVAILABILITY + """
-              ,NULL senderRole,NULL origin
+              ,NULL senderRole,NULL origin,
+            """ + STRONG_REMINDER + """
               FROM (
                 SELECT id,conversation_id,conversation_no,sender_id,sender_type,sender_name,content,created_at,support_kind,origin
                   FROM nx_conversation_message
@@ -151,7 +218,8 @@ public interface ConversationMessageMapper extends BaseMapper<ConversationMessag
               CASE WHEN ((h.actor_type='ADMIN' AND h.actor_id=av.admin_id) OR (recent.origin='WELCOME' AND recent.sender_id=av.admin_id)) THEN av.avatar_asset_id END AS senderAvatarAssetId,
               CASE WHEN ((h.actor_type='ADMIN' AND h.actor_id=av.admin_id) OR (recent.origin='WELCOME' AND recent.sender_id=av.admin_id)) THEN av.avatar_version END AS senderAvatarVersion,
             """ + TARGET_AVAILABILITY + """
-              ,NULL senderRole,NULL origin
+              ,NULL senderRole,NULL origin,
+            """ + STRONG_REMINDER + """
               FROM (
                 SELECT id,conversation_id,conversation_no,sender_id,sender_type,sender_name,content,created_at,support_kind,origin
                   FROM nx_conversation_message

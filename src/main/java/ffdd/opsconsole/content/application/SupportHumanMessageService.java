@@ -2,6 +2,10 @@ package ffdd.opsconsole.content.application;
 
 import ffdd.opsconsole.common.boundary.ApplicationService;
 import ffdd.opsconsole.content.domain.SupportAssignment;
+import ffdd.opsconsole.content.dto.ConversationInitiateRequest;
+import ffdd.opsconsole.content.dto.ConversationReplyRequest;
+import ffdd.opsconsole.content.dto.SupportLinkTarget;
+import ffdd.opsconsole.content.dto.SupportMessagePayload;
 import ffdd.opsconsole.content.mapper.SupportBindingMapper;
 import ffdd.opsconsole.content.mapper.SupportHumanMessageMapper;
 import ffdd.opsconsole.shared.exception.BizException;
@@ -54,8 +58,11 @@ public class SupportHumanMessageService {
     private Prepared prepareWithAssignment(Long customer,String actorType,Long actor,String key,String operation,Object payload,
             String client,String kind,String intent,String attachment,Long expectedAssignment,SupportAssignment assignment) {
         String normalizedKind=kind==null?"TEXT":kind, normalizedIntent=intent==null?"SERVICE":intent;
-        String sku=payload instanceof ffdd.opsconsole.content.dto.ConversationReplyRequest r?r.skuId():payload instanceof ffdd.opsconsole.content.dto.ConversationInitiateRequest r?r.skuId():null;
-        var link=payload instanceof ffdd.opsconsole.content.dto.ConversationReplyRequest r?r.linkTarget():payload instanceof ffdd.opsconsole.content.dto.ConversationInitiateRequest r?r.linkTarget():null;
+        String sku=payload instanceof ConversationReplyRequest r?r.skuId():payload instanceof ConversationInitiateRequest r?r.skuId():null;
+        var link=payload instanceof ConversationReplyRequest r?r.linkTarget():payload instanceof ConversationInitiateRequest r?r.linkTarget():null;
+        boolean requestedStrongReminder = "ADMIN".equals(actorType)
+                && (payload instanceof ConversationReplyRequest reply && reply.strongReminder()
+                || payload instanceof ConversationInitiateRequest initiate && initiate.strongReminder());
         if(!Set.of("TEXT","IMAGE","SKU","LINK").contains(normalizedKind) || !Set.of("SERVICE","MAINTENANCE").contains(normalizedIntent)
             || (!"ADMIN".equals(actorType) && !"SERVICE".equals(normalizedIntent))
             || (!"ADMIN".equals(actorType) && Set.of("SKU","LINK").contains(normalizedKind))
@@ -91,10 +98,15 @@ public class SupportHumanMessageService {
         if(old==null && link!=null) {
             if(!Set.of("HOME","WALLET","SUPPORT").contains(link.type()==null?"":link.type()) || link.params()!=null && !link.params().isEmpty())
                 throw new BizException(422,"SUPPORT_LINK_INVALID");
-            linkJson=ffdd.opsconsole.content.dto.SupportMessagePayload.encode(new ffdd.opsconsole.content.dto.SupportLinkTarget(link.type(),Map.of()));
+            linkJson=SupportMessagePayload.encode(new SupportLinkTarget(link.type(),Map.of()));
         }
+        boolean strongReminder = old == null ? requestedStrongReminder : storedStrongReminder(old.get("strongReminder"));
         return new Prepared(customer,actorType,actor,clientId,normalizedKind,normalizedIntent,attachment,assignment,digest,sku,skuName,linkJson,
-            old==null?null:((Number)old.get("messageId")).longValue(),old==null?null:String.valueOf(old.get("conversationNo")));
+            old==null?null:((Number)old.get("messageId")).longValue(),old==null?null:String.valueOf(old.get("conversationNo")),strongReminder);
+    }
+
+    private static boolean storedStrongReminder(Object value) {
+        return Boolean.TRUE.equals(value) || value instanceof Number number && number.intValue() == 1;
     }
 
     @Transactional(propagation=Propagation.MANDATORY)
@@ -119,7 +131,7 @@ public class SupportHumanMessageService {
 
     private void insertMetadata(Prepared p,Long messageId) {
         messages.insertMetadata(messageId,p.customer(),p.assignment()==null?null:p.assignment().id(),p.actorType(),p.actor(),
-            p.client(),p.kind(),p.intent(),p.attachment(),p.hash(),p.skuId(),p.skuName(),p.linkTargetJson());
+            p.client(),p.kind(),p.intent(),p.attachment(),p.hash(),p.skuId(),p.skuName(),p.linkTargetJson(),p.strongReminder());
     }
 
     /** Internal reconciliation before new-send eligibility; never expose this result as a public receipt. */
@@ -156,16 +168,22 @@ public class SupportHumanMessageService {
 
     private static boolean sameId(Object value,Long expected) {return value instanceof Number n && expected.equals(n.longValue());}
     private static String payloadHash(Long customer,String operation,Object payload) {
-        return sha(ffdd.opsconsole.content.dto.SupportMessagePayload.encode(java.util.Arrays.asList(customer,operation,payload)));
+        return sha(SupportMessagePayload.encode(java.util.Arrays.asList(customer,operation,payload)));
     }
     private static void requireAdminPayload(Object payload) {
-        if(!(payload instanceof ffdd.opsconsole.content.dto.ConversationInitiateRequest)
-                && !(payload instanceof ffdd.opsconsole.content.dto.ConversationReplyRequest))
+        if(!(payload instanceof ConversationInitiateRequest) && !(payload instanceof ConversationReplyRequest))
             throw new BizException(422,"SUPPORT_MESSAGE_INPUT_INVALID");
     }
     public Long latest(String no) { return messages.latest(no); }
     public record Prepared(Long customer,String actorType,Long actor,String client,String kind,String intent,String attachment,
-            SupportAssignment assignment,String hash,String skuId,String skuName,String linkTargetJson,Long previousMessageId,String previousConversationNo) {
+            SupportAssignment assignment,String hash,String skuId,String skuName,String linkTargetJson,Long previousMessageId,
+            String previousConversationNo,boolean strongReminder) {
+        public Prepared(Long customer,String actorType,Long actor,String client,String kind,String intent,String attachment,
+                SupportAssignment assignment,String hash,String skuId,String skuName,String linkTargetJson,Long previousMessageId,
+                String previousConversationNo) {
+            this(customer,actorType,actor,client,kind,intent,attachment,assignment,hash,skuId,skuName,linkTargetJson,
+                    previousMessageId,previousConversationNo,false);
+        }
         public String content(String body) {
             if("SKU".equals(kind)) return text(body).isBlank()?skuName:text(body);
             return text(body);

@@ -18,4 +18,5 @@ public class SupportHumanMessageEntity {
     private String attachmentId;
     private java.time.LocalDateTime committedAt;
     private String payloadHash;
+    private Boolean strongReminder;
 }

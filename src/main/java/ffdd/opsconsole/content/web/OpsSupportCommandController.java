@@ -2,6 +2,7 @@ package ffdd.opsconsole.content.web;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import ffdd.opsconsole.content.application.OpsConversationService.StrongReminderNotAllowed;
 import ffdd.opsconsole.content.application.SupportBulkService;
 import ffdd.opsconsole.content.application.SupportOwnershipService;
 import ffdd.opsconsole.content.application.SupportUnboundPolicyService;
@@ -160,10 +161,18 @@ public class OpsSupportCommandController {
             // which request it was, so the current holder of the customer is deliberately not consulted:
             // a customer that moved away must not hide the fact that nothing was sent. No message body,
             // attachment, customer profile or current holder is returned here.
-            return ApiResult.ok(Map.of("status","REJECTED","sent",false,"customerId",customer,
+            var result = new LinkedHashMap<String, Object>(Map.of("status","REJECTED","sent",false,"customerId",customer,
                     "operation",operation,"idempotencyKey",key.trim(),
                     "clientMessageId",rejection.path("clientMessageId").textValue(),
                     "businessCode",code.intValue(),"businessReason",response.path("message").textValue()));
+            if (StrongReminderNotAllowed.CODE.equals(response.path("message").textValue())) {
+                String reason = rejection.path("reason").asText();
+                if (code.intValue() != 422 || !Set.of("NOT_TEXT", "NOT_BOUND_ADVISOR").contains(reason)) {
+                    throw new BizException(409,"SUPPORT_COMMAND_RESULT_INVALID");
+                }
+                result.put("reason", reason);
+            }
+            return ApiResult.ok(result);
         }
         if (conversationChange) {
             if (OpsConversationController.CHANGE_REJECTION_TYPE.equals(rejection.path("receiptType").asText())) {

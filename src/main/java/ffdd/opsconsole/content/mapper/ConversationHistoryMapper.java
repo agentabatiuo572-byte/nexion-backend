@@ -48,7 +48,8 @@ public interface ConversationHistoryMapper {
           CASE WHEN ((h.actor_type='ADMIN' AND h.actor_id=av.admin_id) OR (msg.origin='WELCOME' AND msg.sender_id=av.admin_id)) THEN av.avatar_asset_id END senderAvatarAssetId,
           CASE WHEN ((h.actor_type='ADMIN' AND h.actor_id=av.admin_id) OR (msg.origin='WELCOME' AND msg.sender_id=av.admin_id)) THEN av.avatar_version END senderAvatarVersion,
         """+ConversationMessageMapper.TARGET_AVAILABILITY+"""
-          ,msg.sender_role senderRole,msg.origin origin
+          ,msg.sender_role senderRole,msg.origin origin,
+        """+ConversationMessageMapper.STRONG_REMINDER+"""
         FROM (
           SELECT m.id,m.conversation_id,m.conversation_no,m.sender_id,m.sender_type,m.sender_name,m.content,m.created_at,m.sender_role,m.support_kind,m.origin
           FROM nx_conversation c JOIN nx_conversation_message m ON m.conversation_no=c.conversation_no

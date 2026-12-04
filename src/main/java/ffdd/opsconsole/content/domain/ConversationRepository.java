@@ -92,6 +92,14 @@ public interface ConversationRepository {
             String conversationNo, Long lastSeenMessageId, String operator, LocalDateTime now,
             String expectedStatus, Long expectedVersion);
 
+    SupportStrongReminderView.Pending pendingStrongReminder(Long userId);
+
+    record StrongReminderOpenTarget(String conversationNo, long lastSeenMessageId) {}
+
+    StrongReminderOpenTarget strongReminderOpenTarget(Long userId, long messageId);
+
+    void advanceStrongReminder(Long userId, long messageId);
+
     default boolean markUserMessagesReadThrough(ContentConversationView conversation, Long lastSeenMessageId,
             String operator, LocalDateTime now) {
         throw new UnsupportedOperationException("ADMIN_READ_RECEIPT_NOT_IMPLEMENTED");

@@ -4,6 +4,7 @@ import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
+import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.common.api.OpsErrorCode;
 import ffdd.opsconsole.common.boundary.ApplicationService;
 import ffdd.opsconsole.content.domain.ContentConversationDetail;
@@ -306,7 +307,7 @@ public class OpsConversationService {
             : humanMessages.prepareForActor(persistedActor,conversation.userId(),idempotencyKey,
                 "REPLY:"+conversationNo,request,request.clientMessageId(),request.kind(),request.intent(),
                 request.attachmentId(),request.expectedAssignmentId());
-        if(prepared.previousMessageId()!=null) return new MessageCommandResult(ApiResult.ok(conversation),prepared.previousMessageId());
+        if(prepared.previousMessageId()!=null) return sent(conversation,prepared.previousMessageId(),prepared);
         var speaker=speaker(prepared,persistedActor);
         if (!matchesExpectedSnapshot(request.expectedStatus(), request.expectedVersion(), conversation)
                 || "TRANSFERRED".equalsIgnoreCase(conversation.status())) {
@@ -328,17 +329,19 @@ public class OpsConversationService {
         else humanMessages.committedForActor(prepared,messageId,idempotencyKey);
         if(!speaker.bulk()) sessions.sent(prepared.assignment(),speaker.id(),speaker.name(),speaker.role(),conversation.conversationNo());
         replies.handled(conversation.userId(),conversation.conversationNo(),messageId,request);
+        requireStrongReminderAllowed(prepared,speaker);
         ContentConversationView updated = conversationRepository.findByConversationNo(conversation.conversationNo()).orElse(conversation);
-        Map<String,Object> detail=Map.of(
+        Map<String,Object> detail=auditDetail(
                 "bodyLength", body.length(),
                 "claimedUnassignedPeer", claimed,
                 "senderRole",speaker.role(),
                 "senderAdminId",speaker.id(),
                 "reason", reasonOrDefault(request.reason(), "agent reply"),
                 "idempotencyKey", idempotencyKey.trim());
+        if(prepared.strongReminder()) detail.put("strongReminder", true);
         if(persistedActor==null) audit("I9_CONVERSATION_REPLIED",conversation.conversationNo(),actor,detail);
         else auditForActor("I9_CONVERSATION_REPLIED",conversation.conversationNo(),persistedActor,detail);
-        return new MessageCommandResult(ApiResult.ok(updated), messageId);
+        return sent(updated,messageId,prepared);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -621,8 +624,9 @@ public class OpsConversationService {
             : humanMessages.prepareForActor(persistedActor,request.userId(),idempotencyKey,
                 "CREATE",request,request.clientMessageId(),request.kind(),request.intent(),
                 request.attachmentId(),request.expectedAssignmentId());
-        if(prepared.previousMessageId()!=null) return new MessageCommandResult(
-                ApiResult.ok(conversationRepository.findByConversationNoForUpdate(prepared.previousConversationNo()).orElseThrow()),prepared.previousMessageId());
+        if(prepared.previousMessageId()!=null) return sent(
+                conversationRepository.findByConversationNoForUpdate(prepared.previousConversationNo()).orElseThrow(),
+                prepared.previousMessageId(),prepared);
         var speaker=speaker(prepared,persistedActor);
         if (!ConversationCategoryPolicy.enabled(configFacade, "advisor")) {
             throw new ffdd.opsconsole.shared.exception.BizException(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(), "CONVERSATION_CATEGORY_DISABLED");
@@ -643,6 +647,7 @@ public class OpsConversationService {
         if(!speaker.bulk()) sessions.sent(prepared.assignment(),speaker.id(),speaker.name(),speaker.role(),created.conversationNo());
         if(request.replyTargets()!=null) replies.handled(request.userId(),created.conversationNo(),persisted.messageId(),
                 new ConversationReplyRequest(text,created.status(),created.version(),request.reason(),request.operator(),request.replyTargets(),null));
+        requireStrongReminderAllowed(prepared,speaker);
         Map<String, Object> detail = auditDetail(
                 "conversationType", type,
                 "userId", request.userId() == null ? "audience" : request.userId(),
@@ -657,10 +662,11 @@ public class OpsConversationService {
                 "fallbackTicket", false,
                 "reason", reasonOrDefault(request.reason(), "single-user routine"),
                 "idempotencyKey", idempotencyKey.trim());
+        if(prepared.strongReminder()) detail.put("strongReminder", true);
         if(persistedActor==null) audit("I9_CONVERSATION_INITIATED",created.conversationNo(),actor,detail);
         else auditForActor("I9_CONVERSATION_INITIATED",created.conversationNo(),persistedActor,detail);
         ContentConversationView updated = conversationRepository.findByConversationNo(created.conversationNo()).orElseThrow();
-        return new MessageCommandResult(ApiResult.ok(updated), persisted.messageId());
+        return sent(updated,persisted.messageId(),prepared);
     }
 
     private ConversationRepository.Speaker speaker(SupportHumanMessageService.Prepared message,Long bulkActor) {
@@ -669,7 +675,40 @@ public class OpsConversationService {
         return new ConversationRepository.Speaker(message.actor(),messageMapper.senderDisplayName(message.actor()),role,bulkActor!=null);
     }
 
-    public record MessageCommandResult(ApiResult<ContentConversationView> result, Long messageId) {}
+    // Some ordinary checks run while writing the message. This exception rolls those writes back before publication.
+    private static void requireStrongReminderAllowed(SupportHumanMessageService.Prepared message,ConversationRepository.Speaker speaker) {
+        if (!message.strongReminder()) return;
+        if (!"TEXT".equals(message.kind())) throw new StrongReminderNotAllowed("NOT_TEXT",message.client());
+        if (speaker.bulk() || !"ADVISOR".equals(speaker.role()))
+            throw new StrongReminderNotAllowed("NOT_BOUND_ADVISOR",message.client());
+    }
+
+    private static MessageCommandResult sent(ContentConversationView conversation,Long messageId,SupportHumanMessageService.Prepared message) {
+        return new MessageCommandResult(ApiResult.ok(conversation),new SentMessage(messageId,message.client(),message.strongReminder()));
+    }
+
+    public record MessageCommandResult(ApiResult<ContentConversationView> result, SentMessage sentMessage) {
+        public Long messageId() { return sentMessage == null ? null : sentMessage.messageId(); }
+    }
+
+    public record SentMessage(Long messageId,String clientMessageId,boolean strongReminder) {}
+
+    public static final class StrongReminderNotAllowed extends BizException {
+        public static final String CODE = "SUPPORT_STRONG_REMINDER_NOT_ALLOWED";
+        private final String reason;
+        private final String clientMessageId;
+
+        private StrongReminderNotAllowed(String reason,String clientMessageId) {
+            super(422,CODE);
+            this.reason = reason;
+            this.clientMessageId = clientMessageId;
+        }
+
+        public String reason() { return reason; }
+        public String clientMessageId() { return clientMessageId; }
+
+        @Override public Map<String,String> errorData() { return Map.of("reason",reason); }
+    }
 
     private void ensureSeedData() {
     }

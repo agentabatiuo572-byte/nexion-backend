@@ -3,6 +3,7 @@ package ffdd.opsconsole.content.infrastructure;
 import ffdd.opsconsole.content.domain.ContentConversationView;
 import ffdd.opsconsole.content.domain.ContentConversationMessageView;
 import ffdd.opsconsole.content.domain.ConversationRepository;
+import ffdd.opsconsole.content.domain.SupportStrongReminderView;
 import ffdd.opsconsole.content.dto.ConversationQueryRequest;
 import ffdd.opsconsole.content.mapper.ConversationMessageMapper;
 import ffdd.opsconsole.content.mapper.ConversationMapper;
@@ -206,8 +207,25 @@ public class MybatisConversationRepository implements ConversationRepository {
     public boolean markAgentMessagesReadThrough(
             String conversationNo, Long lastSeenMessageId, String operator, LocalDateTime now,
             String expectedStatus, Long expectedVersion) {
-        return messageMapper.markAgentMessagesReadThrough(
-                conversationNo, lastSeenMessageId, operator, now, expectedStatus, expectedVersion) > 0;
+        int changed = messageMapper.markAgentMessagesReadThrough(
+                conversationNo, lastSeenMessageId, operator, now, expectedStatus, expectedVersion);
+        messageMapper.advanceStrongReminderReadThrough(conversationNo, lastSeenMessageId, expectedStatus, expectedVersion);
+        return changed > 0;
+    }
+
+    @Override
+    public SupportStrongReminderView.Pending pendingStrongReminder(Long userId) {
+        return messageMapper.pendingStrongReminder(userId);
+    }
+
+    @Override
+    public StrongReminderOpenTarget strongReminderOpenTarget(Long userId, long messageId) {
+        return messageMapper.strongReminderOpenTarget(userId, messageId);
+    }
+
+    @Override
+    public void advanceStrongReminder(Long userId, long messageId) {
+        messageMapper.advanceStrongReminder(userId, messageId);
     }
 
     @Override

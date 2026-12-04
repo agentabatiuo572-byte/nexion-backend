@@ -1,7 +1,9 @@
 package ffdd.opsconsole.content.realtime;
 
 import com.fasterxml.jackson.databind.*;
+import ffdd.opsconsole.content.application.AppSupportService.StrongReminderOpened;
 import ffdd.opsconsole.content.application.ConversationMessageEvent;
+import ffdd.opsconsole.content.web.OpsConversationController.StrongReminderSendRejected;
 import ffdd.opsconsole.platform.dto.PlatformConfigChangedEvent;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.exception.BizException;
@@ -32,6 +34,13 @@ public class ConversationSocketHandler extends TextWebSocketHandler implements S
     @org.springframework.transaction.event.TransactionalEventListener(phase=org.springframework.transaction.event.TransactionPhase.AFTER_COMMIT)
     public void userViewCleared(ffdd.opsconsole.content.application.AppConversationManagementService.UserViewCleared event) {
         publish(Map.of("kind", "CLEARED", "customerId", event.userId(), "conversationNos", event.conversationNos()));
+    }
+    @org.springframework.transaction.event.TransactionalEventListener(phase=org.springframework.transaction.event.TransactionPhase.AFTER_COMMIT)
+    public void strongReminderOpened(StrongReminderOpened event) {
+        // This envelope already delivers STATUS to every connection of one customer.
+        // Older instances can consume it during a rolling deployment.
+        publish(Map.of("kind", "CLEARED", "customerId", event.userId(),
+                "conversationNos", List.of(event.conversationNo())));
     }
     @org.springframework.transaction.event.TransactionalEventListener(phase=org.springframework.transaction.event.TransactionPhase.AFTER_COMMIT)
     public void scopeChanged(ffdd.opsconsole.content.domain.SupportGroupFacts.ScopeChanged event) {
@@ -198,10 +207,15 @@ public class ConversationSocketHandler extends TextWebSocketHandler implements S
             int code=e instanceof BizException b?b.getCode():e instanceof AccessDeniedException?403:
                     e instanceof AuthenticationException?401:500;
             String reason=e instanceof BizException?e.getMessage():"SOCKET_REQUEST_FAILED";
-            if(requestId!=null)send(c,Map.of("type","ack","requestId",requestId,"result",
-                    e instanceof ffdd.opsconsole.content.application.SupportSessionService.Busy busy
-                            ? ApiResult.fail(code,reason,busy.state()) : ApiResult.fail(code,reason)));
-            else send(c,Map.of("type","error","code",code));
+            if (requestId != null) {
+                ApiResult<?> result = ApiResult.fail(code, reason);
+                if (e instanceof ffdd.opsconsole.content.application.SupportSessionService.Busy busy) {
+                    result = ApiResult.fail(code, reason, busy.state());
+                } else if (e instanceof StrongReminderSendRejected rejected) {
+                    result = rejected.reply();
+                }
+                send(c, Map.of("type", "ack", "requestId", requestId, "result", result));
+            } else send(c,Map.of("type","error","code",code));
             if(c.identity==null || code==401 || code==403 || code==429 || code==500 || code==503)close(c,code==401||code==403?4401:1013);
         }
     }
