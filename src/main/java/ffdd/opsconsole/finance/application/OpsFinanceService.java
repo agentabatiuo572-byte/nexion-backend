@@ -1316,6 +1316,10 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                         .contains(D2WithdrawalStateMachine.canonical(order.status()))) {
             return D2LifecycleReleaseResult.NOT_DUE;
         }
+        if (D2WithdrawalStateMachine.FROZEN.equals(D2WithdrawalStateMachine.canonical(order.status()))
+                && withdrawalRepository.isFrozenByUserStatus(order.withdrawalNo())) {
+            return D2LifecycleReleaseResult.NOT_DUE;
+        }
         boolean scopedH1Hold = WithdrawalCompliancePolicy.supports(order.chain())
                 && D2WithdrawalStateMachine.EXTENDED_HOLD.equals(D2WithdrawalStateMachine.canonical(order.status()))
                 && WithdrawalCompliancePolicy.h1Hold(order.lifecycleOwner(), order.previousStatus());

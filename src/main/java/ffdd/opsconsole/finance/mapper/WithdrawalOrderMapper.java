@@ -12,6 +12,7 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity> {
+    String NOT_HELD_BY_ACCOUNT_FREEZE = " COALESCE(c2_frozen_by_user_status, 0) = 0 ";
     String SUPPORT_PROCESSING_WITHDRAWAL_STATUSES =
             "('SUBMITTED','PENDING','REVIEW_PENDING','REVIEWING','EXTENDED_HOLD','DELAYED',"
                     + "'REVIEW_PASSED','PENDING_CHAIN','PROCESSING','SENT','CHAIN_SUBMITTED') ";
@@ -632,6 +633,7 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
              WHERE status IN ('EXTENDED_HOLD', 'FROZEN')
                AND d2_hold_until IS NOT NULL
                AND d2_hold_until <= #{now}
+               AND """ + NOT_HELD_BY_ACCOUNT_FREEZE + """
                AND is_deleted = 0
             """)
     int releaseExpiredHolds(@Param("now") LocalDateTime now);
@@ -650,6 +652,7 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                             ELSE d2_hold_until END effective_hold_until
                   FROM nx_withdrawal_order
                  WHERE status IN ('EXTENDED_HOLD','FROZEN') AND d2_hold_until IS NOT NULL AND is_deleted=0
+                   AND """ + NOT_HELD_BY_ACCOUNT_FREEZE + """
             ) lifecycle
              WHERE effective_hold_until<=#{now}
              ORDER BY effective_hold_until,id
@@ -680,6 +683,7 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                AND status = #{expectedStatus}
                AND d2_hold_until IS NOT NULL
                AND d2_hold_until <= #{now}
+               AND """ + NOT_HELD_BY_ACCOUNT_FREEZE + """
                AND (#{newStatus} != 'REVIEW_PASSED'
                     OR (d2_previous_status = 'REVIEW_PASSED'
                         AND d2_lifecycle_owner IN ('H1_PHASE_COOLDOWN', 'H1_ZERO_DAY_AUTO_REVIEW')))

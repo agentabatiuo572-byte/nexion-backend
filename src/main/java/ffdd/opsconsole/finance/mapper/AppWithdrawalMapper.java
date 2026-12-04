@@ -288,6 +288,15 @@ public interface AppWithdrawalMapper {
             """)
     int insertWithdrawal(WithdrawalWrite write);
 
+    String WITHDRAWAL_UVT_REFUND_FACT = " " + """
+            l.user_id=w.user_id AND l.asset='UVT' AND l.direction='IN'
+            AND l.status IN ('SUCCESS','POSTED') AND l.is_deleted=0
+            AND ((l.biz_type='WITHDRAW_FEE_OFFSET_REFUND'
+                   AND l.biz_no=CONCAT('D2-NEX-REFUND-',w.withdrawal_no))
+                 OR (l.biz_type='WITHDRAW_PAYOUT_NEX_REFUND'
+                     AND l.biz_no=CONCAT(w.withdrawal_no,':PAYOUT:NEX:REFUND')))
+            """;
+
     @Select("""
             SELECT w.withdrawal_no withdrawalNo,w.amount,w.fee,w.chain,w.target_address targetAddress,
                    w.status,w.d2_hold_until holdUntil,w.d5_payout_due_at payoutDueAt,w.d2_penalty_fee_rate penaltyFeeRate,
@@ -307,16 +316,10 @@ public interface AppWithdrawalMapper {
                         THEN COALESCE(w.terminal_reason,w.failure_reason) ELSE NULL END terminalReason,
                    CASE WHEN UPPER(w.status) IN ('REFUNDED','REVIEW_REJECTED','REJECTED','FAILED','TX_FAILED','TX_ORPHANED','DEAD','ADDRESS_INVALID')
                         THEN w.retriable ELSE NULL END retriable,
-                   COALESCE((SELECT SUM(l.amount) FROM nx_wallet_ledger l
-                              WHERE l.user_id=w.user_id AND l.asset='UVT' AND l.direction='IN'
-                                AND l.biz_type='WITHDRAW_FEE_OFFSET_REFUND'
-                                AND l.biz_no=CONCAT('D2-NEX-REFUND-',w.withdrawal_no)
-                                AND l.is_deleted=0),0) nexRefunded,
-                   (SELECT MAX(l.created_at) FROM nx_wallet_ledger l
-                     WHERE l.user_id=w.user_id AND l.asset='UVT' AND l.direction='IN'
-                       AND l.biz_type='WITHDRAW_FEE_OFFSET_REFUND'
-                       AND l.biz_no=CONCAT('D2-NEX-REFUND-',w.withdrawal_no)
-                       AND l.is_deleted=0) nexRefundedAt
+                   COALESCE((SELECT SUM(l.amount) FROM nx_wallet_ledger l WHERE """ + WITHDRAWAL_UVT_REFUND_FACT + """
+                   ),0) nexRefunded,
+                   (SELECT MAX(l.created_at) FROM nx_wallet_ledger l WHERE """ + WITHDRAWAL_UVT_REFUND_FACT + """
+                   ) nexRefundedAt
               FROM nx_withdrawal_order w
               JOIN nx_user u ON u.id=w.user_id AND u.status='ACTIVE' AND u.is_deleted=0
              WHERE w.user_id=#{userId} AND w.is_deleted=0
@@ -364,16 +367,10 @@ public interface AppWithdrawalMapper {
                         THEN COALESCE(w.terminal_reason,w.failure_reason) ELSE NULL END terminalReason,
                    CASE WHEN UPPER(w.status) IN ('REFUNDED','REVIEW_REJECTED','REJECTED','FAILED','TX_FAILED','TX_ORPHANED','DEAD','ADDRESS_INVALID')
                         THEN w.retriable ELSE NULL END retriable,
-                   COALESCE((SELECT SUM(l.amount) FROM nx_wallet_ledger l
-                              WHERE l.user_id=w.user_id AND l.asset='UVT' AND l.direction='IN'
-                                AND l.biz_type='WITHDRAW_FEE_OFFSET_REFUND'
-                                AND l.biz_no=CONCAT('D2-NEX-REFUND-',w.withdrawal_no)
-                                AND l.is_deleted=0),0) nexRefunded,
-                   (SELECT MAX(l.created_at) FROM nx_wallet_ledger l
-                     WHERE l.user_id=w.user_id AND l.asset='UVT' AND l.direction='IN'
-                       AND l.biz_type='WITHDRAW_FEE_OFFSET_REFUND'
-                       AND l.biz_no=CONCAT('D2-NEX-REFUND-',w.withdrawal_no)
-                       AND l.is_deleted=0) nexRefundedAt
+                   COALESCE((SELECT SUM(l.amount) FROM nx_wallet_ledger l WHERE """ + WITHDRAWAL_UVT_REFUND_FACT + """
+                   ),0) nexRefunded,
+                   (SELECT MAX(l.created_at) FROM nx_wallet_ledger l WHERE """ + WITHDRAWAL_UVT_REFUND_FACT + """
+                   ) nexRefundedAt
               FROM nx_withdrawal_order w
               JOIN nx_user u ON u.id=w.user_id AND u.status='ACTIVE' AND u.is_deleted=0
              WHERE w.user_id=#{userId} AND w.withdrawal_no=#{withdrawalNo} AND w.is_deleted=0
