@@ -126,6 +126,7 @@ public class HdPayPayoutTransactions {
         if (!snapshotMatches(order, quote, withdrawal)) { hold(order, "BANK_PAYOUT_SNAPSHOT_MISMATCH"); return; }
         boolean mismatch = !orderNo.equals(response.merchantOrderId()) || quote.amountVnd().compareTo(response.amount()) != 0
                 || (order.providerOrderId() != null && order.providerOrderId() != response.providerOrderId())
+                || (allPay && withdrawal.providerCid() != null && withdrawal.providerCid() != response.providerOrderId())
                 || bank.conflictingCallbacks(orderNo, response.providerOrderId(), response.amount(), response.status()) > 0;
         if (!allPay) {
             String[] recipient = recipient(quote);
@@ -143,6 +144,7 @@ public class HdPayPayoutTransactions {
             }
             return;
         }
+        boolean frozenAllPay = allPay && "FROZEN".equals(withdrawal.status());
         if (recovering) {
             if ("CONFIRMED".equals(withdrawal.status()) || "FAILED".equals(withdrawal.status())) {
                 String settled = "CONFIRMED".equals(withdrawal.status()) ? "PAID" : "FAILED";
@@ -153,16 +155,29 @@ public class HdPayPayoutTransactions {
                 return; // Never change money already settled by a previous finalizer.
             }
             if (outcome == HdPayPayoutOutcome.PENDING) { hold(order, "BANK_PAYOUT_QUERY_STILL_PENDING"); return; }
-            if (bank.resumeHeld(orderNo, LocalDateTime.now(clock), source) != 1) {
-                hold(order, "BANK_PAYOUT_CANONICAL_STATE_CONFLICT"); return;
+            // A C2 unfreeze can restore the main order while the bank suborder remains in manual review.
+            boolean inFlightAllPay = allPay && source.equals(withdrawal.payoutSource())
+                    && (("PROCESSING".equals(withdrawal.status()) && withdrawal.providerCid() == null)
+                        || ("SENT".equals(withdrawal.status()) && withdrawal.providerCid() != null
+                            && withdrawal.providerCid() == response.providerOrderId()));
+            if (!frozenAllPay && !inFlightAllPay) {
+                if (bank.resumeHeld(orderNo, LocalDateTime.now(clock), source) != 1) {
+                    hold(order, "BANK_PAYOUT_CANONICAL_STATE_CONFLICT"); return;
+                }
+                withdrawal = canonical.payout(orderNo);
             }
-            withdrawal = canonical.payout(orderNo);
         }
         if ("PAID".equals(order.state()) || "FAILED".equals(order.state())) {
             if (!order.state().equals(outcome.name())) hold(order, "BANK_PAYOUT_TERMINAL_CONFLICT");
             return;
         }
         if (outcome == HdPayPayoutOutcome.MANUAL_REVIEW) { hold(order, "BANK_PAYOUT_RETURN_REVIEW_REQUIRED"); return; }
+        if (frozenAllPay) {
+            if (bank.resumeAccountFrozenAllPay(orderNo, response.providerOrderId(), recovering, LocalDateTime.now(clock)) != 1) {
+                hold(order, "BANK_PAYOUT_CANONICAL_STATE_CONFLICT"); return;
+            }
+            withdrawal = canonical.payout(orderNo);
+        }
         if ("PROCESSING".equals(withdrawal.status())) {
             if (!source.equals(withdrawal.payoutSource())
                     || !finalizer.submitted(withdrawal, response.providerOrderId(), source))

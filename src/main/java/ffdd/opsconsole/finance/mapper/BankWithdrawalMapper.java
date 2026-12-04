@@ -198,6 +198,17 @@ public interface BankWithdrawalMapper {
             WHERE withdrawal_no=#{order} AND chain='BANK-VND' AND d5_payout_source=#{provider}
               AND status='TX_ORPHANED' AND is_deleted=0
             """) int resumeHeld(@Param("order") String order, @Param("now") LocalDateTime now, @Param("provider") String provider);
+    @Update("""
+            UPDATE nx_withdrawal_order SET status=IF(d5_provider_cid IS NULL,'PROCESSING','SENT'),failure_reason=NULL,
+              c2_frozen_by_user_status=0,c2_previous_status=NULL,updated_at=#{now},d2_version=d2_version+1
+            WHERE withdrawal_no=#{order} AND chain='BANK-VND' AND d5_payout_source='allpay'
+              AND status='FROZEN' AND c2_frozen_by_user_status=1 AND is_deleted=0
+              AND ((c2_previous_status='PROCESSING' AND d5_provider_cid IS NULL)
+                OR (c2_previous_status='SENT' AND d5_provider_cid=#{providerId})
+                OR (#{recovering}=1 AND c2_previous_status='TX_ORPHANED'
+                    AND (d5_provider_cid IS NULL OR d5_provider_cid=#{providerId})))
+            """) int resumeAccountFrozenAllPay(@Param("order") String order, @Param("providerId") long providerId,
+                    @Param("recovering") boolean recovering, @Param("now") LocalDateTime now);
     @Insert("""
             INSERT IGNORE INTO nx_hdpay_payout_callback(event_hash,withdrawal_no,provider_order_id,provider_status,amount_vnd,received_at)
             VALUES(#{hash},#{merchantOrderId},#{providerOrderId},#{status},#{amount},CURRENT_TIMESTAMP(6))
