@@ -190,6 +190,20 @@ public class WithdrawalPayoutFinalizer {
                 || current.providerCid() != null && current.providerCid() != providerCid)
             throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_STATE_CONFLICT");
         String state = current.status();
+        if ("REFUNDED".equals(state)) {
+            var conflict = mapper.closedReceiptConflict(current.withdrawalNo(), providerCid);
+            if (!"REFUNDED".equals(expected.status()) || conflict == null
+                    || !mapper.provenClosedCregisPayout(current.withdrawalNo(), providerCid))
+                throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_STATE_CONFLICT");
+            audit.recordRequired(AuditLogWriteRequest.builder()
+                    .action("D2_CREGIS_PAYOUT_CLOSED_RECEIPT_RECONCILED").resourceType("WITHDRAWAL")
+                    .resourceId(current.withdrawalNo()).bizNo(current.withdrawalNo()).userId(current.userId())
+                    .actorType("ADMIN").actorUsername(actor).riskLevel("CRITICAL").result("SUCCESS")
+                    .detail(Map.of("providerCid", providerCid, "providerStatus", observed.status().providerCode(),
+                            "txid", observed.txid() == null ? "" : observed.txid(), "state", state,
+                            "lateReceiptEventNo", conflict.eventNo(), "reason", reason)).build());
+            return state;
+        }
         if (current.orphanedProviderPayout()) {
             if (!recoverProviderSubmission(current, providerCid))
                 throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_STATE_CONFLICT");
@@ -352,17 +366,43 @@ public class WithdrawalPayoutFinalizer {
     }
 
     @Transactional(rollbackFor = Exception.class)
+    public void recordClosedProviderConflict(WithdrawalPayoutMapper.PayoutRow row,
+                                             WithdrawalPayoutMapper.CallbackInboxRow event) {
+        lockCashCustomer(row.userId());
+        if (!mapper.provenClosedCregisPayout(row.withdrawalNo(), event.providerCid()))
+            throw new BizException(409, "CREGIS_CALLBACK_TERMINAL_CONFLICT");
+        LocalDateTime now = LocalDateTime.now(clock);
+        String existingHash = mapper.payoutLedgerPayloadHash(event.eventNo());
+        if (existingHash == null) {
+            if (mapper.insertPayoutLedger(event.eventNo(), row.withdrawalNo(), event.providerCid(),
+                    "CLOSED_RECEIPT_CONFLICT", "REFUNDED", "provider", row.netReceive(),
+                    event.txid(), event.payloadHash(), now) != 1) {
+                throw new BizException(409, "WITHDRAWAL_PAYOUT_CONFLICT_REPLAY");
+            }
+            audit.recordRequired(AuditLogWriteRequest.builder()
+                    .action("D5_WITHDRAWAL_PAYOUT_CLOSED_RECEIPT_CONFLICT").resourceType("WITHDRAWAL")
+                    .resourceId(row.withdrawalNo()).bizNo(row.withdrawalNo()).userId(row.userId())
+                    .actorType("PROVIDER").actorUsername("provider").riskLevel("CRITICAL").result("FAILED")
+                    .detail(Map.of("providerCid", event.providerCid(), "providerStatus", event.providerStatus(),
+                            "eventNo", event.eventNo(), "txid", event.txid() == null ? "" : event.txid())).build());
+        } else if (!existingHash.equals(event.payloadHash())) {
+            throw new BizException(409, "WITHDRAWAL_PAYOUT_EVENT_HASH_CONFLICT");
+        }
+        if (mapper.finishCallbackInbox(event.eventNo(), now) != 1)
+            throw new BizException(409, "CREGIS_CALLBACK_INBOX_STATE_CONFLICT");
+    }
+
+    @Transactional(rollbackFor = Exception.class)
     public void acknowledgeClosedProviderFailure(WithdrawalPayoutMapper.PayoutRow row,
             WithdrawalPayoutMapper.CallbackInboxRow event, CregisGateway.PayoutStatus failure) {
         lockCashCustomer(row.userId());
         var evidence = mapper.providerEvidence(row.withdrawalNo(), event.providerCid());
-        if (evidence == null || !"REFUNDED".equals(evidence.status())
+        if (evidence == null
                 || !("CREGIS_" + failure.name()).equals(evidence.failureReason())
-                || !mapper.returnedPayouts(java.util.List.of(row.withdrawalNo())).contains(row.withdrawalNo())
-                || !mapper.wasClosedAfterPayoutRefund(row.withdrawalNo())
-                || protectsProviderReservationUnderLock(row, evidence)) {
+                || !mapper.provenClosedCregisPayout(row.withdrawalNo(), event.providerCid())) {
             throw new BizException(409, "CREGIS_CALLBACK_TERMINAL_CONFLICT");
         }
+        // The original failure was already settled and closed. Later evidence cannot re-open it.
         providerProgress(row, event.providerCid(), event.eventNo(), event.payloadHash(), failure.providerCode(), null);
     }
 

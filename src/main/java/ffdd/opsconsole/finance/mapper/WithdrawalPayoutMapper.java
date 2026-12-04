@@ -624,8 +624,8 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
 
     record PayoutAttemptNumber(String withdrawalNo, int payoutAttemptNo) { }
 
-    @Select("""
-            SELECT EXISTS(SELECT 1 FROM nx_audit_log WHERE resource_type='WITHDRAWAL'
+    String PAYOUT_REFUND_CLOSE_AUDIT = """
+            (EXISTS(SELECT 1 FROM nx_audit_log WHERE resource_type='WITHDRAWAL'
                 AND resource_id=#{withdrawalNo} AND action='D2_WITHDRAWAL_REVIEW_CLOSE'
                 AND result='SUCCESS' AND is_deleted=0)
               OR EXISTS(SELECT 1 FROM nx_audit_log_archive
@@ -633,9 +633,32 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
                    AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.resourceType'))='WITHDRAWAL'
                    AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.resourceId'))=#{withdrawalNo}
                    AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.action'))='D2_WITHDRAWAL_REVIEW_CLOSE'
-                   AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.result'))='SUCCESS')
-            """)
+                   AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.result'))='SUCCESS'))
+            """;
+
+    @Select("SELECT " + PAYOUT_REFUND_CLOSE_AUDIT)
     boolean wasClosedAfterPayoutRefund(@Param("withdrawalNo") String withdrawalNo);
+
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_withdrawal_order w
+                WHERE w.withdrawal_no=#{withdrawalNo} AND w.is_deleted=0 AND w.status='REFUNDED'
+                  AND w.d5_provider_cid=#{providerCid} AND
+            """ + CREGIS_RETURNED_PAYOUT + ") AND " + PAYOUT_REFUND_CLOSE_AUDIT)
+    boolean provenClosedCregisPayout(@Param("withdrawalNo") String withdrawalNo, @Param("providerCid") long providerCid);
+
+    @Select("""
+            SELECT l.event_no eventNo,i.provider_status providerStatus,l.txid,i.created_at receivedAt
+              FROM nx_withdrawal_payout_ledger l JOIN nx_withdrawal_payout_callback_inbox i
+                ON i.event_no=l.event_no AND i.withdrawal_no=l.withdrawal_no AND i.provider_cid=l.provider_cid
+               AND i.payload_hash=l.payload_hash
+             WHERE l.withdrawal_no=#{withdrawalNo} AND l.provider_cid=#{providerCid} AND l.source='provider'
+               AND l.event_type='CLOSED_RECEIPT_CONFLICT' AND i.status='PROCESSED'
+             ORDER BY l.id DESC LIMIT 1
+            """)
+    ClosedReceiptConflict closedReceiptConflict(@Param("withdrawalNo") String withdrawalNo,
+                                                @Param("providerCid") long providerCid);
+
+    record ClosedReceiptConflict(String eventNo, int providerStatus, String txid, LocalDateTime receivedAt) { }
 
     // Scope signed callbacks and ledger evidence to the current provider CID.
     @Select("""

@@ -4,6 +4,7 @@ import ffdd.opsconsole.content.application.SupportOwnershipService;
 import org.springframework.beans.factory.annotation.Autowired;
 import ffdd.opsconsole.finance.application.BankWithdrawalService;
 import ffdd.opsconsole.finance.application.BankWithdrawalEligibility;
+import ffdd.opsconsole.finance.hdpay.AllPayPayoutGateway;
 import ffdd.opsconsole.finance.mapper.BankWithdrawalMapper;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.exception.BizException;
@@ -29,20 +30,33 @@ public class OpsBankWithdrawalController {
             throw new BizException(404, "BANK_WITHDRAWAL_NOT_FOUND");
         var quote = mapper.quote(order.quoteNo());
         if (quote == null) throw new BizException(409, "BANK_PAYOUT_SNAPSHOT_MISMATCH");
-        return ApiResult.ok(BankWithdrawalService.map("withdrawalNo", withdrawalNo, "provider", "HDPAY",
+        var detail = BankWithdrawalService.map("withdrawalNo", withdrawalNo, "provider", "HDPAY",
                 "payoutProvider", order.provider().toUpperCase(java.util.Locale.ROOT), "state", order.state(),
                 "providerOrderId", order.providerOrderId() == null ? null : order.providerOrderId().toString(),
                 "providerStatus", order.providerStatus(), "lastError", order.lastError(),
                 "version", mapper.version(withdrawalNo),
                 "quote", bankWithdrawal.quoteView(quote),
                 "beneficiaryEligibility", BankWithdrawalEligibility.quoteEligibilityView(mapper.beneficiary(order.userId()), quote),
-                "settlementEvidence", BankWithdrawalService.settlementView(order, mapper.settlementEvidence(withdrawalNo))));
+                "settlementEvidence", BankWithdrawalService.settlementView(order, mapper.settlementEvidence(withdrawalNo)));
+        if (AllPayPayoutGateway.SOURCE.equals(order.provider())) {
+            var conflict = recovery.lateAllPayConflict(order, quote);
+            detail.put("canRequery", conflict != null || "MANUAL_REVIEW".equals(order.state()));
+            detail.put("latePayoutConflict", conflict == null ? null : BankWithdrawalService.map(
+                    "evidenceRef", conflict.evidenceRef(), "checkedAt", conflict.checkedAt(),
+                    "providerOrderId", order.providerOrderId().toString(), "amountVnd", quote.amountVnd(),
+                    "reportedStatus", "CONFIRMED"));
+        }
+        return ApiResult.ok(detail);
     }
     @PostMapping("/{withdrawalNo}/bank/requery")
     @PreAuthorize("hasAuthority('finance_d2_read') and hasAuthority('finance_d2_withdrawal_approve') and hasAuthority('finance_d2_withdrawal_refund')")
     public ApiResult<Map<String, Object>> requery(@PathVariable String withdrawalNo,
             @RequestHeader("Idempotency-Key") String key, @RequestBody RecoveryRequest request) {
         if (request == null) throw new BizException(422, "BANK_PAYOUT_RECOVERY_REQUEST_INVALID");
+        var order = mapper.order(withdrawalNo);
+        if (order != null && AllPayPayoutGateway.SOURCE.equals(order.provider())
+                && !supportOwnership.canReadCustomerOrder(supportOwnership.currentCustomerOrderScope(), order.userId()))
+            throw new BizException(404, "BANK_WITHDRAWAL_NOT_FOUND");
         return ApiResult.ok(Map.of("withdrawalNo", withdrawalNo, "state",
                 recovery.recover(withdrawalNo, key, request.version(), request.reason())));
     }

@@ -3,6 +3,7 @@ package ffdd.opsconsole.finance.application;
 import ffdd.opsconsole.finance.hdpay.HdPayPayoutDigest;
 import ffdd.opsconsole.finance.hdpay.HdPayPayoutGateway;
 import ffdd.opsconsole.finance.hdpay.AllPayPayoutGateway;
+import ffdd.opsconsole.finance.mapper.BankWithdrawalMapper;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
@@ -16,7 +17,11 @@ public class BankPayoutRecoveryService {
     private final AllPayPayoutGateway allPay;
     private final HdPayPayoutTransactions transactions;
     private final AdminIdempotencyService idempotency;
-    private final ffdd.opsconsole.finance.mapper.BankWithdrawalMapper bank;
+    private final BankWithdrawalMapper bank;
+
+    public BankWithdrawalMapper.LatePayoutConflict lateAllPayConflict(BankWithdrawalMapper.Order order, BankWithdrawalMapper.Quote quote) {
+        return transactions.lateAllPayConflict(order, quote);
+    }
 
     public String recover(String orderNo, String key, Long expectedVersion, String reason) {
         if (orderNo == null || !orderNo.matches("WD-[A-Za-z0-9]{1,60}") || expectedVersion == null || expectedVersion < 0
@@ -34,7 +39,7 @@ public class BankPayoutRecoveryService {
             throw new BizException(409, "BANK_PAYOUT_RECOVERY_IN_PROGRESS_OR_CONFLICT");
         var order = bank.order(orderNo);
         if (order == null) throw new BizException(404, "BANK_WITHDRAWAL_NOT_FOUND");
-        if (!"MANUAL_REVIEW".equals(order.state()) || !expectedVersion.equals(bank.version(orderNo)))
+        if (!transactions.canRequery(order) || !expectedVersion.equals(bank.version(orderNo)))
             throw new BizException(409, "BANK_PAYOUT_RECOVERY_STALE");
         // Bounded read-only HTTP is outside the business transaction. Even repeats only query the original order.
         String provider = order.provider();

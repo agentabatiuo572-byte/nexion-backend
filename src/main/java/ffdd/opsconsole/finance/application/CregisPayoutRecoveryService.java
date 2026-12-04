@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.application;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import ffdd.opsconsole.content.application.SupportOwnershipService;
 import ffdd.opsconsole.finance.cregis.CregisGateway;
@@ -16,6 +17,7 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
@@ -28,6 +30,7 @@ public class CregisPayoutRecoveryService {
     private final WithdrawalPayoutFinalizer finalizer;
     private final AdminIdempotencyService idempotency;
     private final AdminOperatorRoleResolver admins;
+    @Autowired private SupportOwnershipService supportOwnership;
 
     @org.springframework.transaction.annotation.Transactional(readOnly = true)
     public Detail detail(String withdrawalNo) {
@@ -44,7 +47,8 @@ public class CregisPayoutRecoveryService {
         return new Detail(row.withdrawalNo(), row.payoutSource(),
                 row.providerCid() == null ? null : row.providerCid().toString(), row.status(),
                 "provider".equals(row.payoutSource()) && row.orphanedProviderPayout()
-                        && row.providerIdempotencyKey() != null && !row.providerIdempotencyKey().isBlank());
+                        && row.providerIdempotencyKey() != null && !row.providerIdempotencyKey().isBlank(),
+                closedReceiptConflict(row));
     }
 
     public Result recover(String withdrawalNo, String key, String providerCid, String reason) {
@@ -60,16 +64,21 @@ public class CregisPayoutRecoveryService {
         String hash = sha(withdrawalNo + "|" + cid + "|" + reason.trim());
         String scope = "CREGIS_PAYOUT_RECOVERY:" + adminId;
         var receipt = idempotency.recoveryResult(scope, key, hash, Result.class);
-        if (receipt.status() == AdminIdempotencyService.RecoveryStatus.SUCCEEDED) return receipt.response();
+        if (receipt.status() == AdminIdempotencyService.RecoveryStatus.SUCCEEDED) {
+            if ("REFUNDED".equals(receipt.response().state())) requireClosedOrderScope(mapper.payout(withdrawalNo));
+            return receipt.response();
+        }
         if (receipt.status() != AdminIdempotencyService.RecoveryStatus.NOT_FOUND
                 && receipt.status() != AdminIdempotencyService.RecoveryStatus.FAILED)
             throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_IN_PROGRESS_OR_CONFLICT");
         var row = mapper.payout(withdrawalNo);
         if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND");
+        boolean closed = "REFUNDED".equals(row.status());
+        if (closed) requireClosedOrderScope(row);
         if (!java.util.Set.of("USDT-BEP20","USDT-ERC20","USDT-TRC20").contains(row.chain()) || !"provider".equals(row.payoutSource())
                 || row.providerIdempotencyKey() == null || row.providerIdempotencyKey().isBlank()
                 || (row.providerCid() != null && row.providerCid() != cid)
-                || !(row.orphanedProviderPayout() || row.providerCid() != null
+                || !(closedReceiptConflict(row) != null || row.orphanedProviderPayout() || row.providerCid() != null
                     && java.util.Set.of("SENT", "CONFIRMED", "FAILED").contains(row.status())))
             throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_STATE_CONFLICT");
         CregisGateway.PayoutOrder observed;
@@ -92,8 +101,23 @@ public class CregisPayoutRecoveryService {
                 || row.netReceive() == null || row.netReceive().compareTo(observed.amount()) != 0)
             throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_EVIDENCE_CONFLICT");
         String actor = AdminActorResolver.resolve(null);
-        return idempotency.executeRetained(scope, key, hash, Result.class, () -> new Result(
-                withdrawalNo, Long.toString(cid), finalizer.recoverProviderSubmission(row, observed, actor, reason.trim())));
+        return idempotency.executeRetained(scope, key, hash, Result.class, () -> {
+            if (closed) requireClosedOrderScope(row);
+            String state = finalizer.recoverProviderSubmission(row, observed, actor, reason.trim());
+            return "REFUNDED".equals(state)
+                    ? new Result(withdrawalNo, Long.toString(cid), state, observed.status().providerCode(), observed.txid())
+                    : new Result(withdrawalNo, Long.toString(cid), state);
+        });
+    }
+
+    private WithdrawalPayoutMapper.ClosedReceiptConflict closedReceiptConflict(WithdrawalPayoutMapper.PayoutRow row) {
+        if (!"REFUNDED".equals(row.status()) || !"provider".equals(row.payoutSource()) || row.providerCid() == null) return null;
+        return mapper.closedReceiptConflict(row.withdrawalNo(), row.providerCid());
+    }
+
+    private void requireClosedOrderScope(WithdrawalPayoutMapper.PayoutRow row) {
+        if (row == null || !supportOwnership.canReadCustomerOrder(supportOwnership.currentCustomerOrderScope(), row.userId()))
+            throw new BizException(404, "WITHDRAWAL_NOT_FOUND");
     }
 
     private long requireAdmin(boolean write) {
@@ -117,6 +141,14 @@ public class CregisPayoutRecoveryService {
         catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
     }
 
-    public record Result(String withdrawalNo, String providerCid, String state) {}
-    public record Detail(String withdrawalNo, String source, String providerCid, String state, boolean canRecover) {}
+    public record Result(String withdrawalNo, String providerCid, String state,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Integer observedProviderStatus,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String observedTxid) {
+        public Result(String withdrawalNo, String providerCid, String state) {
+            this(withdrawalNo, providerCid, state, null, null);
+        }
+    }
+
+    public record Detail(String withdrawalNo, String source, String providerCid, String state, boolean canRecover,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) WithdrawalPayoutMapper.ClosedReceiptConflict lateReceiptConflict) {}
 }

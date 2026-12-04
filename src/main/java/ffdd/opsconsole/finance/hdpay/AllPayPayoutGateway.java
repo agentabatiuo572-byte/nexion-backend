@@ -104,12 +104,19 @@ public class AllPayPayoutGateway {
             var order = parse(fields, "merNo", "merTransferId", fields.get("merTransferId"));
             if ((order.status() != 1 && order.status() != 2) || !"1.0".equals(fields.get("version")))
                 throw failure("ALLPAY_PAYOUT_CALLBACK_INVALID");
-            String hash = HdPayPayoutDigest.sha(SOURCE + "|" + order.merchantOrderId() + "|"
-                    + order.providerOrderId() + "|" + order.status() + "|" + order.amount().stripTrailingZeros().toPlainString());
-            return new Notice(order, hash);
+            return new Notice(order, callbackHash(order.merchantOrderId(), order.providerOrderId(), order.status(), order.amount()));
         } catch (HdPayGatewayException invalid) {
             throw new BizException(400, "ALLPAY_PAYOUT_CALLBACK_INVALID");
         }
+    }
+
+    public static String successCallbackHash(String orderNo, long providerOrderId, BigDecimal amount) {
+        return callbackHash(orderNo, providerOrderId, 1, amount);
+    }
+
+    private static String callbackHash(String orderNo, long providerOrderId, int status, BigDecimal amount) {
+        return HdPayPayoutDigest.sha(SOURCE + "|" + orderNo + "|" + providerOrderId + "|" + status + "|"
+                + amount.stripTrailingZeros().toPlainString());
     }
 
     private Map<String, String> requestFields(String orderNo) {

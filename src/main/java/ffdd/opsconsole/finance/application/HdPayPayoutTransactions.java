@@ -5,8 +5,10 @@ import ffdd.opsconsole.finance.mapper.*;
 import ffdd.opsconsole.shared.audit.*;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.outbox.EventOutboxService;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -105,7 +107,7 @@ public class HdPayPayoutTransactions {
         finalizer.lockCashCustomer(read.userId());
         users.lockWallet(read.userId());
         var order = bank.lockOrder(orderNo);
-        if (order == null || !provider.equals(order.provider()) || !"MANUAL_REVIEW".equals(order.state())
+        if (order == null || !provider.equals(order.provider()) || !canRequery(order)
                 || !Long.valueOf(expectedVersion).equals(bank.version(orderNo)))
             throw new BizException(409, "BANK_PAYOUT_RECOVERY_STALE");
         reconcileLocked(order, response, true);
@@ -123,6 +125,20 @@ public class HdPayPayoutTransactions {
         boolean allPay = AllPayPayoutGateway.SOURCE.equals(source);
         var quote = bank.quote(order.quoteNo());
         var withdrawal = canonical.payout(orderNo);
+        if (allPay && isClosedAllPay(order, withdrawal)) {
+            if (!matchesClosedReceipt(order, quote, withdrawal, response.merchantOrderId(),
+                    response.providerOrderId(), response.amount())) {
+                if (recovering) throw new BizException(409, "BANK_PAYOUT_EVIDENCE_CONFLICT");
+                return;
+            }
+            var outcome = HdPayPayoutOutcome.from(response.status());
+            if (outcome == HdPayPayoutOutcome.PENDING) {
+                if (recovering) throw new BizException(409, "BANK_PAYOUT_QUERY_STILL_PENDING");
+                return;
+            }
+            retainClosedReceipt(order, quote, outcome);
+            return;
+        }
         if (!snapshotMatches(order, quote, withdrawal)) { hold(order, "BANK_PAYOUT_SNAPSHOT_MISMATCH"); return; }
         boolean mismatch = !orderNo.equals(response.merchantOrderId()) || quote.amountVnd().compareTo(response.amount()) != 0
                 || (order.providerOrderId() != null && order.providerOrderId() != response.providerOrderId())
@@ -134,16 +150,6 @@ public class HdPayPayoutTransactions {
         }
         if (mismatch) { hold(order, "BANK_PAYOUT_EVIDENCE_CONFLICT"); return; }
         var outcome = HdPayPayoutOutcome.from(response.status());
-        if (allPay && "REFUNDED".equals(withdrawal.status()) && (recovering || "FAILED".equals(order.state()))
-                && canonical.returnedPayouts(java.util.List.of(orderNo)).contains(orderNo)
-                && canonical.wasClosedAfterPayoutRefund(orderNo)) {
-            if (outcome == HdPayPayoutOutcome.FAILED && Integer.valueOf(response.status()).equals(order.providerStatus())) {
-                if (recovering) bank.progress(orderNo, "FAILED", response.providerOrderId(), response.status(), null, LocalDateTime.now(clock));
-            } else if (recovering || outcome != HdPayPayoutOutcome.PENDING) {
-                hold(order, "BANK_PAYOUT_TERMINAL_CONFLICT");
-            }
-            return;
-        }
         boolean frozenAllPay = allPay && "FROZEN".equals(withdrawal.status());
         if (recovering) {
             if ("CONFIRMED".equals(withdrawal.status()) || "FAILED".equals(withdrawal.status())) {
@@ -234,7 +240,22 @@ public class HdPayPayoutTransactions {
             throw new BizException(409, "BANK_PAYOUT_CALLBACK_ORDER_UNKNOWN");
         var quote = bank.quote(order.quoteNo());
         if (quote == null) throw new BizException(409, "BANK_PAYOUT_CALLBACK_SNAPSHOT_MISSING");
-        bank.callback(callback);
+        int received = bank.callback(callback);
+        if (AllPayPayoutGateway.SOURCE.equals(provider) && isClosedAllPayCandidate(order)) {
+            var withdrawal = canonical.payout(order.withdrawalNo());
+            if (isClosedAllPay(order, withdrawal)) {
+                if (matchesClosedReceipt(order, quote, withdrawal, callback.merchantOrderId(),
+                        callback.providerOrderId(), callback.amount())) {
+                    var outcome = HdPayPayoutOutcome.from(callback.status());
+                    if (outcome != HdPayPayoutOutcome.PENDING) retainClosedReceipt(order, quote, outcome);
+                } else if (received == 1) {
+                    record(order, "BANK_PAYOUT_CALLBACK_CONFLICT", Map.of("reason", "BANK_PAYOUT_EVIDENCE_CONFLICT",
+                            "receiptHash", callback.hash(), "providerOrderId", callback.providerOrderId(),
+                            "providerStatus", callback.status(), "amountVnd", callback.amount()));
+                }
+                return "success";
+            }
+        }
         if (quote.amountVnd().compareTo(callback.amount()) != 0 ||
                 (order.providerOrderId() != null && order.providerOrderId() != callback.providerOrderId())
                 || ("PAID".equals(order.state()) && (callback.status() == 4 || callback.status() == 5))
@@ -245,6 +266,55 @@ public class HdPayPayoutTransactions {
             bank.progress(order.withdrawalNo(), order.state(), null, order.providerStatus(), null, LocalDateTime.now(clock).minusMinutes(2));
         }
         return "success";
+    }
+
+    boolean canRequery(BankWithdrawalMapper.Order order) {
+        return "MANUAL_REVIEW".equals(order.state()) || isClosedAllPayCandidate(order)
+                && lateAllPayConflict(order, bank.quote(order.quoteNo())) != null;
+    }
+
+    BankWithdrawalMapper.LatePayoutConflict lateAllPayConflict(BankWithdrawalMapper.Order order, BankWithdrawalMapper.Quote quote) {
+        if (!isClosedAllPayCandidate(order)) return null;
+        var withdrawal = canonical.payout(order.withdrawalNo());
+        if (!snapshotMatches(order, quote, withdrawal) || !isClosedAllPay(order, withdrawal)) return null;
+        String successHash = AllPayPayoutGateway.successCallbackHash(order.withdrawalNo(), order.providerOrderId(), quote.amountVnd());
+        return bank.lateAllPayConflict(order.withdrawalNo(), order.providerOrderId(), successHash);
+    }
+
+    private boolean isClosedAllPayCandidate(BankWithdrawalMapper.Order order) {
+        return AllPayPayoutGateway.SOURCE.equals(order.provider()) && order.providerOrderId() != null
+                && (Integer.valueOf(4).equals(order.providerStatus()) || Integer.valueOf(5).equals(order.providerStatus()))
+                && ("FAILED".equals(order.state()) || "MANUAL_REVIEW".equals(order.state()));
+    }
+
+    private boolean isClosedAllPay(BankWithdrawalMapper.Order order, WithdrawalPayoutMapper.PayoutRow withdrawal) {
+        return isClosedAllPayCandidate(order) && withdrawal != null && "REFUNDED".equals(withdrawal.status())
+                && canonical.returnedPayouts(List.of(order.withdrawalNo())).contains(order.withdrawalNo())
+                && canonical.wasClosedAfterPayoutRefund(order.withdrawalNo());
+    }
+
+    private boolean matchesClosedReceipt(BankWithdrawalMapper.Order order, BankWithdrawalMapper.Quote quote,
+                                         WithdrawalPayoutMapper.PayoutRow withdrawal, String merchantOrderId,
+                                         long providerOrderId, BigDecimal amount) {
+        return snapshotMatches(order, quote, withdrawal) && order.withdrawalNo().equals(merchantOrderId)
+                && order.providerOrderId() == providerOrderId && withdrawal.providerCid() != null
+                && withdrawal.providerCid() == providerOrderId && quote.amountVnd().compareTo(amount) == 0;
+    }
+
+    private void retainClosedReceipt(BankWithdrawalMapper.Order order, BankWithdrawalMapper.Quote quote,
+                                     HdPayPayoutOutcome outcome) {
+        LocalDateTime now = LocalDateTime.now(clock);
+        if (outcome == HdPayPayoutOutcome.PAID) {
+            String hash = HdPayPayoutDigest.sha("allpay|" + order.withdrawalNo() + "|" + order.providerOrderId()
+                    + "|CONFIRMED|" + quote.amountVnd().stripTrailingZeros().toPlainString());
+            // Keep counter-evidence separate from the original, authoritative settlement record.
+            canonical.insertPayoutLedger("ALP-LATE-" + hash, order.withdrawalNo(), order.providerOrderId(),
+                    BankWithdrawalMapper.ALLPAY_LATE_TERMINAL_CONFLICT, "CONFIRMED", order.provider(), quote.netUsdt(), null, hash, now);
+        }
+        if ("MANUAL_REVIEW".equals(order.state())) {
+            // Repair an existing child held by the old behavior using the original failed settlement facts.
+            bank.progress(order.withdrawalNo(), "FAILED", order.providerOrderId(), order.providerStatus(), null, now);
+        }
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)

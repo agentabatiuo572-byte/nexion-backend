@@ -155,6 +155,22 @@ public interface BankWithdrawalMapper {
             WHERE p.withdrawal_no=#{order} AND
             """ + D2_SETTLEMENT_PROOF + " ORDER BY checkedAt,evidenceRef LIMIT 1")
     SettlementEvidence settlementEvidence(String order);
+
+    String ALLPAY_LATE_TERMINAL_CONFLICT = "LATE_TERMINAL_CONFLICT";
+
+    @Select("""
+            SELECT event_no evidenceRef,created_at checkedAt FROM nx_withdrawal_payout_ledger
+            WHERE withdrawal_no=#{order} AND source='allpay' AND provider_cid=#{providerId}
+              AND status='CONFIRMED' AND event_type='""" + ALLPAY_LATE_TERMINAL_CONFLICT + "' UNION ALL " + """
+            SELECT event_hash evidenceRef,received_at checkedAt FROM nx_hdpay_payout_callback
+            WHERE event_hash=#{successHash}
+            ORDER BY checkedAt,evidenceRef LIMIT 1
+            """)
+    LatePayoutConflict lateAllPayConflict(@Param("order") String order, @Param("providerId") long providerId,
+                                         @Param("successHash") String successHash);
+
+    record LatePayoutConflict(String evidenceRef, LocalDateTime checkedAt) {}
+
     @Select("SELECT version FROM nx_hdpay_payout WHERE withdrawal_no=#{order}") Long version(String order);
     @Select("SELECT approved_risk_hash FROM nx_hdpay_payout WHERE withdrawal_no=#{order}") String approvedRiskHash(String order);
     @Update("UPDATE nx_hdpay_payout SET approved_risk_hash=#{hash} WHERE withdrawal_no=#{order} AND state='READY'")
