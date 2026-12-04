@@ -198,10 +198,23 @@ public class MybatisDeviceOpsRepository implements DeviceOpsRepository {
     }
 
     @Override
-    public Optional<DeviceOpsView> restoreDevice(Long deviceId, LocalDateTime restoredAt) {
-        mapper.restoreDevice(deviceId, restoredAt);
-        mapper.restoreDeviceRuntime(deviceId, restoredAt);
-        return findDevice(deviceId);
+    public Optional<DeviceOpsView> restoreDevice(DeviceOpsView device, LocalDateTime restoredAt) {
+        Long deviceId = device.id();
+        if (mapper.restoreDevice(deviceId, device.userId(), device.status(), restoredAt, simEnabled) != 1) {
+            return Optional.empty();
+        }
+        mapper.wakeRestoredRecycle(deviceId);
+        mapper.restoreDeviceRuntime(deviceId, restoredAt, true);
+        Optional<DeviceOpsView> restored = findDevice(deviceId);
+        if (restored.isEmpty()) {
+            throw new BizException(409, "INVALID_STATE_TRANSITION");
+        }
+        return restored;
+    }
+
+    @Override
+    public boolean canRepairRestoredRecycle(Long deviceId, Long userId) {
+        return mapper.canRepairRestoredRecycle(deviceId, userId);
     }
 
     @Override
@@ -241,7 +254,7 @@ public class MybatisDeviceOpsRepository implements DeviceOpsRepository {
         if (mapper.activateE5Device(deviceId, activatedAt, simEnabled) != 1) {
             return Optional.empty();
         }
-        mapper.restoreDeviceRuntime(deviceId, activatedAt);
+        mapper.restoreDeviceRuntime(deviceId, activatedAt, false);
         return findDevice(deviceId);
     }
 

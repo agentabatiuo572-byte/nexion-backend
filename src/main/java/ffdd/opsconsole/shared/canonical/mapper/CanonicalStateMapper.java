@@ -523,6 +523,26 @@ public interface CanonicalStateMapper extends BaseMapper<CanonicalUserEntity>, T
             """)
     int resumeUserDeactivatedRuntime(@Param("userId") Long userId, @Param("deviceId") Long deviceId);
 
+    String RESTORED_INVENTORY_RECYCLE_PAUSE = """
+             FROM nx_user_device_runtime r
+             JOIN nx_user_device d ON d.id = r.user_device_id
+             WHERE d.id = #{deviceId} AND d.user_id = #{userId} AND d.is_deleted = 0
+               AND d.ownership_status = 'OWNED' AND d.source_environment = 'PRODUCTION' AND d.run_id = ''
+               AND UPPER(d.device_type) NOT IN ('PHONE','MOBILE')
+               AND LOWER(COALESCE(d.product_code,'')) NOT IN ('phone','mobile')
+               AND UPPER(COALESCE(d.product_tier,'')) NOT IN ('PHONE','MOBILE')
+               AND r.is_deleted = 0 AND UPPER(TRIM(r.paused_reason)) = 'RECYCLE'
+            """;
+
+    @Select("SELECT EXISTS(SELECT 1 " + RESTORED_INVENTORY_RECYCLE_PAUSE + " FOR UPDATE)")
+    boolean hasRestoredInventoryRecyclePause(@Param("userId") Long userId, @Param("deviceId") Long deviceId);
+
+    @Update("UPDATE nx_user_device_runtime r JOIN nx_user_device d ON d.id = r.user_device_id"
+            + " SET r.paused_reason = NULL, r.updated_at = NOW()"
+            + " WHERE d.id = #{deviceId} AND d.user_id = #{userId} AND d.status = 'ACTIVE'"
+            + " AND r.is_deleted = 0 AND UPPER(TRIM(r.paused_reason)) = 'RECYCLE'")
+    int clearRestoredInventoryRecyclePause(@Param("userId") Long userId, @Param("deviceId") Long deviceId);
+
     @Select("""
             SELECT config_key AS configKey, config_value AS configValue
               FROM nx_compute_e3_config

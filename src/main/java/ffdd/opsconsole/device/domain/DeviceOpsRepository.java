@@ -42,7 +42,11 @@ public interface DeviceOpsRepository {
 
     Optional<DeviceOpsView> findDevice(Long deviceId);
 
-    Optional<DeviceOpsView> restoreDevice(Long deviceId, LocalDateTime restoredAt);
+    Optional<DeviceOpsView> restoreDevice(DeviceOpsView device, LocalDateTime restoredAt);
+
+    default boolean canRepairRestoredRecycle(Long deviceId, Long userId) {
+        return false;
+    }
 
     /** FALSE/empty when the row is missing; the caller decides the refusal. */
     default Optional<String> ownershipStatus(Long deviceId) {

@@ -119,6 +119,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -3576,23 +3577,28 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         if (!"OWNED".equals(deviceRepository.ownershipStatus(deviceId).orElse(""))) {
             return ApiResult.fail(409, "DEVICE_OWNERSHIP_NOT_OWNED");
         }
-        if (!canRestore(device)) {
+        if (lockAndCheckPendingSlotReplacement(device)) {
+            return ApiResult.fail(409, "DEVICE_SLOT_REPLACEMENT_PENDING");
+        }
+        if (!canRestore(device) && !("OFFLINE".equals(device.status()) && device.userId() != null
+                && deviceRepository.canRepairRestoredRecycle(deviceId, device.userId()))) {
             return ApiResult.fail(
                     OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(),
                     OpsErrorCode.INVALID_STATE_TRANSITION.name());
-        }
-        if (lockAndCheckPendingSlotReplacement(device)) {
-            return ApiResult.fail(409, "DEVICE_SLOT_REPLACEMENT_PENDING");
         }
         if (device.userId() != null && deviceRepository.restoreOccupiesProductionSlot(deviceId)
                 && deviceRepository.countOccupiedSlotsForE5Activation(device.userId()) >= e5MaxDevicesPerUser()) {
             return ApiResult.fail(409, "MAX_DEVICES_PER_USER_EXCEEDED");
         }
         testCloudAdmission.requireRestoreCapacity(deviceId);
-        DeviceOpsView restored = deviceRepository.restoreDevice(deviceId, LocalDateTime.now(clock)).orElse(device);
+        Optional<DeviceOpsView> updated = deviceRepository.restoreDevice(device, LocalDateTime.now(clock));
+        if (updated.isEmpty()) {
+            return ApiResult.fail(409, "INVALID_STATE_TRANSITION");
+        }
+        DeviceOpsView restored = updated.get();
         audit("E3B_DEVICE_RESTORE", "DEVICE", String.valueOf(deviceId), request.operator(), Map.of(
                 "fromStatus", device.status(),
-                "toStatus", "OFFLINE",
+                "toStatus", restored.status(),
                 "instanceNo", device.instanceNo(),
                 "reason", request.reason().trim(),
                 "idempotencyKey", idempotencyKey.trim()));

@@ -242,19 +242,20 @@ public class AppCanonicalBoundaryService {
         if (Set.of("PHONE", "MOBILE").contains(normalizeState(device.deviceType(), ""))) {
             return ApiResult.fail(409, "PHONE_CALIBRATION_ACTIVATION_REQUIRED");
         }
-        // A lifecycle label alone is insufficient: old/incomplete rows must not acquire an activation
-        // fact or a slot through an idempotent response.
-        if (isSlotOccupyingActiveState(status)
-                && (device.activatedAt() == null || device.deactivatedAt() != null)) {
-            return ApiResult.fail(409, "DEVICE_STATE_CONFLICT");
+        // E5 can return unactivated hardware to OFFLINE inventory. Activated OFFLINE still occupies its slot.
+        boolean offlineInventory = "OFFLINE".equals(status) && device.activatedAt() == null
+                && device.deactivatedAt() == null && !device.pendingDeactivate()
+                && mapper.hasRestoredInventoryRecyclePause(userId, deviceId);
+        if (isSlotOccupyingActiveState(status) && !offlineInventory) {
+            if (device.activatedAt() == null || device.deactivatedAt() != null) {
+                return ApiResult.fail(409, "DEVICE_STATE_CONFLICT");
+            }
+            return ApiResult.ok(linked(
+                    "deviceId", device.id(), "instanceNo", device.instanceNo(), "status", status,
+                    "activeCount", Math.max(0, mapper.lockActiveDeviceCount(userId, false)),
+                    "slotCap", Math.max(1, mapper.deviceSlotCap()), "rowVersion", device.rowVersion(),
+                    "alreadyActive", true));
         }
-        // Runtime OFFLINE is still an activated asset: it occupies its slot and must not be
-        // reactivated or bypass the deferred-deactivation path merely because telemetry is disconnected.
-        if (isSlotOccupyingActiveState(status)) return ApiResult.ok(linked(
-                "deviceId", device.id(), "instanceNo", device.instanceNo(), "status", status,
-                "activeCount", Math.max(0, mapper.lockActiveDeviceCount(userId, false)),
-                "slotCap", Math.max(1, mapper.deviceSlotCap()), "rowVersion", device.rowVersion(),
-                "alreadyActive", true));
         int cap = Math.max(1, mapper.deviceSlotCap());
         int active = Math.max(0, mapper.lockActiveDeviceCount(userId, false));
         int trial = mapper.lockReservedTrialSlotCount(userId);
@@ -276,6 +277,9 @@ public class AppCanonicalBoundaryService {
         }
         if ("DEACTIVATED".equals(status)) {
             mapper.resumeUserDeactivatedRuntime(userId, deviceId);
+        }
+        if (offlineInventory && mapper.clearRestoredInventoryRecyclePause(userId, deviceId) != 1) {
+            throw new BizException(409, "DEVICE_STATE_CONFLICT");
         }
         long nextVersion = expectedVersion + 1;
         Map<String, Object> state = linked(

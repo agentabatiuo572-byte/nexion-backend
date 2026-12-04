@@ -3803,7 +3803,7 @@ class OpsDeviceServiceTest {
         }
 
         @Override
-        public Optional<DeviceOpsView> restoreDevice(Long deviceId, LocalDateTime restoredAt) {
+        public Optional<DeviceOpsView> restoreDevice(DeviceOpsView before, LocalDateTime restoredAt) {
             device = device("OFFLINE", 0, null);
             return Optional.of(device);
         }

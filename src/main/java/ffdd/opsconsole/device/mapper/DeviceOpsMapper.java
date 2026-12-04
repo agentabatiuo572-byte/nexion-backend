@@ -34,6 +34,10 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
     String PHONE_IDENTITY = " (UPPER(d.device_type) IN ('MOBILE','PHONE')"
             + " OR LOWER(COALESCE(d.product_code,'')) IN ('phone','mobile')"
             + " OR UPPER(COALESCE(d.product_tier,'')) IN ('PHONE','MOBILE')) ";
+    String E5_ACTIVATION_STATUS = " CASE WHEN #{simEnabled} AND NOT " + PHONE_IDENTITY
+            + " THEN 'ACTIVE' ELSE 'OFFLINE' END ";
+    String ACTIVATED_HARDWARE = " d.activated_at IS NOT NULL AND NOT " + PHONE_IDENTITY;
+    String RECYCLE_PAUSE = " UPPER(TRIM(r.paused_reason)) = 'RECYCLE' ";
     String E5_SCOPE = " d.is_deleted = 0 AND d.source_environment = 'PRODUCTION' AND d.run_id = '' AND u.sandbox = 0 ";
     String STORE_SCOPE = E5_SCOPE + " AND d.source_channel IN ('ORDER','TRADE_IN','TRIAL','PROMOTION_GIFT') AND NOT " + PHONE_IDENTITY;
     String SIM_RUNTIME_JOIN = """
@@ -347,9 +351,8 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
 
     @Update("""
             UPDATE nx_user_device d
-               SET status = CASE WHEN #{simEnabled} AND NOT """ + PHONE_IDENTITY + """
-                   THEN 'ACTIVE' ELSE 'OFFLINE' END,
-                   activated_at = COALESCE(activated_at, #{now}),
+               SET status = """ + E5_ACTIVATION_STATUS + """
+                   , activated_at = COALESCE(activated_at, #{now}),
                    deactivated_at = NULL, pending_deactivate = 0, ownership_status = 'OWNED',
                    last_seen_at = #{now}, updated_at = NOW()
              WHERE id = #{deviceId} AND is_deleted = 0
@@ -359,8 +362,7 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
 
     /** Same status CASE as activateE5Device, read-only for the proposal snapshot. */
     @Select("""
-            SELECT CASE WHEN #{simEnabled} AND NOT """ + PHONE_IDENTITY + """
-                   THEN 'ACTIVE' ELSE 'OFFLINE' END
+            SELECT """ + E5_ACTIVATION_STATUS + """
               FROM nx_user_device d
              WHERE d.id = #{deviceId} AND d.is_deleted = 0
             """)
@@ -495,32 +497,86 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
             """)
     int resumeDevicesByUser(@Param("userId") Long userId, @Param("deviceIds") List<Long> deviceIds);
 
-    @Update("""
-            UPDATE nx_user_device
-               SET status = 'OFFLINE',
-                   pending_deactivate = 0,
-                   deactivated_at = NULL,
-                   last_seen_at = #{restoredAt},
-                   updated_at = NOW()
-             WHERE id = #{deviceId} AND is_deleted = 0
-            """)
-    int restoreDevice(@Param("deviceId") Long deviceId, @Param("restoredAt") LocalDateTime restoredAt);
+    String HISTORICAL_RECYCLE = """
+             d.status = 'OFFLINE' AND d.deactivated_at IS NULL AND d.pending_deactivate = 0
+             AND d.source_environment = 'PRODUCTION' AND d.run_id = ''
+             AND d.user_id IN (SELECT id FROM nx_user WHERE sandbox = 0 AND is_deleted = 0)
+             AND """ + ACTIVATED_HARDWARE + """
+             AND r.active_task_no IS NULL AND """ + RECYCLE_PAUSE + """
+             AND (sim.user_device_id IS NULL OR (
+                   sim.user_id = d.user_id AND BINARY sim.instance_no = BINARY d.instance_no
+                   AND sim.state = 'STOPPED' AND sim.last_error IN ('DEVICE_REPLACED','DEVICE_PAUSED')
+                   AND sim.current_task_no IS NULL AND sim.next_action_at IS NULL))
+             AND NOT EXISTS (
+                  SELECT 1 FROM nx_compute_task t
+                   WHERE t.user_id = d.user_id AND t.user_device_id = d.id AND t.is_deleted = 0
+                     AND UPPER(t.status) IN ('CLAIMED','RUNNING') AND NULLIF(TRIM(t.source_environment),'') IS NULL
+                     AND t.task_no NOT LIKE 'CV2-%' AND t.task_no NOT LIKE 'SIM-%')
+             AND NOT """ + LEGACY_PENDING;
 
-    // Restore and legal re-activation only lift the pause this admin pair created. Any other reason
-    // (refund, user deactivation, phone replacement/offline/battery, trade-in replace/recycle) is a
-    // live protection and stays in force, so neither path can hand back an operable device.
+    String RESTORE_JOINS = """
+             LEFT JOIN nx_user_device_runtime r ON r.user_device_id = d.id AND r.is_deleted = 0
+             LEFT JOIN nx_simulated_device_runtime sim ON sim.user_device_id = d.id
+            """;
+
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_user_device d
+            """ + RESTORE_JOINS + """
+             WHERE d.id = #{deviceId} AND d.user_id = #{userId} AND d.is_deleted = 0
+               AND d.ownership_status = 'OWNED' AND""" + " " + HISTORICAL_RECYCLE + " FOR SHARE)")
+    boolean canRepairRestoredRecycle(@Param("deviceId") Long deviceId, @Param("userId") Long userId);
+
     @Update("""
-            UPDATE nx_user_device_runtime
-               SET online_status = 'OFFLINE',
-                   paused_reason = CASE
-                     WHEN NULLIF(TRIM(paused_reason), '') IS NULL THEN NULL
-                     WHEN UPPER(TRIM(paused_reason)) IN ('UNBIND', 'DEACTIVATE') THEN NULL
-                     ELSE paused_reason END,
-                   heartbeat_at = #{restoredAt},
-                   updated_at = NOW()
-             WHERE user_device_id = #{deviceId} AND is_deleted = 0
+            UPDATE nx_user_device d
+            """ + RESTORE_JOINS + """
+               SET d.status = CASE WHEN d.activated_at IS NULL
+                                     OR (NULLIF(TRIM(r.paused_reason), '') IS NOT NULL
+                                         AND NOT """ + RECYCLE_PAUSE + """
+                                     ) THEN 'OFFLINE'
+                                   ELSE """ + E5_ACTIVATION_STATUS + """
+                              END,
+                   d.pending_deactivate = 0,
+                   d.deactivated_at = NULL,
+                   d.last_seen_at = #{restoredAt},
+                   d.updated_at = NOW()
+             WHERE d.id = #{deviceId} AND d.user_id = #{userId} AND d.is_deleted = 0
+               AND d.ownership_status = 'OWNED' AND d.status = #{expectedStatus}
+               AND (d.status = 'RECYCLED' OR (""" + HISTORICAL_RECYCLE + "))")
+    int restoreDevice(@Param("deviceId") Long deviceId, @Param("userId") Long userId,
+                      @Param("expectedStatus") String expectedStatus, @Param("restoredAt") LocalDateTime restoredAt,
+                      @Param("simEnabled") boolean simEnabled);
+
+    // The scheduler starts a new generation from DEVICE_PAUSED. Keep the original activation and cancelled task.
+    @Update("""
+            UPDATE nx_user_device d
+              JOIN nx_user_device_runtime r ON r.user_device_id = d.id AND r.is_deleted = 0
+            """ + SIM_RUNTIME_JOIN + """
+               SET sim.last_error = 'DEVICE_PAUSED'
+             WHERE d.id = #{deviceId} AND d.is_deleted = 0
+               AND """ + ACTIVATED_HARDWARE + """
+               AND """ + RECYCLE_PAUSE + """
+               AND sim.state = 'STOPPED' AND sim.last_error = 'DEVICE_REPLACED'
+               AND sim.current_task_no IS NULL AND sim.next_action_at IS NULL
             """)
-    int restoreDeviceRuntime(@Param("deviceId") Long deviceId, @Param("restoredAt") LocalDateTime restoredAt);
+    int wakeRestoredRecycle(@Param("deviceId") Long deviceId);
+
+    // Restore releases its own recycle pause for activated hardware.
+    @Update("""
+            UPDATE nx_user_device_runtime r
+              JOIN nx_user_device d ON d.id = r.user_device_id
+               SET r.online_status = 'OFFLINE',
+                   r.paused_reason = CASE
+                     WHEN NULLIF(TRIM(r.paused_reason), '') IS NULL THEN NULL
+                     WHEN UPPER(TRIM(r.paused_reason)) IN ('UNBIND', 'DEACTIVATE') THEN NULL
+                     WHEN #{restoringRecycle} AND """ + ACTIVATED_HARDWARE + " AND " + RECYCLE_PAUSE + """
+                       THEN NULL
+                     ELSE r.paused_reason END,
+                   r.heartbeat_at = #{restoredAt},
+                   r.updated_at = NOW()
+             WHERE r.user_device_id = #{deviceId} AND r.is_deleted = 0
+            """)
+    int restoreDeviceRuntime(@Param("deviceId") Long deviceId, @Param("restoredAt") LocalDateTime restoredAt,
+                             @Param("restoringRecycle") boolean restoringRecycle);
 
     /** E5: the ownership state a restore or activation must honour — OWNED means still this user's. */
     @Select("SELECT UPPER(ownership_status) FROM nx_user_device WHERE id = #{deviceId} AND is_deleted = 0")
