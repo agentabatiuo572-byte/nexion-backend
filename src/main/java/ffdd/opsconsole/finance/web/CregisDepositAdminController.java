@@ -229,7 +229,13 @@ public class CregisDepositAdminController {
     @PreAuthorize("hasAuthority('finance_d1_read')")
     public ApiResult<Map<String, Object>> reviewEvidence(@PathVariable long cid,
             @RequestParam(required=false) String network,
+            @RequestParam(defaultValue="false") boolean observation,
             @RequestParam(defaultValue="false") boolean lowAmount) {
+        if (observation) {
+            if (lowAmount || reviewNetwork(network) != CregisNetwork.BEP20)
+                throw new BizException(400, "CREGIS_REVIEW_REQUEST_INVALID");
+            return ApiResult.ok(d1Customers.detail(reviews.previewObservation(cid)));
+        }
         if (lowAmount) admins.require(false);
         return ApiResult.ok(d1Customers.detail(reviews.preview(reviewNetwork(network), cid, lowAmount)));
     }
@@ -307,6 +313,7 @@ public class CregisDepositAdminController {
     @PreAuthorize("hasAuthority('finance_d1_channel_manage')")
     public ApiResult<Map<String, Object>> propose(@RequestBody ReviewProposal request,
             @RequestParam(required=false) String network,
+            @RequestParam(required=false) Long observationId,
             @RequestParam(defaultValue="false") boolean lowAmount,
             @RequestHeader(value="Idempotency-Key",required=false) String key, Authentication auth) {
         long id = admin(auth);
@@ -314,6 +321,8 @@ public class CregisDepositAdminController {
             String scope="CREGIS_REVIEW:PROPOSE:"+id;
             CregisNetwork requested = reviewNetwork(network);
             if (lowAmount && requested == null) throw new BizException(400, "CREGIS_REVIEW_REQUEST_INVALID");
+            if (observationId != null && (observationId <= 0 || requested != CregisNetwork.BEP20 || lowAmount))
+                throw new BizException(400, "CREGIS_REVIEW_REQUEST_INVALID");
             CregisNetwork selected = reviews.proposalNetwork(requested, request.cid());
             if (!lowAmount && network==null && selected==CregisNetwork.ERC20) {
                 // Replay a failure written before CID-only requests could resolve ERC20.
@@ -321,11 +330,14 @@ public class CregisDepositAdminController {
                 if (legacy!=null && legacy.getCode()!=0)
                     throw new BizException(legacy.getCode(),legacy.getMessage());
             }
-            String requestHash = lowAmount ? hash(values("network", selected.network(), "lowAmount", true, "body", request))
+            String requestHash = observationId != null ? hash(values("network", selected.network(), "observationId", observationId, "body", request))
+                    : lowAmount ? hash(values("network", selected.network(), "lowAmount", true, "body", request))
                     : selected==CregisNetwork.BEP20
                     ? hash(request) : hash(values("network",selected.network(),"body",request));
             return retainedIndependent(scope,key,requestHash,
-                    ()->reviews.propose(id, selected, request.cid(), request.reason(), request.evidenceHash(), lowAmount));
+                    ()->observationId == null
+                            ? reviews.propose(id, selected, request.cid(), request.reason(), request.evidenceHash(), lowAmount)
+                            : reviews.propose(id, requested, request.cid(), request.reason(), request.evidenceHash(), lowAmount, observationId));
         } catch (RuntimeException rejected) {
             reviews.auditRejected(id, "PROPOSE", rejected instanceof BizException
                     ? rejected.getMessage() : "CREGIS_REVIEW_FAILED");

@@ -9,6 +9,15 @@ final class CregisAmount {
 
     private CregisAmount() { }
 
+    static int reconciliationScale(CregisNetwork network) {
+        return network == CregisNetwork.BEP20 ? 8 : 6;
+    }
+
+    static boolean validReconciliationAmount(CregisNetwork network, BigDecimal amount) {
+        return amount.signum() > 0 && amount.scale() <= reconciliationScale(network)
+                && (long) amount.precision() - amount.scale() <= 12;
+    }
+
     static BigDecimal normalizePositive(BigDecimal value) {
         if (value == null || value.compareTo(BigDecimal.ZERO) <= 0) return null;
         BigDecimal normalized = value.stripTrailingZeros();
