@@ -79,10 +79,12 @@ public class WithdrawalPayoutExecutor {
         try {
             CregisGateway.PayoutOrder payout = router.provider().queryPayout(new CregisGateway.PayoutQuery(
                     row.providerCid(), row.providerIdempotencyKey(), row.targetAddress(), row.netReceive(), CregisNetwork.fromNetwork(row.chain().substring(5)).currency()));
+            if (!finalizer.recoverProviderSubmission(row, payout)) return;
             if (row.orphanedProviderPayout()) {
-                if (!finalizer.recoverProviderSubmission(row,payout)) return;
+                int attemptNo = row.payoutAttemptNo();
                 row = mapper.payout(row.withdrawalNo());
-                if (row == null || !Long.valueOf(payout.cid()).equals(row.providerCid())
+                if (row == null || row.payoutAttemptNo() != attemptNo || !payout.thirdPartyId().equals(row.providerIdempotencyKey())
+                        || !Long.valueOf(payout.cid()).equals(row.providerCid())
                         || !("SENT".equals(row.status()) || row.orphanedProviderPayout())) return;
             }
             int code = payout.status().providerCode();
@@ -134,8 +136,8 @@ public class WithdrawalPayoutExecutor {
                     row.providerIdempotencyKey(),
                     router.payoutCallbackUrl(),
                     "UVEL withdrawal " + row.withdrawalNo()));
-            if (!row.providerIdempotencyKey().equals(submission.thirdPartyId())) {
-                finalizer.orphaned(row, submission.cid(), source, "CREGIS_SUBMISSION_ID_MISMATCH");
+            if (submission.cid() <= 0 || !row.providerIdempotencyKey().equals(submission.thirdPartyId())) {
+                finalizer.orphaned(row, null, source, "CREGIS_SUBMISSION_ID_MISMATCH");
                 return;
             }
             if (!finalizer.submitted(row, submission.cid(), source)) return;

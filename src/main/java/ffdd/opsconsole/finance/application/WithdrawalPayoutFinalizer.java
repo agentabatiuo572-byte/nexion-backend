@@ -1,6 +1,7 @@
 package ffdd.opsconsole.finance.application;
 
 import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper;
+import ffdd.opsconsole.finance.mapper.CregisProviderAttemptMapper;
 import ffdd.opsconsole.finance.cregis.BscDepositProof;
 import ffdd.opsconsole.finance.cregis.CregisGateway;
 import ffdd.opsconsole.finance.cregis.CregisNetwork;
@@ -17,7 +18,10 @@ import java.time.LocalDateTime;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -33,6 +37,7 @@ public class WithdrawalPayoutFinalizer {
     private final Clock clock;
     private final SupportWithdrawalFundSourceService withdrawalFunds;
     private final EventOutboxService outbox;
+    @Autowired private CregisProviderAttemptMapper providerAttempts;
 
     /** Keep the same customer-first lock order as withdrawal submission. */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY, rollbackFor = Exception.class)
@@ -123,12 +128,86 @@ public class WithdrawalPayoutFinalizer {
         if (mapper.settlePending(userId,gross,at)!=1) throw new BizException(409,"WITHDRAWAL_PENDING_SETTLEMENT_CONFLICT");
     }
 
+    private WithdrawalPayoutMapper.PayoutRow currentProviderSnapshot(WithdrawalPayoutMapper.PayoutRow expected) {
+        var current = mapper.lockPayout(expected.withdrawalNo());
+        if (current == null || current.payoutAttemptNo() != expected.payoutAttemptNo()
+                || !Objects.equals(expected.userId(), current.userId())
+                || !Objects.equals(expected.chain(), current.chain())
+                || !Objects.equals(expected.targetAddress(), current.targetAddress())
+                || !Objects.equals(expected.netReceive(), current.netReceive())
+                || !Objects.equals(expected.amount(), current.amount())
+                || !Objects.equals(expected.providerIdempotencyKey(), current.providerIdempotencyKey())) return null;
+        return current;
+    }
+
+    private WithdrawalPayoutMapper.PayoutRow currentDispatch(WithdrawalPayoutMapper.PayoutRow expected) {
+        var current = currentProviderSnapshot(expected);
+        return current != null && Objects.equals(current.attempts(), expected.attempts())
+                && Objects.equals(current.payoutSource(), expected.payoutSource()) ? current : null;
+    }
+
+    private void bindProviderCid(WithdrawalPayoutMapper.PayoutRow current, long cid, boolean legacyAllowed) {
+        if (cid <= 0 || !validProviderSnapshot(current)
+                || current.providerCid() != null && current.providerCid() != cid)
+            throw new BizException(409, "CREGIS_PAYOUT_ATTEMPT_IDENTITY_CONFLICT");
+        var attempt = providerAttempts.lockByWithdrawalAttempt(current.withdrawalNo(), current.payoutAttemptNo());
+        if (attempt == null && legacyAllowed && current.payoutAttemptNo() == 1) {
+            providerAttempts.register(current);
+            attempt = providerAttempts.lockByWithdrawalAttempt(current.withdrawalNo(), current.payoutAttemptNo());
+        }
+        if (attempt == null || !attempt.matches(current)
+                || (attempt.providerCid() == null ? providerAttempts.attachCid(current, cid) != 1 : attempt.providerCid() != cid))
+            throw new BizException(409, "CREGIS_PAYOUT_ATTEMPT_IDENTITY_CONFLICT");
+    }
+
+    private void requireCurrentProvider(WithdrawalPayoutMapper.PayoutRow expected, long cid) {
+        var current = currentProviderSnapshot(expected);
+        if (current == null || !"provider".equals(current.payoutSource()) || !Objects.equals(current.providerCid(), cid))
+            throw new BizException(409, "CREGIS_PAYOUT_ATTEMPT_IDENTITY_CONFLICT");
+        var attempt = providerAttempts.lockByWithdrawalAttempt(current.withdrawalNo(), current.payoutAttemptNo());
+        if (attempt == null || !attempt.matches(current) || !Objects.equals(attempt.providerCid(), cid))
+            throw new BizException(409, "CREGIS_PAYOUT_ATTEMPT_IDENTITY_CONFLICT");
+    }
+
+    private static boolean validProviderSnapshot(WithdrawalPayoutMapper.PayoutRow current) {
+        String key = current.providerIdempotencyKey();
+        return Set.of("USDT-BEP20", "USDT-ERC20", "USDT-TRC20").contains(current.chain())
+                && current.targetAddress() != null && !current.targetAddress().isBlank()
+                && current.netReceive() != null && current.netReceive().signum() > 0
+                && key != null && !key.isBlank() && key.equals(key.trim());
+    }
+
+    private static boolean matchesProviderQuery(WithdrawalPayoutMapper.PayoutRow row, CregisGateway.PayoutOrder observed) {
+        if (!validProviderSnapshot(row) || observed == null || observed.cid() <= 0 || observed.status() == null
+                || row.providerCid() != null && row.providerCid() != observed.cid()) return false;
+        var network = CregisNetwork.fromNetwork(row.chain().substring(5));
+        return row.providerIdempotencyKey().equals(observed.thirdPartyId()) && network.chainId().equals(observed.chainId())
+                && network.tokenMatches(observed.tokenId()) && network.currencyMatches(observed.currency())
+                && network.addressEquals(row.targetAddress(), observed.address()) && observed.amount() != null
+                && row.netReceive().compareTo(observed.amount()) == 0;
+    }
+
+    private static String attemptMaterial(WithdrawalPayoutMapper.PayoutRow row) {
+        return row.payoutAttemptNo() == 1 ? row.withdrawalNo() : row.withdrawalNo() + "|" + row.payoutAttemptNo();
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public boolean submitted(WithdrawalPayoutMapper.PayoutRow row, long providerCid, String source) {
         LocalDateTime now = LocalDateTime.now(clock);
-        if (mapper.markSubmitted(row.withdrawalNo(), providerCid, source, now) != 1) return false;
-        String payloadHash = sha(row.withdrawalNo() + "|" + providerCid + "|" + source + "|SUBMITTED");
-        if (mapper.insertPayoutLedger("SUB-" + sha(row.withdrawalNo()).substring(0, 48),
+        if ("provider".equals(source)) {
+            lockCashCustomer(row.userId());
+            var current = currentDispatch(row);
+            if (current == null || !"PROCESSING".equals(current.status()) || !"provider".equals(current.payoutSource()) || current.providerCid() != null)
+                return false;
+            bindProviderCid(current, providerCid, false);
+        }
+        if (mapper.markSubmitted(row.withdrawalNo(), providerCid, source, now) != 1) {
+            if ("provider".equals(source)) throw new BizException(409, "CREGIS_PAYOUT_SUBMISSION_STATE_CONFLICT");
+            return false;
+        }
+        String material = attemptMaterial(row);
+        String payloadHash = sha(material + "|" + providerCid + "|" + source + "|SUBMITTED");
+        if (mapper.insertPayoutLedger("SUB-" + sha(material).substring(0, 48),
                 row.withdrawalNo(), providerCid, "SUBMITTED", "SENT", source,
                 row.netReceive(), null, payloadHash, now) != 1) {
             throw new BizException(409, "WITHDRAWAL_PAYOUT_SUBMISSION_LEDGER_CONFLICT");
@@ -143,10 +222,10 @@ public class WithdrawalPayoutFinalizer {
         return true;
     }
 
-    /** Caller has queried the vendor using CID plus the original immutable payout snapshot. */
-    @Transactional(rollbackFor = Exception.class)
-    public boolean recoverProviderSubmission(WithdrawalPayoutMapper.PayoutRow row, long providerCid) {
-        lockCashCustomer(row.userId());
+    /** Restore the main projection only after validation has bound the CID in this transaction. */
+    boolean recoverProviderSubmission(WithdrawalPayoutMapper.PayoutRow row, long providerCid) {
+        var bound = providerAttempts.lockByWithdrawalAttempt(row.withdrawalNo(), row.payoutAttemptNo());
+        if (bound == null || !bound.matches(row) || !Objects.equals(bound.providerCid(), providerCid)) return false;
         var evidence = mapper.providerEvidence(row.withdrawalNo(), providerCid);
         if (evidence == null) return false;
         String retainedReason = retainedProviderReason(row.chain(), evidence);
@@ -167,34 +246,38 @@ public class WithdrawalPayoutFinalizer {
     }
 
     @Transactional(rollbackFor = Exception.class)
-    public boolean recoverProviderSubmission(WithdrawalPayoutMapper.PayoutRow row, CregisGateway.PayoutOrder observed) {
-        if (!recoverProviderSubmission(row, observed.cid())) return false;
-        recordProviderQueryEvidence(mapper.payout(row.withdrawalNo()), observed);
+    public boolean recoverProviderSubmission(WithdrawalPayoutMapper.PayoutRow expected, CregisGateway.PayoutOrder observed) {
+        lockCashCustomer(expected.userId());
+        var current = currentProviderSnapshot(expected);
+        if (current == null || !matchesProviderQuery(current, observed)) return false;
+        boolean recover = current.orphanedProviderPayout() || "PROCESSING".equals(current.status());
+        if (!recover && !("SENT".equals(current.status()) && "provider".equals(current.payoutSource())
+                && Objects.equals(current.providerCid(), observed.cid()))) return false;
+        if (recover && current.payoutSource() != null && !"provider".equals(current.payoutSource())) return false;
+        bindProviderCid(current, observed.cid(), true);
+        if (recover) {
+            if (!recoverProviderSubmission(current, observed.cid()))
+                throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_STATE_CONFLICT");
+            recordProviderQueryEvidence(mapper.payout(current.withdrawalNo()), observed);
+        }
         return true;
     }
 
     @Transactional(rollbackFor = Exception.class)
     public String recoverProviderSubmission(WithdrawalPayoutMapper.PayoutRow expected, CregisGateway.PayoutOrder observed,
                                              String actor, String reason) {
-        long providerCid = observed.cid();
         lockCashCustomer(expected.userId());
-        mapper.lockPayoutSource(expected.withdrawalNo());
-        var current = mapper.payout(expected.withdrawalNo());
-        if (current == null || !java.util.Objects.equals(expected.userId(), current.userId())
-                || !java.util.Set.of("USDT-BEP20","USDT-ERC20","USDT-TRC20").contains(current.chain()) || !"provider".equals(current.payoutSource())
-                || !java.util.Objects.equals(expected.chain(), current.chain())
-                || !java.util.Objects.equals(expected.targetAddress(), current.targetAddress())
-                || !java.util.Objects.equals(expected.netReceive(), current.netReceive())
-                || !java.util.Objects.equals(expected.amount(), current.amount())
-                || !java.util.Objects.equals(expected.providerIdempotencyKey(), current.providerIdempotencyKey())
-                || current.providerCid() != null && current.providerCid() != providerCid)
+        var current = currentProviderSnapshot(expected);
+        if (current == null || !"provider".equals(current.payoutSource()) || !matchesProviderQuery(current, observed))
             throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_STATE_CONFLICT");
+        long providerCid = observed.cid();
         String state = current.status();
         if ("REFUNDED".equals(state)) {
             var conflict = mapper.closedReceiptConflict(current.withdrawalNo(), providerCid);
             if (!"REFUNDED".equals(expected.status()) || conflict == null
                     || !mapper.provenClosedCregisPayout(current.withdrawalNo(), providerCid))
                 throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_STATE_CONFLICT");
+            bindProviderCid(current, providerCid, true);
             audit.recordRequired(AuditLogWriteRequest.builder()
                     .action("D2_CREGIS_PAYOUT_CLOSED_RECEIPT_RECONCILED").resourceType("WITHDRAWAL")
                     .resourceId(current.withdrawalNo()).bizNo(current.withdrawalNo()).userId(current.userId())
@@ -204,12 +287,13 @@ public class WithdrawalPayoutFinalizer {
                             "lateReceiptEventNo", conflict.eventNo(), "reason", reason)).build());
             return state;
         }
+        if (!current.orphanedProviderPayout() && (current.providerCid() == null || !Set.of("SENT", "CONFIRMED", "FAILED").contains(state)))
+            throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_STATE_CONFLICT");
+        bindProviderCid(current, providerCid, true);
         if (current.orphanedProviderPayout()) {
             if (!recoverProviderSubmission(current, providerCid))
                 throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_STATE_CONFLICT");
             current = mapper.payout(current.withdrawalNo());
-        } else if (current.providerCid() == null || !java.util.Set.of("SENT", "CONFIRMED", "FAILED").contains(state)) {
-            throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_STATE_CONFLICT");
         }
         recordProviderQueryEvidence(current, observed);
         state = mapper.payout(current.withdrawalNo()).status();
@@ -224,6 +308,13 @@ public class WithdrawalPayoutFinalizer {
 
     @Transactional(rollbackFor = Exception.class)
     public boolean retry(WithdrawalPayoutMapper.PayoutRow row, String error) {
+        if ("provider".equals(row.payoutSource())) {
+            lockCashCustomer(row.userId());
+            var current = currentDispatch(row);
+            if (current == null || !"provider".equals(current.payoutSource()) || current.providerCid() != null) return false;
+            var binding = providerAttempts.lockByWithdrawalAttempt(current.withdrawalNo(), current.payoutAttemptNo());
+            if (binding == null || !binding.matches(current) || binding.providerCid() != null) return false;
+        }
         LocalDateTime now = LocalDateTime.now(clock);
         if (mapper.releaseRetry(row.withdrawalNo(), safeError(error), now) != 1) return false;
         audit.recordRequired(AuditLogWriteRequest.builder()
@@ -238,10 +329,18 @@ public class WithdrawalPayoutFinalizer {
 
     @Transactional(rollbackFor = Exception.class)
     public boolean orphaned(WithdrawalPayoutMapper.PayoutRow row, Long providerCid, String source, String error) {
+        if ("provider".equals(source)) {
+            lockCashCustomer(row.userId());
+            var current = currentDispatch(row);
+            if (current == null || current.payoutSource() != null && !"provider".equals(current.payoutSource())) return false;
+            var binding = providerAttempts.lockByWithdrawalAttempt(current.withdrawalNo(), current.payoutAttemptNo());
+            if (binding != null && !binding.matches(current)) return false;
+            providerCid = binding == null ? current.providerCid() : binding.providerCid();
+        }
         LocalDateTime now = LocalDateTime.now(clock);
         if (mapper.markOrphaned(row.withdrawalNo(), providerCid, source, safeError(error), now) != 1) return false;
         long cid = providerCid == null ? 0L : providerCid;
-        String hash = sha(row.withdrawalNo() + "|" + cid + "|" + source + "|ORPHANED|" + safeError(error));
+        String hash = sha(attemptMaterial(row) + "|" + cid + "|" + source + "|ORPHANED|" + safeError(error));
         if (mapper.insertPayoutLedger("ORPH-" + hash.substring(0, 48), row.withdrawalNo(), cid,
                 "SUBMISSION_UNKNOWN", "TX_ORPHANED", source, row.netReceive(), null, hash, now) != 1) {
             throw new BizException(409, "WITHDRAWAL_PAYOUT_ORPHAN_LEDGER_CONFLICT");
@@ -283,8 +382,11 @@ public class WithdrawalPayoutFinalizer {
 
     private boolean terminalChecked(WithdrawalPayoutMapper.PayoutRow row, long providerCid, String source,
                             String eventNo, String payloadHash, String status, String txid, String failureReason) {
+        if ("provider".equals(source) && row.payoutAttemptNo() != 1)
+            throw new BizException(409, "CREGIS_PAYOUT_ATTEMPT_SETTLEMENT_UNAVAILABLE");
         // Lock before the first consistent read, including under MySQL REPEATABLE_READ.
         lockCashCustomer(row.userId());
+        if ("provider".equals(source)) requireCurrentProvider(row, providerCid);
         String existingHash = mapper.payoutLedgerPayloadHash(eventNo);
         if (existingHash != null) {
             if (!existingHash.equals(payloadHash)) throw new BizException(409, "WITHDRAWAL_PAYOUT_EVENT_HASH_CONFLICT");
@@ -362,13 +464,41 @@ public class WithdrawalPayoutFinalizer {
     public void recordVerifiedCallback(WithdrawalPayoutMapper.PayoutRow row, long providerCid,
                                        int providerStatus, String txid, String eventNo, String payloadHash, LocalDateTime now) {
         lockCashCustomer(row.userId());
-        mapper.insertCallbackInbox(eventNo, row.withdrawalNo(), providerCid, providerStatus, txid, payloadHash, now);
+        var current = currentProviderSnapshot(row);
+        var attempt = providerAttempts.lockByWithdrawalAttempt(row.withdrawalNo(), row.payoutAttemptNo());
+        if (attempt == null && current != null && current.payoutAttemptNo() == 1 && validProviderSnapshot(current)
+                && mapper.payoutByProviderKey(current.providerIdempotencyKey()) != null) {
+            // The previous deployment could claim a first round after the migration's backfill.
+            boolean recovering = "PROCESSING".equals(current.status()) || current.orphanedProviderPayout();
+            if (current.providerCid() == null ? recovering && (current.payoutSource() == null || "provider".equals(current.payoutSource()))
+                    : "provider".equals(current.payoutSource()) && current.providerCid() == providerCid) {
+                providerAttempts.register(current);
+                attempt = providerAttempts.lockByWithdrawalAttempt(row.withdrawalNo(), 1);
+                if (attempt != null && attempt.matches(current) && current.providerCid() != null) {
+                    var evidence = mapper.providerEvidence(current.withdrawalNo(), providerCid);
+                    if (evidence != null && !"CREGIS_SUBMISSION_ID_MISMATCH".equals(evidence.failureReason())
+                            && !"CREGIS_SUBMISSION_ID_MISMATCH".equals(evidence.lastBroadcastError())) {
+                        bindProviderCid(current, providerCid, false);
+                        attempt = providerAttempts.lockByWithdrawalAttempt(row.withdrawalNo(), 1);
+                    }
+                }
+            }
+        }
+        if (providerCid <= 0 || attempt == null || !attempt.matches(row)
+                || (attempt.providerCid() != null ? attempt.providerCid() != providerCid
+                   : current == null || current.providerCid() != null && current.providerCid() != providerCid
+                     || !("PROCESSING".equals(current.status()) || current.orphanedProviderPayout())
+                     || current.payoutSource() != null && !"provider".equals(current.payoutSource())))
+            throw new BizException(409, "CREGIS_PAYOUT_ATTEMPT_IDENTITY_CONFLICT");
+        mapper.insertAttemptCallbackInbox(new WithdrawalPayoutMapper.CallbackInboxRow(eventNo, row.withdrawalNo(), providerCid,
+                providerStatus, txid, payloadHash, row.payoutAttemptNo(), attempt.providerRequestKey()), now);
     }
 
     @Transactional(rollbackFor = Exception.class)
     public void recordClosedProviderConflict(WithdrawalPayoutMapper.PayoutRow row,
                                              WithdrawalPayoutMapper.CallbackInboxRow event) {
         lockCashCustomer(row.userId());
+        requireCurrentProvider(row, event.providerCid());
         if (!mapper.provenClosedCregisPayout(row.withdrawalNo(), event.providerCid()))
             throw new BizException(409, "CREGIS_CALLBACK_TERMINAL_CONFLICT");
         LocalDateTime now = LocalDateTime.now(clock);
@@ -396,6 +526,7 @@ public class WithdrawalPayoutFinalizer {
     public void acknowledgeClosedProviderFailure(WithdrawalPayoutMapper.PayoutRow row,
             WithdrawalPayoutMapper.CallbackInboxRow event, CregisGateway.PayoutStatus failure) {
         lockCashCustomer(row.userId());
+        requireCurrentProvider(row, event.providerCid());
         var evidence = mapper.providerEvidence(row.withdrawalNo(), event.providerCid());
         if (evidence == null
                 || !("CREGIS_" + failure.name()).equals(evidence.failureReason())
@@ -429,6 +560,7 @@ public class WithdrawalPayoutFinalizer {
                                     String eventNo, String payloadHash, int providerStatus, String txid) {
         // Serialize success evidence with a concurrent pre-broadcast failure refund.
         lockCashCustomer(row.userId());
+        requireCurrentProvider(row, providerCid);
         String existingHash = mapper.payoutLedgerPayloadHash(eventNo);
         if (existingHash != null) {
             if (!existingHash.equals(payloadHash)) throw new BizException(409, "WITHDRAWAL_PAYOUT_EVENT_HASH_CONFLICT");
@@ -452,6 +584,7 @@ public class WithdrawalPayoutFinalizer {
     public boolean holdAmbiguousCallback(WithdrawalPayoutMapper.PayoutRow row, long providerCid,
                                          String eventNo, String payloadHash, int providerStatus, String txid) {
         lockCashCustomer(row.userId());
+        requireCurrentProvider(row, providerCid);
         String existingHash = mapper.payoutLedgerPayloadHash(eventNo);
         if (existingHash != null) {
             if (!existingHash.equals(payloadHash)) throw new BizException(409, "WITHDRAWAL_PAYOUT_EVENT_HASH_CONFLICT");
@@ -480,6 +613,7 @@ public class WithdrawalPayoutFinalizer {
     @Transactional(rollbackFor = Exception.class)
     public boolean protectsProviderReservation(WithdrawalPayoutMapper.PayoutRow row, long providerCid) {
         lockCashCustomer(row.userId());
+        requireCurrentProvider(row, providerCid);
         return protectsProviderReservationUnderLock(row, providerCid);
     }
 

@@ -4,13 +4,16 @@ import ffdd.opsconsole.emergency.domain.KillSwitchState;
 import ffdd.opsconsole.finance.cregis.CregisPayoutControl;
 import ffdd.opsconsole.finance.cregis.CregisNetwork;
 import ffdd.opsconsole.finance.mapper.CregisDepositMapper;
+import ffdd.opsconsole.finance.mapper.CregisProviderAttemptMapper;
 import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper;
 import ffdd.opsconsole.growth.facade.GrowthRhythmFacade;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
 import java.time.LocalDateTime;
 import java.util.Map;
+import java.util.Objects;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,9 +27,11 @@ public class WithdrawalPayoutDispatchGuard {
     private final CregisPayoutControl payouts;
     private final GrowthRhythmFacade growthRhythm;
     private final AuditLogService audit;
+    @Autowired private CregisProviderAttemptMapper providerAttempts;
 
     @Transactional(isolation = Isolation.REPEATABLE_READ, rollbackFor = Exception.class)
     public WithdrawalPayoutMapper.PayoutRow begin(WithdrawalPayoutMapper.PayoutRow candidate,LocalDateTime now) {
+        if (candidate.payoutAttemptNo() != 1) return null;
         var gate=deposits.lockProvisionGate();
         if(gate==null || !"IDLE".equals(gate.get("state")) || !on(gate.get("payoutEnabled")) || !payouts.enabled())return null;
         if(candidate.userId()==null || !java.util.Set.of("USDT-BEP20","USDT-ERC20","USDT-TRC20").contains(candidate.chain()))return null;
@@ -42,8 +47,17 @@ public class WithdrawalPayoutDispatchGuard {
             throw new IllegalStateException("CREGIS_DISPATCH_INTENT_CONFLICT");
         var claimed=mapper.payout(candidate.withdrawalNo());
         if(claimed==null || !candidate.chain().equals(claimed.chain()) || !candidate.userId().equals(claimed.userId()) || !"PROCESSING".equals(claimed.status())
+                || claimed.payoutAttemptNo()!=candidate.payoutAttemptNo()
+                || !Objects.equals(candidate.amount(),claimed.amount()) || !Objects.equals(candidate.netReceive(),claimed.netReceive())
+                || !Objects.equals(candidate.targetAddress(),claimed.targetAddress())
+                || !Objects.equals(candidate.providerIdempotencyKey(),claimed.providerIdempotencyKey())
                 || !"provider".equals(claimed.payoutSource()) || claimed.providerCid()!=null
-                || claimed.providerIdempotencyKey()==null || claimed.providerIdempotencyKey().isBlank())
+                || claimed.providerIdempotencyKey()==null || claimed.providerIdempotencyKey().isBlank()
+                || !claimed.providerIdempotencyKey().equals(claimed.providerIdempotencyKey().trim()))
+            throw new IllegalStateException("CREGIS_DISPATCH_INTENT_CONFLICT");
+        providerAttempts.register(claimed);
+        var attempt=providerAttempts.lockByWithdrawalAttempt(claimed.withdrawalNo(),claimed.payoutAttemptNo());
+        if(attempt==null || !attempt.matches(claimed) || attempt.providerCid()!=null)
             throw new IllegalStateException("CREGIS_DISPATCH_INTENT_CONFLICT");
         return claimed;
     }
