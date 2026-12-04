@@ -62,7 +62,7 @@ public class OpsFinanceChannelsService {
         boolean d7 = grants.contains("finance_d7_read");
         boolean readJ1 = grants.contains("emergency_j1_read");
         boolean readA2 = grants.contains("platform_a2_read");
-        var j1 = !readJ1 ? NO_ACCESS : switch (withdrawal.withdrawalGateStatus()) {
+        var withdrawalGate = !(readJ1 || d5 || d7) ? NO_ACCESS : switch (withdrawal.withdrawalGateStatus()) {
             case ENABLED -> known(true);
             case DISABLED -> known(false);
             case UNKNOWN -> READ_FAILED;
@@ -75,10 +75,12 @@ public class OpsFinanceChannelsService {
         Map<String,Object> auditDefault = !readA2 ? NO_ACCESS : auditProposals.getOrDefault("*", NONE);
         boolean orderTopup = d1 && purchase.orderUsdtTopupEnabled();
         boolean purchaseTopup = d1 && purchase.purchaseUsdtTopupEnabled();
+        var directUsdt = d1 && !(orderTopup && purchaseTopup) ? purchase.directUsdtStatuses()
+                : Map.<CregisNetwork, PurchasePaymentService.DirectUsdtStatus>of();
 
         var rows = new ArrayList<Map<String,Object>>();
         rows.add(row("BANK", d1 ? bankDeposit() : hiddenCell(),
-                d7 ? bankWithdrawal(j1, auditProposals.getOrDefault("BANK", auditDefault)) : hiddenCell(),
+                d7 ? bankWithdrawal(withdrawalGate, auditProposals.getOrDefault("BANK", auditDefault)) : hiddenCell(),
                 d1 ? bankOrder() : hiddenCell()));
         for (CregisNetwork network : CregisNetwork.values()) {
             String name = network.network();
@@ -87,11 +89,11 @@ public class OpsFinanceChannelsService {
             var depositConclusion = deposit == null ? NO_ACCESS : conclusion(deposit.state(), deposit.reason());
             var depositCell = deposit == null ? hiddenCell() : cell(deposit.operatorSwitch(), depositConclusion,
                     trc20 ? CLIENT_UNAVAILABLE : depositConclusion, pending(cregisProposals, name));
-            var orderConclusion = trc20 ? CLIENT_UNAVAILABLE : orderTopup && purchaseTopup ? depositConclusion
-                    : conclusion("UNAVAILABLE", "USDT_ORDER_TOPUP_ROUTE_DISABLED");
-            var orderCell = deposit == null ? hiddenCell() : cell(NOT_PROVIDED, depositConclusion,
-                    orderConclusion, NOT_PROVIDED);
-            var withdrawCell = d5 ? tokenWithdrawal(network, payoutCapabilities, d1, j1,
+            var direct = directUsdt.get(network);
+            var directConclusion = direct == null ? NOT_PROVIDED : conclusion(direct.state(), direct.reason());
+            var orderCell = d1 ? usdtOrderPayment(trc20, orderTopup, purchaseTopup,
+                    deposit == null ? NOT_PROVIDED : depositConclusion, directConclusion) : hiddenCell();
+            var withdrawCell = d5 ? tokenWithdrawal(network, payoutCapabilities, d1, withdrawalGate,
                     auditProposals.getOrDefault(name, auditDefault)) : hiddenCell();
             rows.add(row(name, depositCell, withdrawCell, orderCell));
         }
@@ -107,10 +109,23 @@ public class OpsFinanceChannelsService {
                 "purchaseUsdtTopupEnabled", d1 ? known(purchaseTopup) : NO_ACCESS,
                 "publicPayoutEnabled", d1 ? known(cregis.isPayoutEnabled()) : NO_ACCESS,
                 "cregisMode", d1 ? known(cregis.getMode().name()) : NO_ACCESS,
+                "bankPayInProvider", d1 ? read(() -> known(purchase.bankPayInProvider())) : NO_ACCESS,
                 "hdPayMode", d1 ? known(hdPay.getMode().name()) : NO_ACCESS);
-        return Map.of("rows", rows, "j1", j1, "publicPayout", publicPayout, "deployment", deployment,
+        return Map.of("rows", rows, "j1", readJ1 ? withdrawalGate : NO_ACCESS, "publicPayout", publicPayout, "deployment", deployment,
                 "cregisProvisionGate", cregisGate,
-                "usdtOrderPaymentBasis", d1 ? known("FOLLOWS_USDT_DEPOSIT") : NO_ACCESS);
+                "usdtOrderPaymentBasis", d1 ? known(orderTopup && purchaseTopup ? "FOLLOWS_USDT_DEPOSIT" : "BY_ORDER_KIND") : NO_ACCESS);
+    }
+
+    private static Map<String,Object> usdtOrderPayment(boolean trc20, boolean orderTopup, boolean purchaseTopup,
+                                                        Map<String,Object> topup, Map<String,Object> direct) {
+        var order = trc20 ? CLIENT_UNAVAILABLE : orderTopup ? topup : direct;
+        var purchase = trc20 ? CLIENT_UNAVAILABLE : purchaseTopup ? topup : direct;
+        var common = order.equals(purchase) ? order : NOT_PROVIDED;
+        var result = new HashMap<>(cell(NOT_PROVIDED, trc20 ? topup : common, common, NOT_PROVIDED));
+        result.put("routes", Map.of(
+                "orderPay", Map.of("route", orderTopup && !trc20 ? "WALLET_TOPUP" : "CREGIS_DIRECT", "conclusion", order),
+                "purchase", Map.of("route", purchaseTopup && !trc20 ? "WALLET_TOPUP" : "CREGIS_DIRECT", "conclusion", purchase)));
+        return result;
     }
 
     private Map<String,Object> bankDeposit() {
@@ -176,7 +191,7 @@ public class OpsFinanceChannelsService {
         }
         var result = operatorResult(toggle, "NETWORK_SWITCH_OFF");
         if (result == null) {
-            result = NO_ACCESS.equals(j1) && !AVAILABLE.equals(readiness) ? readiness : j1Result(j1);
+            result = j1Result(j1);
             if (AVAILABLE.equals(result)) result = readiness;
         }
         if (network == CregisNetwork.TRC20) result = CLIENT_UNAVAILABLE;
@@ -239,7 +254,7 @@ public class OpsFinanceChannelsService {
 
     private static boolean readFailure(String reason) {
         return reason != null && Set.of("CHAIN_PROOF_UNAVAILABLE", "PROVIDER_CAPABILITY_UNAVAILABLE",
-                "FX_QUOTE_UNAVAILABLE", "PURCHASE_PAYMENT_BANK_READ_FAILED").contains(reason);
+                "PURCHASE_PAYMENT_BANK_READ_FAILED").contains(reason);
     }
 
     private static Map<String,Object> j1Result(Map<String,Object> field) {

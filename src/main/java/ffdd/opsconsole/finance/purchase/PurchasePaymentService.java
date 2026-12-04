@@ -35,6 +35,7 @@ import java.util.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.support.JdbcUtils;
@@ -114,6 +115,11 @@ public class PurchasePaymentService {
         return allPay != null && allPay.selected();
     }
 
+    public String bankPayInProvider() {
+        if (allPay == null) throw new BizException(503, "BANK_PAY_IN_PROVIDER_UNAVAILABLE");
+        return allPaySelected() ? AllPayPayInGateway.PROVIDER : "HDPAY";
+    }
+
     private static boolean allPayOrder(Map<String, Object> row) {
         return AllPayPayInGateway.PROVIDER.equals(row.get("bank_provider"));
     }
@@ -140,6 +146,7 @@ public class PurchasePaymentService {
     private static final String TRIAL_CLAIM_SNAPSHOT = "trialClaimNo";
     private static final String TRADEIN_PRICE_BASIS = "tradeinPricingBasis";
     private static final String CATALOG_PRICE = "CATALOG_PRICE_V1";
+    private static final String BANK_READ_FAILED = "PURCHASE_PAYMENT_BANK_READ_FAILED";
     private static final Set<String> NON_DELIVERABLE_FUNDS = Set.of("PAYMENT_AMOUNT_MISMATCH",
             "PAYMENT_LATE_REVIEW", "PAYMENT_MULTIPLE_ARRIVALS", "PAYMENT_BEFORE_ALLOCATION",
             "PAYMENT_TIME_UNVERIFIED", "PAYMENT_REFUNDED_REVIEW");
@@ -243,31 +250,100 @@ public class PurchasePaymentService {
                 && network.tokenMatches(coin.tokenId()));
     }
 
+    public record DirectUsdtStatus(String state, String reason) {}
+
+    /** D8 reads the direct rail without allocating an address or testing an individual order. */
+    public Map<CregisNetwork, DirectUsdtStatus> directUsdtStatuses() {
+        var result = new EnumMap<CregisNetwork, DirectUsdtStatus>(CregisNetwork.class);
+        var eligible = new ArrayList<CregisNetwork>();
+        for (var network : List.of(CregisNetwork.BEP20, CregisNetwork.ERC20)) {
+            if (!cregisDirectConfigured(network)) {
+                result.put(network, new DirectUsdtStatus("UNAVAILABLE", "CREGIS_DIRECT_PAYMENT_UNAVAILABLE"));
+                continue;
+            }
+            try {
+                switch (readCregisGate(network, true, false)) {
+                    case OPEN -> eligible.add(network);
+                    case CLOSED -> result.put(network, new DirectUsdtStatus("UNAVAILABLE", "CREGIS_DIRECT_PAYMENT_PAUSED"));
+                    case MISSING -> result.put(network, new DirectUsdtStatus("NOT_PROVIDED", null));
+                }
+            } catch (DataAccessException unavailable) {
+                result.put(network, new DirectUsdtStatus("READ_FAILED", "CREGIS_DIRECT_PAYMENT_STATUS_UNAVAILABLE"));
+            }
+        }
+        if (eligible.isEmpty()) return result;
+
+        List<Map<String,Object>> channels;
+        try {
+            channels = maps(policy.current().get("channels"));
+        } catch (BizException | DataAccessException | IllegalStateException unavailable) {
+            var status = "PURCHASE_PAYMENT_POLICY_MISSING".equals(unavailable.getMessage())
+                    ? new DirectUsdtStatus("NOT_PROVIDED", null)
+                    : new DirectUsdtStatus("READ_FAILED", "PURCHASE_PAYMENT_POLICY_UNAVAILABLE");
+            eligible.forEach(network -> result.put(network, status));
+            return result;
+        }
+        eligible.removeIf(network -> {
+            var fee = channels.stream().filter(row -> method(network).equals(row.get("paymentMethod"))).findFirst();
+            if (fee.isEmpty()) result.put(network, new DirectUsdtStatus("NOT_PROVIDED", null));
+            else if (!Boolean.TRUE.equals(fee.get().get("configured"))) {
+                result.put(network, new DirectUsdtStatus("UNAVAILABLE", "PURCHASE_PAYMENT_FEES_NOT_CONFIGURED"));
+            }
+            return result.containsKey(network);
+        });
+        if (eligible.isEmpty()) return result;
+
+        try {
+            var coins = crGateway.provider().projectCoins();
+            for (var network : eligible) {
+                result.put(network, cregisAssetEnabled(network, coins) ? new DirectUsdtStatus("AVAILABLE", null)
+                        : new DirectUsdtStatus("UNAVAILABLE", "CREGIS_DIRECT_PAYMENT_ASSET_UNAVAILABLE"));
+            }
+        } catch (CregisGatewayException unavailable) {
+            var status = new DirectUsdtStatus("READ_FAILED", "CREGIS_DIRECT_PAYMENT_ASSET_STATUS_UNAVAILABLE");
+            eligible.forEach(network -> result.put(network, status));
+        }
+        return result;
+    }
+
     public boolean bankPaymentAvailable() {
         return bankPaymentOperatorOpen(false) && bankPaymentReady();
     }
 
     public boolean bankPaymentReady() {
-        return bankPaymentUnavailableReason() == null;
+        String reason = bankPaymentUnavailableReason();
+        if (BANK_READ_FAILED.equals(reason)) throw new BizException(503, reason);
+        return reason == null;
     }
 
     public String bankPaymentUnavailableReason() {
         try {
             requirePurchaseBankProvider();
-            bankQuoteRate(fx.findFxQuoteConfig());
+            bankQuoteRate(readBankQuoteConfig());
             return null;
         } catch (BizException unavailable) {
             return unavailable.getMessage();
-        } catch (org.springframework.dao.DataAccessException unavailable) {
-            return "PURCHASE_PAYMENT_BANK_READ_FAILED";
+        } catch (DataAccessException unavailable) {
+            return BANK_READ_FAILED;
+        }
+    }
+
+    private Map<String, Object> readBankQuoteConfig() {
+        try {
+            return fx.findFxQuoteConfig();
+        } catch (DataAccessException unavailable) {
+            throw new BizException(503, BANK_READ_FAILED);
         }
     }
 
     private boolean bankPaymentOperatorOpen(boolean admission) {
         try {
             return (admission ? operators.purchaseForAdmission() : operators.purchase()).enabled();
-        } catch (BizException | org.springframework.dao.DataAccessException unavailable) {
-            return false;
+        } catch (BizException unavailable) {
+            if ("BANK_CHANNEL_OPERATOR_CONFIG_MISSING".equals(unavailable.getMessage())) return false;
+            throw new BizException(503, BANK_READ_FAILED);
+        } catch (DataAccessException unavailable) {
+            throw new BizException(503, BANK_READ_FAILED);
         }
     }
 
@@ -300,14 +376,22 @@ public class PurchasePaymentService {
             cregisGate(network,true,false);
         }else throw new BizException(422,"PURCHASE_PAYMENT_METHOD_INVALID");
     }
+    private enum DirectGate { OPEN, CLOSED, MISSING }
+
     private void cregisGate(CregisNetwork network,boolean assignment,boolean lock){
-        if(!cr.isDepositCreditEnabled()||!cr.depositNetworkEnabled(network))throw new BizException(409,"CREGIS_DIRECT_PAYMENT_PAUSED");
+        if (readCregisGate(network, assignment, lock) != DirectGate.OPEN)
+            throw new BizException(409, "CREGIS_DIRECT_PAYMENT_PAUSED");
+    }
+
+    private DirectGate readCregisGate(CregisNetwork network, boolean assignment, boolean lock) {
+        if (!cr.isDepositCreditEnabled() || !cr.depositNetworkEnabled(network)) return DirectGate.CLOSED;
         var gate=db.one("SELECT state,CAST(assign_enabled AS UNSIGNED) assign_enabled,CAST(credit_enabled AS UNSIGNED) credit_enabled FROM nx_cregis_provision_gate WHERE id=1"+(lock?" FOR UPDATE":""));
-        if(gate==null||!"IDLE".equals(gate.get("state"))||number(gate.get("credit_enabled"))!=1||assignment&&number(gate.get("assign_enabled"))!=1)
-            throw new BizException(409,"CREGIS_DIRECT_PAYMENT_PAUSED");
+        if (gate == null) return DirectGate.MISSING;
+        if (!"IDLE".equals(gate.get("state")) || number(gate.get("credit_enabled")) != 1
+                || assignment && number(gate.get("assign_enabled")) != 1) return DirectGate.CLOSED;
         var networkGate=db.one("SELECT CAST(deposit_enabled AS UNSIGNED) deposit_enabled FROM nx_cregis_network_switch WHERE network=?"+(lock?" FOR UPDATE":""),network.network());
-        if(networkGate==null || number(networkGate.get("deposit_enabled"))!=1)
-            throw new BizException(409,"CREGIS_DIRECT_PAYMENT_PAUSED");
+        if (networkGate == null) return DirectGate.MISSING;
+        return number(networkGate.get("deposit_enabled")) == 1 ? DirectGate.OPEN : DirectGate.CLOSED;
     }
     public Map<String,Object> quote(long owner,Map<String,Object> input){
         String kind=text(input.get("kind")),method=text(input.get("paymentMethod"));
@@ -357,7 +441,7 @@ public class PurchasePaymentService {
                     "feePolicyVersion",current.get("version"),"paymentFeesConfigured",true,"pricingAsOf",pricingAt.toString(),"expiresAt",expires.toString(),"deadlineAt",deadline.toString(),"confirmationGraceEndsAt",graceEnd(method,deadline).toString(),"currency","HDPAY_BANK".equals(method)?"VND":"USDT");
             if ("TRIAL_CONVERT".equals(kind)) quote.put("trialOffsetBasis", "ACCRUED_B90");
             if("HDPAY_BANK".equals(method)){
-                var config=fx.findFxQuoteConfig();
+                var config=readBankQuoteConfig();
                 BigDecimal quoted=bankQuoteRate(config);
                 quote.put("fxRateVndPerUsdt",quoted.toPlainString());quote.put("fxVersion",config.get("version"));
                 quote.put("amountVnd",total.multiply(quoted).setScale(0,RoundingMode.HALF_UP).toPlainString());
@@ -890,6 +974,7 @@ public class PurchasePaymentService {
                 requireExternalTrialAmount(pricing.get("businessAmountUsdt"));
             }
             ready(text(quote.get("payment_method")));
+            if ("HDPAY_BANK".equals(quote.get("payment_method"))) bankQuoteRate(readBankQuoteConfig());
             if (!quotaHoldEnabled) {
                 checkPurchaseQuota(owner,kind,payload,pricing,target);
             } else if ("ORDER_PAY".equals(kind)) {
@@ -1302,9 +1387,11 @@ public class PurchasePaymentService {
     }
     private String arrivalReasonAfterQuotaRelease(Map<String, Object> locked, String reason) {
         var reservation = quotaHolds.read(locked);
-        // Keep a trial's specific review reason. A released quota can prevent delivery but cannot prove late payment.
+        // Release prevents delivery without replacing specific review reasons on trials and ordinary AllPay orders.
+        Object kind = locked.get("kind");
+        boolean keepSpecificReason = "TRIAL_CONVERT".equals(kind) || ("ORDER_PAY".equals(kind) && allPayOrder(locked));
         return reservation != null && reservation.state() == PurchaseQuotaReservation.State.RELEASED
-                && (!"TRIAL_CONVERT".equals(locked.get("kind")) || reason.isBlank())
+                && (!keepSpecificReason || reason.isBlank())
                 ? "PAYMENT_LATE_REVIEW" : reason;
     }
 

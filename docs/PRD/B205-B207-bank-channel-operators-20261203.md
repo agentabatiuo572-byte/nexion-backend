@@ -12,8 +12,9 @@
 
 - `GET /api/admin/finance/purchase-payment-policy?section=operator` 单独返回 `enabled`、`version`，需要 `finance_d1_read`。原管理端政策仍提供真实费用，银行卡行另给 `operatorEnabled`、`operatorVersion` 或读取失败状态。
 - `PATCH /api/admin/finance/purchase-payment-policy?section=operator` 启停银行卡付款，需要 `finance_d1_channel_manage`。两种操作均提供 `enabled`、`expectedValue`、`expectedVersion`、理由和 `Idempotency-Key`，立即生效并写入审计。用 `D1:PURCHASE_BANK_CHANNEL_UPDATE` 和原键查回操作结果。
-- 关闭后，普通订单、试用转正、以旧换新、保留旧机购机的新报价或首次建单返回 `503 PURCHASE_PAYMENT_FEES_NOT_CONFIGURED`。关闭前的报价同样受约束，包括已退役的保留旧机购机报价。已有在途意图和原键重放优先，已建单继续付款和到账。
-- 用户端银行卡付款同时要求运营已开、费用已配置、HDPay 就绪、服务端公网 IPv4 有效和 D6 汇率有效。不可用时，订单付款政策的 `HDPAY_BANK.configured=false`，试用付款方式保留余额等其他可用方式。服务器 IP 无效时，报价返回 `503 HDPAY_CONFIGURATION_INCOMPLETE`。
+- 关闭后，仍开放业务的新报价和有效报价的首次建单返回 `503 PURCHASE_PAYMENT_FEES_NOT_CONFIGURED`。关闭前取得的报价同样受首次建单检查。已退役的保留旧机购机的新报价沿用 `409 CAPACITY_REPLACEMENT_PURCHASE_RETIRED`。已有在途意图和原键重放优先，已建单继续付款和到账。
+- 订单银行卡运营开关或汇率配置读取失败时，用户付款政策、可用试用付款方式、新报价和首次建单返回 `503 PURCHASE_PAYMENT_BANK_READ_FAILED`。首次建单仍按原报价金额和费率，查询恢复后可继续。确认关闭、确定未配置和真实汇率不可用分别沿用原业务码。原键重放优先读取已有业务单。
+- 用户端银行卡付款同时要求运营已开、费用已配置、当前收款服务就绪和 D6 汇率有效。确认关闭或确认未就绪时，订单付款政策返回 `HDPAY_BANK.configured=false`，试用付款方式保留余额等其他可用方式。
 
 ## 配置迁移
 
