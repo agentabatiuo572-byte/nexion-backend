@@ -1633,7 +1633,9 @@ public class CregisDepositService {
                 || trades.get(0).amount().compareTo(amount) != 0)
             throw new IllegalStateException("CREGIS_REVIEW_PROVIDER_MISMATCH");
         long cid = trades.get(0).cid();
-        BscDepositProof.Proof chainProof = chain.verify(network,txid, address, amount, blockNumber).orElse(null);
+        BscDepositProof.Proof chainProof = (action == ReviewAction.CREDIT_DUST_HOLD
+                ? chain.verifyLowAmountDeposit(network, txid, address, amount, blockNumber)
+                : chain.verify(network, txid, address, amount, blockNumber)).orElse(null);
         if (chainProof == null || chainProof.logIndex() != ((Number) event.get("logIndex")).intValue()
                 || (!observed && !chainProof.blockHash().equalsIgnoreCase((String) event.get("blockHash"))))
             throw new IllegalStateException("CREGIS_REVIEW_CHAIN_MISMATCH");

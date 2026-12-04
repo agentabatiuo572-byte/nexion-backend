@@ -69,6 +69,9 @@ public class CregisProperties {
     /** Read-only BSC JSON-RPC endpoint; no keys or transaction methods are used. */
     @ToString.Exclude
     private String bscRpcUrl = "";
+    /** For BEP20 low-amount reviews that cannot read the receipt from the primary node. */
+    @ToString.Exclude
+    private String bscReviewReceiptRpcUrl = "";
     /** Independent read-only Ethereum mainnet endpoint. No BSC fallback is permitted. */
     @ToString.Exclude
     private String ethereumRpcUrl = "";

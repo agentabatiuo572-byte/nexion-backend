@@ -429,23 +429,30 @@ public final class BscDepositProof {
 
     public Optional<Proof> verify(CregisNetwork network,String txid, String address, BigDecimal amount, long callbackHeight) {
         if(network==CregisNetwork.TRC20)return tron.verify(txid,address,amount,callbackHeight);
-        return verifyTransfer(network,txid, address, amount, callbackHeight, true);
+        return verifyTransfer(network,txid, address, amount, callbackHeight, true, "");
+    }
+
+    public Optional<Proof> verifyLowAmountDeposit(CregisNetwork network, String txid, String address,
+                                                  BigDecimal amount, long callbackHeight) {
+        if (network != CregisNetwork.BEP20) return verify(network, txid, address, amount, callbackHeight);
+        return verifyTransfer(network, txid, address, amount, callbackHeight, true,
+                properties.getBscReviewReceiptRpcUrl());
     }
 
     /** A payout height comes from the real receipt; pending canonical confirmations remain observable. */
     public Optional<Proof> verifyPayout(CregisNetwork network,String txid, String address, BigDecimal amount) {
         if(network==CregisNetwork.TRC20)return tron.verify(txid,address,amount,null);
         String normalized = txid != null && txid.matches("(?i)[0-9a-f]{64}") ? "0x" + txid : txid;
-        return verifyTransfer(network,normalized, address, amount, null, false);
+        return verifyTransfer(network,normalized, address, amount, null, false, "");
     }
 
     private Optional<Proof> verifyTransfer(CregisNetwork network,String txid, String address, BigDecimal amount,
-                                           Long callbackHeight, boolean requireFinality) {
+                                           Long callbackHeight, boolean requireFinality, String receiptFallbackUrl) {
         if (properties.getDepositConfirmations() < 15) throw invalid();
         int amountScale = requireFinality ? CregisAmount.reconciliationScale(network) : 6;
         if (txid == null || address == null || !txid.matches("(?i)0x[0-9a-f]{64}") || !address.matches("(?i)0x[0-9a-f]{40}")
                 || amount == null || amount.signum() <= 0 || amount.stripTrailingZeros().scale() > amountScale) throw invalid();
-        JsonNode receipt = call(network,"eth_getTransactionReceipt", "[\"" + txid + "\"]");
+        JsonNode receipt = transferReceipt(network, txid, receiptFallbackUrl);
         if (receipt.isNull()) return Optional.empty();
         if (!receipt.isObject() || !"0x1".equalsIgnoreCase(receipt.path("status").asText())
                 || !txid.equalsIgnoreCase(receipt.path("transactionHash").asText())) throw invalid();
@@ -492,6 +499,20 @@ public final class BscDepositProof {
         if (found == null) throw invalid();
         return Optional.of(new Proof(found, blockNumber, blockHash,
                 Math.toIntExact(Math.min(Integer.MAX_VALUE, head.number() - blockNumber + 1)),sender));
+    }
+
+    private JsonNode transferReceipt(CregisNetwork network, String txid, String fallbackUrl) {
+        String method = "eth_getTransactionReceipt";
+        String params = "[\"" + txid + "\"]";
+        try {
+            return call(network, method, params);
+        } catch (IllegalStateException failure) {
+            if (fallbackUrl.isBlank() || !"CREGIS_BSC_PROOF_UNAVAILABLE".equals(failure.getMessage())) throw failure;
+        }
+        long deadline = System.nanoTime() + Duration.ofSeconds(8).toNanos();
+        if (!"0x38".equalsIgnoreCase(call(network, fallbackUrl, "review-receipt", "eth_chainId", "[]", deadline).asText()))
+            throw invalid();
+        return call(network, fallbackUrl, "review-receipt", method, params, deadline);
     }
 
     private JsonNode call(CregisNetwork network,String method, String params) {
