@@ -607,6 +607,7 @@ $migrations = @(
   (Join-Path $root "scripts\migrations\20261204_purchase_allpay_provider.sql")
   (Join-Path $root "scripts\migrations\20261204_b223_cregis_emergency_provenance.sql")
   (Join-Path $root "scripts\migrations\20261204_allpay_bank_payout_provider.sql")
+  (Join-Path $root "scripts\migrations\20261204_b224_registration_invite_requirement.sql")
   (Join-Path $root "scripts\migrations\20261130_d6_buy_spread_ceiling.sql")
   (Join-Path $root "scripts\migrations\20261130_b154_learning_reward_range.sql")
   (Join-Path $root "scripts\migrations\20261130_learning_reward_range_default_1_200.sql")

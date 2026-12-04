@@ -116,6 +116,7 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
             "USER_ISSUE_REPRO", "DISPLAY_ANOMALY", "OTHER");
     private static final Set<Integer> C2_IMPERSONATION_TTLS = Set.of(5, 10, 15, 30);
     private static final String AUTH_CONFIG_GROUP = "auth";
+    private static final String INVITE_CODE_REQUIRED_PARAM = "inviteCodeRequired";
     private static final String CAPTCHA_OFF_WINDOW_KEY = RegistrationRiskCaptchaWindow.CONFIG_KEY;
     private static final String C6_CONFIG_VERSION_KEY = RegistrationRiskCaptchaWindow.VERSION_KEY;
     private static final String C5_CONFIG_VERSION_KEY = "auth.security.c5_config_version";
@@ -1551,6 +1552,7 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
                         "CAPTCHA off is whitelist-only, absolute-deadline bounded, and automatically restored"),
                 captchaAlwaysScenes(),
                 h5RegisterCaptcha(),
+                configFacade.registrationInviteCodeRequired(),
                 true);
         return ApiResult.ok(overview);
     }
@@ -1597,10 +1599,8 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
         if (request.expectedVersion() == null || request.expectedVersion() < 0L) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "C6_EXPECTED_VERSION_REQUIRED");
         }
-        RegistrationRiskParamDefinition definition = "captchaOff".equals(normalizedKey)
-                ? null
-                : registrationRiskParamDefinition(normalizedKey);
-        if (!"captchaOff".equals(normalizedKey) && definition == null) {
+        RegistrationRiskParamDefinition definition = registrationRiskParamDefinition(normalizedKey);
+        if (definition == null && !"captchaOff".equals(normalizedKey) && !INVITE_CODE_REQUIRED_PARAM.equals(normalizedKey)) {
             return ApiResult.fail(404, "REGISTRATION_RISK_PARAM_NOT_FOUND");
         }
         Map<String, Object> fingerprint = new LinkedHashMap<>();
@@ -1609,9 +1609,11 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
         fingerprint.put("reason", request.reason().trim());
         fingerprint.put("expectedVersion", request.expectedVersion());
         return idempotentC2("C6_REGISTRATION_RISK_PARAM:" + normalizedKey, idempotencyKey, fingerprint,
-                () -> "captchaOff".equals(normalizedKey)
-                        ? updateCaptchaOffWindow(idempotencyKey, request)
-                        : updateRegistrationRiskParamLocked(definition, idempotencyKey, request));
+                () -> switch (normalizedKey) {
+                    case "captchaOff" -> updateCaptchaOffWindow(idempotencyKey, request);
+                    case INVITE_CODE_REQUIRED_PARAM -> updateRegistrationInviteRequirement(idempotencyKey, request);
+                    default -> updateRegistrationRiskParamLocked(definition, idempotencyKey, request);
+                });
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -3440,6 +3442,32 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
         detail.put("idempotencyKey", idempotencyKey.trim());
         c6RequiredAudit("C6_REGISTRATION_RISK_PARAM_UPDATED", definition.key(), request.operator(), detail);
         return ApiResult.ok(updated);
+    }
+
+    private ApiResult<UserRegistrationRiskParamView> updateRegistrationInviteRequirement(
+            String idempotencyKey, UserRegistrationRiskParamUpdateRequest request) {
+        long currentVersion = lockC6ConfigVersion();
+        if (currentVersion != request.expectedVersion()) {
+            return ApiResult.fail(409, "C6_CONFIG_VERSION_CONFLICT");
+        }
+        String value = request.value() == null ? "" : request.value().trim();
+        if (!"true".equals(value) && !"false".equals(value)) {
+            return ApiResult.fail(422, "REGISTRATION_RISK_PARAM_VALUE_INVALID");
+        }
+
+        String configKey = PlatformConfigFacade.REGISTRATION_INVITE_CODE_REQUIRED_KEY;
+        String reason = request.reason().trim();
+        boolean before = !"false".equals(configFacade.activeValueForUpdate(configKey).orElse("true"));
+        boolean after = Boolean.parseBoolean(value);
+        configFacade.upsertAdminValue(configKey, value, "BOOLEAN", AUTH_CONFIG_GROUP, reason);
+        long nextVersion = incrementC6ConfigVersion(currentVersion, reason);
+        c6RequiredAudit("C6_REGISTRATION_RISK_PARAM_UPDATED", INVITE_CODE_REQUIRED_PARAM, request.operator(), Map.of(
+                "paramKey", INVITE_CODE_REQUIRED_PARAM, "configKey", configKey, "value", after, "before", before, "after", after,
+                "beforeVersion", currentVersion, "afterVersion", nextVersion, "reason", reason,
+                "idempotencyKey", idempotencyKey.trim()));
+        return ApiResult.ok(new UserRegistrationRiskParamView("registration", INVITE_CODE_REQUIRED_PARAM,
+                "注册必须填写邀请码", "适用于新注册的账号", value, "", 0, 0, 0, 0, "", nextVersion,
+                false, "支持好友邀请码和客服邀请码", configKey));
     }
 
     private long lockC6ConfigVersion() {

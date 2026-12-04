@@ -5,7 +5,13 @@ import java.util.Map;
 import java.util.Optional;
 
 public interface PlatformConfigFacade extends DomainFacade {
+    String REGISTRATION_INVITE_CODE_REQUIRED_KEY = "auth.risk.registration.invite_code_required";
+
     Optional<String> activeValue(String configKey);
+
+    default boolean registrationInviteCodeRequired() {
+        return !"false".equals(activeValue(REGISTRATION_INVITE_CODE_REQUIRED_KEY).orElse("true"));
+    }
 
     /** Reads a stored value for compatibility with an existing snapshot. */
     default Optional<String> storedValue(String configKey) {

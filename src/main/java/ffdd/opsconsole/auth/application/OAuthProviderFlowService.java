@@ -72,7 +72,8 @@ public class OAuthProviderFlowService {
         requireEnvironment();
         if (linkUserId != null && sponsorCode != null && !sponsorCode.isBlank())
             throw new BizException(422, "OAUTH_REQUEST_INVALID");
-        String canonicalSponsor = sponsorCode == null ? null : sponsorCode.trim().replace("-", "").toUpperCase(java.util.Locale.ROOT);
+        String canonicalSponsor = sponsorCode == null || sponsorCode.isBlank() ? null
+                : sponsorCode.trim().replace("-", "").toUpperCase(java.util.Locale.ROOT);
         if (canonicalSponsor != null && !canonicalSponsor.isEmpty() && !canonicalSponsor.matches("[A-Z0-9]{4,32}"))
             throw new BizException(422, "USER_REGISTRATION_SPONSOR_INVALID");
         var provider = providers.provider(providerName);

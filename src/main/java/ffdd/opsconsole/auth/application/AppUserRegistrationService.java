@@ -108,6 +108,7 @@ public class AppUserRegistrationService {
         String ip = normalizeClientAddress(clientAddress);
         if ("unknown".equalsIgnoreCase(ip)) throw new BizException(503, "USER_REGISTRATION_CLIENT_IP_UNAVAILABLE");
         checkRegistrationLimits(ip,0,context);
+        String code = suppliedCode(sponsorCode);
         if (context.group()==AppSessionSurface.H5 && context.installationId().isEmpty()) {
             CaptchaScene scene = OAuthProviderClient.publicTest(environment)
                     && ("GOOGLE".equals(provider) || "TELEGRAM".equals(provider) || "APPLE".equals(provider))
@@ -115,7 +116,6 @@ public class AppUserRegistrationService {
             var decision=captchaGate.checkAndConsume(scene,captchaTicket,ip,0,true);
             if (!decision.allowed()) throw new BizException(decision.status(),decision.code());
         }
-        String code = suppliedCode(sponsorCode);
         UserEntity sponsor = resolveSponsor(code,0);
         String referralCode = nextReferralCode();
         AuthNewAccountCreator.BirthHandle birth = accountCreator.insertNew(
@@ -358,6 +358,7 @@ public class AppUserRegistrationService {
         String code = request.code().trim();
         UserAuthEnvironment audience = UserAuthEnvironment.resolve(environment).orElse(null);
         if (audience == null) return ApiResult.fail(503, "USER_REGISTRATION_PROFILE_FORBIDDEN");
+        String invitationCode = suppliedCode(request.sponsorCode());
         AppOtpPolicy policy = AppOtpPolicy.load(configFacade);
         if (mapper.consumeValidChallengeInEnvironment(
                 challengeNo, countryCode, phone, audience.name(), code, policy.maxVerifyAttempts()) != 1) {
@@ -385,7 +386,6 @@ public class AppUserRegistrationService {
                     || force && !challenge.captchaRequired())) throw new BizException(428,"USER_CAPTCHA_REQUIRED");
         } else if (challenge!=null) throw new BizException(422,"USER_REGISTRATION_SURFACE_MISMATCH");
         checkRegistrationLimits(registrationIp.trim(),sandbox,context);
-        String invitationCode = suppliedCode(request.sponsorCode());
         UserEntity sponsor = resolveSponsor(invitationCode,sandbox);
 
         UserEntity user = new UserEntity();
@@ -444,8 +444,14 @@ public class AppUserRegistrationService {
     }
 
     private String suppliedCode(String raw) {
+        if (raw == null || raw.isBlank()) {
+            if (configFacade.registrationInviteCodeRequired()) {
+                throw new BizException(422, "USER_REGISTRATION_SPONSOR_REQUIRED");
+            }
+            return "";
+        }
         String code=canonicalReferralCode(raw);
-        if(code.isEmpty() && StringUtils.hasText(raw)) throw new BizException(422,"USER_REGISTRATION_SPONSOR_INVALID");
+        if(code.isEmpty()) throw new BizException(422,"USER_REGISTRATION_SPONSOR_INVALID");
         return code;
     }
 

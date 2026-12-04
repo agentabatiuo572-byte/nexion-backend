@@ -48,6 +48,6 @@ public class PlatformComputeConfigController {
         return ApiResult.ok(new PlatformComputeConfigView(
                 featureFlags, publicStats.getData(), compute.onlineBonus(),
                 compute.computerCompute(), compute.phoneBinding(), experience.getData(), compute.updatedAt(),
-                experienceConfigService.interfaceLanguages()));
+                experienceConfigService.interfaceLanguages(), platformConfig.registrationInviteCodeRequired()));
     }
 }

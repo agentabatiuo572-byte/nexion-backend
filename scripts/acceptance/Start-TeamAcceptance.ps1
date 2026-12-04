@@ -125,12 +125,17 @@ try {
     foreach ($migrationName in @(
         '20260829_commission_paid_schema_revision_closure.sql',
         '20260829_vrank_projection_closure.sql',
-        '20260829_f5_commission_mutation_event_schema.sql'
+        '20260829_f5_commission_mutation_event_schema.sql',
+        '20261204_b224_registration_invite_requirement.sql'
     )) {
         $migrationPath = Join-Path $repo "scripts\migrations\$migrationName"
         Get-Content -LiteralPath $migrationPath -Raw | & $mysql -uroot $database
         if ($LASTEXITCODE -ne 0) { throw "Acceptance migration failed: $migrationName" }
     }
+
+    # The isolated topology starts with two independent roots.
+    & $mysql -uroot $database -e "UPDATE nx_config_item SET config_value='false', status=1, is_deleted=0 WHERE config_key='auth.risk.registration.invite_code_required';"
+    if ($LASTEXITCODE -ne 0) { throw 'Acceptance root registration policy setup failed.' }
 
     & $mysql -uroot -N -B -e "SELECT config_key,COALESCE(config_value,''),COALESCE(status,0),COALESCE(updated_at,'') FROM ``$database``.nx_config_item WHERE config_key LIKE 'team.ui.F.%' OR config_key LIKE 'commission/%' ORDER BY config_key; SELECT commission_type,COALESCE(layer_no,''),COALESCE(rank_code,''),usdt_rate,nex_per_usd,fixed_nex,daily_cap_usdt,cooldown_days,status FROM ``$database``.nx_commission_rule ORDER BY commission_type,layer_no,rank_code;" |
         Set-Content -LiteralPath $configSnapshotPath -Encoding utf8

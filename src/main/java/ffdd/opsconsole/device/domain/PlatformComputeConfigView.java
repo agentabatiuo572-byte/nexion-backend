@@ -13,11 +13,12 @@ public record PlatformComputeConfigView(
         ComputeConfigView.PhoneBindingView phoneBinding,
         ShareConfig share,
         String updatedAt,
-        List<String> interfaceLanguages) {
+        List<String> interfaceLanguages,
+        boolean inviteCodeRequired) {
     public PlatformComputeConfigView(FeatureFlags featureFlags, Map<String, Object> publicStats, OnlineBonus onlineBonus,
             ComputeConfigView computerCompute, ComputeConfigView.PhoneBindingView phoneBinding, ShareConfig share,
             String updatedAt) {
-        this(featureFlags, publicStats, onlineBonus, computerCompute, phoneBinding, share, updatedAt, null);
+        this(featureFlags, publicStats, onlineBonus, computerCompute, phoneBinding, share, updatedAt, null, true);
     }
     public record FeatureFlags(
             boolean computeShareEnabled,

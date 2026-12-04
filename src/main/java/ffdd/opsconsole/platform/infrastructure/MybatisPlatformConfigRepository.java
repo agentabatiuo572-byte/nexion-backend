@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import ffdd.opsconsole.platform.domain.PlatformConfigItem;
 import ffdd.opsconsole.platform.domain.PlatformConfigRepository;
 import ffdd.opsconsole.platform.dto.PlatformConfigChangedEvent;
+import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.platform.mapper.PlatformConfigItemMapper;
 import java.util.Collection;
 import java.util.List;
@@ -123,6 +124,7 @@ public class MybatisPlatformConfigRepository implements PlatformConfigRepository
         if (key.startsWith("platform.experience.") || key.startsWith("E.compute.")
                 || key.startsWith("K.rewards.") || key.startsWith("growth.phase.month.")
                 || key.startsWith("growth.public_stats.") || key.startsWith("h9.sb.")
+                || key.equals(PlatformConfigFacade.REGISTRATION_INVITE_CODE_REQUIRED_KEY)
                 || key.equals("dailyUsdtPerBaseline")
                 || key.equals("platform.phase.config")) {
             PlatformConfigChangedEvent.publish(events);

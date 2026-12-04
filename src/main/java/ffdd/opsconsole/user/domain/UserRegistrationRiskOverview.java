@@ -14,6 +14,7 @@ public record UserRegistrationRiskOverview(
         List<String> redlines,
         List<String> captchaAlwaysScenes,
         boolean h5RegisterCaptcha,
+        boolean inviteCodeRequired,
         boolean h5RegisterMissingDeviceCaptcha) {
     @com.fasterxml.jackson.annotation.JsonProperty(value = "authenticationBoundaries", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
     public java.util.Map<String, String> authenticationBoundaries() {
