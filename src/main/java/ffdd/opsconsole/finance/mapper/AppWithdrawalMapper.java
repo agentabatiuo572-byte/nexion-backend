@@ -381,26 +381,47 @@ public interface AppWithdrawalMapper {
     Map<String, Object> userWithdrawal(@Param("userId") Long userId,
                                        @Param("withdrawalNo") String withdrawalNo);
 
-    /** Each legacy key identifies round one. Use the later credit time when both assets were returned. */
-    @Select("""
+    String WITHDRAWAL_REFUND_ROUNDS = """
             <script>
             WITH refund_order_keys AS (
-                SELECT w.withdrawal_no,w.user_id,w.amount,w.d2_nex_burned,
+                SELECT w.withdrawal_no,w.user_id,w.amount,w.d2_nex_burned,w.d2_net_receive,
+                       w.chain,w.target_address,w.d5_payout_attempt_no,
             """ + WithdrawalPayoutMapper.REVIEW_ORDER_KEY + """
                        AS review_key
                   FROM nx_withdrawal_order w
                  WHERE w.user_id=#{userId} AND w.is_deleted=0 AND w.asset='USDT' AND w.amount>0
                    AND w.withdrawal_no IN
-                   <foreach collection='withdrawalNos' item='withdrawalNo' open='(' separator=',' close=')'>
-                     #{withdrawalNo}
-                   </foreach>
-            ), refund_orders AS (
-                SELECT k.*,
-                       CONCAT('D2-REFUND-',IF(CHAR_LENGTH(k.review_key)>86,SHA2(k.review_key,256),k.review_key)) review_usdt_key,
-                       CONCAT('D2-NEX-REFUND-',IF(CHAR_LENGTH(k.review_key)>82,SHA2(k.review_key,256),k.review_key)) review_uvt_key
+            """ + WithdrawalPayoutMapper.WITHDRAWAL_NOS + """
+            ), refund_rounds AS (
+                SELECT k.*,1 payout_attempt_no,NULL provider_cid,
+                       k.withdrawal_no round_key,k.review_key review_body
                   FROM refund_order_keys k
+                UNION ALL
+                SELECT k.*,a.payout_attempt_no,a.provider_cid,
+                       CONCAT(k.withdrawal_no,':R',a.payout_attempt_no),
+                       CONCAT('R',a.payout_attempt_no,'-',k.review_key)
+                  FROM refund_order_keys k
+                  JOIN nx_withdrawal_cregis_attempt a ON a.withdrawal_no=k.withdrawal_no
+                   AND CAST(a.withdrawal_no AS BINARY)=CAST(k.withdrawal_no AS BINARY)
+                   AND a.payout_attempt_no BETWEEN 2 AND k.d5_payout_attempt_no
+                   AND k.chain IN ('USDT-TRC20','USDT-BEP20','USDT-ERC20')
+                   AND CAST(a.chain AS BINARY)=CAST(k.chain AS BINARY)
+                   AND CAST(a.target_address AS BINARY)=CAST(k.target_address AS BINARY)
+                   AND a.net_receive=k.d2_net_receive
             )
-            SELECT w.withdrawal_no withdrawalNo,
+            """;
+
+    /** Use the later credit time when both assets were returned. */
+    @Select(WITHDRAWAL_REFUND_ROUNDS + """
+            , refund_orders AS (
+                SELECT k.*,
+                       CONCAT(k.round_key,':PAYOUT:USDT:REFUND') payout_usdt_key,
+                       CONCAT(k.round_key,':PAYOUT:NEX:REFUND') payout_uvt_key,
+                       CONCAT('D2-REFUND-',IF(CHAR_LENGTH(k.review_body)>86,SHA2(k.review_body,256),k.review_body)) review_usdt_key,
+                       CONCAT('D2-NEX-REFUND-',IF(CHAR_LENGTH(k.review_body)>82,SHA2(k.review_body,256),k.review_body)) review_uvt_key
+                  FROM refund_rounds k
+            )
+            SELECT w.withdrawal_no withdrawalNo,w.payout_attempt_no payoutAttemptNo,
                    COALESCE(payout_usdt.amount,review_usdt.amount) usdtRefunded,
                    CAST(COALESCE(payout_uvt.amount,review_uvt.amount,0) AS DECIMAL(18,6)) nexRefunded,
                    GREATEST(COALESCE(payout_usdt.created_at,review_usdt.created_at),
@@ -409,12 +430,12 @@ public interface AppWithdrawalMapper {
                    COALESCE(payout_uvt.created_at,review_uvt.created_at) nexRefundedAt
               FROM refund_orders w
               LEFT JOIN nx_wallet_ledger payout_usdt
-                ON payout_usdt.biz_no=CONCAT(w.withdrawal_no,':PAYOUT:USDT:REFUND')
+                ON payout_usdt.biz_no=w.payout_usdt_key
                AND payout_usdt.asset='USDT' AND payout_usdt.direction='IN' AND payout_usdt.user_id=w.user_id
                AND payout_usdt.biz_type='WITHDRAW_PAYOUT_REFUND' AND payout_usdt.status='POSTED'
                AND payout_usdt.is_deleted=0 AND payout_usdt.amount>0
               LEFT JOIN nx_wallet_ledger payout_uvt
-                ON payout_uvt.biz_no=CONCAT(w.withdrawal_no,':PAYOUT:NEX:REFUND')
+                ON payout_uvt.biz_no=w.payout_uvt_key
                AND payout_uvt.asset='UVT' AND payout_uvt.direction='IN' AND payout_uvt.user_id=w.user_id
                AND payout_uvt.biz_type='WITHDRAW_PAYOUT_NEX_REFUND' AND payout_uvt.status='POSTED'
                AND payout_uvt.is_deleted=0 AND payout_uvt.amount>0
@@ -433,24 +454,43 @@ public interface AppWithdrawalMapper {
                AND (payout_usdt.id IS NULL OR review_usdt.id IS NULL)
                AND (payout_uvt.id IS NULL OR payout_usdt.id IS NOT NULL)
                AND (review_uvt.id IS NULL OR review_usdt.id IS NOT NULL)
+               AND (w.payout_attempt_no=1 OR (
+                    (payout_usdt.id IS NULL OR CAST(payout_usdt.biz_no AS BINARY)=CAST(w.payout_usdt_key AS BINARY))
+                AND (payout_uvt.id IS NULL OR CAST(payout_uvt.biz_no AS BINARY)=CAST(w.payout_uvt_key AS BINARY))
+                AND (review_usdt.id IS NULL OR CAST(review_usdt.biz_no AS BINARY)=CAST(w.review_usdt_key AS BINARY))
+                AND (review_uvt.id IS NULL OR CAST(review_uvt.biz_no AS BINARY)=CAST(w.review_uvt_key AS BINARY))
+                AND (payout_usdt.id IS NULL OR EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger p
+                       WHERE p.withdrawal_no=w.withdrawal_no
+                         AND CAST(p.withdrawal_no AS BINARY)=CAST(w.withdrawal_no AS BINARY)
+                         AND p.provider_cid=w.provider_cid AND p.source='provider'
+                         AND p.event_type='CALLBACK' AND p.status='FAILED'
+                         AND p.amount_usdt=w.d2_net_receive AND p.txid IS NULL))))
                AND NOT EXISTS(SELECT 1 FROM nx_wallet_ledger other_credit
                  WHERE other_credit.user_id=w.user_id AND other_credit.is_deleted=0
-                   AND other_credit.biz_no IN (CONCAT(w.withdrawal_no,':PAYOUT:USDT:REFUND'),
-                        CONCAT(w.withdrawal_no,':PAYOUT:NEX:REFUND'),w.review_usdt_key,w.review_uvt_key)
+                   AND other_credit.biz_no IN (w.payout_usdt_key,w.payout_uvt_key,w.review_usdt_key,w.review_uvt_key)
                    AND other_credit.id NOT IN (COALESCE(payout_usdt.id,0),COALESCE(payout_uvt.id,0),
                         COALESCE(review_usdt.id,0),COALESCE(review_uvt.id,0)))
                AND (review_usdt.id IS NULL OR NOT EXISTS(SELECT 1 FROM nx_withdrawal_order peer
                  WHERE peer.user_id=w.user_id AND peer.is_deleted=0 AND peer.withdrawal_no&lt;&gt;w.withdrawal_no
                    AND peer.amount=w.amount
-                   AND REGEXP_REPLACE(TRIM(peer.withdrawal_no),'[^A-Za-z0-9_.-]','-')=w.review_key))
+                   AND REGEXP_REPLACE(TRIM(peer.withdrawal_no),'[^A-Za-z0-9_.-]','-') IN (w.review_key,w.review_body)))
             </script>
             """)
     List<WithdrawalRefundFact> withdrawalRefundFacts(
             @Param("userId") Long userId, @Param("withdrawalNos") List<String> withdrawalNos);
 
-    @Select("<script>" + WithdrawalPayoutMapper.FUND_RESERVATION_LEDGER_ROWS
-            + " WHERE w.user_id=#{userId} AND w.withdrawal_no IN "
-            + WithdrawalPayoutMapper.WITHDRAWAL_NOS + " ORDER BY l.id </script>")
+    @Select(WITHDRAWAL_REFUND_ROUNDS + """
+            SELECT w.withdrawal_no withdrawalNo,w.payout_attempt_no payoutAttemptNo,
+                   l.id,l.user_id userId,l.biz_no bizNo,l.biz_type bizType,l.asset,l.direction,l.amount,
+                   l.balance_after balanceAfter,l.status,l.created_at createdAt,l.is_deleted isDeleted
+              FROM refund_rounds w
+              CROSS JOIN (SELECT ':USDT:PRINCIPAL' suffix UNION ALL SELECT ':USDT:NETWORK_FEE'
+                   UNION ALL SELECT ':USDT:PENALTY_FEE' UNION ALL SELECT ':USDT:BANK_FEE'
+                   UNION ALL SELECT ':NEX:OFFSET') kinds
+              JOIN nx_wallet_ledger l ON l.biz_no=CONCAT(w.round_key,kinds.suffix)
+             ORDER BY l.id
+            </script>
+            """)
     List<Map<String, Object>> withdrawalRefundDebitLedgers(
             @Param("userId") Long userId, @Param("withdrawalNos") List<String> withdrawalNos);
 
@@ -513,7 +553,7 @@ public interface AppWithdrawalMapper {
     record WithdrawalComplianceSnapshot(String withdrawalNo, Boolean complianceReviewRequired,
                                         Boolean complianceHoldApplies, Integer complianceHoldDays) { }
 
-    record WithdrawalRefundFact(String withdrawalNo, BigDecimal usdtRefunded, BigDecimal nexRefunded,
+    record WithdrawalRefundFact(String withdrawalNo, int payoutAttemptNo, BigDecimal usdtRefunded, BigDecimal nexRefunded,
                                 LocalDateTime refundedAt, LocalDateTime nexRefundedAt) { }
 
     record WithdrawalWrite(

@@ -5,6 +5,7 @@ import ffdd.opsconsole.finance.cregis.CregisNetwork;
 import ffdd.opsconsole.finance.mapper.AppWithdrawalMapper.Attribution;
 import ffdd.opsconsole.finance.mapper.AppWithdrawalMapper.PayoutAddressRow;
 import ffdd.opsconsole.finance.mapper.AppWithdrawalMapper.WalletRow;
+import ffdd.opsconsole.finance.mapper.AppWithdrawalMapper.WithdrawalRefundFact;
 import ffdd.opsconsole.finance.mapper.AppWithdrawalMapper.WithdrawalRiskFacts;
 import ffdd.opsconsole.finance.mapper.AppWithdrawalMapper.WithdrawalWrite;
 import ffdd.opsconsole.growth.facade.GrowthRhythmFacade;
@@ -28,6 +29,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.time.Clock;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -1023,27 +1025,42 @@ public class AppWithdrawalService {
     private void addPayoutRefundHistory(Long userId, List<Map<String, Object>> withdrawals) {
         if (withdrawals.isEmpty()) return;
         List<String> numbers = withdrawals.stream().map(row -> (String) row.get("withdrawalNo")).toList();
-        Map<String, AppWithdrawalMapper.WithdrawalRefundFact> refunds = new LinkedHashMap<>();
-        for (var refund : mapper.withdrawalRefundFacts(userId, numbers)) {
-            refunds.put(refund.withdrawalNo(), refund);
-        }
-        var debits = refunds.isEmpty() ? Map.<String, List<Map<String, Object>>>of()
-                : mapper.withdrawalRefundDebitLedgers(userId, List.copyOf(refunds.keySet())).stream()
-                        .collect(Collectors.groupingBy(row -> (String) row.get("withdrawalNo")));
+        var refunds = mapper.withdrawalRefundFacts(userId, numbers).stream()
+                .collect(Collectors.groupingBy(WithdrawalRefundFact::withdrawalNo));
+        List<Map<String, Object>> debitRows = refunds.isEmpty() ? List.of()
+                : mapper.withdrawalRefundDebitLedgers(userId, List.copyOf(refunds.keySet()));
+        var debits = debitRows.stream().collect(Collectors.groupingBy(debit -> (String) debit.get("withdrawalNo"),
+                Collectors.groupingBy(debit -> ((Number) debit.get("payoutAttemptNo")).intValue())));
         for (var row : withdrawals) {
             String no = (String) row.get("withdrawalNo");
-            var refund = refunds.get(no);
-            row.put("payoutRefundHistory", List.of());
-            if (refund == null) continue;
-            var reservation = new LinkedHashMap<>(row);
-            reservation.put("userId", userId);
-            if (!SupportWithdrawalFundSourceService.reservationLedgers(reservation, debits.getOrDefault(no, List.of()))) continue;
-            row.put("nexRefunded", refund.nexRefunded());
-            row.put("nexRefundedAt", refund.nexRefundedAt());
-            row.put("payoutRefundHistory", List.of(linked(
-                    "payoutAttemptNo", 1, "usdtRefunded", refund.usdtRefunded(),
-                    "nexRefunded", refund.nexRefunded(), "refundedAt", refund.refundedAt())));
+            var withdrawalDebits = debits.getOrDefault(no, Map.of());
+            var history = refunds.getOrDefault(no, List.of()).stream()
+                    .filter(refund -> hasPayoutRefundReservation(userId, row, refund,
+                            withdrawalDebits.getOrDefault(refund.payoutAttemptNo(), List.of())))
+                    .sorted(Comparator.comparingInt(WithdrawalRefundFact::payoutAttemptNo))
+                    .toList();
+            row.put("payoutRefundHistory", history.stream().map(refund -> linked(
+                    "payoutAttemptNo", refund.payoutAttemptNo(), "usdtRefunded", refund.usdtRefunded(),
+                    "nexRefunded", refund.nexRefunded(), "refundedAt", refund.refundedAt())).toList());
+            if (history.isEmpty()) continue;
+            var latestUvtRefund = history.stream()
+                    .filter(refund -> refund.nexRefundedAt() != null && refund.nexRefunded().signum() > 0)
+                    .max(Comparator.comparing(WithdrawalRefundFact::nexRefundedAt)
+                            .thenComparingInt(WithdrawalRefundFact::payoutAttemptNo))
+                    .orElse(history.get(0));
+            row.put("nexRefunded", latestUvtRefund.nexRefunded());
+            row.put("nexRefundedAt", latestUvtRefund.nexRefundedAt());
         }
+    }
+
+    private boolean hasPayoutRefundReservation(Long userId, Map<String, Object> row, WithdrawalRefundFact refund,
+                                               List<Map<String, Object>> debits) {
+        var reservation = new LinkedHashMap<>(row);
+        reservation.put("userId", userId);
+        if (refund.payoutAttemptNo() > 1) {
+            reservation.put("withdrawalNo", refund.withdrawalNo() + ":R" + refund.payoutAttemptNo());
+        }
+        return SupportWithdrawalFundSourceService.reservationLedgers(reservation, debits);
     }
 
     private void addComplianceSnapshots(Long userId, List<Map<String, Object>> withdrawals) {

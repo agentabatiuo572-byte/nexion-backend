@@ -366,7 +366,12 @@ public class AppWalletBillsService {
     }
 
     private String withdrawalComponentReference(String bizNo, String suffix) {
-        return bizNo.endsWith(suffix) ? validWithdrawalReference(bizNo.substring(0, bizNo.length() - suffix.length())) : null;
+        if (!bizNo.endsWith(suffix)) return null;
+        String reference = bizNo.substring(0, bizNo.length() - suffix.length());
+        int roundSeparator = reference.indexOf(":R");
+        if (roundSeparator < 0) return validWithdrawalReference(reference);
+        return isLaterWithdrawalRound(reference.substring(roundSeparator + 2))
+                ? validWithdrawalReference(reference.substring(0, roundSeparator)) : null;
     }
 
     /**
@@ -388,7 +393,21 @@ public class AppWalletBillsService {
     }
 
     private String withdrawalReferenceAfterPrefix(String bizNo, String prefix) {
-        return bizNo.startsWith(prefix) ? validWithdrawalReference(bizNo.substring(prefix.length())) : null;
+        if (!bizNo.startsWith(prefix)) return null;
+        String reference = bizNo.substring(prefix.length());
+        if (!reference.startsWith("R")) return validWithdrawalReference(reference);
+        int roundSeparator = reference.indexOf('-');
+        return roundSeparator > 1 && isLaterWithdrawalRound(reference.substring(1, roundSeparator))
+                ? validWithdrawalReference(reference.substring(roundSeparator + 1)) : null;
+    }
+
+    private boolean isLaterWithdrawalRound(String value) {
+        try {
+            int attempt = Integer.parseInt(value);
+            return attempt > 1 && Integer.toString(attempt).equals(value);
+        } catch (NumberFormatException invalid) {
+            return false;
+        }
     }
 
     /** AppWithdrawalService writes WD- + 32 upper-case hexadecimal UUID characters. */
