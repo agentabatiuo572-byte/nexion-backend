@@ -971,11 +971,15 @@ public class OpsRiskService implements ffdd.opsconsole.platform.domain.AuditRepl
                         List<String> cells = new ArrayList<>(row.cells());
                         String legacy = cells.get(2);
                         if (legacy != null && legacy.endsWith(" / 0 已拦")) {
+                            Object settled = row.structured().get("settledCount");
                             Object blocked = row.structured().get("blockedCount");
+                            String settledText = settled instanceof Number
+                                    ? ((Number) settled).intValue() + " 已发"
+                                    : legacy.substring(0, legacy.length() - " / 0 已拦".length());
                             String blockedText = blocked instanceof Number
                                     ? ((Number) blocked).intValue() + " 已拦"
                                     : "已拦无可核数据";
-                            cells.set(2, legacy.substring(0, legacy.length() - " / 0 已拦".length()) + " / " + blockedText);
+                            cells.set(2, settledText + " / " + blockedText);
                             return new RiskArbitrageRowView(row.rowId(), row.viewKey(), row.clusterId(), cells,
                                     row.level(), row.actions(), row.disposition(), row.version(), row.clusterStatus(),
                                     row.clusterVersion(), row.structured());

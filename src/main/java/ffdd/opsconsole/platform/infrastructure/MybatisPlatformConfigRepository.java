@@ -125,6 +125,7 @@ public class MybatisPlatformConfigRepository implements PlatformConfigRepository
                 || key.startsWith("K.rewards.") || key.startsWith("growth.phase.month.")
                 || key.startsWith("growth.public_stats.") || key.startsWith("h9.sb.")
                 || key.equals(PlatformConfigFacade.REGISTRATION_INVITE_CODE_REQUIRED_KEY)
+                || key.equals("auth.risk.h5_freeze_newcomer_gift")
                 || key.equals("dailyUsdtPerBaseline")
                 || key.equals("platform.phase.config")) {
             PlatformConfigChangedEvent.publish(events);

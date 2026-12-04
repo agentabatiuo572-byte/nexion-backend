@@ -33,7 +33,7 @@ public class ReferralRewardPublicConfigController {
 
     @GetMapping("/api/config/referral-rewards")
     public ApiResult<ReferralRewardPublicConfigView> referralRewards() {
-        return ApiResult.ok(service.publicConfig());
+        return ApiResult.ok(service.publicConfigWithTiming());
     }
 
     @GetMapping(value = "/api/config/platform", params = "snapshot=true")
@@ -44,7 +44,7 @@ public class ReferralRewardPublicConfigController {
         if (cached == null || cached.revision() != revision || System.nanoTime() - cached.loadedAt() >= SNAPSHOT_TTL_NANOS) {
             ApiResult<PlatformComputeConfigView> compute = platform.platformConfig(officialLinkFragments);
             if (compute.getCode() != 0) return ApiResult.fail(compute.getCode(), compute.getMessage());
-            var next = new Snapshot("", false, compute.getData(), service.publicConfig());
+            var next = new Snapshot("", false, compute.getData(), service.publicConfigWithTiming());
             JsonNode content = content(next);
             String version = cached != null && cached.content().equals(content)
                     ? cached.snapshot().version() : UUID.randomUUID().toString();

@@ -105,10 +105,12 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
               FROM nx_user invited
               JOIN nx_user owner ON owner.id = #{userId} AND owner.is_deleted = 0 AND owner.status = 'ACTIVE'
               LEFT JOIN nx_referral_reward_settlement s
-                ON s.invited_user_id = invited.id AND s.is_deleted = 0
+                ON s.inviter_occupied_user_id = invited.id
+              LEFT JOIN nx_referral_reward_settlement legacy
+                ON legacy.newcomer_occupied_user_id = invited.id AND legacy.legs = 'LEGACY'
              WHERE invited.sponsor_user_id = #{userId} AND invited.id != #{userId}
                AND invited.is_deleted = 0 AND invited.status = 'ACTIVE'
-               AND s.id IS NULL
+               AND s.id IS NULL AND legacy.id IS NULL
                AND #{sourceEnvironment} = 'PRODUCTION'
                AND COALESCE(owner.sandbox, 0) = #{accountSandbox}
                AND COALESCE(invited.sandbox, 0) = #{accountSandbox}
@@ -418,116 +420,66 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
                            @Param("resourceId") String resourceId, @Param("operator") String operator,
                            @Param("idempotencyKey") String idempotencyKey, @Param("detailJson") String detailJson);
 
-    @Select("""
-            SELECT u.id AS invitedUserId, inviter.id AS inviterUserId
+    String REWARD_COHORT = """
               FROM nx_user u
-              LEFT JOIN nx_user inviter ON inviter.id = u.sponsor_user_id AND inviter.is_deleted = 0 AND inviter.status = 'ACTIVE'
+              LEFT JOIN nx_user inviter ON inviter.id=u.sponsor_user_id AND inviter.is_deleted=0 AND inviter.status='ACTIVE'
                AND inviter.id<>u.id AND inviter.sandbox=u.sandbox
                AND EXISTS (SELECT 1 FROM nx_user_wallet w WHERE w.user_id=inviter.id AND w.is_deleted=0 AND w.sandbox=u.sandbox)
-              JOIN nx_user_wallet invited_wallet ON invited_wallet.user_id = u.id
-                AND invited_wallet.is_deleted = 0
-                AND invited_wallet.sandbox = #{accountSandbox}
+              JOIN nx_user_wallet invited_wallet ON invited_wallet.user_id=u.id
+                AND invited_wallet.is_deleted=0 AND invited_wallet.sandbox=#{accountSandbox}
+              LEFT JOIN nx_referral_reward_settlement newcomer ON newcomer.newcomer_occupied_user_id=u.id
+              LEFT JOIN nx_referral_reward_settlement invitation ON invitation.inviter_occupied_user_id=u.id
+             WHERE u.is_deleted=0 AND u.status='ACTIVE' AND COALESCE(u.sandbox,0)=#{accountSandbox}
+               AND u.created_at>=#{effectiveAt} AND (#{effectiveUntil} IS NULL OR u.created_at<#{effectiveUntil})
+            """;
+    String NEWCOMER_PENDING = "(#{welcomePositive} AND newcomer.id IS NULL)";
+    String INVITER_PENDING = "(inviter.id IS NOT NULL AND invitation.id IS NULL"
+            + " AND (newcomer.id IS NULL OR newcomer.legs <> 'LEGACY'))";
+    String NEWCOMER_DUE = "(" + NEWCOMER_PENDING + " AND (#{manual} OR COALESCE(u.created_at<=#{newcomerCutoff},FALSE)))";
+    String INVITER_DUE = "(" + INVITER_PENDING + " AND (#{manual} OR COALESCE(u.created_at<=#{inviterCutoff},FALSE)))";
 
-              LEFT JOIN nx_referral_reward_settlement s
-                ON s.invited_user_id = u.id AND s.is_deleted = 0
-             WHERE u.is_deleted = 0 AND u.status = 'ACTIVE'
-               AND #{sourceEnvironment} = 'PRODUCTION'
-               AND COALESCE(u.sandbox, 0) = #{accountSandbox}
-               AND u.created_at >= #{effectiveAt}
-            """ + ELIGIBLE_RISK + """
-               AND s.id IS NULL
-               AND (#{onlyInvitedUserId} IS NULL OR u.id = #{onlyInvitedUserId})
-               AND (#{registeredBy} IS NULL OR u.created_at <= #{registeredBy})
-             ORDER BY u.created_at ASC, u.id ASC
-             LIMIT #{limit}
-            """)
-    List<ReferralRow> findPendingReferralsThrough(@Param("effectiveAt") LocalDateTime effectiveAt,
-                                           @Param("sourceEnvironment") String sourceEnvironment,
-                                           @Param("accountSandbox") int accountSandbox,
-                                           @Param("holdRisky") boolean holdRisky,
-                                           @Param("limit") int limit,
-                                           @Param("onlyInvitedUserId") Long onlyInvitedUserId,
-                                           @Param("registeredBy") LocalDateTime registeredBy);
+    @Select("SELECT u.id AS invitedUserId, inviter.id AS inviterUserId, "
+            + NEWCOMER_DUE + " AS newcomerDue, " + INVITER_DUE + " AS inviterDue " + REWARD_COHORT
+            + " AND (#{onlyInvitedUserId} IS NULL OR u.id=#{onlyInvitedUserId}) AND ("
+            + NEWCOMER_DUE + " OR " + INVITER_DUE + ") AND (#{ignoreRisk} OR (1=1 " + ELIGIBLE_RISK
+            + ")) ORDER BY u.created_at, u.id LIMIT #{limit}")
+    List<RewardCandidate> rewardCandidates(@Param("effectiveAt") LocalDateTime effectiveAt,
+            @Param("effectiveUntil") LocalDateTime effectiveUntil, @Param("accountSandbox") int accountSandbox,
+            @Param("holdRisky") boolean holdRisky, @Param("welcomePositive") boolean welcomePositive,
+            @Param("newcomerCutoff") LocalDateTime newcomerCutoff, @Param("inviterCutoff") LocalDateTime inviterCutoff,
+            @Param("manual") boolean manual, @Param("onlyInvitedUserId") Long onlyInvitedUserId,
+            @Param("limit") int limit, @Param("ignoreRisk") boolean ignoreRisk);
 
-    default List<ReferralRow> findPendingReferrals(LocalDateTime effectiveAt, String sourceEnvironment,
-            int accountSandbox, boolean holdRisky, int limit, Long onlyInvitedUserId) {
-        return findPendingReferralsThrough(effectiveAt, sourceEnvironment, accountSandbox,
-                holdRisky, limit, onlyInvitedUserId, null);
+    record RewardCandidate(Long invitedUserId, Long inviterUserId, boolean newcomerDue, boolean inviterDue) {
+        public String legs() {
+            return newcomerDue && inviterDue ? "BOTH" : newcomerDue ? "NEWCOMER" : "INVITER";
+        }
     }
 
-    @Select("""
-            SELECT u.id AS invitedUserId, inviter.id AS inviterUserId
-              FROM nx_user u
-              LEFT JOIN nx_user inviter ON inviter.id = u.sponsor_user_id AND inviter.is_deleted = 0 AND inviter.status = 'ACTIVE'
-               AND inviter.id<>u.id AND inviter.sandbox=u.sandbox
-               AND EXISTS (SELECT 1 FROM nx_user_wallet w WHERE w.user_id=inviter.id AND w.is_deleted=0 AND w.sandbox=u.sandbox)
-              JOIN nx_user_wallet invited_wallet ON invited_wallet.user_id = u.id
-                AND invited_wallet.is_deleted = 0
-                AND invited_wallet.sandbox = #{accountSandbox}
+    @Select("SELECT COUNT(*) AS pending, "
+            + "COUNT(CASE WHEN " + NEWCOMER_PENDING + " THEN 1 END) AS newcomerPending, "
+            + "COUNT(CASE WHEN " + NEWCOMER_PENDING + " AND u.created_at>#{newcomerCutoff} THEN 1 END) AS newcomerWaiting, "
+            + "COUNT(CASE WHEN " + INVITER_PENDING + " THEN 1 END) AS inviterPending, "
+            + "COUNT(CASE WHEN " + INVITER_PENDING + " AND u.created_at>#{inviterCutoff} THEN 1 END) AS inviterWaiting "
+            + REWARD_COHORT + " AND (" + NEWCOMER_PENDING + " OR " + INVITER_PENDING + ") " + ELIGIBLE_RISK)
+    RewardCounts rewardCounts(@Param("effectiveAt") LocalDateTime effectiveAt,
+            @Param("effectiveUntil") LocalDateTime effectiveUntil, @Param("accountSandbox") int accountSandbox,
+            @Param("holdRisky") boolean holdRisky, @Param("welcomePositive") boolean welcomePositive,
+            @Param("newcomerCutoff") LocalDateTime newcomerCutoff, @Param("inviterCutoff") LocalDateTime inviterCutoff);
 
-              LEFT JOIN nx_referral_reward_settlement s
-                ON s.invited_user_id = u.id AND s.is_deleted = 0
-             WHERE u.is_deleted = 0 AND u.status = 'ACTIVE'
-               AND #{sourceEnvironment} = 'PRODUCTION'
-               AND COALESCE(u.sandbox, 0) = #{accountSandbox}
-               AND u.created_at >= #{effectiveAt}
-               AND u.created_at < #{effectiveUntil}
-            """ + ELIGIBLE_RISK + """
-               AND s.id IS NULL
-               AND (#{onlyInvitedUserId} IS NULL OR u.id = #{onlyInvitedUserId})
-               AND (#{registeredBy} IS NULL OR u.created_at <= #{registeredBy})
-             ORDER BY u.created_at ASC, u.id ASC
-             LIMIT #{limit}
-            """)
-    List<ReferralRow> findPriorPendingReferralsThrough(@Param("effectiveAt") LocalDateTime effectiveAt,
-                                                @Param("effectiveUntil") LocalDateTime effectiveUntil,
-                                                @Param("sourceEnvironment") String sourceEnvironment,
-                                                @Param("accountSandbox") int accountSandbox,
-                                                @Param("holdRisky") boolean holdRisky,
-                                                @Param("limit") int limit,
-                                                @Param("onlyInvitedUserId") Long onlyInvitedUserId,
-                                                @Param("registeredBy") LocalDateTime registeredBy);
+    @Select("SELECT COUNT(*) " + REWARD_COHORT + " AND (" + NEWCOMER_PENDING + " OR " + INVITER_PENDING
+            + ") AND NOT (1=1 " + ELIGIBLE_RISK + ")")
+    long blockedRewardCandidates(@Param("effectiveAt") LocalDateTime effectiveAt,
+            @Param("effectiveUntil") LocalDateTime effectiveUntil, @Param("accountSandbox") int accountSandbox,
+            @Param("holdRisky") boolean holdRisky, @Param("welcomePositive") boolean welcomePositive);
 
-    default List<ReferralRow> findPriorPendingReferrals(LocalDateTime effectiveAt, LocalDateTime effectiveUntil,
-            String sourceEnvironment, int accountSandbox, boolean holdRisky, int limit, Long onlyInvitedUserId) {
-        return findPriorPendingReferralsThrough(effectiveAt, effectiveUntil, sourceEnvironment,
-                accountSandbox, holdRisky, limit, onlyInvitedUserId, null);
+    record RewardCounts(long pending, long newcomerPending, long newcomerWaiting, long inviterPending, long inviterWaiting) {
+        public RewardCounts add(RewardCounts other) {
+            return new RewardCounts(pending + other.pending, newcomerPending + other.newcomerPending,
+                    newcomerWaiting + other.newcomerWaiting, inviterPending + other.inviterPending,
+                    inviterWaiting + other.inviterWaiting);
+        }
     }
-
-    /**
-     * Same non-risk scope as findPendingReferrals (same inviter JOIN/wallet/registered/settled),
-     * used only to explain whether ELIGIBLE_RISK is the sole blocker. No release helper.
-     */
-    @Select("""
-            <script>
-            SELECT u.id AS invitedUserId, inviter.id AS inviterUserId
-              FROM nx_user u
-              LEFT JOIN nx_user inviter ON inviter.id = u.sponsor_user_id AND inviter.is_deleted = 0 AND inviter.status = 'ACTIVE'
-               AND inviter.id&lt;&gt;u.id AND inviter.sandbox=u.sandbox
-               AND EXISTS (SELECT 1 FROM nx_user_wallet w WHERE w.user_id=inviter.id AND w.is_deleted=0 AND w.sandbox=u.sandbox)
-              JOIN nx_user_wallet invited_wallet ON invited_wallet.user_id = u.id
-                AND invited_wallet.is_deleted = 0
-                AND invited_wallet.sandbox = #{accountSandbox}
-
-              LEFT JOIN nx_referral_reward_settlement s
-                ON s.invited_user_id = u.id AND s.is_deleted = 0
-             WHERE u.is_deleted = 0 AND u.status = 'ACTIVE'
-               AND #{sourceEnvironment} = 'PRODUCTION'
-               AND COALESCE(u.sandbox, 0) = #{accountSandbox}
-               AND u.created_at &gt;= #{effectiveAt}
-               <if test="effectiveUntil != null"> AND u.created_at &lt; #{effectiveUntil}</if>
-               AND s.id IS NULL
-               AND (#{onlyInvitedUserId} IS NULL OR u.id = #{onlyInvitedUserId})
-             ORDER BY u.created_at ASC, u.id ASC
-             LIMIT #{limit}
-            </script>
-            """)
-    List<ReferralRow> findSettlementScopeCandidates(@Param("effectiveAt") LocalDateTime effectiveAt,
-                                                    @Param("effectiveUntil") LocalDateTime effectiveUntil,
-                                                    @Param("sourceEnvironment") String sourceEnvironment,
-                                                    @Param("accountSandbox") int accountSandbox,
-                                                    @Param("limit") int limit,
-                                                    @Param("onlyInvitedUserId") Long onlyInvitedUserId);
 
     /**
      * Exact definitive K2 blocks for one H8 newcomer reward. Exact means a delimited
@@ -660,11 +612,11 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
             INSERT IGNORE INTO nx_referral_reward_settlement (
               settlement_no, invited_user_id, inviter_user_id, newcomer_usdt, newcomer_nex,
               inviter_nex, lock_mode, config_snapshot, operator, reason, idempotency_key,
-              status, created_at, updated_at, is_deleted, `trigger`
+              status, created_at, updated_at, is_deleted, `trigger`, legs
             )
-            SELECT #{settlementNo}, u.id, inviter.id, #{newcomerUsdt}, #{newcomerNex},
+            SELECT #{settlementNo}, u.id, CASE WHEN #{legs}='NEWCOMER' THEN NULL ELSE inviter.id END, #{newcomerUsdt}, #{newcomerNex},
                    #{inviterNex}, #{lockMode}, #{configSnapshot}, #{operator}, #{reason},
-                   #{idempotencyKey}, 'SETTLED', NOW(), NOW(), 0, #{trigger}
+                   #{idempotencyKey}, 'SETTLED', NOW(), NOW(), 0, #{trigger}, #{legs}
                FROM nx_user u
                LEFT JOIN nx_user inviter ON inviter.id = u.sponsor_user_id AND inviter.is_deleted = 0 AND inviter.status = 'ACTIVE'
                AND inviter.id<>u.id AND inviter.sandbox=u.sandbox
@@ -695,7 +647,8 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
                           @Param("sourceEnvironment") String sourceEnvironment,
                           @Param("accountSandbox") int accountSandbox,
                            @Param("holdRisky") boolean holdRisky,
-                           @Param("trigger") String trigger);
+                           @Param("trigger") String trigger,
+                           @Param("legs") String legs);
 
     default int insertSettlement(String settlementNo, Long invitedUserId, Long inviterUserId,
             BigDecimal newcomerUsdt, BigDecimal newcomerNex, BigDecimal inviterNex, String lockMode,
@@ -703,7 +656,7 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
             LocalDateTime effectiveAt, String sourceEnvironment, int accountSandbox, boolean holdRisky) {
         return insertTriggeredSettlement(settlementNo, invitedUserId, inviterUserId, newcomerUsdt, newcomerNex,
                 inviterNex, lockMode, configSnapshot, operator, reason, idempotencyKey, effectiveAt,
-                sourceEnvironment, accountSandbox, holdRisky, "MANUAL");
+                sourceEnvironment, accountSandbox, holdRisky, "MANUAL", inviterUserId == null ? "NEWCOMER" : "BOTH");
     }
 
     @Insert("""
@@ -793,114 +746,19 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
                                                         @Param("limit") int limit);
 
     @Select("""
-            SELECT COUNT(*) FROM nx_referral_reward_settlement s
+            SELECT COUNT(DISTINCT s.invited_user_id) AS people,
+                   COUNT(s.newcomer_occupied_user_id) AS newcomer, COUNT(s.inviter_occupied_user_id) AS inviter
+              FROM nx_referral_reward_settlement s
               JOIN nx_user invited ON invited.id=s.invited_user_id
               LEFT JOIN nx_user inviter ON inviter.id=s.inviter_user_id
              WHERE s.is_deleted=0
                AND COALESCE(invited.sandbox,0)=#{accountSandbox}
                AND (s.inviter_user_id IS NULL OR inviter.sandbox=#{accountSandbox})
             """)
-    long totalSettled(@Param("accountSandbox") int accountSandbox);
+    SettledRewardCounts settledRewardCounts(@Param("accountSandbox") int accountSandbox);
 
-    String PENDING_REFERRALS_SCOPE = """
-              FROM nx_user u
-              LEFT JOIN nx_user inviter ON inviter.id = u.sponsor_user_id AND inviter.is_deleted = 0 AND inviter.status = 'ACTIVE'
-               AND inviter.id<>u.id AND inviter.sandbox=u.sandbox
-               AND EXISTS (SELECT 1 FROM nx_user_wallet w WHERE w.user_id=inviter.id AND w.is_deleted=0 AND w.sandbox=u.sandbox)
-              JOIN nx_user_wallet invited_wallet ON invited_wallet.user_id = u.id
-                AND invited_wallet.is_deleted = 0
-                AND invited_wallet.sandbox = #{accountSandbox}
-              LEFT JOIN nx_referral_reward_settlement s ON s.invited_user_id = u.id AND s.is_deleted = 0
-             WHERE u.is_deleted = 0 AND u.status = 'ACTIVE'
-               AND COALESCE(u.sandbox, 0) = #{accountSandbox}
-               AND u.created_at >= #{effectiveAt}
-            """ + ELIGIBLE_RISK + " AND s.id IS NULL ";
+    record SettledRewardCounts(long people, long newcomer, long inviter) { }
 
-    String PENDING_REFERRALS_COUNT = "SELECT COUNT(*) " + PENDING_REFERRALS_SCOPE;
-
-    @Select("""
-            SELECT COUNT(*) AS pending,
-                   COUNT(CASE WHEN u.created_at > #{observingAfter} THEN 1 END) AS observing
-            """ + PENDING_REFERRALS_SCOPE + """
-               AND (#{effectiveUntil} IS NULL OR u.created_at < #{effectiveUntil})
-            """)
-    PendingCounts pendingCounts(@Param("effectiveAt") LocalDateTime effectiveAt,
-            @Param("effectiveUntil") LocalDateTime effectiveUntil, @Param("observingAfter") LocalDateTime observingAfter,
-            @Param("accountSandbox") int accountSandbox, @Param("holdRisky") boolean holdRisky);
-
-    record PendingCounts(long pending, long observing) {}
-
-    @Select(PENDING_REFERRALS_COUNT + " AND u.created_at < #{nextEffectiveAt}")
-    long totalPendingBefore(@Param("effectiveAt") LocalDateTime effectiveAt,
-                            @Param("nextEffectiveAt") LocalDateTime nextEffectiveAt,
-                            @Param("accountSandbox") int accountSandbox, @Param("holdRisky") boolean holdRisky);
-
-    @Select(PENDING_REFERRALS_COUNT)
-    long totalPending(@Param("effectiveAt") LocalDateTime effectiveAt,
-                      @Param("accountSandbox") int accountSandbox,
-                      @Param("holdRisky") boolean holdRisky);
-
-    @Select("""
-            <script>
-            SELECT COUNT(*) FROM nx_user u
-              LEFT JOIN nx_user inviter ON inviter.id = u.sponsor_user_id AND inviter.is_deleted = 0 AND inviter.status = 'ACTIVE'
-               AND inviter.id &lt;&gt; u.id AND inviter.sandbox=u.sandbox
-               AND EXISTS (SELECT 1 FROM nx_user_wallet w WHERE w.user_id=inviter.id AND w.is_deleted=0 AND w.sandbox=u.sandbox)
-              LEFT JOIN nx_referral_reward_settlement s
-                ON s.invited_user_id = u.id AND s.is_deleted = 0
-             WHERE u.is_deleted = 0 AND u.status = 'ACTIVE'
-               AND COALESCE(u.sandbox, 0) = #{accountSandbox}
-               AND u.created_at >= #{effectiveAt}
-                <if test="effectiveUntil != null"> AND u.created_at &lt; #{effectiveUntil}</if>
-               AND s.id IS NULL
-               AND (EXISTS (
-                 SELECT 1 FROM nx_admin_risk_arbitrage_row risk
-                  WHERE risk.is_deleted = 0
-                    AND risk.disposition IN ('gift_blocked','account_flagged','cluster_frozen')
-                    AND (CONCAT_WS('|', risk.cell1, risk.cell2, risk.cell3, risk.cell4, risk.cell5, risk.cell6)
-                           REGEXP CONCAT('U', LPAD(u.id, GREATEST(8, CHAR_LENGTH(CAST(u.id AS CHAR))), '0'), '([^0-9]|$)')
-                      OR CONCAT_WS('|', risk.cell1, risk.cell2, risk.cell3, risk.cell4, risk.cell5, risk.cell6)
-                           REGEXP CONCAT('U', LPAD(inviter.id, GREATEST(8, CHAR_LENGTH(CAST(inviter.id AS CHAR))), '0'), '([^0-9]|$)'))
-               ) OR EXISTS (
-                 SELECT 1
-                   FROM nx_admin_risk_arbitrage_row risk
-                   JOIN nx_admin_risk_multi_account_cluster risk_cluster
-                     ON risk_cluster.cluster_id = risk.cluster_id
-                    AND risk_cluster.is_deleted = 0
-                    AND risk_cluster.nodes_json IS NOT NULL
-                    AND JSON_VALID(risk_cluster.nodes_json) = 1
-                  WHERE risk.is_deleted = 0
-                    AND risk.disposition IN ('gift_blocked','account_flagged','cluster_frozen')
-                    AND (JSON_SEARCH(risk_cluster.nodes_json, 'one', CONCAT('U', LPAD(u.id, GREATEST(8, CHAR_LENGTH(CAST(u.id AS CHAR))), '0'))) IS NOT NULL
-                      OR JSON_SEARCH(risk_cluster.nodes_json, 'one', CONCAT('U', LPAD(inviter.id, GREATEST(8, CHAR_LENGTH(CAST(inviter.id AS CHAR))), '0'))) IS NOT NULL)
-               ) OR EXISTS (
-                 SELECT 1 FROM nx_admin_risk_multi_account_cluster cluster
-                  WHERE cluster.is_deleted = 0 AND cluster.status IN ('detected','flagged','frozen')
-                    AND cluster.nodes_json IS NOT NULL AND JSON_VALID(cluster.nodes_json) = 1
-                    AND (JSON_SEARCH(cluster.nodes_json, 'one', CONCAT('U', LPAD(u.id, GREATEST(8, CHAR_LENGTH(CAST(u.id AS CHAR))), '0'))) IS NOT NULL
-                      OR JSON_SEARCH(cluster.nodes_json, 'one', CONCAT('U', LPAD(inviter.id, GREATEST(8, CHAR_LENGTH(CAST(inviter.id AS CHAR))), '0'))) IS NOT NULL)
-               ) OR (#{holdRisky} = TRUE AND (
-                 EXISTS (
-                   SELECT 1 FROM nx_admin_risk_arbitrage_row review_risk
-                    WHERE review_risk.is_deleted = 0
-                      AND (CONCAT_WS('|', review_risk.cell1, review_risk.cell2, review_risk.cell3, review_risk.cell4, review_risk.cell5, review_risk.cell6)
-                             REGEXP CONCAT('U', LPAD(u.id, GREATEST(8, CHAR_LENGTH(CAST(u.id AS CHAR))), '0'), '([^0-9]|$)')
-                        OR CONCAT_WS('|', review_risk.cell1, review_risk.cell2, review_risk.cell3, review_risk.cell4, review_risk.cell5, review_risk.cell6)
-                             REGEXP CONCAT('U', LPAD(inviter.id, GREATEST(8, CHAR_LENGTH(CAST(inviter.id AS CHAR))), '0'), '([^0-9]|$)'))
-                 ) OR EXISTS (
-                   SELECT 1 FROM nx_admin_risk_multi_account_cluster review_cluster
-                    WHERE review_cluster.is_deleted = 0 AND review_cluster.status IN ('detected','flagged')
-                      AND review_cluster.nodes_json IS NOT NULL AND JSON_VALID(review_cluster.nodes_json) = 1
-                      AND (JSON_SEARCH(review_cluster.nodes_json, 'one', CONCAT('U', LPAD(u.id, GREATEST(8, CHAR_LENGTH(CAST(u.id AS CHAR))), '0'))) IS NOT NULL
-                        OR JSON_SEARCH(review_cluster.nodes_json, 'one', CONCAT('U', LPAD(inviter.id, GREATEST(8, CHAR_LENGTH(CAST(inviter.id AS CHAR))), '0'))) IS NOT NULL)
-                 )
-               )))
-            </script>
-            """)
-    long totalBlockedByK2(@Param("effectiveAt") LocalDateTime effectiveAt,
-                          @Param("effectiveUntil") LocalDateTime effectiveUntil,
-                          @Param("accountSandbox") int accountSandbox,
-                          @Param("holdRisky") boolean holdRisky);
     @Select("""
             SELECT s.settlement_no AS settlementNo, s.invited_user_id AS invitedUserId,
                    s.inviter_user_id AS inviterUserId, s.newcomer_usdt AS newcomerUsdt,
@@ -922,7 +780,9 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
                    s.settlement_no AS settlementNo, s.invited_user_id AS invitedUserId,
                    s.inviter_user_id AS inviterUserId, s.newcomer_usdt AS newcomerUsdt,
                    s.newcomer_nex AS newcomerNex, s.inviter_nex AS inviterNex,
-                   s.status AS status, s.created_at AS createdAt, s.`trigger` AS `trigger`
+                   s.status AS status, s.created_at AS createdAt, s.`trigger` AS `trigger`,
+                   CASE WHEN s.legs='LEGACY' AND s.inviter_user_id IS NOT NULL THEN 'BOTH'
+                        WHEN s.legs='LEGACY' THEN 'NEWCOMER' ELSE s.legs END AS legs
               FROM nx_referral_reward_settlement s
               JOIN nx_user invited ON invited.id=s.invited_user_id
               LEFT JOIN nx_user inviter ON inviter.id=s.inviter_user_id
@@ -989,13 +849,49 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
             SELECT u.id AS userId, u.created_at AS createdAt, COALESCE(u.sandbox,0) AS sandbox,
                    u.status AS status, u.is_deleted AS isDeleted,
                    EXISTS(SELECT 1 FROM nx_user_wallet w WHERE w.user_id=u.id AND w.is_deleted=0 AND w.sandbox=0) AS walletPresent,
-                   EXISTS(SELECT 1 FROM nx_referral_reward_settlement s WHERE s.invited_user_id=u.id AND s.is_deleted=0) AS settled,
+                   newcomer.id IS NOT NULL AS newcomerSettled,
+                   CASE WHEN invitation.id IS NOT NULL THEN TRUE WHEN inviter.id IS NOT NULL THEN FALSE END AS inviterSettled,
+                   COALESCE(newcomer.legs='LEGACY',FALSE) AS legacySettlement,
+                   newcomer.settlement_no AS giftSettlementNo,
                    (SELECT r.freeze_gift FROM nx_user_registration_origin r WHERE r.user_id=u.id) AS freezeGift
               FROM nx_user u
+              LEFT JOIN nx_user inviter ON inviter.id=u.sponsor_user_id AND inviter.id<>u.id AND inviter.sandbox=u.sandbox
+               AND inviter.status='ACTIVE' AND inviter.is_deleted=0
+               AND EXISTS (SELECT 1 FROM nx_user_wallet w WHERE w.user_id=inviter.id AND w.is_deleted=0 AND w.sandbox=u.sandbox)
+              LEFT JOIN nx_referral_reward_settlement newcomer ON newcomer.newcomer_occupied_user_id=u.id AND newcomer.is_deleted=0
+              LEFT JOIN nx_referral_reward_settlement invitation ON invitation.inviter_occupied_user_id=u.id AND invitation.is_deleted=0
              WHERE u.id=#{id} AND u.is_deleted=0 AND COALESCE(u.sandbox,0)=0
              LIMIT 1
             """)
     EligibilitySnapshot eligibilitySnapshot(@Param("id") long id);
+
+    @Select("""
+            SELECT u.created_at AS registeredAt, COALESCE(r.freeze_gift,0) AS freezeGift
+              FROM nx_user u LEFT JOIN nx_user_registration_origin r ON r.user_id=u.id
+             WHERE u.id=#{id} AND u.is_deleted=0 AND COALESCE(u.sandbox,0)=#{sandbox}
+            """)
+    WelcomeGiftSubject welcomeGiftSubject(@Param("id") long id, @Param("sandbox") int sandbox);
+
+    @Select("""
+            SELECT s.newcomer_usdt AS usdt, s.newcomer_nex AS nex, s.created_at AS settledAt, h.state AS holdState
+              FROM nx_referral_reward_settlement s
+              LEFT JOIN nx_registration_gift_hold h ON h.settlement_no=s.settlement_no AND h.user_id=#{id} AND h.sandbox=0
+             WHERE s.newcomer_occupied_user_id=#{id} AND s.is_deleted=0 AND s.status='SETTLED'
+            """)
+    WelcomeGiftFact welcomeGiftFact(@Param("id") long id);
+
+    @Select("""
+            SELECT s.newcomer_usdt AS usdt, s.newcomer_nex AS nex, s.created_at AS settledAt, h.state AS holdState
+              FROM nx_h8_sandbox_referral_settlement s
+              LEFT JOIN nx_registration_gift_hold h ON h.settlement_no=s.settlement_no AND h.user_id=#{id}
+               AND h.sandbox=1 AND h.run_id=#{runId}
+             WHERE s.invited_user_id=#{id} AND s.is_deleted=0 AND s.status='SETTLED' AND s.run_id=#{runId}
+               AND s.source='mock' AND s.source_environment='SANDBOX'
+            """)
+    WelcomeGiftFact sandboxWelcomeGiftFact(@Param("id") long id, @Param("runId") String runId);
+
+    record WelcomeGiftSubject(LocalDateTime registeredAt, boolean freezeGift) { }
+    record WelcomeGiftFact(BigDecimal usdt, BigDecimal nex, LocalDateTime settledAt, String holdState) { }
 
     /** Read-only release mirror: per-hold settlement lock mode, no FOR UPDATE/release write. */
     @Select("""
@@ -1021,7 +917,8 @@ public interface ReferralRewardMapper extends BaseMapper<Object> {
     long firstPaidOrderCount(@Param("id") long id);
 
     record EligibilitySnapshot(Long userId, LocalDateTime createdAt, Integer sandbox, String status,
-                               Integer isDeleted, Boolean walletPresent, Boolean settled, Boolean freezeGift) { }
+                               Integer isDeleted, Boolean walletPresent, boolean newcomerSettled, Boolean inviterSettled,
+                               boolean legacySettlement, String giftSettlementNo, Boolean freezeGift) { }
 
     record ReferralRow(Long invitedUserId, Long inviterUserId) {}
     record K2GiftBlock(String clusterId, String hitSource, String riskRowId, String disposition) {}

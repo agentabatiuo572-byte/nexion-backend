@@ -37,6 +37,21 @@ public class H8RewardParamApproval {
                 && OpsReferralRewardService.AUTO_SETTLE_PARAM.equals(values.get("key"));
     }
 
+    public static String delayName(String key) {
+        return switch (key) {
+            case OpsReferralRewardService.NEWCOMER_DELAY_PARAM -> "新人礼到账时效";
+            case OpsReferralRewardService.INVITER_DELAY_PARAM -> "邀请奖励到账时效";
+            default -> null;
+        };
+    }
+
+    public static String displayName(AuditReplayCommand command) {
+        if (opensAutoSettlement(command)) return "新人礼与邀请奖励自动结算";
+        return supports(command) && command.params() != null
+                && command.params().get("values") instanceof Map<?, ?> values && values.get("key") instanceof String key
+                ? delayName(key) : null;
+    }
+
     public boolean canPropose(AuditReplayCommand command) {
         return supports(command) && hasAuthority(SecurityContextHolder.getContext().getAuthentication(), MAKER_AUTHORITY);
     }

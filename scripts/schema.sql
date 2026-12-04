@@ -5499,6 +5499,11 @@ CREATE TABLE IF NOT EXISTS nx_referral_reward_settlement (
   settlement_no VARCHAR(96) NOT NULL,
   invited_user_id BIGINT NOT NULL,
   inviter_user_id BIGINT NULL,
+  legs VARCHAR(12) NOT NULL DEFAULT 'LEGACY',
+  newcomer_occupied_user_id BIGINT GENERATED ALWAYS AS
+    (CASE WHEN legs IN ('LEGACY','BOTH','NEWCOMER') THEN invited_user_id END) STORED,
+  inviter_occupied_user_id BIGINT GENERATED ALWAYS AS
+    (CASE WHEN legs IN ('BOTH','INVITER') OR (legs='LEGACY' AND inviter_user_id IS NOT NULL) THEN invited_user_id END) STORED,
   newcomer_usdt DECIMAL(18,6) NOT NULL DEFAULT 0,
   newcomer_nex DECIMAL(18,6) NOT NULL DEFAULT 0,
   inviter_nex DECIMAL(18,6) NOT NULL DEFAULT 0,
@@ -5511,9 +5516,15 @@ CREATE TABLE IF NOT EXISTS nx_referral_reward_settlement (
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   is_deleted TINYINT NOT NULL DEFAULT 0,
-  UNIQUE KEY uk_referral_reward_invited (invited_user_id),
+  UNIQUE KEY uk_h8_reward_newcomer (newcomer_occupied_user_id),
+  UNIQUE KEY uk_h8_reward_inviter (inviter_occupied_user_id),
+  KEY idx_h8_reward_invited (invited_user_id),
   UNIQUE KEY uk_referral_reward_no (settlement_no),
-  KEY idx_referral_reward_inviter (inviter_user_id, created_at)
+  KEY idx_referral_reward_inviter (inviter_user_id, created_at),
+  CONSTRAINT chk_h8_reward_legs CHECK (legs = 'LEGACY'
+    OR (legs = 'NEWCOMER' AND inviter_user_id IS NULL AND inviter_nex = 0)
+    OR (legs = 'BOTH' AND inviter_user_id IS NOT NULL)
+    OR (legs = 'INVITER' AND inviter_user_id IS NOT NULL AND newcomer_usdt = 0 AND newcomer_nex = 0))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 SET @sql = IF((SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'nx_referral_reward_settlement' AND COLUMN_NAME = 'lock_mode') = 0,

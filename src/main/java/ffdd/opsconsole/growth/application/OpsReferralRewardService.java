@@ -5,6 +5,7 @@ import ffdd.opsconsole.growth.dto.ReferralRewardParamUpdateRequest;
 import ffdd.opsconsole.growth.dto.AcceptanceSandboxReferralSettlementRequest;
 import ffdd.opsconsole.growth.dto.ReferralSettlementRunRequest;
 import ffdd.opsconsole.growth.domain.ReferralRewardPublicConfigView;
+import ffdd.opsconsole.growth.domain.WelcomeGiftStatus;
 import ffdd.opsconsole.growth.mapper.ReferralRewardMapper;
 import ffdd.opsconsole.growth.facade.GrowthRhythmSnapshot;
 import ffdd.opsconsole.finance.application.EarningsReleaseService;
@@ -55,9 +56,11 @@ public class OpsReferralRewardService {
     private static final String VERSION_KEY = "K.rewards.referral.version";
     private static final String ENABLED_KEY = "K.rewards.referral.enabled";
     static final String AUTO_SETTLE_PARAM = "autoSettle.enabled";
-    private static final int AUTO_MIN_AGE_HOURS = 24;
+    static final String NEWCOMER_DELAY_PARAM = "newcomer.delayHours";
+    static final String INVITER_DELAY_PARAM = "inviter.delayHours";
+    private static final String FREEZE_GIFT_KEY = "auth.risk.h5_freeze_newcomer_gift";
     private static final int AUTO_BATCH_LIMIT = 100;
-    private static final String AUTO_REASON = "系统自动结算注册满 24 小时且符合资格的新人礼与邀请奖励";
+    private static final String AUTO_REASON = "系统自动结算到时效且符合资格的新人礼与邀请奖励";
     static final String REWARD_DISABLED = "REFERRAL_REWARD_DISABLED";
     private static final Set<String> COVERAGE_BLOCKS = Set.of(
             "B1_COVERAGE_DATA_UNAVAILABLE", "B1_COVERAGE_BELOW_REDLINE");
@@ -70,6 +73,8 @@ public class OpsReferralRewardService {
     private static final Map<String, String> STORAGE_KEYS = Map.of(
             "enabled", ENABLED_KEY,
             AUTO_SETTLE_PARAM, "K.rewards.referral.autoSettle.enabled",
+            NEWCOMER_DELAY_PARAM, "K.rewards.welcomeGift.delayHours",
+            INVITER_DELAY_PARAM, "K.rewards.inviterReward.delayHours",
             "newcomer.usdt", "K.rewards.welcomeGift.usdtAmount",
             "newcomer.nex", "K.rewards.welcomeGift.nexAmount",
             "newcomer.lockMode", "K.rewards.welcomeGift.lockMode",
@@ -79,6 +84,7 @@ public class OpsReferralRewardService {
     private static final Map<String, String> SAFE_DEFAULTS = Map.of(
             "enabled", "false",
             AUTO_SETTLE_PARAM, "false",
+            NEWCOMER_DELAY_PARAM, "0", INVITER_DELAY_PARAM, "0",
             "newcomer.usdt", "0", "newcomer.nex", "0",
             "newcomer.lockMode", "risk_bucket", "inviter.nex", "0");
     private static final Set<String> PARAMS = STORAGE_KEYS.keySet();
@@ -97,10 +103,12 @@ public class OpsReferralRewardService {
     private final H8AcceptanceSandboxCommandService sandboxCommands;
     private final H8AcceptanceSandboxAuditService sandboxAudit;
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Map<String, Object> overview() {
         return overview(null, 20);
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Map<String, Object> overview(Long cursor, Integer requestedPageSize) {
         requireProductionH8UnavailableInStrictSandbox("H8_PRODUCTION_OVERVIEW_FORBIDDEN_IN_SANDBOX");
         if (cursor != null && cursor <= 0) {
@@ -113,6 +121,7 @@ public class OpsReferralRewardService {
         PARAMS.stream().sorted().forEach(key -> params.put(key, switch (key) {
             case "enabled" -> referralEnabled();
             case AUTO_SETTLE_PARAM -> autoEnabled;
+            case NEWCOMER_DELAY_PARAM, INVITER_DELAY_PARAM -> delayHours(key);
             case "newcomer.lockMode" -> lockMode();
             default -> amount(key);
         }));
@@ -123,7 +132,6 @@ public class OpsReferralRewardService {
         long currentVersion = version(config.activeValue(VERSION_KEY).orElse("1"));
         String snapshotHash = rewardSnapshotHash(
                 currentVersion, enabled, effectiveAt, currentLockMode, effectiveRewards);
-        boolean holdRisky = "risk_bucket".equals(currentLockMode);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("params", params);
         result.put("enabled", enabled);
@@ -136,22 +144,22 @@ public class OpsReferralRewardService {
                 "inviter.nex", effectiveRewards.inviterNex()));
         List<PriorPolicy> priorPolicies = priorPolicies();
         var pending = pendingCounts(enabled, effectiveAt, effectiveRewards, currentLockMode, priorPolicies, accountSandbox);
-        long blockedByK2 = 0L;
-        if (enabled && hasPositiveRewards(effectiveRewards)) {
-            blockedByK2 = mapper.totalBlockedByK2(effectiveAt, null, accountSandbox, holdRisky);
-        }
-        for (PriorPolicy prior : priorPolicies) {
-            if (!hasPositiveRewards(prior.rewards())) continue;
-            boolean priorHoldRisky = "risk_bucket".equals(prior.lockMode());
-            blockedByK2 += mapper.totalBlockedByK2(prior.effectiveAt(), prior.effectiveUntil(), accountSandbox, priorHoldRisky);
-        }
+        long blockedByK2 = rewardCohorts(enabled, effectiveAt, effectiveRewards, currentLockMode, priorPolicies).stream()
+                .mapToLong(cohort -> mapper.blockedRewardCandidates(cohort.effectiveAt(), cohort.effectiveUntil(),
+                        accountSandbox, "risk_bucket".equals(cohort.lockMode()), hasNewcomerReward(cohort.rewards())))
+                .sum();
         result.put("pending", pending.pending());
         Map<String, Object> automatic = new LinkedHashMap<>();
-        automatic.put("minAgeHours", AUTO_MIN_AGE_HOURS);
-        automatic.put("pendingObserving", pending.observing());
+        automatic.put("minAgeHours", 24);
+        automatic.put("pendingObserving", 0);
         automatic.put("lastRun", lastAutoSettlementRun());
         result.put("autoSettle", automatic);
-        result.put("settled", mapper.totalSettled(accountSandbox));
+        result.put("freezeGiftOnRegistration", freezeGiftOnRegistration());
+        var done = mapper.settledRewardCounts(accountSandbox);
+        result.put("settled", done.people());
+        result.put("legs", Map.of(
+                "newcomer", Map.of("pending", pending.newcomerPending(), "waiting", pending.newcomerWaiting(), "settled", done.newcomer()),
+                "inviter", Map.of("pending", pending.inviterPending(), "waiting", pending.inviterWaiting(), "settled", done.inviter())));
         result.put("blockedByK2", blockedByK2);
         List<Map<String, Object>> queried = mapper.recentSettlementsPage(accountSandbox, cursor, pageSize + 1);
         List<Map<String, Object>> fetched = queried == null ? List.of() : queried;
@@ -202,24 +210,15 @@ public class OpsReferralRewardService {
         return result;
     }
 
-    private ReferralRewardMapper.PendingCounts pendingCounts(boolean enabled, LocalDateTime effectiveAt,
+    private ReferralRewardMapper.RewardCounts pendingCounts(boolean enabled, LocalDateTime effectiveAt,
             EffectiveRewards rewards, String lockMode, List<PriorPolicy> policies, int accountSandbox) {
-        LocalDateTime cutoff = autoSettlementCutoff(clock.instant());
-        long pending = 0;
-        long observing = 0;
-        if (enabled && hasPositiveRewards(rewards)) {
-            var current = mapper.pendingCounts(effectiveAt, null, cutoff, accountSandbox, "risk_bucket".equals(lockMode));
-            pending = current.pending();
-            observing = current.observing();
+        RewardCutoffs cutoffs = timingCutoffs(clock.instant(), false);
+        var counts = new ReferralRewardMapper.RewardCounts(0, 0, 0, 0, 0);
+        for (PriorPolicy policy : rewardCohorts(enabled, effectiveAt, rewards, lockMode, policies)) {
+            counts = counts.add(mapper.rewardCounts(policy.effectiveAt(), policy.effectiveUntil(), accountSandbox,
+                    "risk_bucket".equals(policy.lockMode()), hasNewcomerReward(policy.rewards()), cutoffs.newcomer(), cutoffs.inviter()));
         }
-        for (PriorPolicy policy : policies) {
-            if (!hasPositiveRewards(policy.rewards())) continue;
-            var prior = mapper.pendingCounts(policy.effectiveAt(), policy.effectiveUntil(), cutoff, accountSandbox,
-                    "risk_bucket".equals(policy.lockMode()));
-            pending += prior.pending();
-            observing += prior.observing();
-        }
-        return new ReferralRewardMapper.PendingCounts(pending, observing);
+        return counts;
     }
 
     private Map<String, Object> lastAutoSettlementRun() {
@@ -235,74 +234,64 @@ public class OpsReferralRewardService {
     }
 
     /** Read-only preflight for one newbie; uses the same production qualification query as settlement, never writes. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Map<String, Object> settlementEligibility(Long invitedUserId) {
         requireProductionH8UnavailableInStrictSandbox("H8_PRODUCTION_SETTLEMENT_FORBIDDEN_IN_SANDBOX");
         if (invitedUserId == null || invitedUserId <= 0 || invitedUserId > 9_007_199_254_740_991L) {
             throw new BizException(422, "REFERRAL_REWARD_INVITED_USER_INVALID");
         }
-        boolean enabled = referralEnabled();
-        EffectiveRewards rewards = effectiveRewards();
-        boolean configReady = hasPositiveRewards(rewards);
-        List<PriorPolicy> priorPolicies = priorPolicies();
-        for (PriorPolicy prior : priorPolicies) {
-            if (hasPositiveRewards(prior.rewards())) { configReady = true; break; }
-        }
-        LocalDateTime effectiveAt = effectiveAtRequired();
-        boolean holdRisky = "risk_bucket".equals(lockMode());
-        ReferralRewardMapper.EligibilitySnapshot snapshot = mapper.eligibilitySnapshot(invitedUserId);
+        RewardSnapshot reward = rewardSnapshot();
+        var cohorts = rewardCohorts(reward.enabled(), reward.effectiveAt(), reward.rewards(), reward.lockMode(), priorPolicies());
+        var snapshot = mapper.eligibilitySnapshot(invitedUserId);
+        LocalDateTime registeredAt = snapshot == null ? null : snapshot.createdAt();
+        var policy = policyAt(cohorts, registeredAt);
+        boolean configReady = !cohorts.isEmpty();
+        boolean newcomerSettled = snapshot != null && snapshot.newcomerSettled();
+        Boolean inviterSettled = snapshot == null ? null : snapshot.inviterSettled();
+        boolean newcomerRemaining = policy != null && hasNewcomerReward(policy.rewards()) && !newcomerSettled;
+        boolean inviterRemaining = policy != null && Boolean.FALSE.equals(inviterSettled) && !snapshot.legacySettlement();
+        boolean settled = (newcomerSettled || Boolean.TRUE.equals(inviterSettled)) && !newcomerRemaining && !inviterRemaining;
+        var pending = snapshot == null || !reward.enabled() ? null : firstCandidate(cohorts, 0, invitedUserId, false);
+        var riskScope = snapshot == null || !reward.enabled() || pending != null
+                ? pending : firstCandidate(cohorts, 0, invitedUserId, true);
+        var legsToSettle = new java.util.ArrayList<String>(2);
+        if (pending != null && pending.candidate().newcomerDue()) legsToSettle.add("NEWCOMER");
+        if (pending != null && pending.candidate().inviterDue()) legsToSettle.add("INVITER");
+        Boolean riskBlocked = riskScope == null ? null : pending == null;
+        boolean freezeGift = snapshot != null && Boolean.TRUE.equals(snapshot.freezeGift());
+        var releaseHolds = snapshot == null ? List.<ReferralRewardMapper.GiftHold>of() : mapper.releaseCandidates(invitedUserId);
+        boolean firstPaidOrder = snapshot != null && mapper.firstPaidOrderCount(invitedUserId) > 0;
+        boolean releasePossible = settled && freezeGift && firstPaidOrder && releaseHolds.stream().anyMatch(this::giftReleaseAllowed);
+
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("invitedUserId", invitedUserId);
-        result.put("effectiveAt", effectiveAt.atZone(DATABASE_ZONE).toOffsetDateTime().toString());
+        result.put("effectiveAt", reward.effectiveAt().atZone(DATABASE_ZONE).toOffsetDateTime().toString());
         result.put("configReady", configReady);
-        result.put("registeredAt", snapshot == null || snapshot.createdAt() == null ? null
-                : snapshot.createdAt().atZone(DATABASE_ZONE).toOffsetDateTime().toString());
+        result.put("registeredAt", registeredAt == null ? null : registeredAt.atZone(DATABASE_ZONE).toOffsetDateTime().toString());
         result.put("walletPresent", snapshot == null ? null : Boolean.TRUE.equals(snapshot.walletPresent()));
-        result.put("settled", snapshot == null ? null : Boolean.TRUE.equals(snapshot.settled()));
+        result.put("settled", snapshot == null ? null : settled);
+        result.put("newcomerSettled", snapshot == null ? null : newcomerSettled);
+        result.put("inviterSettled", inviterSettled);
+        result.put("legsToSettle", legsToSettle);
+        result.put("giftSettlementNo", snapshot == null ? null : snapshot.giftSettlementNo());
         result.put("freezeGift", snapshot == null ? null : snapshot.freezeGift());
-        List<ReferralRewardMapper.GiftHold> releaseHolds = snapshot == null
-                ? List.of() : mapper.releaseCandidates(invitedUserId);
-        long firstPaidOrder = snapshot == null ? 0L : mapper.firstPaidOrderCount(invitedUserId);
         result.put("frozenGiftCount", snapshot == null ? null : releaseHolds.size());
-        result.put("firstPaidOrder", snapshot == null ? null : firstPaidOrder > 0);
-        boolean activeAccount = snapshot != null && "ACTIVE".equalsIgnoreCase(snapshot.status())
-                && !Integer.valueOf(1).equals(snapshot.isDeleted());
-        boolean currentPayable = enabled && hasPositiveRewards(rewards);
-        List<ReferralRewardMapper.ReferralRow> pending = snapshot == null || !currentPayable ? List.of()
-                : mapper.findPendingReferrals(effectiveAt, "PRODUCTION", 0, holdRisky, 1, invitedUserId);
-        List<ReferralRewardMapper.ReferralRow> riskScope = snapshot == null || !currentPayable ? List.of()
-                : mapper.findSettlementScopeCandidates(effectiveAt, null, "PRODUCTION", 0, 1, invitedUserId);
-        for (PriorPolicy prior : priorPolicies) {
-            if (!hasPositiveRewards(prior.rewards())) continue;
-            boolean priorHoldRisky = "risk_bucket".equals(prior.lockMode());
-            if (snapshot != null && pending.isEmpty()) {
-                pending = mapper.findPriorPendingReferrals(prior.effectiveAt(), prior.effectiveUntil(),
-                        "PRODUCTION", 0, priorHoldRisky, 1, invitedUserId);
-            }
-            if (snapshot != null && riskScope.isEmpty()) {
-                riskScope = mapper.findSettlementScopeCandidates(prior.effectiveAt(), prior.effectiveUntil(),
-                        "PRODUCTION", 0, 1, invitedUserId);
-            }
-        }
-        boolean candidate = enabled && configReady && !pending.isEmpty();
-        Boolean riskBlocked = enabled && configReady && !riskScope.isEmpty() ? !candidate : null;
+        result.put("firstPaidOrder", snapshot == null ? null : firstPaidOrder);
         result.put("riskBlocked", riskBlocked);
-        boolean freezeGift = Boolean.TRUE.equals(snapshot == null ? null : snapshot.freezeGift());
-        boolean settled = snapshot != null && Boolean.TRUE.equals(snapshot.settled());
-        boolean releasePossible = settled && freezeGift && firstPaidOrder > 0 && releaseHolds.stream()
-                .anyMatch(this::giftReleaseAllowed);
-        result.put("eligible", candidate);
-        result.put("willFreeze", candidate && freezeGift);
+        result.put("eligible", pending != null);
+        result.put("willFreeze", freezeGift && legsToSettle.contains("NEWCOMER"));
         result.put("releasePossible", releasePossible);
         String reason;
-        if (!enabled) reason = "DISABLED";
+        if (!reward.enabled()) reason = "DISABLED";
         else if (!configReady) reason = "NOT_CONFIGURED";
         else if (snapshot == null) reason = "USER_NOT_FOUND";
-        else if (!activeAccount) reason = "USER_NOT_ACTIVE";
-        else if (!candidate && (snapshot.createdAt() == null || snapshot.createdAt().isBefore(effectiveAt))) reason = "REGISTERED_BEFORE_EFFECTIVE_AT";
-        else if (!Boolean.TRUE.equals(snapshot.walletPresent())) reason = "WALLET_MISSING";
+        else if (!"ACTIVE".equals(snapshot.status())) reason = "USER_NOT_ACTIVE";
+        else if (pending == null && (registeredAt == null || policy == null && registeredAt.isBefore(reward.effectiveAt()))) {
+            reason = "REGISTERED_BEFORE_EFFECTIVE_AT";
+        } else if (!Boolean.TRUE.equals(snapshot.walletPresent())) reason = "WALLET_MISSING";
         else if (Boolean.TRUE.equals(riskBlocked)) reason = "RISK_BLOCKED";
         else if (settled) reason = releasePossible ? "ALREADY_SETTLED_GIFT_RELEASABLE" : "ALREADY_SETTLED";
-        else if (candidate) reason = "ELIGIBLE";
+        else if (pending != null) reason = "ELIGIBLE";
         else reason = "NOT_ELIGIBLE";
         result.put("reason", reason);
         return result;
@@ -315,37 +304,43 @@ public class OpsReferralRewardService {
         requireProductionH8UnavailableInStrictSandbox("H8_PRODUCTION_SETTLEMENT_FORBIDDEN_IN_SANDBOX");
         RewardSnapshot snapshot = rewardSnapshot();
         requireApprovedSnapshot(request, snapshot);
-        EffectiveRewards rewards = snapshot.rewards();
-        String before = "发起时奖励设置 v" + snapshot.h8Version() + " · 第 " + rewards.rhythmMonth() + " 个月";
+        String before = "发起时奖励设置 v" + snapshot.h8Version() + " · 第 " + snapshot.rewards().rhythmMonth() + " 个月";
         if (invitedUserId == null) {
-            return new SettlementProposalReview(before, "最多结算 " + request.limit() + " 条；按各人生效区间的金额");
+            return new SettlementProposalReview(before, "最多结算 " + request.limit() + " 人，按各自政策段尚未发放的奖励执行");
         }
         String scope = "新人 " + invitedUserId;
-        if (snapshot.enabled() && hasPositiveRewards(rewards)) {
-            var pending = mapper.findPendingReferrals(snapshot.effectiveAt(), SETTLEMENT_ENVIRONMENT,
-                    canonicalAccountSandbox(), "risk_bucket".equals(snapshot.lockMode()), 1, invitedUserId);
-            if (!pending.isEmpty()) {
-                String inviter = pending.get(0).inviterUserId() == null ? "无符合资格的邀请人，不发邀请奖励"
-                        : "邀请人 " + rewards.inviterNex().stripTrailingZeros().toPlainString() + " UVT";
-                return new SettlementProposalReview(before, "仅结算" + scope + " · 新人礼 "
-                        + giftAmountText(rewards.newcomerUsdt(), rewards.newcomerNex()) + " · " + inviter);
+        var cohorts = rewardCohorts(snapshot.enabled(), snapshot.effectiveAt(),
+                snapshot.rewards(), snapshot.lockMode(), priorPolicies());
+        var pending = snapshot.enabled() ? firstCandidate(cohorts, canonicalAccountSandbox(), invitedUserId, false) : null;
+        if (pending != null) {
+            EffectiveRewards amounts = pending.cohort().rewards();
+            var components = new java.util.ArrayList<String>(2);
+            if (pending.candidate().newcomerDue()) {
+                components.add("新人礼 " + giftAmountText(amounts.newcomerUsdt(), amounts.newcomerNex()));
             }
+            if (pending.candidate().inviterDue()) components.add("邀请奖励 " + amounts.inviterNex().stripTrailingZeros().toPlainString() + " UVT");
+            return new SettlementProposalReview(before, "为" + scope + "结算 " + String.join(" · ", components));
         }
-        var eligibility = mapper.eligibilitySnapshot(invitedUserId);
-        if (snapshot.enabled() && eligibility != null && Boolean.TRUE.equals(eligibility.settled())) {
+        var eligibility = settlementEligibility(invitedUserId);
+        if (snapshot.enabled() && Boolean.TRUE.equals(eligibility.get("settled"))) {
+            var holds = mapper.releaseCandidates(invitedUserId).stream().filter(this::giftReleaseAllowed).toList();
             String amount = "金额暂无法确认";
-            if (Boolean.TRUE.equals(eligibility.freezeGift()) && mapper.firstPaidOrderCount(invitedUserId) > 0) {
-                var holds = mapper.releaseCandidates(invitedUserId).stream().filter(this::giftReleaseAllowed).toList();
-                if (!holds.isEmpty() && holds.stream().allMatch(hold -> hold.usdt() != null && hold.nex() != null)) {
-                    BigDecimal usdt = holds.stream().map(ReferralRewardMapper.GiftHold::usdt).reduce(BigDecimal.ZERO, BigDecimal::add);
-                    BigDecimal nex = holds.stream().map(ReferralRewardMapper.GiftHold::nex).reduce(BigDecimal.ZERO, BigDecimal::add);
-                    amount = giftAmountText(usdt, nex);
-                }
+            if (!holds.isEmpty() && Boolean.TRUE.equals(eligibility.get("firstPaidOrder"))) {
+                BigDecimal usdt = holds.stream().map(ReferralRewardMapper.GiftHold::usdt).reduce(BigDecimal.ZERO, BigDecimal::add);
+                BigDecimal nex = holds.stream().map(ReferralRewardMapper.GiftHold::nex).reduce(BigDecimal.ZERO, BigDecimal::add);
+                amount = giftAmountText(usdt, nex);
             }
             return new SettlementProposalReview(before + " · " + scope + "已结算",
                     "符合解冻条件时，仅按原冻结金额解冻 · " + amount);
         }
-        return new SettlementProposalReview(before, "仅结算" + scope + "；符合资格时按各人生效区间的金额");
+        return new SettlementProposalReview(before, "仅结算" + scope + "符合资格且尚未发放的奖励");
+    }
+
+    private PriorPolicy policyAt(List<PriorPolicy> cohorts, LocalDateTime registeredAt) {
+        if (registeredAt == null) return null;
+        return cohorts.stream().filter(policy -> !registeredAt.isBefore(policy.effectiveAt())
+                        && (policy.effectiveUntil() == null || registeredAt.isBefore(policy.effectiveUntil())))
+                .findFirst().orElse(null);
     }
 
     private boolean giftReleaseAllowed(ReferralRewardMapper.GiftHold hold) {
@@ -405,6 +400,14 @@ public class OpsReferralRewardService {
      * 任一配置或 H1 节奏不可用时沿用现有 fail-closed 异常，不回退到原型常量。
      */
     public ReferralRewardPublicConfigView publicConfig() {
+        return publicConfig(false);
+    }
+
+    public ReferralRewardPublicConfigView publicConfigWithTiming() {
+        return publicConfig(true);
+    }
+
+    private ReferralRewardPublicConfigView publicConfig(boolean includeTiming) {
         EffectiveRewards rewards = effectiveRewards();
         boolean enabled = referralEnabled();
         BigDecimal newcomerUsdt = enabled ? rewards.newcomerUsdt() : BigDecimal.ZERO;
@@ -413,8 +416,9 @@ public class OpsReferralRewardService {
         return new ReferralRewardPublicConfigView(
                 enabled,
                 new ReferralRewardPublicConfigView.WelcomeGift(
-                        lockMode(), newcomerUsdt, newcomerNex),
-                new ReferralRewardPublicConfigView.InviterReward(inviterNex),
+                        lockMode(), newcomerUsdt, newcomerNex,
+                        includeTiming ? delayHours(NEWCOMER_DELAY_PARAM) : 0, !includeTiming || freezeGiftOnRegistration()),
+                new ReferralRewardPublicConfigView.InviterReward(inviterNex, includeTiming ? delayHours(INVITER_DELAY_PARAM) : 0),
                 rewards.rhythmMonth(),
                 rewards.newcomerMultiplier(),
                 rewards.inviterMultiplier(),
@@ -422,7 +426,7 @@ public class OpsReferralRewardService {
                 List.of(
                         "nx_config_item:K.rewards.*",
                         "nx_config_item:growth.phase.month.*",
-                        "nx_user.sponsor_user_id"));
+                        "nx_user.sponsor_user_id"), includeTiming && autoSettlementEnabled());
     }
 
     @Transactional
@@ -462,8 +466,18 @@ public class OpsReferralRewardService {
             return new H8ParamReview(H8RewardParamApproval.TARGET, "开启自动结算",
                     "自动结算已关闭，配置版本 " + currentVersion,
                     String.format(java.util.Locale.US,
-                            "自动结算已开启，配置版本 %d。发起时待结算 %,d 位。奖励启用时，预计约 10 分钟一轮，处理注册满 24 小时且仍符合条件的新人。",
-                            Math.addExact(currentVersion, 1L), pending));
+                            "自动结算已开启，配置版本 %d。发起时待结算 %,d 位。奖励启用时，新人礼%s，邀请奖励%s。没发成的由约 10 分钟一轮的任务处理，仍要符合条件。",
+                            Math.addExact(currentVersion, 1L), pending, timingText(delayHours(NEWCOMER_DELAY_PARAM)),
+                            timingText(delayHours(INVITER_DELAY_PARAM))));
+        }
+        if (isDelayParam(key)) {
+            requireHealthyCoverage();
+            String label = H8RewardParamApproval.delayName(key);
+            String reward = NEWCOMER_DELAY_PARAM.equals(key) ? "新人礼" : "邀请奖励";
+            return new H8ParamReview(H8RewardParamApproval.TARGET, "缩短" + label,
+                    label + "：" + timingText(parseDelayHours(before)) + "，配置版本 " + currentVersion,
+                    label + "：" + timingText(parseDelayHours(value)) + "，配置版本 " + Math.addExact(currentVersion, 1L)
+                            + "。还没发的" + reward + "按新时效算，仍要符合条件。");
         }
         EffectiveRewards proposed = effectiveRewards(key, value);
         requireHealthyCoverage();
@@ -548,7 +562,9 @@ public class OpsReferralRewardService {
                             return unchanged;
                         }
                         boolean changingAutomatic = AUTO_SETTLE_PARAM.equals(paramKey);
-                        EffectiveRewards appliedRewards = approved && !changingAutomatic
+                        boolean changingDelay = isDelayParam(paramKey);
+                        boolean changingPolicy = !changingAutomatic && !changingDelay;
+                        EffectiveRewards appliedRewards = approved && changingPolicy
                                 ? effectiveRewards(paramKey, value) : null;
                         Map<String, Object> coverageEvidence;
                         if (amplification) {
@@ -560,14 +576,15 @@ public class OpsReferralRewardService {
                         }
                         long nextVersion = Math.addExact(currentVersion, 1L);
                         Long pendingBeforePolicyChange = null;
-                        if (!changingAutomatic) {
+                        if (changingPolicy) {
                             Instant policyChangeAt = clock.instant();
                             boolean hasEffectiveAt = config.activeValue(EFFECTIVE_AT_KEY).isPresent();
                             // Even if temporarily no one qualifies, keep a sealed positive policy for its cohort.
                             LocalDateTime priorEffectiveAt = hasEffectiveAt ? effectiveAtRequired() : null;
-                            if (hasEffectiveAt && referralEnabled() && hasPositiveRewards(effectiveRewards())) {
-                                pendingBeforePolicyChange = mapper.totalPendingBefore(priorEffectiveAt,
-                                        LocalDateTime.ofInstant(policyChangeAt, DATABASE_ZONE), 0, "risk_bucket".equals(lockMode()));
+                            if (hasEffectiveAt && referralEnabled()) {
+                                var stop = LocalDateTime.ofInstant(policyChangeAt, DATABASE_ZONE);
+                                pendingBeforePolicyChange = mapper.rewardCounts(priorEffectiveAt, stop, 0,
+                                        "risk_bucket".equals(lockMode()), hasNewcomerReward(effectiveRewards()), stop, stop).pending();
                                 storePriorPolicy(priorEffectiveAt, policyChangeAt);
                             }
                             boolean disabling = "enabled".equals(paramKey) && "false".equals(value);
@@ -579,7 +596,7 @@ public class OpsReferralRewardService {
                         }
                         config.upsertAdminValue(STORAGE_KEYS.get(paramKey), value,
                                 isBooleanParam(paramKey) ? "BOOLEAN"
-                                        : "newcomer.lockMode".equals(paramKey) ? "STRING" : "DECIMAL", "GROWTH_REFERRAL",
+                                        : changingDelay ? "NUMBER" : "newcomer.lockMode".equals(paramKey) ? "STRING" : "DECIMAL", "GROWTH_REFERRAL",
                                 "H8 邀请奖励真实发奖参数；" + reason);
                         config.upsertAdminValue(VERSION_KEY, String.valueOf(nextVersion), "NUMBER",
                                 "GROWTH_REFERRAL", "H8 referral reward configuration version");
@@ -606,6 +623,9 @@ public class OpsReferralRewardService {
                             action = opening ? "REFERRAL_REWARD_AUTO_SETTLEMENT_ENABLED" : "REFERRAL_REWARD_AUTO_SETTLEMENT_DISABLED";
                             detail.put("actionName", opening ? "开启自动结算" : "关闭自动结算");
                             if (opening) detail.put("approvalOperationId", A2ReplayContext.operationId());
+                        } else if (changingDelay) {
+                            detail.put("actionName", (amplification ? "缩短" : "延长") + H8RewardParamApproval.delayName(paramKey));
+                            if (approved) detail.put("approvalOperationId", A2ReplayContext.operationId());
                         }
                         audit(action, paramKey, operator, idempotencyKey, detail);
                         outbox.publish("REFERRAL_REWARD_PARAM", paramKey, "H8_REFERRAL_REWARD_PARAM_CHANGED",
@@ -668,7 +688,7 @@ public class OpsReferralRewardService {
                     hash((onlyInvitedUserId == null ? "" : onlyInvitedUserId + ":")
                             + limit + ":" + snapshot.hash() + ":" + reason), Map.class,
                     () -> settle(limit, reason, actor(request.operator()), idempotencyKey, snapshot,
-                            accountSandbox, onlyInvitedUserId, null).receipt(limit));
+                            accountSandbox, onlyInvitedUserId, manualCutoffs(), false).receipt(limit));
         } catch (RuntimeException ex) {
             Map<String, Object> riskEvidence = ex instanceof RiskBlockedReferralException blocked
                     ? blocked.evidence() : Map.of();
@@ -799,17 +819,32 @@ public class OpsReferralRewardService {
     }
 
     @Transactional(isolation = Isolation.SERIALIZABLE)
-    SettlementResult settleAutomaticBatch(LocalDateTime cutoff) {
+    SettlementResult settleAutomaticBatch(Instant roundTime) {
         requireRewardMutex();
-        if (!autoSettlementEnabled()) return new SettlementResult(0, 0, 0);
+        if (!autoSettlementEnabled()) return SettlementResult.empty();
         if (!referralEnabled()) throw new BizException(409, REWARD_DISABLED);
         String batchId = UUID.randomUUID().toString();
         return settle(AUTO_BATCH_LIMIT, AUTO_REASON, "SYSTEM", batchId, rewardSnapshot(),
-                canonicalAccountSandbox(), null, cutoff);
+                canonicalAccountSandbox(), null, timingCutoffs(roundTime, false), true);
     }
 
-    static LocalDateTime autoSettlementCutoff(Instant roundTime) {
-        return LocalDateTime.ofInstant(roundTime.minus(AUTO_MIN_AGE_HOURS, ChronoUnit.HOURS), DATABASE_ZONE);
+    @Transactional(isolation = Isolation.SERIALIZABLE)
+    public void settleImmediateReward(long invitedUserId) {
+        if (!automaticSettlementRuntime()) return;
+        requireRewardMutex();
+        if (!autoSettlementEnabled() || !referralEnabled()) return;
+        RewardCutoffs cutoffs = timingCutoffs(clock.instant(), true);
+        if (cutoffs.newcomer() == null && cutoffs.inviter() == null) return;
+        settle(1, AUTO_REASON, "SYSTEM", UUID.randomUUID().toString(), rewardSnapshot(), 0, invitedUserId, cutoffs, true);
+    }
+
+    private RewardCutoffs timingCutoffs(Instant base, boolean immediateOnly) {
+        int newcomerHours = delayHours(NEWCOMER_DELAY_PARAM);
+        int inviterHours = delayHours(INVITER_DELAY_PARAM);
+        return new RewardCutoffs(immediateOnly && newcomerHours != 0 ? null
+                        : LocalDateTime.ofInstant(base.minus(newcomerHours, ChronoUnit.HOURS), DATABASE_ZONE),
+                immediateOnly && inviterHours != 0 ? null
+                        : LocalDateTime.ofInstant(base.minus(inviterHours, ChronoUnit.HOURS), DATABASE_ZONE), false);
     }
 
     static boolean isCoverageBlock(String reason) {
@@ -839,111 +874,137 @@ public class OpsReferralRewardService {
     }
 
     private SettlementResult settle(
-            int limit,
-            String reason,
-            String operator,
-            String key,
-            RewardSnapshot snapshot,
-            int accountSandbox,
-            Long onlyInvitedUserId,
-            LocalDateTime autoCutoff) {
-        boolean automatic = autoCutoff != null;
-        if (!snapshot.enabled()) {
-            throw new BizException(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(), REWARD_DISABLED);
-        }
+            int limit, String reason, String operator, String key, RewardSnapshot snapshot,
+            int accountSandbox, Long onlyInvitedUserId, RewardCutoffs cutoffs, boolean automatic) {
+        if (!snapshot.enabled()) throw new BizException(409, REWARD_DISABLED);
         if (!automatic) requireHealthyCoverage();
-        LocalDateTime effectiveAt = snapshot.effectiveAt();
-        EffectiveRewards effectiveRewards = snapshot.rewards();
-        String lockMode = snapshot.lockMode();
-        boolean holdRisky = "risk_bucket".equals(lockMode);
-        List<ReferralRewardMapper.ReferralRow> currentPending = List.of();
-        if (hasPositiveRewards(effectiveRewards)) {
-            currentPending = automatic
-                    ? mapper.findPendingReferralsThrough(effectiveAt, SETTLEMENT_ENVIRONMENT, accountSandbox,
-                            holdRisky, limit, null, autoCutoff)
-                    : mapper.findPendingReferrals(effectiveAt, SETTLEMENT_ENVIRONMENT, accountSandbox,
-                            holdRisky, limit, onlyInvitedUserId);
-        }
-        List<PriorPolicy> priorPolicies = priorPolicies();
-        java.util.LinkedHashMap<PriorPolicy, List<ReferralRewardMapper.ReferralRow>> priorRows = new java.util.LinkedHashMap<>();
-        int remaining = Math.max(0, limit - currentPending.size());
-        for (PriorPolicy prior : priorPolicies) {
-            if (remaining <= 0) break;
-            if (!hasPositiveRewards(prior.rewards())) continue;
-            boolean priorHoldRisky = "risk_bucket".equals(prior.lockMode());
-            List<ReferralRewardMapper.ReferralRow> rows = automatic
-                    ? mapper.findPriorPendingReferralsThrough(prior.effectiveAt(), prior.effectiveUntil(),
-                            SETTLEMENT_ENVIRONMENT, accountSandbox, priorHoldRisky, remaining, null, autoCutoff)
-                    : mapper.findPriorPendingReferrals(prior.effectiveAt(), prior.effectiveUntil(),
-                            SETTLEMENT_ENVIRONMENT, accountSandbox, priorHoldRisky, remaining, onlyInvitedUserId);
+
+        List<PriorPolicy> cohorts = rewardCohorts(true, snapshot.effectiveAt(),
+                snapshot.rewards(), snapshot.lockMode(), priorPolicies());
+        var selected = new LinkedHashMap<PriorPolicy, List<ReferralRewardMapper.RewardCandidate>>();
+        int remaining = limit;
+        for (PriorPolicy cohort : cohorts) {
+            if (remaining == 0) break;
+            var rows = candidates(cohort, accountSandbox, cutoffs, onlyInvitedUserId, remaining, false);
             if (rows.isEmpty()) continue;
-            priorRows.put(prior, rows);
+            selected.put(cohort, rows);
             remaining -= rows.size();
         }
-        if (onlyInvitedUserId != null && currentPending.isEmpty() && priorRows.isEmpty()) {
-            if (Boolean.TRUE.equals(mapper.freezeNewcomer(onlyInvitedUserId))) {
+        if (selected.isEmpty() && automatic) return SettlementResult.empty();
+        if (selected.isEmpty() && onlyInvitedUserId != null) {
+            var unsettled = firstCandidate(cohorts, accountSandbox, onlyInvitedUserId, true);
+            if (unsettled == null && Boolean.TRUE.equals(mapper.freezeNewcomer(onlyInvitedUserId))) {
+                var holds = mapper.releaseCandidates(onlyInvitedUserId);
                 int released = releasePurchasedGifts(onlyInvitedUserId);
-                if (released > 0) return new SettlementResult(0, 0, released);
+                if (released > 0) return new SettlementResult(List.of(), 0, released, holds.get(0).settlementNo());
             }
-            Map<String, Object> riskEvidence = riskBlockedEvidence(
-                    onlyInvitedUserId, effectiveAt, effectiveRewards, priorPolicies, accountSandbox);
+            Map<String, Object> riskEvidence = riskBlockedEvidence(unsettled);
             if (riskEvidence != null) throw new RiskBlockedReferralException(riskEvidence);
             throw new BizException(409, "REFERRAL_REWARD_USER_NOT_ELIGIBLE_OR_SETTLED");
         }
-        if (automatic) {
-            if (currentPending.isEmpty() && priorRows.isEmpty()) return new SettlementResult(0, 0, 0);
-            requireHealthyCoverage();
+        if (automatic) requireHealthyCoverage();
+
+        var paid = new java.util.ArrayList<SettledReward>();
+        int skipped = 0;
+        int priorSettled = 0;
+        int priorSkipped = 0;
+        for (var entry : selected.entrySet()) {
+            PriorPolicy cohort = entry.getKey();
+            boolean prior = cohort.effectiveUntil() != null;
+            int added = 0;
+            for (var row : entry.getValue()) {
+                var settlement = settleReward(row, cohort, reason, operator, key, accountSandbox, automatic);
+                if (settlement == null) {
+                    if (!automatic && onlyInvitedUserId != null) {
+                        throw new BizException(409, "REFERRAL_REWARD_USER_NOT_ELIGIBLE_OR_SETTLED");
+                    }
+                    skipped++;
+                    if (prior) priorSkipped++;
+                    continue;
+                }
+                paid.add(settlement);
+                added++;
+            }
+            if (prior) priorSettled += added;
         }
-        String configSnapshot = snapshotText(effectiveRewards, lockMode);
-        SettleCount currentCount = settleRows(currentPending, effectiveAt, effectiveRewards, lockMode, configSnapshot,
-                "CURRENT", reason, operator, key, accountSandbox, holdRisky, onlyInvitedUserId, automatic);
-        SettleCount priorCount = new SettleCount(0, 0);
-        for (java.util.Map.Entry<PriorPolicy, List<ReferralRewardMapper.ReferralRow>> priorEntry : priorRows.entrySet()) {
-            PriorPolicy prior = priorEntry.getKey();
-            String priorSnapshot = snapshotText(prior.rewards(), prior.lockMode());
-            SettleCount count = settleRows(priorEntry.getValue(), prior.effectiveAt(), prior.rewards(), prior.lockMode(), priorSnapshot,
-                    "PRIOR", reason, operator, key, accountSandbox, "risk_bucket".equals(prior.lockMode()),
-                    onlyInvitedUserId, automatic);
-            priorCount = new SettleCount(priorCount.settled() + count.settled(), priorCount.skipped() + count.skipped());
-        }
-        int settled = currentCount.settled() + priorCount.settled();
-        int skipped = currentCount.skipped() + priorCount.skipped();
-        // Recompute from the wallet state written by this transaction. If the batch
-        // itself crosses B1 or makes UVT valuation unavailable, throwing here rolls
-        // back every settlement, wallet credit, ledger entry and audit in the batch.
+        // The registration hand-off has no batch or alert side effects when it cannot settle.
+        if (automatic && onlyInvitedUserId != null && paid.isEmpty()) return SettlementResult.empty();
         TreasuryCoverageSnapshot confirmedCoverage = requireHealthyCoverage();
         Map<String, Object> batchAudit = new LinkedHashMap<>();
         batchAudit.put("limit", limit);
-        batchAudit.put("settled", settled);
+        batchAudit.put("settled", paid.size());
         batchAudit.put("skipped", skipped);
+        batchAudit.put("settlements", paid);
         batchAudit.put("reason", reason);
-        batchAudit.put("lockMode", lockMode);
-        batchAudit.put("effectiveAt", effectiveAt);
+        batchAudit.put("lockMode", snapshot.lockMode());
+        batchAudit.put("effectiveAt", snapshot.effectiveAt());
         batchAudit.put("sourceEnvironment", SETTLEMENT_ENVIRONMENT);
         batchAudit.put("coverage", coverageDetail(confirmedCoverage));
-        if (!priorPolicies.isEmpty()) {
-            batchAudit.put("priorPolicyIntervals", priorPolicies.size());
-            batchAudit.put("priorCohortSettled", priorCount.settled());
-            batchAudit.put("priorCohortSkipped", priorCount.skipped());
+        if (cohorts.size() > 1) {
+            batchAudit.put("priorPolicyIntervals", cohorts.size() - 1);
+            batchAudit.put("priorCohortSettled", priorSettled);
+            batchAudit.put("priorCohortSkipped", priorSkipped);
         }
         if (onlyInvitedUserId != null) batchAudit.put("invitedUserId", onlyInvitedUserId);
         if (automatic) batchAudit.put("actionName", "自动结算新人礼与邀请奖励");
         settlementAudit(automatic ? "REFERRAL_REWARD_AUTO_SETTLEMENT_RUN" : "REFERRAL_REWARD_SETTLEMENT_RUN",
                 "batch", operator, key, batchAudit, automatic);
         Map<String, Object> completed = new LinkedHashMap<>(Map.of(
-                "limit", limit, "settled", settled, "skipped", skipped,
+                "limit", limit, "settled", paid.size(), "skipped", skipped,
                 "operator", operator, "idempotencyKey", key));
         if (onlyInvitedUserId != null) completed.put("invitedUserId", onlyInvitedUserId);
-        outbox.publish("REFERRAL_REWARD_SETTLEMENT", key, "H8_REFERRAL_REWARD_BATCH_COMPLETED",
-                completed);
-        return new SettlementResult(settled, skipped, 0);
+        outbox.publish("REFERRAL_REWARD_SETTLEMENT", key, "H8_REFERRAL_REWARD_BATCH_COMPLETED", completed);
+        return new SettlementResult(List.copyOf(paid), skipped, 0, null);
     }
 
-    record SettlementResult(int settled, int skipped, int released) {
-        Map<String, Object> receipt(int limit) {
-            return released > 0 ? Map.of("settled", settled, "skipped", skipped, "released", released, "limit", limit)
-                    : Map.of("settled", settled, "skipped", skipped, "limit", limit);
+    record SettledReward(String settlementNo, long invitedUserId, String legs,
+                         BigDecimal newcomerUsdt, BigDecimal newcomerNex, BigDecimal inviterNex) { }
+
+    record SettlementResult(List<SettledReward> rewards, int skipped, int released, String giftSettlementNo) {
+        static SettlementResult empty() {
+            return new SettlementResult(List.of(), 0, 0, null);
         }
+
+        int settled() {
+            return rewards.size();
+        }
+
+        Map<String, Object> receipt(int limit) {
+            if (released > 0) return Map.of("settled", 0, "skipped", skipped, "released", released,
+                    "limit", limit, "giftSettlementNo", giftSettlementNo);
+            return Map.of("settled", settled(), "skipped", skipped, "limit", limit, "settlements", rewards);
+        }
+    }
+
+    private record RewardCutoffs(LocalDateTime newcomer, LocalDateTime inviter, boolean manual) { }
+    private record CandidateInCohort(PriorPolicy cohort, ReferralRewardMapper.RewardCandidate candidate) { }
+
+    private List<PriorPolicy> rewardCohorts(boolean enabled, LocalDateTime effectiveAt, EffectiveRewards rewards,
+                                            String lockMode, List<PriorPolicy> prior) {
+        var cohorts = new java.util.ArrayList<PriorPolicy>();
+        if (enabled) cohorts.add(new PriorPolicy(effectiveAt, null, lockMode, rewards));
+        cohorts.addAll(prior);
+        return cohorts;
+    }
+
+    private List<ReferralRewardMapper.RewardCandidate> candidates(PriorPolicy cohort, int accountSandbox,
+            RewardCutoffs cutoffs, Long user, int limit, boolean ignoreRisk) {
+        return mapper.rewardCandidates(cohort.effectiveAt(), cohort.effectiveUntil(), accountSandbox,
+                "risk_bucket".equals(cohort.lockMode()), hasNewcomerReward(cohort.rewards()),
+                cutoffs.newcomer(), cutoffs.inviter(), cutoffs.manual(), user, limit, ignoreRisk);
+    }
+
+    private CandidateInCohort firstCandidate(List<PriorPolicy> cohorts, int accountSandbox, long user, boolean ignoreRisk) {
+        var cutoffs = manualCutoffs();
+        for (PriorPolicy cohort : cohorts) {
+            var rows = candidates(cohort, accountSandbox, cutoffs, user, 1, ignoreRisk);
+            if (!rows.isEmpty()) return new CandidateInCohort(cohort, rows.get(0));
+        }
+        return null;
+    }
+
+    private RewardCutoffs manualCutoffs() {
+        return new RewardCutoffs(null, null, true);
     }
 
     private String snapshotText(EffectiveRewards rewards, String lockMode) {
@@ -955,61 +1016,33 @@ public class OpsReferralRewardService {
                 + ",lockMode=" + lockMode;
     }
 
-    private SettleCount settleRows(
-            List<ReferralRewardMapper.ReferralRow> rows,
-            LocalDateTime effectiveAt,
-            EffectiveRewards rewards,
-            String lockMode,
-            String configSnapshot,
-            String policy,
-            String reason,
-            String operator,
-            String key,
-            int accountSandbox,
-            boolean holdRisky,
-            Long onlyInvitedUserId,
-            boolean automatic) {
-        BigDecimal newcomerUsdt = rewards.newcomerUsdt();
-        BigDecimal newcomerNex = rewards.newcomerNex();
-        BigDecimal inviterNex = rewards.inviterNex();
-        int settled = 0;
-        int skipped = 0;
-        for (ReferralRewardMapper.ReferralRow row : rows) {
-            String settlementNo = "REF-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24).toUpperCase();
-            BigDecimal actualInviterNex = row.inviterUserId() == null ? BigDecimal.ZERO : inviterNex;
-            int inserted = automatic
-                    ? mapper.insertTriggeredSettlement(settlementNo, row.invitedUserId(), row.inviterUserId(),
-                            newcomerUsdt, newcomerNex, actualInviterNex, lockMode, configSnapshot, operator, reason, key,
-                            effectiveAt, SETTLEMENT_ENVIRONMENT, accountSandbox, holdRisky, "AUTO")
-                    : mapper.insertSettlement(settlementNo, row.invitedUserId(), row.inviterUserId(),
-                            newcomerUsdt, newcomerNex, actualInviterNex, lockMode, configSnapshot, operator, reason, key,
-                            effectiveAt, SETTLEMENT_ENVIRONMENT, accountSandbox, holdRisky);
-            if (inserted != 1) {
-                if (onlyInvitedUserId != null) {
-                    throw new BizException(409, "REFERRAL_REWARD_USER_NOT_ELIGIBLE_OR_SETTLED");
-                }
-                skipped++;
-                continue;
-            }
-            settleNewcomer(settlementNo, row.invitedUserId(), newcomerUsdt, newcomerNex, 0, null);
-            if (row.inviterUserId() != null) {
-                creditReward(row.inviterUserId(), settlementNo + ":INVITER", "UVT", actualInviterNex);
-                post(settlementNo + ":INVITER", row.inviterUserId(), BigDecimal.ZERO, actualInviterNex, "邀请人奖励");
-            }
-            Map<String, Object> detail = new LinkedHashMap<>(Map.of("invitedUserId", row.invitedUserId(),
-                    "newcomerUsdt", newcomerUsdt, "newcomerNex", newcomerNex, "inviterNex", actualInviterNex,
-                    "lockMode", lockMode, "reason", reason, "sourceEnvironment", SETTLEMENT_ENVIRONMENT,
-                    "policy", policy));
-            if (row.inviterUserId() != null) detail.put("inviterUserId", row.inviterUserId());
-            settlementAudit("REFERRAL_REWARD_SETTLED", settlementNo, operator, key, detail, automatic);
-            if (row.inviterUserId() != null) outbox.publish("REFERRAL_REWARD_SETTLEMENT", settlementNo,
-                    "H8_REFERRAL_REWARD_SETTLED", detail);
-            settled++;
-        }
-        return new SettleCount(settled, skipped);
-    }
+    private SettledReward settleReward(ReferralRewardMapper.RewardCandidate row, PriorPolicy cohort,
+            String reason, String operator, String key, int accountSandbox, boolean automatic) {
+        EffectiveRewards rewards = cohort.rewards();
+        String settlementNo = "REF-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24).toUpperCase();
+        BigDecimal newcomerUsdt = row.newcomerDue() ? rewards.newcomerUsdt() : BigDecimal.ZERO;
+        BigDecimal newcomerNex = row.newcomerDue() ? rewards.newcomerNex() : BigDecimal.ZERO;
+        BigDecimal inviterNex = row.inviterDue() ? rewards.inviterNex() : BigDecimal.ZERO;
+        String lockMode = cohort.lockMode();
+        if (mapper.insertTriggeredSettlement(settlementNo, row.invitedUserId(), row.inviterUserId(),
+                newcomerUsdt, newcomerNex, inviterNex, lockMode, snapshotText(rewards, lockMode), operator, reason, key,
+                cohort.effectiveAt(), SETTLEMENT_ENVIRONMENT, accountSandbox, "risk_bucket".equals(lockMode),
+                automatic ? "AUTO" : "MANUAL", row.legs()) != 1) return null;
 
-    private record SettleCount(int settled, int skipped) {
+        if (row.newcomerDue()) settleNewcomer(settlementNo, row.invitedUserId(), newcomerUsdt, newcomerNex, 0, null);
+        if (row.inviterDue()) {
+            creditReward(row.inviterUserId(), settlementNo + ":INVITER", "UVT", inviterNex);
+            post(settlementNo + ":INVITER", row.inviterUserId(), BigDecimal.ZERO, inviterNex, "邀请人奖励");
+        }
+        Map<String, Object> detail = new LinkedHashMap<>(Map.of("invitedUserId", row.invitedUserId(),
+                "newcomerUsdt", newcomerUsdt, "newcomerNex", newcomerNex, "inviterNex", inviterNex,
+                "lockMode", lockMode, "reason", reason, "sourceEnvironment", SETTLEMENT_ENVIRONMENT,
+                "policy", cohort.effectiveUntil() == null ? "CURRENT" : "PRIOR", "legs", row.legs()));
+        if (row.inviterDue()) detail.put("inviterUserId", row.inviterUserId());
+        settlementAudit("REFERRAL_REWARD_SETTLED", settlementNo, operator, key, detail, automatic);
+        if (row.inviterDue()) outbox.publish("REFERRAL_REWARD_SETTLEMENT", settlementNo,
+                "H8_REFERRAL_REWARD_SETTLED", detail);
+        return new SettledReward(settlementNo, row.invitedUserId(), row.legs(), newcomerUsdt, newcomerNex, inviterNex);
     }
 
     private void settleNewcomer(String no,long user,BigDecimal usdt,BigDecimal nex,int sandbox,String run) {
@@ -1171,10 +1204,26 @@ public class OpsReferralRewardService {
 
     public List<ReferralRewardMapper.AppPendingRewardWindow> appPriorPendingRewardWindows() {
         return priorPolicies().stream()
-                .filter(prior -> hasPositiveRewards(prior.rewards()))
                 .map(prior -> new ReferralRewardMapper.AppPendingRewardWindow(
                         prior.effectiveAt(), prior.effectiveUntil()))
                 .toList();
+    }
+
+    WelcomeGiftStatus pendingWelcomeGift(ReferralRewardMapper.WelcomeGiftSubject subject, boolean sandbox) {
+        boolean enabled = referralEnabled();
+        PriorPolicy policy = null;
+        if (enabled && config.activeValue(EFFECTIVE_AT_KEY).filter(value -> !Instant.EPOCH.toString().equals(value)).isPresent()) {
+            LocalDateTime start = effectiveAtRequired();
+            if (!subject.registeredAt().isBefore(start)) policy = new PriorPolicy(start, null, lockMode(), effectiveRewards());
+        }
+        if (policy == null) policy = policyAt(priorPolicies(), subject.registeredAt());
+        if (policy == null || !hasNewcomerReward(policy.rewards())) {
+            return new WelcomeGiftStatus(WelcomeGiftStatus.Status.NONE, null, null, subject.freezeGift(), null, null);
+        }
+        var expectedAt = !sandbox && enabled && autoSettlementEnabled()
+                ? subject.registeredAt().atZone(DATABASE_ZONE).plusHours(delayHours(NEWCOMER_DELAY_PARAM)).toOffsetDateTime() : null;
+        return new WelcomeGiftStatus(WelcomeGiftStatus.Status.WAITING, policy.rewards().newcomerUsdt(),
+                policy.rewards().newcomerNex(), subject.freezeGift(), expectedAt, null);
     }
 
     private record RewardSnapshot(
@@ -1283,6 +1332,7 @@ public class OpsReferralRewardService {
     }
 
     private String normalizeParam(String key, String value) {
+        if (isDelayParam(key)) return Integer.toString(parseDelayHours(value));
         if (isBooleanParam(key)) {
             String normalized = value == null ? "" : value.trim().toLowerCase();
             if (!Set.of("true", "false").contains(normalized)) {
@@ -1316,6 +1366,7 @@ public class OpsReferralRewardService {
     }
 
     private boolean amplifies(String key, String before, String after) {
+        if (isDelayParam(key)) return parseDelayHours(after) < parseDelayHours(before);
         if (isBooleanParam(key)) {
             return !Boolean.parseBoolean(before) && Boolean.parseBoolean(after);
         }
@@ -1325,6 +1376,29 @@ public class OpsReferralRewardService {
 
     private boolean isBooleanParam(String key) {
         return "enabled".equals(key) || AUTO_SETTLE_PARAM.equals(key);
+    }
+
+    public static boolean isDelayParam(String key) {
+        return NEWCOMER_DELAY_PARAM.equals(key) || INVITER_DELAY_PARAM.equals(key);
+    }
+
+    private int parseDelayHours(String value) {
+        if (value == null || !value.matches("0|[1-9][0-9]?") || Integer.parseInt(value) > 72) {
+            throw new BizException(422, "REFERRAL_REWARD_AMOUNT_INVALID");
+        }
+        return Integer.parseInt(value);
+    }
+
+    private int delayHours(String key) {
+        return parseDelayHours(rawValue(key));
+    }
+
+    private static String timingText(int hours) {
+        return hours == 0 ? "预计注册后立即尝试发放" : "预计注册满 " + hours + " 小时后发";
+    }
+
+    private boolean freezeGiftOnRegistration() {
+        return !"0".equals(config.activeValue(FREEZE_GIFT_KEY).orElse("1"));
     }
 
     private TreasuryCoverageSnapshot requireHealthyCoverage() {
@@ -1411,35 +1485,10 @@ public class OpsReferralRewardService {
      * risk filter and a definitive K2 disposition/cluster hit proves the denial. Review
      * holds and preflight reads never produce this evidence.
      */
-    private Map<String, Object> riskBlockedEvidence(
-            Long invitedUserId,
-            LocalDateTime effectiveAt,
-            EffectiveRewards currentRewards,
-            List<PriorPolicy> priorPolicies,
-            int accountSandbox) {
-        ReferralRewardMapper.ReferralRow candidate = null;
-        EffectiveRewards reward = null;
-        if (hasNewcomerReward(currentRewards)) {
-            List<ReferralRewardMapper.ReferralRow> rows = mapper.findSettlementScopeCandidates(
-                    effectiveAt, null, SETTLEMENT_ENVIRONMENT, accountSandbox, 1, invitedUserId);
-            if (!rows.isEmpty()) {
-                candidate = rows.get(0);
-                reward = currentRewards;
-            }
-        }
-        if (candidate == null) {
-            for (PriorPolicy prior : priorPolicies) {
-                if (!hasNewcomerReward(prior.rewards())) continue;
-                List<ReferralRewardMapper.ReferralRow> rows = mapper.findSettlementScopeCandidates(
-                        prior.effectiveAt(), prior.effectiveUntil(), SETTLEMENT_ENVIRONMENT,
-                        accountSandbox, 1, invitedUserId);
-                if (rows.isEmpty()) continue;
-                candidate = rows.get(0);
-                reward = prior.rewards();
-                break;
-            }
-        }
-        if (candidate == null) return null;
+    private Map<String, Object> riskBlockedEvidence(CandidateInCohort scoped) {
+        if (scoped == null || !scoped.candidate().newcomerDue()) return null;
+        var candidate = scoped.candidate();
+        EffectiveRewards reward = scoped.cohort().rewards();
         Map<String, Object> evidence = new LinkedHashMap<>();
         String rewardIdentity = "H8_NEWCOMER_GIFT:" + candidate.invitedUserId();
         evidence.put("rewardIdentity", rewardIdentity);

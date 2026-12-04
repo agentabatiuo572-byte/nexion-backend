@@ -13,7 +13,14 @@ public record ReferralRewardPublicConfigView(
         BigDecimal newcomerMultiplier,
         BigDecimal inviterMultiplier,
         Instant effectiveAt,
-        List<String> sources) {
+        List<String> sources,
+        boolean autoSettle) {
+
+    public ReferralRewardPublicConfigView(boolean enabled, WelcomeGift welcomeGift, InviterReward inviterReward,
+            int rhythmMonth, BigDecimal newcomerMultiplier, BigDecimal inviterMultiplier, Instant effectiveAt,
+            List<String> sources) {
+        this(enabled, welcomeGift, inviterReward, rhythmMonth, newcomerMultiplier, inviterMultiplier, effectiveAt, sources, false);
+    }
 
     public ReferralRewardPublicConfigView(
             WelcomeGift welcomeGift,
@@ -24,15 +31,23 @@ public record ReferralRewardPublicConfigView(
             Instant effectiveAt,
             List<String> sources) {
         this(true, welcomeGift, inviterReward, rhythmMonth, newcomerMultiplier,
-                inviterMultiplier, effectiveAt, sources);
+                inviterMultiplier, effectiveAt, sources, false);
     }
 
     public record WelcomeGift(
             String lockMode,
             BigDecimal usdtAmount,
-            BigDecimal nexAmount) {
+            BigDecimal nexAmount,
+            int delayHours,
+            boolean freezeUntilFirstOrder) {
+        public WelcomeGift(String lockMode, BigDecimal usdtAmount, BigDecimal nexAmount) {
+            this(lockMode, usdtAmount, nexAmount, 0, true);
+        }
     }
 
-    public record InviterReward(BigDecimal nexAmount) {
+    public record InviterReward(BigDecimal nexAmount, int delayHours) {
+        public InviterReward(BigDecimal nexAmount) {
+            this(nexAmount, 0);
+        }
     }
 }

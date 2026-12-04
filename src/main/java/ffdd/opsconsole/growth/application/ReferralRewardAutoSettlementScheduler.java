@@ -6,7 +6,8 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.LocalDateTime;
+import java.util.HashSet;
+import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -41,7 +42,7 @@ public class ReferralRewardAutoSettlementScheduler {
                     long startedAt = now.toEpochMilli();
                     long slot = startedAt - Math.floorMod(startedAt, intervalMillis);
                     if (rewards.claimAutomaticSettlementSlot(slot)) {
-                        run(slot, OpsReferralRewardService.autoSettlementCutoff(now));
+                        run(slot, now);
                     }
                 } finally {
                     if (!lockCommand(connection, "SELECT RELEASE_LOCK(" + LOCK + ")")) {
@@ -65,14 +66,14 @@ public class ReferralRewardAutoSettlementScheduler {
         }
     }
 
-    private void run(long slot, LocalDateTime cutoff) {
-        long settled = 0;
+    private void run(long slot, Instant now) {
+        Set<Long> settledUsers = new HashSet<>();
         long skipped = 0;
         String reason = null;
         try {
             while (true) {
-                var result = rewards.settleAutomaticBatch(cutoff);
-                settled += result.settled();
+                var result = rewards.settleAutomaticBatch(now);
+                result.rewards().forEach(row -> settledUsers.add(row.invitedUserId()));
                 skipped += result.skipped();
                 if (result.settled() == 0) break;
             }
@@ -81,6 +82,7 @@ public class ReferralRewardAutoSettlementScheduler {
             if (!OpsReferralRewardService.isCoverageBlock(reason)
                     && !OpsReferralRewardService.REWARD_DISABLED.equals(reason)) throw ex;
         }
+        long settled = settledUsers.size();
         var alert = rewards.finishAutomaticSettlementSlot(slot, reason, settled, skipped, settled + skipped > 0);
         if (alert != null) {
             if (reason == null) log.info("event={} slot={} settled={}", alert, slot, settled);

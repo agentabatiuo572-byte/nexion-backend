@@ -2710,8 +2710,9 @@ public class OpsAuditCenterService {
 
     private String objectDisplayName(AuditOperationTicketEntity row, AuditReplayCommand command,
             Map<Long, String> displayNames) {
-        if (H8RewardParamApproval.opensAutoSettlement(command) && "current".equals(row.getObjectText())) {
-            return "新人礼与邀请奖励自动结算";
+        if ("current".equals(row.getObjectText())) {
+            String h8Name = H8RewardParamApproval.displayName(command);
+            if (h8Name != null) return h8Name;
         }
         if (H3GrowthApproval.supports(command) && command.params() != null
                 && command.params().get("values") instanceof Map<?, ?> values

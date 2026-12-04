@@ -1362,6 +1362,7 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
               JOIN nx_referral_reward_settlement settlement
                 ON settlement.is_deleted = 0
                AND UPPER(settlement.status) = 'SETTLED'
+               AND (settlement.newcomer_usdt>0 OR settlement.newcomer_nex>0)
               JOIN nx_user invited
                 ON invited.id = settlement.invited_user_id
                AND invited.is_deleted = 0
@@ -1602,6 +1603,7 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
               JOIN nx_referral_reward_settlement settlement
                 ON settlement.is_deleted = 0
                AND UPPER(settlement.status) = 'SETTLED'
+               AND (settlement.newcomer_usdt>0 OR settlement.newcomer_nex>0)
               JOIN nx_user invited
                 ON invited.id = settlement.invited_user_id
                AND invited.is_deleted = 0
@@ -1636,6 +1638,7 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
                      JOIN nx_referral_reward_settlement settlement
                        ON settlement.is_deleted = 0
                       AND UPPER(settlement.status) = 'SETTLED'
+                      AND (settlement.newcomer_usdt>0 OR settlement.newcomer_nex>0)
                      JOIN nx_user invited
                        ON invited.id = settlement.invited_user_id
                       AND invited.is_deleted = 0
@@ -2806,8 +2809,9 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
                      u.sponsor_user_id AS sponsorUserId,
                      EXISTS(
                        SELECT 1 FROM nx_referral_reward_settlement settlement
-                        WHERE settlement.invited_user_id=u.id
+                        WHERE settlement.newcomer_occupied_user_id=u.id
                           AND settlement.status='SETTLED' AND settlement.is_deleted=0
+                          AND (settlement.newcomer_usdt>0 OR settlement.newcomer_nex>0)
                      ) AS gotWelcomeGift,
                      COALESCE(
                        wallet.cumulative_deposit_usdt,

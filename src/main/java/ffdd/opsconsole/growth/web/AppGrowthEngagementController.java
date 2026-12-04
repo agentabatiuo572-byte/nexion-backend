@@ -4,6 +4,7 @@ import ffdd.opsconsole.growth.application.AppGrowthEngagementService;
 import ffdd.opsconsole.growth.application.AppGrowthWheelService;
 import ffdd.opsconsole.growth.application.AppReferralRewardService;
 import ffdd.opsconsole.growth.domain.AppReferralRewardView;
+import ffdd.opsconsole.growth.domain.WelcomeGiftStatus;
 import ffdd.opsconsole.shared.api.ApiResult;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +31,12 @@ public class AppGrowthEngagementController {
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED")
                 : referralRewardService.snapshot(userId, limit);
+    }
+
+    @GetMapping("/api/app/referral-rewards/welcome-gift")
+    public ApiResult<WelcomeGiftStatus> welcomeGift(Authentication authentication) {
+        Long userId = userId(authentication);
+        return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED") : referralRewardService.welcomeGift(userId);
     }
 
     @GetMapping("/api/quests/state")

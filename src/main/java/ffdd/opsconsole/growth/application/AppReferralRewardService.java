@@ -1,6 +1,7 @@
 package ffdd.opsconsole.growth.application;
 
 import ffdd.opsconsole.growth.domain.AppReferralRewardView;
+import ffdd.opsconsole.growth.domain.WelcomeGiftStatus;
 import ffdd.opsconsole.growth.domain.ReferralRewardPublicConfigView;
 import ffdd.opsconsole.growth.mapper.ReferralRewardMapper;
 import ffdd.opsconsole.growth.mapper.ReferralRewardMapper.AppReferralAccount;
@@ -18,6 +19,8 @@ import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
@@ -38,35 +41,17 @@ public class AppReferralRewardService {
     private final Clock clock;
     private final Environment environment;
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ApiResult<AppReferralRewardView> snapshot(Long userId, Integer requestedLimit) {
-        if (userId == null || userId <= 0) throw new BizException(403, "USER_SUBJECT_REQUIRED");
         int limit = Math.max(1, Math.min(requestedLimit == null ? 10 : requestedLimit, MAX_LIMIT));
-        AppReferralAccount account = mapper.appReferralAccount(userId);
-        if (account == null) throw new BizException(503, "H8_REWARD_ACCOUNT_ENVIRONMENT_INCONSISTENT");
-
-        boolean sandbox = account.sandbox() != null && account.sandbox() == 1;
-        String[] activeProfiles = environment.getActiveProfiles();
-        boolean developmentProfile = activeProfiles != null && activeProfiles.length == 1
-                && "dev".equalsIgnoreCase(activeProfiles[0].trim());
-        boolean strictSandboxProfile = activeProfiles != null && activeProfiles.length == 1
-                && "test".equalsIgnoreCase(activeProfiles[0].trim());
-        boolean productionProfile = activeProfiles == null || activeProfiles.length == 0
-                || activeProfiles.length == 1 && "prod".equalsIgnoreCase(activeProfiles[0].trim());
-        if (!developmentProfile && !strictSandboxProfile && !productionProfile) {
-            throw new BizException(503, "H8_REWARD_RUNTIME_PROFILE_UNSUPPORTED");
-        }
-        if (strictSandboxProfile && !sandbox) {
-            throw new BizException(403, "H8_SANDBOX_ACCOUNT_REQUIRED");
-        }
-        if ((developmentProfile || productionProfile) && sandbox) {
-            throw new BizException(403, "H8_PRODUCTION_SANDBOX_ACCOUNT_FORBIDDEN");
-        }
-        boolean sandboxFacts = strictSandboxProfile;
-        String runId = sandboxFacts ? requireAcceptanceRunId() : null;
+        var owner = requireAccount(userId);
+        var account = owner.account();
+        boolean sandboxFacts = owner.sandboxFacts();
+        String runId = owner.runId();
         String environment = sandboxFacts ? "SANDBOX" : "PRODUCTION";
         String sourceType = sandboxFacts ? "MOCK_REFERRAL" : "H8_REFERRAL";
         String source = sandboxFacts ? "mock" : "ledger";
-        int accountSandbox = sandbox ? 1 : 0;
+        int accountSandbox = sandboxFacts ? 1 : 0;
         ReferralRewardPublicConfigView config = rewardConfig.publicConfig();
         LocalDateTime effectiveAt = config.effectiveAt().atZone(DATABASE_ZONE).toLocalDateTime();
         long invitedCount = sandboxFacts
@@ -78,7 +63,7 @@ public class AppReferralRewardService {
         if (sandboxFacts) {
             pendingCount = currentPayable ? mapper.appSandboxPendingCount(userId, effectiveAt, runId) : 0L;
         } else {
-            LocalDateTime currentStart = currentPayable ? effectiveAt : null;
+            LocalDateTime currentStart = config.enabled() ? effectiveAt : null;
             List<AppPendingRewardWindow> priorWindows = rewardConfig.appPriorPendingRewardWindows();
             pendingCount = priorWindows.isEmpty()
                     ? mapper.appPendingCount(userId, currentStart, environment, accountSandbox)
@@ -112,9 +97,50 @@ public class AppReferralRewardService {
                 sandboxFacts ? SANDBOX_FACT_SOURCES : PRODUCTION_FACT_SOURCES, clock.instant()));
     }
 
-    private void requireDevelopmentUser(Long userId, Integer sandbox) {
-        if (!Integer.valueOf(1).equals(sandbox)) throw new BizException(403, "H8_DEVELOPMENT_USER_REQUIRED");
-        if (userId == null || userId <= 0) throw new BizException(403, "H8_DEVELOPMENT_USER_REQUIRED");
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public ApiResult<WelcomeGiftStatus> welcomeGift(Long userId) {
+        var owner = requireAccount(userId);
+        var subject = mapper.welcomeGiftSubject(userId, owner.sandboxFacts() ? 1 : 0);
+        if (subject == null) throw new BizException(503, "H8_REWARD_ACCOUNT_ENVIRONMENT_INCONSISTENT");
+        var fact = owner.sandboxFacts()
+                ? mapper.sandboxWelcomeGiftFact(userId, owner.runId()) : mapper.welcomeGiftFact(userId);
+        if (fact == null) return ApiResult.ok(rewardConfig.pendingWelcomeGift(subject, owner.sandboxFacts()));
+        if (fact.usdt().signum() == 0 && fact.nex().signum() == 0) {
+            return ApiResult.ok(new WelcomeGiftStatus(WelcomeGiftStatus.Status.NONE, null, null, subject.freezeGift(), null, null));
+        }
+        if (fact.holdState() != null && !List.of("RELEASED", "FROZEN").contains(fact.holdState())) {
+            throw new BizException(503, "H8_REWARD_LEDGER_INCONSISTENT");
+        }
+        var status = "FROZEN".equals(fact.holdState()) ? WelcomeGiftStatus.Status.HELD : WelcomeGiftStatus.Status.CREDITED;
+        return ApiResult.ok(new WelcomeGiftStatus(status, fact.usdt(), fact.nex(), subject.freezeGift(),
+                null, fact.settledAt().atZone(DATABASE_ZONE).toOffsetDateTime()));
+    }
+
+    private record RewardAccount(AppReferralAccount account, boolean sandboxFacts, String runId) { }
+
+    private RewardAccount requireAccount(Long userId) {
+        if (userId == null || userId <= 0) throw new BizException(403, "USER_SUBJECT_REQUIRED");
+        AppReferralAccount account = mapper.appReferralAccount(userId);
+        if (account == null) throw new BizException(503, "H8_REWARD_ACCOUNT_ENVIRONMENT_INCONSISTENT");
+
+        boolean sandbox = account.sandbox() != null && account.sandbox() == 1;
+        String[] activeProfiles = environment.getActiveProfiles();
+        boolean developmentProfile = activeProfiles != null && activeProfiles.length == 1
+                && "dev".equalsIgnoreCase(activeProfiles[0].trim());
+        boolean strictSandboxProfile = activeProfiles != null && activeProfiles.length == 1
+                && "test".equalsIgnoreCase(activeProfiles[0].trim());
+        boolean productionProfile = activeProfiles == null || activeProfiles.length == 0
+                || activeProfiles.length == 1 && "prod".equalsIgnoreCase(activeProfiles[0].trim());
+        if (!developmentProfile && !strictSandboxProfile && !productionProfile) {
+            throw new BizException(503, "H8_REWARD_RUNTIME_PROFILE_UNSUPPORTED");
+        }
+        if (strictSandboxProfile && !sandbox) {
+            throw new BizException(403, "H8_SANDBOX_ACCOUNT_REQUIRED");
+        }
+        if ((developmentProfile || productionProfile) && sandbox) {
+            throw new BizException(403, "H8_PRODUCTION_SANDBOX_ACCOUNT_FORBIDDEN");
+        }
+        return new RewardAccount(account, strictSandboxProfile, strictSandboxProfile ? requireAcceptanceRunId() : null);
     }
 
     private String requireAcceptanceRunId() {
