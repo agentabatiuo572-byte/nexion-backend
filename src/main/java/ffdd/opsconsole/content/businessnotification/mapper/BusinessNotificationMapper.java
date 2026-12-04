@@ -119,8 +119,16 @@ public interface BusinessNotificationMapper {
     @Select("SELECT cutover_at FROM nx_earning_notification_cutover WHERE id=1")
     java.time.LocalDateTime earningCutover();
 
+    String WITHDRAWAL_SETTLEMENT_REFERENCE = """
+        CASE WHEN e.is_server_authoritative=1 AND JSON_TYPE(JSON_EXTRACT(e.payload,'$.payout_attempt_no'))
+            IN ('INTEGER','UNSIGNED INTEGER') AND CAST(JSON_UNQUOTE(JSON_EXTRACT(e.payload,'$.payout_attempt_no')) AS UNSIGNED)
+            BETWEEN 2 AND 2147483647
+          THEN CONCAT(e.aggregate_id,':R',JSON_UNQUOTE(JSON_EXTRACT(e.payload,'$.payout_attempt_no')))
+          ELSE e.aggregate_id END
+        """;
     String WITHDRAWAL_EVENT_KEY = "CONCAT('EVENT:',e.event_type,':',SHA2(CASE WHEN e.event_type IN "
-        + "('withdraw.confirmed','withdraw.refunded') THEN e.aggregate_id ELSE CONCAT(e.aggregate_id,':',e.event_id) END,256))";
+        + "('withdraw.confirmed','withdraw.refunded') THEN " + WITHDRAWAL_SETTLEMENT_REFERENCE
+        + " ELSE CONCAT(e.aggregate_id,':',e.event_id) END,256))";
     String WITHDRAWAL_EVENTS = "('withdraw.confirmed','withdraw.refunded','withdraw.failed','withdraw.rejected',"
         + "'withdraw.frozen','withdraw.delayed','withdraw.review_due','withdraw.submitted')";
     String WITHDRAWAL_ATTENTION_MATCH = "((UPPER(w.status) IN ('FAILED','TX_FAILED','TX_ORPHANED','DEAD','ADDRESS_INVALID') "

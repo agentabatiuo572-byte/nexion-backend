@@ -186,6 +186,28 @@ public class SupportFundJournalBindingService implements SupportFundJournalFacad
         return new BoundReceipt(id, input.operationKey(), (String) receipt.get("receiptSha256"), legs.size());
     }
 
+    @Override
+    @Transactional(propagation=Propagation.MANDATORY)
+    public boolean verifiesBinding(String operationKey, long customerId, String incarnation, long revision) {
+        transaction();
+        var operation = mapper.operation(operationKey);
+        if (operation == null || !operationKey.equals(operation.get("operationKey"))) return false;
+        long id = positive(operation, "id");
+        var parties = mapper.parties(id);
+        var legs = mapper.legs(id);
+        try {
+            if (parties.size() != 1 || number(parties.get(0), "operationId") != id
+                    || number(parties.get(0), "customerId") != customerId
+                    || legs.size() != 1 || number(legs.get(0), "operationId") != id
+                    || !incarnation.equals(legs.get(0).get("incarnation"))
+                    || number(legs.get(0), "revision") != revision) return false;
+            decodeReceipt(operation, List.of(customerId), legs);
+            return true;
+        } catch (IllegalStateException | IllegalArgumentException malformed) {
+            return false;
+        }
+    }
+
     private Map<String,Object> receipt(ReceiptInput input, List<Long> scope) {
         return receipt(input, scope, true, null);
     }

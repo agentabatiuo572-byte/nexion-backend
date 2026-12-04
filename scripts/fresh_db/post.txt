@@ -80,3 +80,6 @@ migrations/20261124_b83_purchase_rank.sql
 migrations/20261125_b87_vrank_salary.sql
 migrations/20261127_e1_storefront_sort_order.sql
 migrations/20261129_e1_catalog_product_series.sql
+
+# The event registry restore resets the active settlement property list.
+migrations/20261205_b235_withdrawal_settlement_event_attempt.sql

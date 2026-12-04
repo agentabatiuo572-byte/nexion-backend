@@ -3,6 +3,8 @@ package ffdd.opsconsole.finance.application;
 import static ffdd.opsconsole.finance.application.SupportPaymentFactService.flag;
 import static java.util.stream.Collectors.groupingBy;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.finance.domain.SupportFundAllocation.Account;
 import ffdd.opsconsole.finance.domain.SupportFundAllocation.Action;
@@ -13,6 +15,7 @@ import ffdd.opsconsole.finance.mapper.BankWithdrawalMapper;
 import ffdd.opsconsole.finance.mapper.SupportFundJournalMapper;
 import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper;
 import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper.ProviderEvidence;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -30,6 +33,10 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class SupportWithdrawalFundSourceService {
     private static final String SCHEMA = "SUPPORT_WITHDRAWAL_FUND_V1";
+    private static final String ROUND_SCHEMA = "SUPPORT_WITHDRAWAL_ROUND_FUND_V1";
+    private static final String ROUND_BUSINESS_TYPE = "SUPPORT_WITHDRAWAL_ROUND";
+    private static final String SOURCE_TABLE = "nx_withdrawal_order";
+    private static final String ENVIRONMENT = "PRODUCTION";
     private final SupportFundJournalFacade fund;
     private final SupportFundJournalMapper journal;
     private final WithdrawalPayoutMapper mapper;
@@ -53,6 +60,24 @@ public class SupportWithdrawalFundSourceService {
         if(!(order.get("amount") instanceof Number) || !(order.get("nexBurned") instanceof Number))return false;
         if(!same(order.get("amount"),gross) || !same(order.get("nexBurned"),nz(nex)))throw failure("ORDER_IDENTITY_MISMATCH");
         return cashReservation(order, mapper.fundReservationLedgers(withdrawalNo));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean hasCashReservation(String withdrawalNo, long customerId, BigDecimal gross, BigDecimal nex, int payoutAttemptNo) {
+        if (payoutAttemptNo == 1) return hasCashReservation(withdrawalNo, customerId, gross, nex);
+        if (payoutAttemptNo < 1) return false;
+
+        var order = mapper.fundRoundOrder(withdrawalNo);
+        if (!matchesRound(order, withdrawalNo, customerId, payoutAttemptNo)) return false;
+        if (gross == null || !same(order.get("amount"), gross) || !same(order.get("nexBurned"), nz(nex))) return false;
+        String roundKey = roundKey(withdrawalNo, payoutAttemptNo);
+        var ledgers = mapper.fundReservationLedgers(roundKey);
+        if (!reservationLedgers(order, ledgers, roundKey)
+                || verifiedRoundReserve(order, ledgers, wallet(customerId), roundKey, payoutAttemptNo) == null) return false;
+
+        String reviewKey = "R" + payoutAttemptNo + "-" + withdrawalNo.trim().replaceAll("[^A-Za-z0-9_.-]", "-");
+        return !mapper.fundRoundAlreadySettled(withdrawalNo, (String) order.get("providerCid"), roundKey, reviewKey,
+                operationKey(roundKey, "CONFIRM"), operationKey(roundKey, "RETURN"));
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -212,61 +237,175 @@ public class SupportWithdrawalFundSourceService {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public void reserved(Before before, String withdrawalNo) { bind(before,withdrawalNo,"RESERVE",null); }
+    public void reserved(Before before, String withdrawalNo) { bind(before,withdrawalNo,1,"RESERVE",null); }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public void confirmed(Before before, String withdrawalNo, LocalDateTime succeededAt) {
-        bind(before,withdrawalNo,"CONFIRM",succeededAt);
+    public void reserved(Before before, String withdrawalNo, int payoutAttemptNo) {
+        bind(before,withdrawalNo,payoutAttemptNo,"RESERVE",null);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public void returned(Before before, String withdrawalNo) { bind(before,withdrawalNo,"RETURN",null); }
+    public void confirmed(Before before, String withdrawalNo, LocalDateTime succeededAt) {
+        bind(before,withdrawalNo,1,"CONFIRM",succeededAt);
+    }
 
-    private void bind(Before before, String withdrawalNo, String phase, LocalDateTime succeededAt) {
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void confirmed(Before before, String withdrawalNo, int payoutAttemptNo, LocalDateTime succeededAt) {
+        bind(before,withdrawalNo,payoutAttemptNo,"CONFIRM",succeededAt);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void returned(Before before, String withdrawalNo) { bind(before,withdrawalNo,1,"RETURN",null); }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void returned(Before before, String withdrawalNo, int payoutAttemptNo) {
+        bind(before,withdrawalNo,payoutAttemptNo,"RETURN",null);
+    }
+
+    private void bind(Before before, String withdrawalNo, int payoutAttemptNo, String phase, LocalDateTime succeededAt) {
         if (!(before instanceof Token token)) throw failure("INVALID_BEFORE");
-        if(token.binding()==null)return;
-        var order = mapper.fundOrder(withdrawalNo);
+        if(payoutAttemptNo<1)throw failure("ORDER_IDENTITY_MISMATCH");
+        boolean laterRound = payoutAttemptNo > 1;
+        if(token.binding()==null) {
+            if(laterRound)throw failure("RESERVATION_SOURCE_MISMATCH");
+            return;
+        }
+        var order = laterRound ? mapper.fundRoundOrder(withdrawalNo) : mapper.fundOrder(withdrawalNo);
         if(order == null || number(order,"userId") != token.customerId()) throw failure("ORDER_IDENTITY_MISMATCH");
         if(!"USDT".equals(order.get("asset")))throw failure("ORDER_CURRENCY_MISMATCH");
-        var ledgers = mapper.fundReservationLedgers(withdrawalNo);
+        String roundKey = roundKey(withdrawalNo, payoutAttemptNo);
+        var ledgers = mapper.fundReservationLedgers(roundKey);
         BigDecimal gross = decimal(order.get("amount")), nex = decimal(order.get("nexBurned"));
         if(gross.signum()<=0 || nex.signum()<0 || !same(order.get("netReceive"),gross.subtract(decimal(order.get("actualFee")))))
             throw failure("ORDER_AMOUNT_MISMATCH");
-        if("RESERVE".equals(phase) && !cashReservation(order,ledgers)) throw failure("RESERVATION_SOURCE_MISMATCH");
+        boolean reserve = "RESERVE".equals(phase);
+        Map<String,Object> original = null;
+        if(laterRound) {
+            if(!matchesRound(order, withdrawalNo, token.customerId(), payoutAttemptNo)
+                    || !reservationLedgers(order, ledgers, roundKey)) throw failure("RESERVATION_SOURCE_MISMATCH");
+            if(!reserve) {
+                original = verifiedRoundReserve(order, ledgers, token.wallet(), roundKey, payoutAttemptNo);
+                if(original==null)throw failure("RESERVATION_SOURCE_MISMATCH");
+            }
+        } else if(reserve && !cashReservation(order,ledgers)) throw failure("RESERVATION_SOURCE_MISMATCH");
         if("CONFIRM".equals(phase) && (!"CONFIRMED".equals(order.get("status")) || succeededAt == null
                 || time(order.get("completedAt"))==null
                 || !succeededAt.withNano(0).equals(time(order.get("completedAt")).withNano(0)))) throw failure("SUCCESS_SOURCE_MISMATCH");
         if("RETURN".equals(phase) && !Set.of("FAILED","REFUNDED","REVIEW_REJECTED").contains(order.get("status")))
             throw failure("RETURN_SOURCE_MISMATCH");
         var after = wallet(token.customerId());
-        var events = events(token.customerId(),withdrawalNo,phase,gross,nex);
-        BigDecimal usdt = "RESERVE".equals(phase)?gross.negate():"RETURN".equals(phase)?gross:BigDecimal.ZERO;
-        BigDecimal nexDelta = "RESERVE".equals(phase)?nex.negate():"RETURN".equals(phase)?nex:BigDecimal.ZERO;
-        BigDecimal pending = "RESERVE".equals(phase)?gross:gross.negate();
+        var events = events(token.customerId(),roundKey,phase,gross,nex);
+        BigDecimal usdt = reserve?gross.negate():"RETURN".equals(phase)?gross:BigDecimal.ZERO;
+        BigDecimal nexDelta = reserve?nex.negate():"RETURN".equals(phase)?nex:BigDecimal.ZERO;
+        BigDecimal pending = reserve?gross:gross.negate();
         var trace = cashTrace(token.wallet(),after,token.customerId(),usdt,nexDelta,pending);
-        String environment = "PRODUCTION";
-        String key = operationKey(withdrawalNo,phase);
+        String key = operationKey(roundKey,phase);
+        String schema = laterRound ? ROUND_SCHEMA : SCHEMA;
         var snapshot = new TreeMap<String,Object>();
-        snapshot.put("schemaVersion",SCHEMA);snapshot.put("customerId",token.customerId());
+        snapshot.put("schemaVersion",schema);snapshot.put("customerId",token.customerId());
         snapshot.put("withdrawalNo",withdrawalNo);snapshot.put("phase",phase);snapshot.put("order",order);
         snapshot.put("reservationLedgers",ledgers);snapshot.put("gross",gross);snapshot.put("netReceive",order.get("netReceive"));
         snapshot.put("actualFee",order.get("actualFee"));snapshot.put("nexBurned",nex);snapshot.put("succeededAt","CONFIRM".equals(phase)?order.get("completedAt"):null);
         snapshot.put("bankReservation","BANK-VND".equals(order.get("chain"))?mapper.fundBankReservation(withdrawalNo):null);
-        snapshot.put("submissionAudits",mapper.fundSubmissionAudits(withdrawalNo));
+        snapshot.put("submissionAudits",laterRound ? List.of() : mapper.fundSubmissionAudits(withdrawalNo));
         var proof = new TreeMap<String,Object>();
-        proof.put("schemaVersion",SCHEMA);proof.put("cashBefore",token.wallet());proof.put("cashAfter",after);
-        proof.put("cashTrace",List.of(Map.of("sourceId","nx_withdrawal_order:"+withdrawalNo,
-                "eventIds",events.stream().map(Event::id).toList(),"journal",trace)));
-        proof.put("reservationSource",cashReservation(order,ledgers)?"VERIFIED_CASH_SOURCE":"UNKNOWN");
+        proof.put("schemaVersion",schema);proof.put("cashBefore",token.wallet());proof.put("cashAfter",after);
+        proof.put("cashTrace",traceEvidence(roundKey,events,trace));
+        proof.put("reservationSource",laterRound || cashReservation(order,ledgers)?"VERIFIED_CASH_SOURCE":"UNKNOWN");
+        if(laterRound) {
+            snapshot.put("payoutAttemptNo",payoutAttemptNo);
+            snapshot.put("roundKey",roundKey);
+            proof.put("payoutAttemptNo",payoutAttemptNo);
+            proof.put("roundKey",roundKey);
+        }
         // No old receipt is invented: the reader must resolve and verify this reference or retain UNKNOWN.
-        proof.put("originalReserve", "RESERVE".equals(phase)?null:operationKey(withdrawalNo,"RESERVE"));
-        var original = "RESERVE".equals(phase)?null:journal.operation(operationKey(withdrawalNo,"RESERVE"));
+        String originalKey = reserve ? null : operationKey(roundKey,"RESERVE");
+        proof.put("originalReserve", originalKey);
+        if(!laterRound && originalKey!=null)original=journal.operation(originalKey);
         if(original!=null && original.isEmpty())original=null;
-        proof.put("originalFundEvidence","RESERVE".equals(phase)?null:original==null?"UNKNOWN":"PRESENT");
+        proof.put("originalFundEvidence",reserve?null:original==null?"UNKNOWN":"PRESENT");
         proof.put("originalReserveOperation",original);
-        var receipt = fund.bind(token.binding(),new SupportFundJournalFacade.ReceiptInput(key,"SUPPORT_WITHDRAWAL",phase,
-                "nx_withdrawal_order",withdrawalNo,environment,encode(events),encode(snapshot),encode(proof)));
+        var receipt = fund.bind(token.binding(),new SupportFundJournalFacade.ReceiptInput(key,
+                laterRound ? ROUND_BUSINESS_TYPE : "SUPPORT_WITHDRAWAL",phase,SOURCE_TABLE,withdrawalNo,
+                ENVIRONMENT,encode(events),encode(snapshot),encode(proof)));
         if(receipt == null || !key.equals(receipt.operationKey()) || receipt.journalLegs()!=1) throw failure("BOUND_RECEIPT_MISMATCH");
+    }
+
+    private static boolean matchesRound(Map<String,Object> order, String no, long customerId, int payoutAttemptNo) {
+        return order != null && no.equals(order.get("withdrawalNo")) && number(order,"userId")==customerId
+                && number(order,"payoutAttemptNo")==payoutAttemptNo && "USDT".equals(order.get("asset"))
+                && order.get("chain") instanceof String chain && WithdrawalCompliancePolicy.supports(chain)
+                && flag(order,"userSandbox")==0 && flag(order,"userDeleted")==0;
+    }
+
+    private Map<String,Object> verifiedRoundReserve(Map<String,Object> order, List<Map<String,Object>> ledgers,
+                                                  Map<String,Object> currentWallet, String roundKey, int payoutAttemptNo) {
+        String reserveKey = operationKey(roundKey,"RESERVE");
+        var original = journal.operation(reserveKey);
+        if(original==null || !reserveKey.equals(original.get("operationKey"))
+                || !ROUND_BUSINESS_TYPE.equals(original.get("businessType")) || !"RESERVE".equals(original.get("phase"))
+                || !SOURCE_TABLE.equals(original.get("sourceTable")) || !ENVIRONMENT.equals(original.get("sourceEnvironment"))
+                || !Objects.equals(order.get("withdrawalNo"),original.get("sourceKey"))) return null;
+
+        long customerId = number(order,"userId");
+        BigDecimal gross = decimal(order.get("amount")), nex = decimal(order.get("nexBurned"));
+        var events = events(customerId, roundKey, "RESERVE", gross, nex);
+        var reader = json.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+        try {
+            var source = reader.readTree(Objects.toString(original.get("sourceSnapshotJson"),""));
+            var proof = reader.readTree(Objects.toString(original.get("sourceProofJson"),""));
+            var originalEvents = reader.readTree(Objects.toString(original.get("orderedEventsJson"),""));
+            if (!roundEvidence(source, roundKey, payoutAttemptNo) || !roundEvidence(proof, roundKey, payoutAttemptNo)
+                    || !matchesNode(source.path("withdrawalNo"),order.get("withdrawalNo"))
+                    || !matchesNode(source.path("customerId"),customerId) || !"RESERVE".equals(source.path("phase").asText())
+                    || !matchesNode(source.path("gross"),gross) || !matchesNode(source.path("netReceive"),order.get("netReceive"))
+                    || !matchesNode(source.path("actualFee"),order.get("actualFee")) || !matchesNode(source.path("nexBurned"),nex)
+                    || !matchesNode(source.path("reservationLedgers"),ledgers) || !matchesNode(originalEvents,events)
+                    || !"VERIFIED_CASH_SOURCE".equals(proof.path("reservationSource").asText())
+                    || !proof.path("originalReserve").isNull() || !proof.path("originalFundEvidence").isNull()
+                    || !proof.path("originalReserveOperation").isNull()) return null;
+
+            var recordedOrder = source.path("order");
+            for (String field : List.of("id","userId","asset","chain","amount","netReceive","actualFee","networkFee",
+                    "nexBurned","idempotencyKey","createdAt","payoutAttemptNo")) {
+                // MyBatis omits SQL NULL columns from its map.
+                if (order.containsKey(field) != recordedOrder.has(field)
+                        || order.containsKey(field) && !matchesNode(recordedOrder.get(field),order.get(field))) return null;
+            }
+
+            var rowReader = json.readerForMapOf(Object.class).with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+            Map<String,Object> before = rowReader.readValue(proof.path("cashBefore"));
+            Map<String,Object> after = rowReader.readValue(proof.path("cashAfter"));
+            String incarnation = (String) currentWallet.get("incarnation");
+            long revision = number(after,"revision");
+            if(incarnation==null || !incarnation.equals(after.get("incarnation")) || revision<1
+                    || revision>number(currentWallet,"revision") || number(after,"id")!=number(currentWallet,"id")
+                    || number(before,"userId")!=customerId || number(after,"userId")!=customerId
+                    || flag(currentWallet,"sandbox")!=0 || flag(after,"sandbox")!=0 || flag(after,"isDeleted")!=0
+                    || !fund.verifiesBinding(reserveKey,customerId,incarnation,revision)) return null;
+            var trace = cashTrace(before,after,customerId,gross.negate(),nex.negate(),gross);
+            return matchesNode(proof.path("cashTrace"),traceEvidence(roundKey,events,trace)) ? original : null;
+        } catch (IOException | IllegalStateException | IllegalArgumentException malformed) {
+            return null;
+        }
+    }
+
+    private boolean roundEvidence(JsonNode evidence, String roundKey, int payoutAttemptNo) {
+        return evidence != null && evidence.isObject() && ROUND_SCHEMA.equals(evidence.path("schemaVersion").asText())
+                && roundKey.equals(evidence.path("roundKey").asText()) && matchesNode(evidence.path("payoutAttemptNo"),payoutAttemptNo);
+    }
+
+    private boolean matchesNode(JsonNode stored, Object expected) {
+        return stored.equals((a,b) -> a.isNumber() && b.isNumber() ? a.decimalValue().compareTo(b.decimalValue())
+                : a.equals(b) ? 0 : 1, json.valueToTree(normalize(expected)));
+    }
+
+    private static List<Map<String,Object>> traceEvidence(String roundKey, List<Event> events, Map<String,Object> trace) {
+        return List.of(Map.of("sourceId",SOURCE_TABLE+":"+roundKey,"eventIds",events.stream().map(Event::id).toList(),"journal",trace));
+    }
+
+    static String roundKey(String withdrawalNo, int payoutAttemptNo) {
+        return payoutAttemptNo == 1 ? withdrawalNo : withdrawalNo + ":R" + payoutAttemptNo;
     }
 
     static List<Event> events(long customerId,String withdrawalNo,String phase,BigDecimal gross,BigDecimal nex) {
@@ -323,12 +462,16 @@ public class SupportWithdrawalFundSourceService {
     }
 
     static boolean reservationLedgers(Map<String,Object> order,List<Map<String,Object>> ledgers) {
+        return reservationLedgers(order,ledgers,Objects.toString(order.get("withdrawalNo")));
+    }
+
+    private static boolean reservationLedgers(Map<String,Object> order,List<Map<String,Object>> ledgers,String no) {
         if(!(order.get("amount") instanceof Number) || !(order.get("nexBurned") instanceof Number)
                 || !(order.get("actualFee") instanceof Number) || !(order.get("netReceive") instanceof Number))return false;
         if(decimal(order.get("amount")).signum()<=0 || decimal(order.get("netReceive")).signum()<=0
                 || decimal(order.get("actualFee")).signum()<0 || decimal(order.get("nexBurned")).signum()<0
                 || decimal(order.get("netReceive")).add(decimal(order.get("actualFee"))).compareTo(decimal(order.get("amount")))!=0)return false;
-        String no=Objects.toString(order.get("withdrawalNo"));long user=number(order,"userId");
+        long user=number(order,"userId");
         var expected=new HashMap<String,BigDecimal>();
         expected.put(no+":USDT:PRINCIPAL",decimal(order.get("netReceive")));
         expected.put(no+":NEX:OFFSET",decimal(order.get("nexBurned")));

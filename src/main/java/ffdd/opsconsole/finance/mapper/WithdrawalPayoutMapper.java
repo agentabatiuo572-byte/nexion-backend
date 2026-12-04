@@ -62,7 +62,7 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
     String WITHDRAWAL_NOS = """
             <foreach collection="withdrawalNos" item="no" open="(" separator="," close=")">#{no}</foreach>
             """;
-    String FUND_ORDER = """
+    String FUND_ORDER_COLUMNS = """
             SELECT o.id,o.withdrawal_no withdrawalNo,o.user_id userId,o.asset,o.chain,o.amount,
                    o.d2_net_receive netReceive,o.d2_actual_fee actualFee,o.d2_network_fee networkFee,
                    o.d2_nex_burned nexBurned,o.d2_idempotency_key idempotencyKey,o.status,
@@ -71,13 +71,37 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
                    u.sandbox userSandbox,u.is_deleted userDeleted,
                    a.user_id attemptUserId,a.idempotency_key attemptKey,a.request_hash attemptHash,
                    a.status attemptStatus,a.withdrawal_no attemptWithdrawalNo,a.created_at attemptCreatedAt
+            """;
+    String FUND_ORDER_FROM = """
               FROM nx_withdrawal_order o JOIN nx_user u ON u.id=o.user_id
               LEFT JOIN nx_withdrawal_attempt_control a ON a.user_id=o.user_id
                    AND a.idempotency_key=o.d2_idempotency_key
             """;
+    String FUND_ORDER = FUND_ORDER_COLUMNS + FUND_ORDER_FROM;
     @Select(FUND_ORDER + " WHERE o.withdrawal_no=#{withdrawalNo} AND o.is_deleted=0 FOR UPDATE")
     @org.apache.ibatis.annotations.Options(useCache=false, flushCache=org.apache.ibatis.annotations.Options.FlushCachePolicy.TRUE)
     Map<String,Object> fundOrder(@Param("withdrawalNo") String withdrawalNo);
+
+    @Select(FUND_ORDER_COLUMNS + ",o.d5_payout_attempt_no payoutAttemptNo " + FUND_ORDER_FROM
+            + " WHERE o.withdrawal_no=#{withdrawalNo} AND o.is_deleted=0 FOR UPDATE")
+    @org.apache.ibatis.annotations.Options(useCache=false, flushCache=org.apache.ibatis.annotations.Options.FlushCachePolicy.TRUE)
+    Map<String,Object> fundRoundOrder(@Param("withdrawalNo") String withdrawalNo);
+
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_support_fund_operation WHERE op_key IN (#{confirmKey},#{returnKey}) FOR SHARE)
+                OR EXISTS(SELECT 1 FROM nx_wallet_ledger WHERE biz_no IN (
+                    CONCAT(#{roundKey},':PAYOUT:USDT:REFUND'), CONCAT(#{roundKey},':PAYOUT:NEX:REFUND'),
+                    CONCAT('D2-REFUND-',IF(CHAR_LENGTH(#{reviewKey})>86,SHA2(#{reviewKey},256),#{reviewKey})),
+                    CONCAT('D2-NEX-REFUND-',IF(CHAR_LENGTH(#{reviewKey})>82,SHA2(#{reviewKey},256),#{reviewKey}))
+                ) FOR SHARE)
+                OR EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger WHERE withdrawal_no=#{withdrawalNo}
+                    AND provider_cid=CAST(#{providerCid} AS SIGNED) AND source='provider' AND event_type='CALLBACK'
+                    AND status IN ('CONFIRMED','FAILED') FOR SHARE)
+            """)
+    @org.apache.ibatis.annotations.Options(useCache=false, flushCache=org.apache.ibatis.annotations.Options.FlushCachePolicy.TRUE)
+    boolean fundRoundAlreadySettled(@Param("withdrawalNo") String withdrawalNo, @Param("providerCid") String providerCid,
+                                    @Param("roundKey") String roundKey, @Param("reviewKey") String reviewKey,
+                                    @Param("confirmKey") String confirmKey, @Param("returnKey") String returnKey);
 
     @Select("<script>" + FUND_ORDER + " WHERE o.is_deleted=0 AND o.withdrawal_no IN " + WITHDRAWAL_NOS + "</script>")
     @MapKey("withdrawalNo")

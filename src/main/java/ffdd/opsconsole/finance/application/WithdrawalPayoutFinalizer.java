@@ -382,7 +382,9 @@ public class WithdrawalPayoutFinalizer {
 
     private boolean terminalChecked(WithdrawalPayoutMapper.PayoutRow row, long providerCid, String source,
                             String eventNo, String payloadHash, String status, String txid, String failureReason) {
-        if ("provider".equals(source) && row.payoutAttemptNo() != 1)
+        int attemptNo = row.payoutAttemptNo();
+        boolean laterAttempt = attemptNo > 1;
+        if (attemptNo < 1 || laterAttempt && !"provider".equals(source))
             throw new BizException(409, "CREGIS_PAYOUT_ATTEMPT_SETTLEMENT_UNAVAILABLE");
         // Lock before the first consistent read, including under MySQL REPEATABLE_READ.
         lockCashCustomer(row.userId());
@@ -399,8 +401,13 @@ public class WithdrawalPayoutFinalizer {
         if ("provider".equals(source) && "FAILED".equals(status)
                 && (txid != null || protectsProviderReservationUnderLock(row, providerCid)))
             throw new BizException(409,"CREGIS_FAILURE_CONFLICTS_WITH_SUCCESS_EVIDENCE");
-        if (!withdrawalFunds.hasCashReservation(row.withdrawalNo(),row.userId(),row.amount(),row.nexBurned()))
+        boolean reservationProven = laterAttempt
+                ? withdrawalFunds.hasCashReservation(row.withdrawalNo(), row.userId(), row.amount(), row.nexBurned(), attemptNo)
+                : withdrawalFunds.hasCashReservation(row.withdrawalNo(), row.userId(), row.amount(), row.nexBurned());
+        if (!reservationProven)
             throw new BizException(409,"该笔提现的预留资金尚未核实，请复核后重试");
+        if (laterAttempt && !ledger.hasActiveCregisPayoutReserve(row.withdrawalNo(), attemptNo, row.amount()))
+            throw new BizException(409, "CREGIS_PAYOUT_RESERVE_UNPROVEN");
         var fundBefore = productionSource(source) ? withdrawalFunds.begin(row.userId()) : null;
         if (mapper.insertPayoutLedger(eventNo, row.withdrawalNo(), providerCid, "CALLBACK", status,
                 source, row.netReceive(), txid, payloadHash, now) != 1) {
@@ -414,25 +421,40 @@ public class WithdrawalPayoutFinalizer {
             if ("BANK-VND".equals(row.chain()) && bankProvider(source))
                 ledger.settleBankWithdrawalReserve(row.withdrawalNo(), row.amount(), providerCid, now);
             settlePending(row.userId(),row.amount(),now);
-            if(fundBefore!=null)withdrawalFunds.confirmed(fundBefore,row.withdrawalNo(),now);
+            if (fundBefore != null) {
+                if (laterAttempt) withdrawalFunds.confirmed(fundBefore, row.withdrawalNo(), attemptNo, now);
+                else withdrawalFunds.confirmed(fundBefore, row.withdrawalNo(), now);
+            }
         } else {
             if ("BANK-VND".equals(row.chain()) && bankProvider(source))
                 ledger.reverseLegacyBankWithdrawalReserve(row.withdrawalNo(), row.amount(), now);
-            if (java.util.Set.of("USDT-BEP20","USDT-ERC20","USDT-TRC20").contains(row.chain()) && "provider".equals(source))
-                ledger.reverseBep20WithdrawalReserve(row.withdrawalNo(), row.amount(), now);
+            if ("provider".equals(source) && WithdrawalCompliancePolicy.supports(row.chain())) {
+                if (laterAttempt) ledger.reverseBep20WithdrawalReserve(row.withdrawalNo(), attemptNo, row.amount(), now);
+                else ledger.reverseBep20WithdrawalReserve(row.withdrawalNo(), row.amount(), now);
+            }
             BigDecimal nexBurned = row.nexBurned() == null ? BigDecimal.ZERO : row.nexBurned();
             if (mapper.refundPending(row.userId(), row.amount(), nexBurned, now) != 1) {
                 throw new BizException(409, "WITHDRAWAL_PENDING_REFUND_CONFLICT");
             }
-            ledger.postLedgerEntryWithActualBalance(row.withdrawalNo() + ":PAYOUT:USDT:REFUND", row.userId(),
+            String walletReference = SupportWithdrawalFundSourceService.roundKey(row.withdrawalNo(), attemptNo);
+            ledger.postLedgerEntryWithActualBalance(walletReference + ":PAYOUT:USDT:REFUND", row.userId(),
                     "WITHDRAW_PAYOUT_REFUND", "USDT", "IN", row.amount(), "POSTED",
                     "Provider payout failed; reserved withdrawal returned");
             if (nexBurned.signum() > 0) {
-                ledger.postLedgerEntry(row.withdrawalNo() + ":PAYOUT:NEX:REFUND", row.userId(),
-                        "WITHDRAW_PAYOUT_NEX_REFUND", "UVT", "IN", nexBurned, "POSTED",
-                        "Provider payout failed; UVT fee offset returned");
+                String refundKey = walletReference + ":PAYOUT:NEX:REFUND";
+                String remark = "Provider payout failed; UVT fee offset returned";
+                if (laterAttempt) {
+                    ledger.postLedgerEntryWithActualBalance(refundKey, row.userId(),
+                            "WITHDRAW_PAYOUT_NEX_REFUND", "UVT", "IN", nexBurned, "POSTED", remark);
+                } else {
+                    ledger.postLedgerEntry(refundKey, row.userId(),
+                            "WITHDRAW_PAYOUT_NEX_REFUND", "UVT", "IN", nexBurned, "POSTED", remark);
+                }
             }
-            if(fundBefore!=null)withdrawalFunds.returned(fundBefore,row.withdrawalNo());
+            if (fundBefore != null) {
+                if (laterAttempt) withdrawalFunds.returned(fundBefore, row.withdrawalNo(), attemptNo);
+                else withdrawalFunds.returned(fundBefore, row.withdrawalNo());
+            }
         }
         audit.recordRequired(AuditLogWriteRequest.builder()
                 .action("CONFIRMED".equals(status) ? "D5_WITHDRAWAL_PAYOUT_CONFIRMED" : "D5_WITHDRAWAL_PAYOUT_FAILED")
@@ -444,6 +466,7 @@ public class WithdrawalPayoutFinalizer {
         if ("provider".equals(source)) {
             Map<String,Object> payload = new java.util.LinkedHashMap<>();
             payload.put("withdrawal_id",row.withdrawalNo()); payload.put("user_id",row.userId());
+            if (laterAttempt) payload.put("payout_attempt_no", attemptNo);
             payload.put("amount",row.amount()); payload.put("currency","USDT"); payload.put("state",status);
             payload.put("operator","cregis-payout");
             payload.put("reason","CONFIRMED".equals(status) ? "CREGIS_CHAIN_CONFIRMED" : safeError(failureReason));

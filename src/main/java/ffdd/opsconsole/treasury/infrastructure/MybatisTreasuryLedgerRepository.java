@@ -292,36 +292,64 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void reverseBep20WithdrawalReserve(String withdrawalNo, BigDecimal amountUsd, LocalDateTime now) {
-        var order = mapper.lockReserveWithdrawal(withdrawalNo);
-        if (order == null || !java.util.Set.of("USDT-BEP20","USDT-ERC20","USDT-TRC20").contains(order.chain()) || !"FAILED".equals(order.status())
-                || !"provider".equals(order.payoutSource()) || (order.txid() != null && !order.txid().isBlank()))
-            throw new IllegalStateException("BEP20_RESERVE_RETURN_STATE_INVALID");
-        returnBep20Reserve(withdrawalNo, order, amountUsd, now, false);
+        returnProviderReserve(withdrawalNo, 1, mapper.lockReserveWithdrawal(withdrawalNo), amountUsd, now);
     }
 
-    private void returnBep20Reserve(String withdrawalNo, TreasuryLedgerMapper.ReserveWithdrawal order,
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean hasActiveCregisPayoutReserve(String withdrawalNo, int payoutAttemptNo, BigDecimal amountUsd) {
+        if (payoutAttemptNo < 1 || amountUsd == null || amountUsd.signum() <= 0) return false;
+        var order = mapper.lockCregisReserveWithdrawal(withdrawalNo, payoutAttemptNo);
+        if (order == null || !isCregisChain(order.chain()) || order.amount() == null
+                || order.amount().compareTo(amountUsd) != 0) return false;
+        var keys = withdrawalReserveKeys(withdrawalNo, payoutAttemptNo);
+        var original = mapper.lockReserveEntries(keys.reserveNo(), keys.voucherNo());
+        return matchesReserveEntry(original, keys.reserveNo(), keys.voucherNo(), "OUT", amountUsd, null)
+                && mapper.lockReserveEntries(keys.reversalNo(), keys.reversalVoucher()).isEmpty();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void reverseBep20WithdrawalReserve(
+            String withdrawalNo, int payoutAttemptNo, BigDecimal amountUsd, LocalDateTime now) {
+        if (payoutAttemptNo < 1) throw new IllegalStateException("BEP20_RESERVE_RETURN_STATE_INVALID");
+        returnProviderReserve(withdrawalNo, payoutAttemptNo,
+                mapper.lockCregisReserveWithdrawal(withdrawalNo, payoutAttemptNo), amountUsd, now);
+    }
+
+    private void returnProviderReserve(String withdrawalNo, int payoutAttemptNo, TreasuryLedgerMapper.ReserveWithdrawal order,
+                                       BigDecimal amountUsd, LocalDateTime now) {
+        if (order == null || !isCregisChain(order.chain()) || !"FAILED".equals(order.status())
+                || !"provider".equals(order.payoutSource()) || (order.txid() != null && !order.txid().isBlank()))
+            throw new IllegalStateException("BEP20_RESERVE_RETURN_STATE_INVALID");
+        returnBep20Reserve(withdrawalNo, payoutAttemptNo, order, amountUsd, now, false);
+    }
+
+    private static boolean isCregisChain(String chain) {
+        return "USDT-BEP20".equals(chain) || "USDT-ERC20".equals(chain) || "USDT-TRC20".equals(chain);
+    }
+
+    private void returnBep20Reserve(String withdrawalNo, int payoutAttemptNo, TreasuryLedgerMapper.ReserveWithdrawal order,
                                     BigDecimal amountUsd, LocalDateTime now, boolean beforeApproval) {
         if (amountUsd == null || amountUsd.signum() <= 0 || order.amount() == null
                 || order.amount().compareTo(amountUsd) != 0 || now == null)
             throw new IllegalStateException("BEP20_RESERVE_ORDER_AMOUNT_MISMATCH");
         BigDecimal amount = amountUsd.setScale(6, java.math.RoundingMode.UNNECESSARY);
-        String key = safeBiz(withdrawalNo);
-        String reserveNo = compactKey("RSV-WD-", key, 64), voucherNo = compactKey("WD-", key, 96);
-        var original = mapper.lockReserveEntries(reserveNo, voucherNo);
+        var keys = withdrawalReserveKeys(withdrawalNo, payoutAttemptNo);
+        var original = mapper.lockReserveEntries(keys.reserveNo(), keys.voucherNo());
         if (original.isEmpty() && beforeApproval) {
-            if (!mapper.lockReserveEntries(compactKey("RSV-WD-REV-", key, 64), compactKey("WD-REV-", key, 96)).isEmpty())
+            if (!mapper.lockReserveEntries(keys.reversalNo(), keys.reversalVoucher()).isEmpty())
                 throw new IllegalStateException("BEP20_RESERVE_ORIGINAL_MISSING");
             return;
         }
-        requireReserveEntry(original, reserveNo, voucherNo, "OUT", amount, null);
-        String reversalNo = compactKey("RSV-WD-REV-", key, 64), reversalVoucher = compactKey("WD-REV-", key, 96);
-        String evidence = "reverse:" + voucherNo;
-        var reversal = mapper.lockReserveEntries(reversalNo, reversalVoucher);
+        requireReserveEntry(original, keys.reserveNo(), keys.voucherNo(), "OUT", amount, null);
+        String evidence = "reverse:" + keys.voucherNo();
+        var reversal = mapper.lockReserveEntries(keys.reversalNo(), keys.reversalVoucher());
         if (!reversal.isEmpty()) {
-            requireReserveEntry(reversal, reversalNo, reversalVoucher, "IN", amount, evidence);
+            requireReserveEntry(reversal, keys.reversalNo(), keys.reversalVoucher(), "IN", amount, evidence);
             return;
         }
-        if (mapper.insertBep20ReserveReversal(reversalNo, reversalVoucher, amount, evidence, now) != 1)
+        if (mapper.insertBep20ReserveReversal(keys.reversalNo(), keys.reversalVoucher(), amount, evidence, now) != 1)
             throw new IllegalStateException("BEP20_RESERVE_RETURN_WRITE_FAILED");
     }
 
@@ -355,9 +383,14 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
     private record WithdrawalReserveKeys(String reserveNo, String voucherNo, String reversalNo, String reversalVoucher) { }
 
     private WithdrawalReserveKeys withdrawalReserveKeys(String withdrawalNo) {
+        return withdrawalReserveKeys(withdrawalNo, 1);
+    }
+
+    private WithdrawalReserveKeys withdrawalReserveKeys(String withdrawalNo, int payoutAttemptNo) {
         String key = safeBiz(withdrawalNo);
-        return new WithdrawalReserveKeys(compactKey("RSV-WD-", key, 64), compactKey("WD-", key, 96),
-                compactKey("RSV-WD-REV-", key, 64), compactKey("WD-REV-", key, 96));
+        String round = payoutAttemptNo == 1 ? "" : "R" + payoutAttemptNo + "-";
+        return new WithdrawalReserveKeys(compactKey("RSV-WD-" + round, key, 64), compactKey("WD-" + round, key, 96),
+                compactKey("RSV-WD-REV-" + round, key, 64), compactKey("WD-REV-" + round, key, 96));
     }
 
     private static boolean matchesWithdrawalReserve(WithdrawalReserveKeys keys,
@@ -475,7 +508,7 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
                     || (order.txid() != null && !order.txid().isBlank())
                     || (order.payoutSource() != null && !order.payoutSource().isBlank()))
                 throw new BizException(409, "BEP20_RESERVE_RETURN_STATE_INVALID");
-            returnBep20Reserve(withdrawalNo, order, safeAmount, LocalDateTime.now(),
+            returnBep20Reserve(withdrawalNo, 1, order, safeAmount, LocalDateTime.now(),
                     "REVIEW_REJECTED".equals(order.status()));
         }
         BigDecimal usdtBefore = frozenClose ? mapper.lockCommissionWallet(userId, "USDT")

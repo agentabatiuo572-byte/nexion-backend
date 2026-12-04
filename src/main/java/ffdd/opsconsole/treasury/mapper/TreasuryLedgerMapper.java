@@ -526,6 +526,13 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
             """)
     ReserveWithdrawal lockReserveWithdrawal(@Param("order") String order);
 
+    @Select("""
+            SELECT user_id userId,chain,amount,status,chain_tx_hash txid,d5_payout_source payoutSource
+            FROM nx_withdrawal_order
+            WHERE withdrawal_no=#{order} AND d5_payout_attempt_no=#{payoutAttemptNo} AND is_deleted=0 FOR UPDATE
+            """)
+    ReserveWithdrawal lockCregisReserveWithdrawal(@Param("order") String order, @Param("payoutAttemptNo") int payoutAttemptNo);
+
     record ReserveWithdrawal(Long userId, String chain, BigDecimal amount, String status, String txid, String payoutSource) { }
 
     @Select("""

@@ -137,6 +137,16 @@ public interface TreasuryLedgerRepository {
         throw new UnsupportedOperationException("BEP20_RESERVE_REVERSAL_NOT_IMPLEMENTED");
     }
 
+    /** Proves the current Cregis round has an unreversed D3 OUT for the gross withdrawal amount. */
+    default boolean hasActiveCregisPayoutReserve(String withdrawalNo, int payoutAttemptNo, BigDecimal amountUsd) {
+        return false;
+    }
+
+    default void reverseBep20WithdrawalReserve(
+            String withdrawalNo, int payoutAttemptNo, BigDecimal amountUsd, LocalDateTime now) {
+        throw new UnsupportedOperationException("CREGIS_ROUND_RESERVE_REVERSAL_NOT_IMPLEMENTED");
+    }
+
     default void releaseCommissionFunds(Long eventId) {
         throw new UnsupportedOperationException("COMMISSION_FUNDS_RELEASE_NOT_IMPLEMENTED");
     }

@@ -64,4 +64,15 @@ public class TreasuryLedgerPostingFacadeAdapter implements TreasuryLedgerPosting
     public void reverseBep20WithdrawalReserve(String withdrawalNo, BigDecimal amount, LocalDateTime now) {
         ledgerRepository.reverseBep20WithdrawalReserve(withdrawalNo, amount, now);
     }
+
+    @Override
+    public boolean hasActiveCregisPayoutReserve(String withdrawalNo, int payoutAttemptNo, BigDecimal amount) {
+        return ledgerRepository.hasActiveCregisPayoutReserve(withdrawalNo, payoutAttemptNo, amount);
+    }
+
+    @Override
+    public void reverseBep20WithdrawalReserve(String withdrawalNo, int payoutAttemptNo, BigDecimal amount,
+                                              LocalDateTime now) {
+        ledgerRepository.reverseBep20WithdrawalReserve(withdrawalNo, payoutAttemptNo, amount, now);
+    }
 }

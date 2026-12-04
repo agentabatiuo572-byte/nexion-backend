@@ -41,4 +41,13 @@ public interface TreasuryLedgerPostingFacade extends DomainFacade {
     default void reverseBep20WithdrawalReserve(String withdrawalNo, BigDecimal amount, LocalDateTime now) {
         throw new UnsupportedOperationException("BEP20_RESERVE_REVERSAL_NOT_IMPLEMENTED");
     }
+
+    default boolean hasActiveCregisPayoutReserve(String withdrawalNo, int payoutAttemptNo, BigDecimal amount) {
+        return false;
+    }
+
+    default void reverseBep20WithdrawalReserve(String withdrawalNo, int payoutAttemptNo, BigDecimal amount,
+                                               LocalDateTime now) {
+        throw new UnsupportedOperationException("BEP20_RESERVE_REVERSAL_NOT_IMPLEMENTED");
+    }
 }

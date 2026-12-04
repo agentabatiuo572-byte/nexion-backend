@@ -9,6 +9,8 @@ public interface SupportFundJournalFacade extends DomainFacade {
     /** Registration writer only: binds revision zero as a raw candidate, never proves account birth. */
     Before beginBirth(long customerId);
     BoundReceipt bind(Before before, ReceiptInput input);
+    /** Authenticates an existing receipt bound to one customer and one specific wallet revision. */
+    boolean verifiesBinding(String operationKey, long customerId, String incarnation, long revision);
 
     /** Only the private service-issued implementation is accepted, once, in its issuing transaction. */
     interface Before {}
