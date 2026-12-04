@@ -332,6 +332,7 @@ public interface CanonicalStateMapper extends BaseMapper<CanonicalUserEntity>, T
                    row_version = row_version + 1, updated_at = NOW()
              WHERE id = #{deviceId} AND user_id = #{userId} AND is_deleted = 0
                AND UPPER(ownership_status) = 'OWNED' AND UPPER(status) <> 'ACTIVE'
+               AND UPPER(TRIM(status)) NOT IN ('RECYCLED', 'RETIRED')
                AND row_version = #{expectedVersion}
                AND EXISTS (SELECT 1 FROM nx_user u
                             WHERE u.id = #{userId} AND COALESCE(u.sandbox,0)=0)

@@ -232,13 +232,16 @@ public class AppCanonicalBoundaryService {
             return ApiResult.fail(403, "DEVICE_FORBIDDEN");
         }
         if (!expectedVersion.equals(device.rowVersion())) return ApiResult.fail(409, "DEVICE_VERSION_CONFLICT");
+        String status = normalizeState(device.status(), "");
+        if ("RECYCLED".equals(status) || "RETIRED".equals(status)) {
+            return ApiResult.fail(409, "DEVICE_NOT_ACTIVATABLE");
+        }
         if (slotReplacements.isWaiting(userId, deviceId)) {
             return ApiResult.fail(409, "DEVICE_REPLACEMENT_PENDING");
         }
         if (Set.of("PHONE", "MOBILE").contains(normalizeState(device.deviceType(), ""))) {
             return ApiResult.fail(409, "PHONE_CALIBRATION_ACTIVATION_REQUIRED");
         }
-        String status = normalizeState(device.status(), "");
         // A lifecycle label alone is insufficient: old/incomplete rows must not acquire an activation
         // fact or a slot through an idempotent response.
         if (isSlotOccupyingActiveState(status)
