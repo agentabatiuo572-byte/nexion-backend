@@ -79,6 +79,18 @@ public class CregisDepositReviewService {
         return row == null ? Map.of() : row;
     }
 
+    public Map<String, Object> previewObservation(long observationId) {
+        var proof = observedProof(observationId);
+        var result = new java.util.HashMap<>(proof.summary(ReviewAction.CREDIT_REVIEW_HOLD));
+        result.remove("eventId");
+        result.put("observationId", Long.toString(observationId));
+        result.put("grossAmount", proof.amount().stripTrailingZeros().toPlainString());
+        result.put("feeAmount", proof.feeAmount().stripTrailingZeros().toPlainString());
+        result.put("proposedNetAmount", proof.amount().subtract(proof.feeAmount()).stripTrailingZeros().toPlainString());
+        result.put("evidenceHash", proof.evidenceHash(ReviewAction.CREDIT_REVIEW_HOLD, -observationId));
+        return result;
+    }
+
     public CregisNetwork proposalNetwork(CregisNetwork requested,long cid) {
         if (requested != null) return requested;
         if (cid > 0 && config.getMode() == CregisProperties.Mode.PROVIDER
@@ -100,7 +112,13 @@ public class CregisDepositReviewService {
     @Transactional(propagation=Propagation.NOT_SUPPORTED)
     public Map<String, Object> propose(long adminId, CregisNetwork network, long cid, String reason,
                                        String evidenceHash, boolean lowAmount) {
-        ReviewAction action = action(network, lowAmount);
+        return propose(adminId, network, cid, reason, evidenceHash, lowAmount, null);
+    }
+
+    @Transactional(propagation=Propagation.NOT_SUPPORTED)
+    public Map<String, Object> propose(long adminId, CregisNetwork network, long cid, String reason,
+                                       String evidenceHash, boolean lowAmount, Long observationId) {
+        ReviewAction requestedAction = action(network, lowAmount);
         requireAdmin(adminId);
         if (lowAmount) administrators.require(true);
         requireReason(reason);
@@ -108,13 +126,20 @@ public class CregisDepositReviewService {
             throw new BizException(400, "CREGIS_REVIEW_EVIDENCE_INVALID");
         if (config.getMode() != CregisProperties.Mode.PROVIDER)
             throw new BizException(503, "CREGIS_PROVIDER_DISABLED");
-        Long eventId = reviewEventId(network,cid);
-        if (eventId == null) throw new BizException(409, "CREGIS_REVIEW_EVIDENCE_CHANGED");
-        var proof = preflight(eventId, action, false);
-        if (!evidenceHash.equalsIgnoreCase(proof.evidenceHash(action)))
+        if (observationId != null && (network != CregisNetwork.BEP20 || lowAmount))
+            throw new BizException(400, "CREGIS_REVIEW_REQUEST_INVALID");
+        Long existingEventId = observationId == null ? reviewEventId(network,cid) : null;
+        if (observationId == null && existingEventId == null) throw new BizException(409, "CREGIS_REVIEW_EVIDENCE_CHANGED");
+        ReviewAction action = observationId != null || (!lowAmount && db.hasObservedReview(config.getProjectId(), existingEventId))
+                ? ReviewAction.CREDIT_OBSERVED_DEPOSIT : requestedAction;
+        var proof = observationId == null ? preflight(existingEventId, action, false) : observedProof(observationId);
+        long evidenceId = observationId == null ? existingEventId : -observationId;
+        if (cid != proof.cid() || !evidenceHash.equalsIgnoreCase(proof.evidenceHash(action, evidenceId)))
             throw new BizException(409, "CREGIS_REVIEW_EVIDENCE_CHANGED");
         return new TransactionTemplate(txManager).execute(ignored -> {
-                if (lowAmount) lockGate();
+                if (lowAmount || observationId != null) lockGate();
+                if (action == ReviewAction.CREDIT_OBSERVED_DEPOSIT) requireUnlocked(cid, proof.userId());
+                long eventId = observationId == null ? existingEventId : deposits.stageObservedDepositForReview(observationId, proof);
                 List<Map<String, Object>> events = db.lockReviewEvent(eventId);
                 if (events.size() != 1 || !action.holdStatus.equals(events.get(0).get("status")))
                     throw new BizException(409, "CREGIS_REVIEW_EVENT_CHANGED");
@@ -124,15 +149,37 @@ public class CregisDepositReviewService {
                     requireUnlocked(cid, proof.userId());
                     deposits.reserveLowAmountReview(events.get(0));
                 }
+                String caseEvidenceHash = proof.evidenceHash(action, eventId);
                 if (db.createReviewCase(config.getProjectId(), eventId, action.name(), reason.trim(),
-                        evidenceHash.toLowerCase(), adminId) != 1)
+                        caseEvidenceHash, adminId) != 1)
                     throw new IllegalStateException("CREGIS_REVIEW_CASE_INSERT_FAILED");
                 Long caseId = db.lastInsertId();
                 if (caseId == null) throw new IllegalStateException("CREGIS_REVIEW_CASE_MISSING");
-                audit.recordRequired(entry("CREGIS_REVIEW_PROPOSED", caseId, adminId,
-                        Map.of("cid", cid, "action", action.name(), "evidenceHash", evidenceHash.toLowerCase()), "SUCCESS"));
+                Map<String, Object> detail = new java.util.HashMap<>(Map.of(
+                        "cid", cid, "action", action.name(), "evidenceHash", caseEvidenceHash));
+                if (observationId != null) detail.put("observationId", observationId);
+                audit.recordRequired(entry("CREGIS_REVIEW_PROPOSED", caseId, adminId, detail, "SUCCESS"));
                 return Map.of("caseId", caseId, "status", "MAKER_DONE", "version", 0);
         });
+    }
+
+    private CregisDepositService.ReviewProof observedProof(long observationId) {
+        if (observationId <= 0) throw new BizException(400, "CREGIS_REVIEW_REQUEST_INVALID");
+        if (config.getMode() != CregisProperties.Mode.PROVIDER)
+            throw new BizException(503, "CREGIS_PROVIDER_DISABLED");
+        try {
+            return deposits.preflightObservedDeposit(observationId);
+        } catch (IllegalStateException failure) {
+            String reason = failure.getMessage();
+            if ("CREGIS_BSC_PROOF_INVALID".equals(reason))
+                throw new BizException(409, "CREGIS_REVIEW_CHAIN_MISMATCH");
+            if (List.of("CREGIS_REVIEW_PROVIDER_MISMATCH", "CREGIS_REVIEW_CHAIN_MISMATCH",
+                    "CREGIS_REVIEW_OWNER_MISMATCH", "CREGIS_REVIEW_CHAIN_NOT_FINAL").contains(String.valueOf(reason)))
+                throw new BizException(409, reason);
+            throw new BizException(503, "CREGIS_REVIEW_PREFLIGHT_UNAVAILABLE");
+        } catch (CregisGatewayException failure) {
+            throw new BizException(503, "CREGIS_REVIEW_PREFLIGHT_UNAVAILABLE");
+        }
     }
 
     @Transactional(propagation=Propagation.NOT_SUPPORTED)
@@ -185,6 +232,7 @@ public class CregisDepositReviewService {
                     if (checkedProof.eventId() != eventId)
                         throw new BizException(409, "CREGIS_REVIEW_EVENT_CHANGED");
                     long cid = ((Number) events.get(0).get("cid")).longValue();
+                    if (action == ReviewAction.CREDIT_OBSERVED_DEPOSIT) requireUnlocked(cid, checkedProof.userId());
                     if (action == ReviewAction.CREDIT_DUST_HOLD) {
                         administrators.requireFinanceMaker(((Number) row.get("makerId")).longValue());
                         requireUnlocked(cid, checkedProof.userId());

@@ -883,6 +883,23 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """)
     Map<String, Object> observationByLog(@Param("network") CregisNetwork network,@Param("projectId") long projectId,
                                          @Param("txid") String txid, @Param("logIndex") int logIndex);
+    @Select("""
+            SELECT chain_id AS chainId,txid,log_index AS logIndex,address,raw_amount AS rawAmount,
+                   block_number AS blockNumber
+              FROM nx_cregis_chain_observation
+             WHERE id=#{id} AND project_id=#{projectId} AND chain_id=#{network.chainId,javaType=java.lang.String}
+               AND status IN ('PROVIDER_MISSING','MATCHED_PRECISION_HOLD')
+            """)
+    Map<String, Object> observationForReview(@Param("network") CregisNetwork network,
+                                           @Param("projectId") long projectId, @Param("id") long id);
+    @Update("""
+            UPDATE nx_cregis_chain_observation SET status='MATCHED',last_error=NULL,checked_at=NOW()
+             WHERE id=#{id} AND project_id=#{projectId} AND chain_id=#{network.chainId,javaType=java.lang.String}
+               AND txid=#{txid} AND log_index=#{logIndex}
+               AND status IN ('PROVIDER_MISSING','MATCHED_PRECISION_HOLD')
+            """)
+    int matchReviewedObservation(@Param("network") CregisNetwork network, @Param("projectId") long projectId,
+                                 @Param("id") long id, @Param("txid") String txid, @Param("logIndex") int logIndex);
     @Insert("""
             INSERT INTO nx_cregis_chain_observation
             (project_id,chain_id,txid,log_index,address,raw_amount,block_number,status)
@@ -1229,6 +1246,11 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """)
     int pendingReviewCaseCount(@Param("projectId") long projectId, @Param("eventId") long eventId);
     @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_cregis_review_case WHERE project_id=#{projectId}
+              AND event_id=#{eventId} AND action='CREDIT_OBSERVED_DEPOSIT')
+            """)
+    boolean hasObservedReview(@Param("projectId") long projectId, @Param("eventId") long eventId);
+    @Select("""
             SELECT id FROM nx_cregis_review_case WHERE project_id=#{projectId}
               AND event_id=#{eventId} AND action='CREDIT_REVIEW_HOLD'
             """)
@@ -1253,7 +1275,8 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     Map<String, Object> reviewEventSnapshot(@Param("id") long id);
     @Select("""
             SELECT c.id,c.event_id AS eventId,CAST(e.cid AS CHAR) AS cid,e.chain_id AS chainId,e.user_id AS userId,
-              e.gross_amount AS grossAmount,p.fee_usdt AS feeAmount,e.gross_amount - p.fee_usdt AS proposedNetAmount,
+              CAST(e.gross_amount AS CHAR) AS grossAmount,CAST(p.fee_usdt AS CHAR) AS feeAmount,
+              CAST(e.gross_amount - p.fee_usdt AS CHAR) AS proposedNetAmount,
               e.address,e.txid,
               e.block_number AS blockNumber,e.block_hash AS blockHash,
               e.log_index AS logIndex,e.confirmations,c.action,c.reason,
