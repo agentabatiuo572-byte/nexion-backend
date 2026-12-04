@@ -462,14 +462,28 @@ public class OpsReferralRewardService {
         if (AUTO_SETTLE_PARAM.equals(key)) {
             requireHealthyCoverage();
             RewardSnapshot snapshot = rewardSnapshot();
-            long pending = pendingCounts(snapshot.enabled(), snapshot.effectiveAt(), snapshot.rewards(),
+            EffectiveRewards rewards = snapshot.rewards();
+            long pending = pendingCounts(snapshot.enabled(), snapshot.effectiveAt(), rewards,
                     snapshot.lockMode(), priorPolicies(), 0).pending();
+            String rewardText;
+            if (!hasPositiveRewards(rewards)) {
+                rewardText = "现行政策下新注册的用户没有奖励可结。只处理之前有效区间内已到时效、仍符合条件的未结奖励。";
+            } else {
+                String newcomer = hasNewcomerReward(rewards)
+                        ? "新人礼" + timingText(delayHours(NEWCOMER_DELAY_PARAM))
+                        : "新注册的用户没有新人礼";
+                boolean paysInviter = rewards.inviterNex().signum() > 0;
+                String inviter = "有有效邀请人且符合条件时，邀请奖励"
+                        + timingText(delayHours(INVITER_DELAY_PARAM), paysInviter)
+                        + (paysInviter ? "" : "，只记结算、不发钱");
+                rewardText = newcomer + "。" + inviter + "。";
+            }
             return new H8ParamReview(H8RewardParamApproval.TARGET, "开启自动结算",
                     "自动结算已关闭，配置版本 " + currentVersion,
                     String.format(java.util.Locale.US,
-                            "自动结算已开启，配置版本 %d。发起时待结算 %,d 位。奖励启用时，新人礼%s，邀请奖励%s。没发成的由约 10 分钟一轮的任务处理，仍要符合条件。",
-                            Math.addExact(currentVersion, 1L), pending, timingText(delayHours(NEWCOMER_DELAY_PARAM)),
-                            timingText(delayHours(INVITER_DELAY_PARAM))));
+                            "自动结算已开启，配置版本 %d。发起时待结算 %,d 位。奖励启用时，%s"
+                                    + "约 10 分钟一轮的任务继续处理符合条件的未结奖励。",
+                            Math.addExact(currentVersion, 1L), pending, rewardText));
         }
         if (isDelayParam(key)) {
             requireHealthyCoverage();
@@ -1395,7 +1409,12 @@ public class OpsReferralRewardService {
     }
 
     private static String timingText(int hours) {
-        return hours == 0 ? "预计注册后立即尝试发放" : "预计注册满 " + hours + " 小时后发";
+        return timingText(hours, true);
+    }
+
+    private static String timingText(int hours, boolean paysReward) {
+        return hours == 0 ? "预计注册后立即尝试" + (paysReward ? "发放" : "结算")
+                : "预计注册满 " + hours + " 小时后" + (paysReward ? "发" : "结算");
     }
 
     private boolean freezeGiftOnRegistration() {
