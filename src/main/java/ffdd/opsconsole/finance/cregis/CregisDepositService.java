@@ -1235,7 +1235,8 @@ public class CregisDepositService {
                 .filter(t -> network.chainId().equals(t.chainId()) && network.tokenMatches(t.tokenId()) && t.status() == 1 && network.addressEquals(t.address(),address)
                         && t.amount().compareTo(amount) == 0).toList();
         if (trades.size() != 1) {
-            db.touchObservation(((Number) observation.get("id")).longValue(), "CREGIS_TRADE_MISSING");
+            db.touchObservation(((Number) observation.get("id")).longValue(),
+                    trades.isEmpty() ? "CREGIS_TRADE_MISSING" : "CREGIS_TRADE_AMBIGUOUS");
             return;
         }
         BscDepositProof.Proof proof;
@@ -1246,7 +1247,11 @@ public class CregisDepositService {
             db.blockProvisionGateAny();
             return;
         }
-        if (proof == null || proof.logIndex() != ((Number) observation.get("logIndex")).intValue()) return;
+        if (proof == null) return;
+        if (proof.logIndex() != ((Number) observation.get("logIndex")).intValue()) {
+            db.touchObservation(((Number) observation.get("id")).longValue(), "CREGIS_CHAIN_LOG_MISMATCH");
+            return;
+        }
         long cid = trades.get(0).cid();
         if (amount.scale() > 6) {
             holdMatchedPrecision(network, cid, txid, address, amount, proof, observation);

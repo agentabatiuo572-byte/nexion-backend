@@ -641,6 +641,17 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """)
     List<Map<String, Object>> providerMissing(@Param("projectId") long projectId);
     @Select("""
+            SELECT EXISTS(
+                SELECT 1 FROM nx_cregis_chain_observation
+                 WHERE project_id=#{projectId}
+                   AND (status IN ('UNATTRIBUTED_HOLD','CHAIN_MISMATCH_HOLD')
+                        OR (status='PROVIDER_MISSING' AND last_error IN
+                            ('CREGIS_CHAIN_ADDRESS_UNATTRIBUTED','CREGIS_CHAIN_BEFORE_ALLOCATION',
+                             'CREGIS_CHAIN_LOG_MISMATCH','CREGIS_TRADE_AMBIGUOUS')))
+            )
+            """)
+    boolean hasConflictingDepositObservation(@Param("projectId") long projectId);
+    @Select("""
             SELECT d.id,d.chain_id AS chainId,d.cid,d.txid,d.address,d.gross_amount AS grossAmount,
                    d.last_error AS lastError,d.created_at AS createdAt
               FROM nx_cregis_deposit_delivery d

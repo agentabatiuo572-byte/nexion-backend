@@ -125,7 +125,7 @@ public class AppWithdrawalService {
     public ApiResult<Map<String, Object>> policy(Long userId) {
         requireProductionWithdrawalSubject(userId);
         if (userId == null || mapper.findActiveUser(userId) == null) throw new BizException(404, "USER_NOT_FOUND");
-        Map<String, Object> providerCapability = providerPayout.capability();
+        Map<String, Object> providerCapability = providerPayout.withdrawalCapability();
         List<Map<String, Object>> networkCapabilities = providerPayout.networkCapabilities(providerCapability);
         Map<String, String> policyValues;
         try {

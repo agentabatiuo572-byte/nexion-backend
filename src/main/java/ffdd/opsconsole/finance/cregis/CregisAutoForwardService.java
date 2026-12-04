@@ -285,8 +285,8 @@ public class CregisAutoForwardService {
     private void money(Map<String,Object> row){for(String field:List.of("grossAmount","netAmount"))if(CregisAmount.normalizePositive(decimal(row,field))==null)throw invalid();
         if(decimal(row,"feeAmount").signum()<0||decimal(row,"grossAmount").compareTo(decimal(row,"netAmount").add(decimal(row,"feeAmount")))!=0)throw invalid();}
     private boolean allowed(Map<String,Object> policy,boolean collect,CregisNetwork network){return config.autoForwardNetworkEnabled(network)
-        &&addressesConfigured(network)&&on(policy.get(collect?"collectionEnabled":"paymentEnabled"))&&payout.enabled(network);}
-    private void activationReady(CregisNetwork network){fixedAddresses(network);if(!config.autoForwardNetworkEnabled(network)||config.getMode()!=CregisProperties.Mode.PROVIDER||!payout.enabled(network))throw new BizException(409,"CREGIS_AUTO_ACTIVATION_NOT_APPROVED");}
+        &&addressesConfigured(network)&&on(policy.get(collect?"collectionEnabled":"paymentEnabled"))&&CregisPayoutControl.on(payout.sharedCapability(network).get("enabled"));}
+    private void activationReady(CregisNetwork network){fixedAddresses(network);if(!config.autoForwardNetworkEnabled(network)||config.getMode()!=CregisProperties.Mode.PROVIDER||!CregisPayoutControl.on(payout.sharedCapability(network).get("enabled")))throw new BizException(409,"CREGIS_AUTO_ACTIVATION_NOT_APPROVED");}
     private void gate(){if(deposits.lockProvisionGate()==null)throw invalid();}
     private Map<String,Object> locked(long id,CregisNetwork network){return required(db.lock(project(),network,id));}
     private void save(Map<String,Object> row,String state,String error){if(db.save(project(),row,state,error)!=1)throw conflict();
