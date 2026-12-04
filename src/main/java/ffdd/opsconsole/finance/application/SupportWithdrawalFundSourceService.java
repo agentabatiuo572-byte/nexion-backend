@@ -1,6 +1,7 @@
 package ffdd.opsconsole.finance.application;
 
 import static ffdd.opsconsole.finance.application.SupportPaymentFactService.flag;
+import static java.util.stream.Collectors.groupingBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.finance.domain.SupportFundAllocation.Account;
@@ -17,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -60,11 +62,86 @@ public class SupportWithdrawalFundSourceService {
         String blocked = frozenRefundFactsBlock(order, bank, facts);
         if (blocked != null) return blocked;
         var original = mapper.fundOrder(no);
-        if (original == null || !no.equals(original.get("withdrawalNo")) || number(original, "userId") != order.userId()
-                || !same(original.get("amount"), order.amount()) || !same(original.get("nexBurned"), nz(order.nexBurned()))) {
-            return "RESERVATION_UNPROVEN";
+        return originalReservationMatches(order, original) && cashReservation(original, mapper.fundReservationLedgers(no))
+                ? null : "RESERVATION_UNPROVEN";
+    }
+
+    Map<String,String> refundCloseBlockedReasons(
+            List<WithdrawalOrderView> frozen, Map<String,BankWithdrawalMapper.Order> bankOrders,
+            Map<String,BankWithdrawalMapper.Quote> quotes) {
+        if (frozen.isEmpty()) return Map.of();
+
+        var facts = mapper.readFrozenRefundFacts(frozen.stream().map(WithdrawalOrderView::withdrawalNo).toList());
+        var blockedReasons = new HashMap<String,String>();
+        var awaitingCashProof = new ArrayList<WithdrawalOrderView>();
+        for (var order : frozen) {
+            String no = order.withdrawalNo();
+            var bank = bankOrders.get(no);
+            String blocked = frozenRefundFactsBlock(order, bank, facts.get(no));
+            if ("INVALID_STATE_TRANSITION".equals(blocked)) blocked = "RESERVATION_UNPROVEN";
+            if (blocked == null && "BANK-VND".equals(order.chain())) {
+                var quote = bank.quoteNo() == null ? null : quotes.get(bank.quoteNo());
+                if (matchingAllPayQuoteAmount(order, quote) == null) blocked = "RESERVATION_UNPROVEN";
+            }
+            if (blocked == null) awaitingCashProof.add(order);
+            else blockedReasons.put(no, blocked);
         }
-        return cashReservation(original, mapper.fundReservationLedgers(no)) ? null : "RESERVATION_UNPROVEN";
+        Set<String> proven = cashReservationProofs(awaitingCashProof);
+        for (var order : awaitingCashProof) {
+            String no = order.withdrawalNo();
+            if (!proven.contains(no)) blockedReasons.put(no, "RESERVATION_UNPROVEN");
+        }
+        return blockedReasons;
+    }
+
+    Set<String> cashReservationProofs(List<WithdrawalOrderView> orders) {
+        if (orders.isEmpty()) return Set.of();
+        var numbers = orders.stream().map(WithdrawalOrderView::withdrawalNo).toList();
+        var originals = mapper.readFundOrders(numbers);
+        var candidates = orders.stream().filter(order -> originalReservationMatches(order, originals.get(order.withdrawalNo())))
+                .toList();
+        if (candidates.isEmpty()) return Set.of();
+
+        var ledgers = mapper.readFundReservationLedgers(candidates.stream().map(WithdrawalOrderView::withdrawalNo).toList())
+                .stream().collect(groupingBy(row -> (String) row.get("withdrawalNo")));
+        var bankNumbers = new ArrayList<String>();
+        var legacyAuditNumbers = new ArrayList<String>();
+        for (var order : candidates) {
+            String no = order.withdrawalNo();
+            if ("BANK-VND".equals(originals.get(no).get("chain"))) bankNumbers.add(no);
+            else legacyAuditNumbers.add(no);
+        }
+        var bankReservations = bankNumbers.isEmpty() ? Map.<String,Map<String,Object>>of()
+                : mapper.readFundBankReservations(bankNumbers);
+        var audits = legacyAuditNumbers.isEmpty() ? Map.<String,List<Map<String,Object>>>of()
+                : mapper.readFundSubmissionAudits(legacyAuditNumbers).stream()
+                        .collect(groupingBy(row -> (String) row.get("withdrawalNo")));
+        var proven = new HashSet<String>();
+        for (var order : candidates) {
+            String no = order.withdrawalNo();
+            if (cashReservation(originals.get(no), ledgers.getOrDefault(no, List.of()),
+                    () -> bankReservations.get(no), () -> audits.getOrDefault(no, List.of()))) {
+                proven.add(no);
+            }
+        }
+        return proven;
+    }
+
+    private static boolean originalReservationMatches(WithdrawalOrderView order, Map<String,Object> original) {
+        return original != null && order.userId() != null && order.amount() != null && "USDT".equals(original.get("asset"))
+                && order.withdrawalNo().equals(original.get("withdrawalNo")) && number(original, "userId") == order.userId()
+                && same(original.get("amount"), order.amount()) && same(original.get("nexBurned"), nz(order.nexBurned()));
+    }
+
+    static BigDecimal matchingAllPayQuoteAmount(WithdrawalOrderView order, BankWithdrawalMapper.Quote quote) {
+        if (quote == null || !order.withdrawalNo().equals(quote.withdrawalNo()) || !Objects.equals(order.userId(), quote.userId())
+                || quote.amountVnd() == null || quote.amountVnd().signum() <= 0
+                || order.amount() == null || order.actualFee() == null || order.netReceive() == null
+                || !same(quote.amountUsdt(), order.amount()) || !same(quote.feeUsdt(), order.actualFee())
+                || !same(quote.netUsdt(), order.netReceive())) {
+            return null;
+        }
+        return quote.amountVnd();
     }
 
     static String frozenRefundFactsBlock(WithdrawalOrderView order, BankWithdrawalMapper.Order bank,
@@ -205,17 +282,24 @@ public class SupportWithdrawalFundSourceService {
     }
 
     private boolean cashReservation(Map<String,Object> order,List<Map<String,Object>> ledgers) {
+        String no = Objects.toString(order.get("withdrawalNo"));
+        return cashReservation(order, ledgers, () -> mapper.fundBankReservation(no), () -> mapper.fundSubmissionAudits(no));
+    }
+
+    private boolean cashReservation(Map<String,Object> order, List<Map<String,Object>> ledgers,
+                                    Supplier<Map<String,Object>> bankReservation,
+                                    Supplier<List<Map<String,Object>>> submissionAudits) {
         if(reservation(order,ledgers))return true;
         if(!reservationLedgers(order,ledgers))return false;
         String no=Objects.toString(order.get("withdrawalNo"));
         if("BANK-VND".equals(order.get("chain"))) {
-            var bank=mapper.fundBankReservation(no);
+            var bank=bankReservation.get();
             return bank!=null && number(bank,"userId")==number(order,"userId")
                     && no.equals(bank.get("withdrawalNo")) && same(bank.get("amount"),decimal(order.get("amount")))
                     && same(bank.get("fee"),decimal(order.get("actualFee"))) && same(bank.get("net"),decimal(order.get("netReceive")))
                     && decimal(order.get("nexBurned")).signum()==0;
         }
-        var audits=mapper.fundSubmissionAudits(no);
+        var audits=submissionAudits.get();
         if(audits==null || audits.size()!=1)return false;
         var audit=audits.get(0);
         if(number(audit,"userId")!=number(order,"userId") || number(audit,"actorId")!=number(order,"userId")

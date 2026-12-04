@@ -15,6 +15,7 @@ import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -60,6 +61,10 @@ public class WithdrawalPayoutFinalizer {
 
     public java.util.Set<String> returnedPayouts(java.util.List<String> withdrawalNos) {
         return withdrawalNos.isEmpty() ? java.util.Set.of() : mapper.returnedPayouts(withdrawalNos);
+    }
+
+    List<WithdrawalPayoutMapper.PayoutReviewFacts> payoutReviewFacts(List<String> withdrawalNos) {
+        return withdrawalNos.isEmpty() ? List.of() : mapper.payoutReviewFacts(withdrawalNos);
     }
 
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
@@ -140,7 +145,7 @@ public class WithdrawalPayoutFinalizer {
         lockCashCustomer(row.userId());
         var evidence = mapper.providerEvidence(row.withdrawalNo(), providerCid);
         if (evidence == null) return false;
-        String retainedReason = retainedProviderReason(row, evidence);
+        String retainedReason = retainedProviderReason(row.chain(), evidence);
         if (retainedReason != null && evidence.providerCid() != null && !evidence.frozenByAccount() && "TX_ORPHANED".equals(evidence.status())
                 && retainedReason.equals(evidence.failureReason()) && retainedReason.equals(evidence.lastBroadcastError()))
             return true;
@@ -410,7 +415,7 @@ public class WithdrawalPayoutFinalizer {
         }
         LocalDateTime now = LocalDateTime.now(clock);
         var evidence = mapper.providerEvidence(row.withdrawalNo(), providerCid);
-        String retainedReason = retainedProviderReason(row, evidence);
+        String retainedReason = retainedProviderReason(row.chain(), evidence);
         if (mapper.insertPayoutLedger(eventNo, row.withdrawalNo(), providerCid, "AMBIGUOUS_CALLBACK",
                 "TX_ORPHANED", "provider", row.netReceive(), txid, payloadHash, now) != 1) {
             throw new BizException(409, "WITHDRAWAL_PAYOUT_AMBIGUOUS_REPLAY_CONFLICT");
@@ -441,10 +446,10 @@ public class WithdrawalPayoutFinalizer {
     private boolean protectsProviderReservationUnderLock(WithdrawalPayoutMapper.PayoutRow row,
             WithdrawalPayoutMapper.ProviderEvidence evidence) {
         return evidence != null && evidence.providerCid() != null && (mapper.hasProviderSuccessEvidence(row.withdrawalNo())
-                || retainedProviderReason(row, evidence) != null || hasOrderTxid(row, evidence));
+                || retainedProviderReason(row.chain(), evidence) != null || hasOrderTxid(row.chain(), evidence));
     }
 
-    private String retainedProviderReason(WithdrawalPayoutMapper.PayoutRow row, WithdrawalPayoutMapper.ProviderEvidence evidence) {
+    static String retainedProviderReason(String chain, WithdrawalPayoutMapper.ProviderEvidence evidence) {
         if (evidence == null) return null;
         String reason = evidence.lastBroadcastError() == null ? evidence.failureReason() : evidence.lastBroadcastError();
         boolean conflict = evidence.ledgerConflict() || PAYOUT_EVIDENCE_CONFLICT.equals(reason)
@@ -452,16 +457,16 @@ public class WithdrawalPayoutFinalizer {
         boolean unknownSubmission = evidence.unknownSubmission() || reason != null && (reason.startsWith("CREGIS_SUBMISSION_")
                 || "CREGIS_DUPLICATE_BUSINESS_ID_UNKNOWN".equals(reason) || "CREGIS_RESPONSE_INVALID".equals(reason));
         // Legacy ERC20 orphan states lack an explicit loss marker. Unknown create and provider conflict have separate evidence.
-        if ("USDT-ERC20".equals(row.chain()) && ("DEAD".equals(evidence.status())
+        if ("USDT-ERC20".equals(chain) && ("DEAD".equals(evidence.status())
                 || "TX_ORPHANED".equals(evidence.status()) && (ERC20_CONFIRMATION_LOST.equals(reason)
                     || ERC20_CONFIRMATION_LOST.equals(evidence.failureReason())
-                    || evidence.providerCid() != null && (hasOrderTxid(row, evidence) || !unknownSubmission && !conflict))))
+                    || evidence.providerCid() != null && (hasOrderTxid(chain, evidence) || !unknownSubmission && !conflict))))
             return ERC20_CONFIRMATION_LOST;
         return conflict ? PAYOUT_EVIDENCE_CONFLICT : null;
     }
 
-    private boolean hasOrderTxid(WithdrawalPayoutMapper.PayoutRow row, WithdrawalPayoutMapper.ProviderEvidence evidence) {
-        return CregisNetwork.fromNetwork(row.chain().substring(5)).validTxid(evidence.txid());
+    private static boolean hasOrderTxid(String chain, WithdrawalPayoutMapper.ProviderEvidence evidence) {
+        return CregisNetwork.fromNetwork(chain.substring(5)).validTxid(evidence.txid());
     }
 
     private int attempts(WithdrawalPayoutMapper.PayoutRow row) {

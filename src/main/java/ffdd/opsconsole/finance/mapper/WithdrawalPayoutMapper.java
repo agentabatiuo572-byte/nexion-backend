@@ -4,7 +4,9 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import org.apache.ibatis.annotations.Insert;
+import org.apache.ibatis.annotations.MapKey;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -57,7 +59,10 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
     record ComplianceDispatchState(String status, String lifecycleOwner, LocalDateTime createdAt,LocalDateTime holdUntil,
                                    String payoutSource, Long providerCid, BigDecimal complianceThresholdUsdt) { }
 
-    @Select("""
+    String WITHDRAWAL_NOS = """
+            <foreach collection="withdrawalNos" item="no" open="(" separator="," close=")">#{no}</foreach>
+            """;
+    String FUND_ORDER = """
             SELECT o.id,o.withdrawal_no withdrawalNo,o.user_id userId,o.asset,o.chain,o.amount,
                    o.d2_net_receive netReceive,o.d2_actual_fee actualFee,o.d2_network_fee networkFee,
                    o.d2_nex_burned nexBurned,o.d2_idempotency_key idempotencyKey,o.status,
@@ -69,10 +74,14 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
               FROM nx_withdrawal_order o JOIN nx_user u ON u.id=o.user_id
               LEFT JOIN nx_withdrawal_attempt_control a ON a.user_id=o.user_id
                    AND a.idempotency_key=o.d2_idempotency_key
-             WHERE o.withdrawal_no=#{withdrawalNo} AND o.is_deleted=0 FOR UPDATE
-            """)
+            """;
+    @Select(FUND_ORDER + " WHERE o.withdrawal_no=#{withdrawalNo} AND o.is_deleted=0 FOR UPDATE")
     @org.apache.ibatis.annotations.Options(useCache=false, flushCache=org.apache.ibatis.annotations.Options.FlushCachePolicy.TRUE)
-    java.util.Map<String,Object> fundOrder(@Param("withdrawalNo") String withdrawalNo);
+    Map<String,Object> fundOrder(@Param("withdrawalNo") String withdrawalNo);
+
+    @Select("<script>" + FUND_ORDER + " WHERE o.is_deleted=0 AND o.withdrawal_no IN " + WITHDRAWAL_NOS + "</script>")
+    @MapKey("withdrawalNo")
+    Map<String,Map<String,Object>> readFundOrders(@Param("withdrawalNos") List<String> withdrawalNos);
 
     @Select("""
             SELECT id,user_id userId,biz_no bizNo,biz_type bizType,asset,direction,amount,
@@ -86,14 +95,31 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
     List<java.util.Map<String,Object>> fundReservationLedgers(@Param("withdrawalNo") String withdrawalNo);
 
     @Select("""
+            <script>
+            SELECT w.withdrawal_no withdrawalNo,l.id,l.user_id userId,l.biz_no bizNo,l.biz_type bizType,
+                   l.asset,l.direction,l.amount,l.balance_after balanceAfter,l.status,l.created_at createdAt,l.is_deleted isDeleted
+              FROM nx_withdrawal_order w
+              CROSS JOIN (SELECT ':USDT:PRINCIPAL' suffix UNION ALL SELECT ':USDT:NETWORK_FEE'
+                   UNION ALL SELECT ':USDT:PENALTY_FEE' UNION ALL SELECT ':USDT:BANK_FEE'
+                   UNION ALL SELECT ':NEX:OFFSET') kinds
+              JOIN nx_wallet_ledger l ON l.biz_no=CONCAT(w.withdrawal_no,kinds.suffix)
+             WHERE w.withdrawal_no IN
+            """ + WITHDRAWAL_NOS + " ORDER BY l.id </script>")
+    List<Map<String,Object>> readFundReservationLedgers(@Param("withdrawalNos") List<String> withdrawalNos);
+
+    String FUND_BANK_RESERVATION = """
             SELECT p.withdrawal_no withdrawalNo,p.user_id userId,p.quote_no quoteNo,p.state,
                    q.amount_usdt amount,q.fee_usdt fee,q.net_usdt net,q.created_at quoteCreatedAt,
                    p.created_at createdAt,q.beneficiary_no beneficiaryNo,q.d7_version d7Version,q.d5_version d5Version
               FROM nx_hdpay_payout p JOIN nx_bank_payout_quote q ON q.quote_no=p.quote_no AND q.user_id=p.user_id
                    AND q.withdrawal_no=p.withdrawal_no
-             WHERE p.withdrawal_no=#{withdrawalNo} FOR SHARE
-            """)
+            """;
+    @Select(FUND_BANK_RESERVATION + " WHERE p.withdrawal_no=#{withdrawalNo} FOR SHARE")
     java.util.Map<String,Object> fundBankReservation(@Param("withdrawalNo") String withdrawalNo);
+
+    @Select("<script>" + FUND_BANK_RESERVATION + " WHERE p.withdrawal_no IN " + WITHDRAWAL_NOS + "</script>")
+    @MapKey("withdrawalNo")
+    Map<String,Map<String,Object>> readFundBankReservations(@Param("withdrawalNos") List<String> withdrawalNos);
 
     @Select("""
             SELECT id,user_id userId,actor_id actorId,actor_type actorType,result,detail_json detailJson,created_at createdAt
@@ -103,29 +129,64 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
     List<java.util.Map<String,Object>> fundSubmissionAudits(@Param("withdrawalNo") String withdrawalNo);
 
     @Select("""
-            SELECT w.user_id userId,w.status,w.chain,w.asset,w.d5_payout_source payoutSource,w.d5_provider_cid providerCid,
+            <script>
+            SELECT w.withdrawal_no withdrawalNo,a.id,a.user_id userId,a.actor_id actorId,a.actor_type actorType,
+                   a.result,a.detail_json detailJson,a.created_at createdAt
+              FROM nx_withdrawal_order w
+              JOIN nx_audit_log a ON a.resource_id=w.withdrawal_no AND a.biz_no=w.withdrawal_no
+             WHERE a.action='D2_WITHDRAWAL_SUBMITTED' AND a.resource_type='WITHDRAWAL' AND a.is_deleted=0
+               AND w.withdrawal_no IN
+            """ + WITHDRAWAL_NOS + " ORDER BY a.id </script>")
+    List<Map<String,Object>> readFundSubmissionAudits(@Param("withdrawalNos") List<String> withdrawalNos);
+
+    String FROZEN_FACTS_SHARE = "<if test=\"locking\"> FOR SHARE </if>";
+    String FROZEN_REFUND_FACTS = """
+            <script>
+            <bind name="locking" value="_parameter.containsKey('confirmKey')"/>
+            SELECT w.withdrawal_no withdrawalNo,w.user_id userId,w.status,w.chain,w.asset,
+                   w.d5_payout_source payoutSource,w.d5_provider_cid providerCid,
                    w.c2_previous_status accountPreviousStatus,w.d2_previous_status reviewPreviousStatus,
                    w.chain_broadcast_attempts attempts,w.chain_tx_hash txid,w.chain_submitted_at submittedAt,
                    w.completed_at completedAt,w.failed_at failedAt,w.broadcast_dead_at broadcastDeadAt,
                    w.d5_payout_lease_until payoutLeaseUntil,
                    w.failure_reason failureReason,w.d2_pre_freeze_reason preFreezeReason,w.last_broadcast_error lastBroadcastError,
-                   EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no FOR SHARE) payoutLedger,
-                   (EXISTS(SELECT 1 FROM nx_withdrawal_payout_callback_inbox i WHERE i.withdrawal_no=w.withdrawal_no FOR SHARE)
+                   EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no
+            """ + FROZEN_FACTS_SHARE + """
+                   ) payoutLedger,
+                   (EXISTS(SELECT 1 FROM nx_withdrawal_payout_callback_inbox i WHERE i.withdrawal_no=w.withdrawal_no
+            """ + FROZEN_FACTS_SHARE + """
+                   )
                        OR (w.chain='BANK-VND' AND EXISTS(SELECT 1 FROM nx_hdpay_payout_callback b
-                           WHERE b.withdrawal_no=w.withdrawal_no FOR SHARE))) payoutCallback,
+                           WHERE b.withdrawal_no=w.withdrawal_no
+            """ + FROZEN_FACTS_SHARE + """
+                   ))) payoutCallback,
                    EXISTS(SELECT 1 FROM nx_wallet_ledger r WHERE r.biz_no IN (
                        CONCAT('D2-REFUND-',w.withdrawal_no),CONCAT('D2-NEX-REFUND-',w.withdrawal_no),
                        CONCAT('D2-REFUND-',SHA2(w.withdrawal_no,256)),CONCAT('D2-NEX-REFUND-',SHA2(w.withdrawal_no,256)),
                        CONCAT(w.withdrawal_no,':PAYOUT:USDT:REFUND'),CONCAT(w.withdrawal_no,':PAYOUT:NEX:REFUND'))
-                       FOR SHARE) refundLedger,
-                   EXISTS(SELECT 1 FROM nx_support_fund_operation f WHERE f.op_key IN (#{confirmKey},#{returnKey}) FOR SHARE) settledFund
+            """ + FROZEN_FACTS_SHARE + """
+                   ) refundLedger,
+                   EXISTS(SELECT 1 FROM nx_support_fund_operation f WHERE f.op_key IN (
+                     <choose>
+                       <when test="locking">#{confirmKey},#{returnKey}</when>
+                       <otherwise>
+                         CONCAT('WITHDRAWAL:CONFIRM:',SHA2(CONVERT(w.withdrawal_no USING utf8mb4),256)),
+                         CONCAT('WITHDRAWAL:RETURN:',SHA2(CONVERT(w.withdrawal_no USING utf8mb4),256))
+                       </otherwise>
+                     </choose>)
+            """ + FROZEN_FACTS_SHARE + """
+                   ) settledFund
               FROM nx_withdrawal_order w
-             WHERE w.withdrawal_no=#{withdrawalNo} AND w.is_deleted=0
-             FOR UPDATE
-            """)
+             WHERE w.is_deleted=0
+            """;
+    @Select(FROZEN_REFUND_FACTS + " AND w.withdrawal_no=#{withdrawalNo} FOR UPDATE </script>")
     @org.apache.ibatis.annotations.Options(useCache=false, flushCache=org.apache.ibatis.annotations.Options.FlushCachePolicy.TRUE)
     FrozenRefundFacts lockFrozenRefundFacts(@Param("withdrawalNo") String withdrawalNo,
                                             @Param("confirmKey") String confirmKey, @Param("returnKey") String returnKey);
+
+    @Select(FROZEN_REFUND_FACTS + " AND w.withdrawal_no IN " + WITHDRAWAL_NOS + "</script>")
+    @MapKey("withdrawalNo")
+    Map<String,FrozenRefundFacts> readFrozenRefundFacts(@Param("withdrawalNos") List<String> withdrawalNos);
 
     @Update("""
             UPDATE nx_withdrawal_order
@@ -138,7 +199,7 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
     int closeFrozenRefund(@Param("withdrawalNo") String withdrawalNo, @Param("userId") Long userId,
                           @Param("reason") String reason);
 
-    record FrozenRefundFacts(Long userId, String status, String chain, String asset, String payoutSource,
+    record FrozenRefundFacts(String withdrawalNo, Long userId, String status, String chain, String asset, String payoutSource,
                              Long providerCid, String accountPreviousStatus, String reviewPreviousStatus,
                              Integer attempts, String txid, LocalDateTime submittedAt, LocalDateTime completedAt,
                              LocalDateTime failedAt, LocalDateTime broadcastDeadAt,
@@ -476,21 +537,31 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
               AND i.provider_cid=w.d5_provider_cid
               AND (i.provider_status IN (6,7) OR NULLIF(TRIM(i.txid),'') IS NOT NULL)
             """;
-    // Locking reads see evidence committed before the customer lock, even after earlier snapshot reads.
-    String CLOSE_PROVIDER_CONFLICT = """
+    String CLOSE_PROVIDER_CONFLICT_PREFIX = """
             (w.d5_payout_source='provider' AND (NULLIF(TRIM(w.chain_tx_hash),'') IS NOT NULL
               OR COALESCE(w.last_broadcast_error,w.failure_reason,'') REGEXP '^(PAYOUT_EVIDENCE_CONFLICT$|CREGIS_FAILURE_WITH_TXID_STATUS_)'
               OR EXISTS(
-            """ + PROVIDER_LEDGER_COUNTER_EVIDENCE + " FOR SHARE) OR EXISTS("
+            """;
+    // Locking reads see evidence committed before the customer lock, even after earlier snapshot reads.
+    String CLOSE_PROVIDER_CONFLICT = CLOSE_PROVIDER_CONFLICT_PREFIX + PROVIDER_LEDGER_COUNTER_EVIDENCE
+            + " FOR SHARE) OR EXISTS("
             + PROVIDER_INBOX_COUNTER_EVIDENCE + " FOR SHARE)))";
+    String CLOSE_PROVIDER_CONFLICT_READ = CLOSE_PROVIDER_CONFLICT_PREFIX + PROVIDER_LEDGER_COUNTER_EVIDENCE
+            + ") OR EXISTS(" + PROVIDER_INBOX_COUNTER_EVIDENCE + ")))";
+    String CLOSE_BANK_PAYOUT = "EXISTS(" + ALLPAY_REFUNDED_PAYOUT
+            + " AND p.state='FAILED' AND p.provider_status IN (4,5))";
+    String SIGNED_PROVIDER_CONFLICT = """
+            EXISTS(SELECT 1 FROM nx_withdrawal_payout_callback_inbox f WHERE f.withdrawal_no=w.withdrawal_no
+              AND f.provider_cid=w.d5_provider_cid AND (f.provider_status=7 OR (f.provider_status IN (2,3,4)
+                AND (NULLIF(TRIM(w.chain_tx_hash),'') IS NOT NULL OR EXISTS(
+            """ + PROVIDER_LEDGER_COUNTER_EVIDENCE + ") OR EXISTS(" + PROVIDER_INBOX_COUNTER_EVIDENCE + ")))))";
 
     @Update("""
             UPDATE nx_withdrawal_order w
                SET status='REFUNDED',d2_version=d2_version+1,updated_at=CURRENT_TIMESTAMP
              WHERE w.withdrawal_no=#{withdrawalNo} AND w.status=#{status} AND w.is_deleted=0
                AND w.status IN ('FAILED','TX_FAILED') AND ((
-            """ + CREGIS_RETURNED_PAYOUT + " AND NOT " + CLOSE_PROVIDER_CONFLICT + ") OR EXISTS("
-            + ALLPAY_REFUNDED_PAYOUT + " AND p.state='FAILED' AND p.provider_status IN (4,5)))")
+            """ + CREGIS_RETURNED_PAYOUT + " AND NOT " + CLOSE_PROVIDER_CONFLICT + ") OR " + CLOSE_BANK_PAYOUT + ")")
     int closeReturnedPayout(@Param("withdrawalNo") String withdrawalNo, @Param("status") String status);
 
     @Select("SELECT " + CLOSE_PROVIDER_CONFLICT + """
@@ -498,6 +569,43 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
              FOR UPDATE
             """)
     Boolean closeBlockedByProviderConflict(@Param("withdrawalNo") String withdrawalNo, @Param("status") String status);
+
+    String REVIEW_ORDER_KEY = "REGEXP_REPLACE(TRIM(w.withdrawal_no),'[^A-Za-z0-9_.-]','-')";
+
+    @Select("""
+            <script>
+            SELECT w.withdrawal_no withdrawalNo,w.d5_payout_source payoutSource,w.d5_provider_cid providerCid,
+              w.c2_previous_status accountPreviousStatus,
+              (EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no
+                AND l.source='provider' AND l.provider_cid=w.d5_provider_cid AND l.event_type='AMBIGUOUS_CALLBACK') OR
+            """ + SIGNED_PROVIDER_CONFLICT + ") providerConflict, " + """
+              EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no
+                AND l.source='provider' AND (l.provider_cid=0 OR l.provider_cid=w.d5_provider_cid)
+                AND l.event_type='SUBMISSION_UNKNOWN') unknownSubmission,
+              COALESCE(w.status IN ('FAILED','TX_FAILED') AND
+            """ + CLOSE_PROVIDER_CONFLICT_READ + ",0) closeConflict,"
+            + "COALESCE(w.status IN ('FAILED','TX_FAILED') AND ((" + CREGIS_RETURNED_PAYOUT
+            + " AND NOT " + CLOSE_PROVIDER_CONFLICT_READ + ") OR " + CLOSE_BANK_PAYOUT + "),0) closeAllowed,"
+            + """
+              (EXISTS(SELECT 1 FROM nx_wallet_ledger r WHERE r.biz_no IN (
+                CONCAT(w.withdrawal_no,':PAYOUT:USDT:REFUND'),CONCAT(w.withdrawal_no,':PAYOUT:NEX:REFUND'),
+            """ + "CONCAT('D2-REFUND-'," + REVIEW_ORDER_KEY + "),CONCAT('D2-NEX-REFUND-'," + REVIEW_ORDER_KEY
+            + "),CONCAT('D2-REFUND-',SHA2(" + REVIEW_ORDER_KEY + ",256)),CONCAT('D2-NEX-REFUND-',SHA2("
+            + REVIEW_ORDER_KEY + ",256))) AND r.direction='IN') OR EXISTS("
+            + """
+                SELECT 1 FROM nx_support_fund_operation f WHERE f.op_key IN (
+                  CONCAT('WITHDRAWAL:CONFIRM:',SHA2(CONVERT(w.withdrawal_no USING utf8mb4),256)),
+                  CONCAT('WITHDRAWAL:RETURN:',SHA2(CONVERT(w.withdrawal_no USING utf8mb4),256))))) priorSettlement
+              FROM nx_withdrawal_order w WHERE w.is_deleted=0 AND w.withdrawal_no IN
+              <foreach collection="withdrawalNos" item="no" open="(" separator="," close=")">#{no}</foreach>
+            </script>
+            """)
+    List<PayoutReviewFacts> payoutReviewFacts(@Param("withdrawalNos") List<String> withdrawalNos);
+
+    record PayoutReviewFacts(String withdrawalNo, String payoutSource, Long providerCid,
+                             String accountPreviousStatus, boolean providerConflict,
+                             boolean unknownSubmission, boolean closeConflict, boolean closeAllowed,
+                             boolean priorSettlement) { }
 
     @Select("""
             SELECT EXISTS(SELECT 1 FROM nx_audit_log WHERE resource_type='WITHDRAWAL'

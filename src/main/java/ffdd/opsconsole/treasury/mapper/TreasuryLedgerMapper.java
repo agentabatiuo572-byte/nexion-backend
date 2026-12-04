@@ -535,6 +535,19 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
             """)
     List<ReserveEntry> lockReserveEntries(@Param("reserveNo") String reserveNo, @Param("voucherNo") String voucherNo);
 
+    @Select("""
+            <script>
+            SELECT reserve_no reserveNo,voucher_no voucherNo,direction,amount_usd amountUsd,
+              idempotency_key idempotencyKey,status,is_deleted deleted
+            FROM nx_treasury_reserve_ledger WHERE reserve_no IN
+            <foreach collection="reserveNos" item="no" open="(" separator="," close=")">#{no}</foreach>
+            OR voucher_no IN
+            <foreach collection="voucherNos" item="no" open="(" separator="," close=")">#{no}</foreach>
+            </script>
+            """)
+    List<ReserveEntry> withdrawalReserveEntries(@Param("reserveNos") List<String> reserveNos,
+                                                @Param("voucherNos") List<String> voucherNos);
+
     @Insert("""
             INSERT INTO nx_treasury_reserve_ledger(reserve_no,voucher_no,direction,amount_usd,reason,operator,
               idempotency_key,status,created_at,updated_at,is_deleted)

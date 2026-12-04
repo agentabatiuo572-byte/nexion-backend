@@ -66,6 +66,12 @@ public interface BankWithdrawalMapper {
     @Select(QUOTE + "WHERE quote_no=#{quoteNo} AND user_id=#{userId} FOR UPDATE")
     Quote lockQuote(@Param("quoteNo") String quoteNo, @Param("userId") long userId);
     @Select(QUOTE + "WHERE quote_no=#{quoteNo}") Quote quote(String quoteNo);
+    @Select("<script>" + QUOTE + """
+            WHERE quote_no IN
+            <foreach collection="quoteNos" item="no" open="(" separator="," close=")">#{no}</foreach>
+            </script>
+            """)
+    List<Quote> quotesByNos(@Param("quoteNos") List<String> quoteNos);
     @Select(QUOTE + "WHERE user_id=#{userId} AND withdrawal_no IS NULL AND cancelled_at IS NULL "
             + "AND NOT EXISTS(SELECT 1 FROM nx_bank_payout_quote_expiry e WHERE e.quote_no=nx_bank_payout_quote.quote_no) ORDER BY created_at,quote_no")
     List<Quote> activeQuotes(long userId);
@@ -95,6 +101,12 @@ public interface BankWithdrawalMapper {
             + "provider_status providerStatus,last_error lastError,provider FROM nx_hdpay_payout ";
     @Select(ORDER + "WHERE withdrawal_no=#{order} FOR UPDATE") Order lockOrder(String order);
     @Select(ORDER + "WHERE withdrawal_no=#{order}") Order order(String order);
+    @Select("<script>" + ORDER + """
+            WHERE withdrawal_no IN
+            <foreach collection="withdrawalNos" item="no" open="(" separator="," close=")">#{no}</foreach>
+            </script>
+            """)
+    List<Order> ordersByWithdrawalNos(@Param("withdrawalNos") List<String> withdrawalNos);
     String PROVIDER_SETTLEMENT_MATCH = """
             l.withdrawal_no=p.withdrawal_no AND p.provider_order_id=l.provider_cid
               AND w.withdrawal_no=p.withdrawal_no AND w.user_id=p.user_id

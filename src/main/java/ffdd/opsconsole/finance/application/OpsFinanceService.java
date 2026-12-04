@@ -32,8 +32,10 @@ import ffdd.opsconsole.finance.dto.WithdrawalReviewRequest;
 import ffdd.opsconsole.finance.dto.WithdrawalBatchReviewRequest;
 import ffdd.opsconsole.finance.dto.WithdrawalConfirmationRequest;
 import ffdd.opsconsole.finance.mapper.AppWithdrawalMapper;
+import ffdd.opsconsole.finance.mapper.BankWithdrawalMapper;
 import ffdd.opsconsole.finance.mapper.D1BankOrderMapper;
 import ffdd.opsconsole.finance.mapper.AppWithdrawalMapper.WithdrawalRiskFacts;
+import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper.PayoutReviewFacts;
 import ffdd.opsconsole.growth.facade.GrowthRhythmFacade;
 import ffdd.opsconsole.growth.facade.GrowthRhythmSnapshot;
 import ffdd.opsconsole.platform.application.A2ReplayContext;
@@ -65,6 +67,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -74,6 +77,7 @@ import java.util.Set;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -743,6 +747,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                 ipSegment, sortBy, sortDirection, pageNum, pageSize, createdAtFrom, createdAtToExclusive, scope, advisorAdminId));
     }
 
+    @Transactional(readOnly = true)
     public ApiResult<PageResult<WithdrawalReviewView>> withdrawalsForReview(WithdrawalQueryRequest request) {
         return withdrawalsForReview(request, null, null);
     }
@@ -752,11 +757,8 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
             ReadScope scope, Long advisorAdminId) {
         PageResult<WithdrawalOrderView> page = withdrawals(request, scope, advisorAdminId).getData();
         BigDecimal threshold = D2WithdrawalReviewThreshold.read(configFacade);
-        var returnedPayouts = withdrawalPayoutFinalizer.returnedPayouts(page.getRecords().stream()
-                .filter(this::canHavePayoutRefund).map(WithdrawalOrderView::withdrawalNo).toList());
         return ApiResult.ok(new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(),
-                page.getRecords().stream().map(order -> withD2ReviewThreshold(order, threshold,
-                        returnedPayouts.contains(order.withdrawalNo()))).toList()));
+                withdrawalReviewViews(page.getRecords(), threshold)));
     }
 
     private static LocalDate parseWithdrawalDate(String value) {
@@ -834,6 +836,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         return ApiResult.ok(response);
     }
 
+    @Transactional(readOnly = true)
     public ApiResult<WithdrawalReviewView> withdrawalDetail(String withdrawalNo) {
         return withdrawalDetail(withdrawalNo, null, null);
     }
@@ -847,25 +850,64 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         ensureD2FallbackSeedData();
         return withdrawalRepository.findByWithdrawalNo(withdrawalNo.trim())
                 .filter(order -> scope == null || ownership.canReadCustomerOrder(scope, order.userId()))
-                .map(order -> ApiResult.ok(withD2ReviewThreshold(order, D2WithdrawalReviewThreshold.read(configFacade),
-                        fundsReturned(order))))
+                .map(order -> ApiResult.ok(withdrawalReviewViews(List.of(order), D2WithdrawalReviewThreshold.read(configFacade)).get(0)))
                 .orElseGet(() -> ApiResult.fail(404, "WITHDRAWAL_NOT_FOUND"));
     }
 
-    private WithdrawalReviewView withD2ReviewThreshold(WithdrawalOrderView order, BigDecimal threshold, boolean fundsReturned) {
-        Boolean verificationRequired = threshold == null || order.amount() == null
-                ? null : D2WithdrawalReviewThreshold.applies(threshold, order.amount());
-        return new WithdrawalReviewView(order, threshold, verificationRequired, fundsReturned);
+    private List<WithdrawalReviewView> withdrawalReviewViews(List<WithdrawalOrderView> orders, BigDecimal threshold) {
+        var returned = withdrawalPayoutFinalizer.returnedPayouts(orders.stream()
+                .filter(this::canHavePayoutRefund).map(WithdrawalOrderView::withdrawalNo).toList());
+        var actionable = orders.stream().filter(D2WithdrawalActions::needsPayoutFacts).toList();
+        var payouts = withdrawalPayoutFinalizer.payoutReviewFacts(actionable.stream().map(WithdrawalOrderView::withdrawalNo).toList())
+                .stream().collect(Collectors.toMap(PayoutReviewFacts::withdrawalNo, payout -> payout));
+        var bankNos = actionable.stream().filter(order -> "BANK-VND".equals(order.chain())).map(WithdrawalOrderView::withdrawalNo).toList();
+        var bankOrders = bankNos.isEmpty() ? Map.<String, BankWithdrawalMapper.Order>of()
+                : bankWithdrawalMapper.ordersByWithdrawalNos(bankNos).stream()
+                        .collect(Collectors.toMap(BankWithdrawalMapper.Order::withdrawalNo, bank -> bank));
+        var frozen = actionable.stream().filter(order -> D2WithdrawalStateMachine.FROZEN.equals(
+                D2WithdrawalStateMachine.canonical(order.status()))).toList();
+        var quoteNos = frozen.stream().map(order -> bankOrders.get(order.withdrawalNo()))
+                .filter(bank -> bank != null && "READY".equals(bank.state()) && bank.quoteNo() != null)
+                .map(BankWithdrawalMapper.Order::quoteNo).distinct().toList();
+        var quotes = quoteNos.isEmpty() ? Map.<String, BankWithdrawalMapper.Quote>of()
+                : bankWithdrawalMapper.quotesByNos(quoteNos).stream()
+                        .collect(Collectors.toMap(BankWithdrawalMapper.Quote::quoteNo, quote -> quote));
+        var frozenBlocks = withdrawalFunds.refundCloseBlockedReasons(frozen, bankOrders, quotes);
+        var cashProofs = withdrawalFunds.cashReservationProofs(actionable.stream()
+                .filter(order -> !returned.contains(order.withdrawalNo()))
+                .filter(order -> D2WithdrawalStateMachine.REVIEW_PENDING.equals(D2WithdrawalStateMachine.canonical(order.status()))
+                        || D2WithdrawalStateMachine.isRefundable(order.status())).toList());
+        var manualAmounts = actionable.stream().filter(order -> cashProofs.contains(order.withdrawalNo())
+                && WithdrawalCompliancePolicy.supports(order.chain())
+                && D2WithdrawalActions.isLegacyRefundCandidate(order, payouts.get(order.withdrawalNo())))
+                .collect(Collectors.toMap(WithdrawalOrderView::withdrawalNo, WithdrawalOrderView::amount));
+        var treasuryAmounts = new HashMap<>(manualAmounts);
+        var bankRejects = new HashSet<String>();
+        frozen.stream().filter(order -> !frozenBlocks.containsKey(order.withdrawalNo()))
+                .forEach(order -> treasuryAmounts.put(order.withdrawalNo(), order.amount()));
+        actionable.stream().filter(order -> D2WithdrawalStateMachine.REVIEW_PENDING.equals(D2WithdrawalStateMachine.canonical(order.status()))
+                        && cashProofs.contains(order.withdrawalNo()))
+                .forEach(order -> {
+                    if ("BANK-VND".equals(order.chain())) bankRejects.add(order.withdrawalNo());
+                    if ("BANK-VND".equals(order.chain()) || WithdrawalCompliancePolicy.supports(order.chain())) {
+                        treasuryAmounts.put(order.withdrawalNo(), order.amount());
+                    }
+                });
+        var treasuryProofs = treasuryLedgerRepository.withdrawalRefundReserveProofs(treasuryAmounts, manualAmounts.keySet(), bankRejects);
+        return orders.stream().map(order -> {
+            String no = order.withdrawalNo();
+            var actions = D2WithdrawalActions.resolve(order, payouts.get(no), bankOrders.get(no), frozenBlocks.get(no),
+                    cashProofs.contains(no), treasuryProofs.contains(no));
+            Boolean verificationRequired = threshold == null || order.amount() == null
+                    ? null : D2WithdrawalReviewThreshold.applies(threshold, order.amount());
+            return new WithdrawalReviewView(order, threshold, verificationRequired, returned.contains(no),
+                    actions.allowedActions(), actions.blockedReason());
+        }).toList();
     }
 
     private boolean canHavePayoutRefund(WithdrawalOrderView order) {
         String status = D2WithdrawalStateMachine.canonical(order.status());
         return Set.of(D2WithdrawalStateMachine.TX_FAILED, D2WithdrawalStateMachine.REFUNDED).contains(status);
-    }
-
-    private boolean fundsReturned(WithdrawalOrderView order) {
-        return canHavePayoutRefund(order) && withdrawalPayoutFinalizer.returnedPayouts(List.of(order.withdrawalNo()))
-                .contains(order.withdrawalNo());
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
@@ -1365,13 +1407,8 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         String blocked = withdrawalFunds.refundCloseBlockedReason(order, bank);
         if (blocked != null || !bankRail) return new RefundCloseEligibility(blocked, null);
         var quote = bankWithdrawalMapper.lockQuote(bank.quoteNo(), order.userId());
-        if (quote == null || !no.equals(quote.withdrawalNo()) || !order.userId().equals(quote.userId())
-                || quote.amountVnd() == null || quote.amountVnd().signum() <= 0
-                || quote.amountUsdt().compareTo(order.amount()) != 0 || quote.feeUsdt().compareTo(order.actualFee()) != 0
-                || quote.netUsdt().compareTo(order.netReceive()) != 0) {
-            return new RefundCloseEligibility("RESERVATION_UNPROVEN", null);
-        }
-        return new RefundCloseEligibility(null, quote.amountVnd());
+        BigDecimal bankAmount = SupportWithdrawalFundSourceService.matchingAllPayQuoteAmount(order, quote);
+        return new RefundCloseEligibility(bankAmount == null ? "RESERVATION_UNPROVEN" : null, bankAmount);
     }
 
     /** Releases due lifecycles. H1 low-risk fast-track is re-evaluated, never blindly restored. */

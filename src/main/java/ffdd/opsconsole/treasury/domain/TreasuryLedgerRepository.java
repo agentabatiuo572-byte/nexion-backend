@@ -5,6 +5,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 public interface TreasuryLedgerRepository {
     long countDeposits(LocalDateTime since, String status);
@@ -146,6 +147,11 @@ public interface TreasuryLedgerRepository {
 
     default void refundWithdrawal(String withdrawalNo, Long userId, BigDecimal amount, String asset, String reason) {
         throw new UnsupportedOperationException("WITHDRAWAL_REFUND_WRITER_NOT_IMPLEMENTED");
+    }
+
+    default Set<String> withdrawalRefundReserveProofs(Map<String, BigDecimal> withdrawalAmounts,
+                                                       Set<String> originalRequired, Set<String> bankRejects) {
+        return Set.of();
     }
 
     default void refundWithdrawal(

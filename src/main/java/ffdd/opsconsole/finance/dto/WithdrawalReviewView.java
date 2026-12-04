@@ -5,22 +5,28 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import ffdd.opsconsole.finance.domain.WithdrawalOrderView;
 import java.math.BigDecimal;
+import java.util.List;
 
 public record WithdrawalReviewView(
         @JsonUnwrapped WithdrawalOrderView order,
         BigDecimal strongReviewThresholdUsdt,
         Boolean addressVerificationRequired,
         boolean fundsReturned,
+        @JsonInclude(JsonInclude.Include.ALWAYS) List<String> allowedActions,
+        @JsonInclude(JsonInclude.Include.ALWAYS) String actionBlockedReason,
         @JsonInclude(JsonInclude.Include.ALWAYS) String supportAdvisorName,
         @JsonInclude(JsonInclude.Include.ALWAYS) String supportAdvisorAccount) {
 
     public WithdrawalReviewView(WithdrawalOrderView order, BigDecimal strongReviewThresholdUsdt,
-                                Boolean addressVerificationRequired, boolean fundsReturned) {
-        this(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned, null, null);
+                                Boolean addressVerificationRequired, boolean fundsReturned,
+                                List<String> allowedActions, String actionBlockedReason) {
+        this(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned,
+                allowedActions, actionBlockedReason, null, null);
     }
 
     public WithdrawalReviewView withAdvisor(String name, String account) {
-        return new WithdrawalReviewView(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned, name, account);
+        return new WithdrawalReviewView(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned,
+                allowedActions, actionBlockedReason, name, account);
     }
 
     @JsonProperty

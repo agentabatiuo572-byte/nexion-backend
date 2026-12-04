@@ -9,10 +9,13 @@ import ffdd.opsconsole.treasury.domain.TreasuryLedgerRepository;
 import ffdd.opsconsole.treasury.mapper.TreasuryLedgerMapper;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
@@ -334,12 +337,50 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
 
     private void requireReserveEntry(List<TreasuryLedgerMapper.ReserveEntry> rows, String reserveNo, String voucherNo,
                                      String direction, BigDecimal amount, String evidence) {
-        if (rows.size() != 1) throw new IllegalStateException("BANK_RESERVE_EVIDENCE_CONFLICT");
-        var row = rows.get(0);
-        if (!reserveNo.equals(row.reserveNo()) || !voucherNo.equals(row.voucherNo()) || !direction.equals(row.direction())
-                || row.amountUsd() == null || row.amountUsd().compareTo(amount) != 0 || !"CONFIRMED".equals(row.status())
-                || !Integer.valueOf(0).equals(row.deleted()) || (evidence != null && !evidence.equals(row.idempotencyKey())))
+        if (!matchesReserveEntry(rows, reserveNo, voucherNo, direction, amount, evidence)) {
             throw new IllegalStateException("BANK_RESERVE_EVIDENCE_CONFLICT");
+        }
+    }
+
+    private static boolean matchesReserveEntry(List<TreasuryLedgerMapper.ReserveEntry> rows, String reserveNo,
+                                               String voucherNo, String direction, BigDecimal amount, String evidence) {
+        if (rows.size() != 1) return false;
+        var row = rows.get(0);
+        return reserveNo.equals(row.reserveNo()) && voucherNo.equals(row.voucherNo()) && direction.equals(row.direction())
+                && row.amountUsd() != null && row.amountUsd().compareTo(amount) == 0 && "CONFIRMED".equals(row.status())
+                && Integer.valueOf(0).equals(row.deleted()) && (evidence == null || evidence.equals(row.idempotencyKey()));
+    }
+
+    @Override
+    public Set<String> withdrawalRefundReserveProofs(Map<String, BigDecimal> withdrawalAmounts,
+                                                      Set<String> originalRequired, Set<String> bankRejects) {
+        if (withdrawalAmounts.isEmpty()) return Set.of();
+        var reserveNos = new ArrayList<String>();
+        var voucherNos = new ArrayList<String>();
+        for (String no : withdrawalAmounts.keySet()) {
+            String key = safeBiz(no);
+            reserveNos.add(compactKey("RSV-WD-", key, 64));
+            reserveNos.add(compactKey("RSV-WD-REV-", key, 64));
+            voucherNos.add(compactKey("WD-", key, 96));
+            voucherNos.add(compactKey("WD-REV-", key, 96));
+        }
+        var rows = mapper.withdrawalReserveEntries(reserveNos, voucherNos);
+        var proven = new HashSet<String>();
+        for (var entry : withdrawalAmounts.entrySet()) {
+            String key = safeBiz(entry.getKey());
+            String reserveNo = compactKey("RSV-WD-", key, 64), voucherNo = compactKey("WD-", key, 96);
+            String reversalNo = compactKey("RSV-WD-REV-", key, 64), reversalVoucher = compactKey("WD-REV-", key, 96);
+            var original = rows.stream().filter(row -> reserveNo.equals(row.reserveNo()) || voucherNo.equals(row.voucherNo())).toList();
+            var reversal = rows.stream().filter(row -> reversalNo.equals(row.reserveNo()) || reversalVoucher.equals(row.voucherNo())).toList();
+            if (original.isEmpty() && !originalRequired.contains(entry.getKey())
+                        && (reversal.isEmpty() || bankRejects.contains(entry.getKey()))
+                    || matchesReserveEntry(original, reserveNo, voucherNo, "OUT", entry.getValue(), null)
+                    && (reversal.isEmpty() || matchesReserveEntry(reversal, reversalNo, reversalVoucher, "IN",
+                            entry.getValue(), "reverse:" + voucherNo))) {
+                proven.add(entry.getKey());
+            }
+        }
+        return proven;
     }
 
     @Override
