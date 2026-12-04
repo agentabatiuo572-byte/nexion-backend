@@ -1,6 +1,5 @@
 package ffdd.opsconsole.finance.application;
 
-import ffdd.opsconsole.finance.cregis.CregisConstants;
 import ffdd.opsconsole.finance.cregis.CregisGateway;
 import ffdd.opsconsole.finance.cregis.CregisNetwork;
 import ffdd.opsconsole.finance.cregis.CregisGatewayException;
@@ -11,9 +10,6 @@ import ffdd.opsconsole.finance.cregis.CregisPayoutControl;
 import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper;
 import ffdd.opsconsole.shared.config.BusinessCalendar;
 import java.time.LocalDateTime;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.HexFormat;
 import lombok.RequiredArgsConstructor;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.context.annotation.Conditional;
@@ -83,13 +79,14 @@ public class WithdrawalPayoutExecutor {
         try {
             CregisGateway.PayoutOrder payout = router.provider().queryPayout(new CregisGateway.PayoutQuery(
                     row.providerCid(), row.providerIdempotencyKey(), row.targetAddress(), row.netReceive(), CregisNetwork.fromNetwork(row.chain().substring(5)).currency()));
-            if ("TX_ORPHANED".equals(row.status())) {
-                if (!finalizer.recoverProviderSubmission(row,payout.cid())) return;
+            if (row.orphanedProviderPayout()) {
+                if (!finalizer.recoverProviderSubmission(row,payout)) return;
                 row = mapper.payout(row.withdrawalNo());
-                if (row == null || !"SENT".equals(row.status())) return;
+                if (row == null || !Long.valueOf(payout.cid()).equals(row.providerCid())
+                        || !("SENT".equals(row.status()) || row.orphanedProviderPayout())) return;
             }
             int code = payout.status().providerCode();
-            String payloadHash = sha(row.withdrawalNo() + "|QUERY|" + code + "|" + payout.txid());
+            String payloadHash = WithdrawalPayoutFinalizer.providerQueryPayloadHash(row.withdrawalNo(), payout);
             String eventNo = "CREGIS-QRY-" + payloadHash.substring(0, 48);
             if (code == 0 || code == 1 || code == 5 || code == 6) {
                 finalizer.providerProgress(row, row.providerCid(), eventNo, payloadHash, code, payout.txid());
@@ -99,7 +96,7 @@ public class WithdrawalPayoutExecutor {
                         finalizer.confirmProviderChain(row,payout.txid(),proof.get(),payouts.requiredConfirmations());
                 }
             } else if (code == 7 || payout.txid() != null
-                    || mapper.hasProviderSuccessEvidence(row.withdrawalNo())) {
+                    || finalizer.protectsProviderReservation(row, row.providerCid())) {
                 finalizer.holdAmbiguousCallback(row, row.providerCid(), eventNo, payloadHash, code, payout.txid());
             } else {
                 finalizer.terminal(row, row.providerCid(), "provider", eventNo, payloadHash,
@@ -158,12 +155,4 @@ public class WithdrawalPayoutExecutor {
         }
     }
 
-    private String sha(String value) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception impossible) {
-            throw new IllegalStateException("SHA256_UNAVAILABLE", impossible);
-        }
-    }
 }

@@ -45,7 +45,7 @@ public class WithdrawalPayoutCallbackService {
             return ApiResult.fail(404, "CREGIS_PAYOUT_NOT_FOUND");
         }
         Long cid = row.providerCid();
-        if (cid == null && ("PROCESSING".equals(row.status()) || "TX_ORPHANED".equals(row.status()))
+        if (cid == null && ("PROCESSING".equals(row.status()) || row.orphanedProviderPayout())
                 && callback.get("cid") instanceof Number number) cid = number.longValue();
         if (cid == null) return ApiResult.fail(404,"CREGIS_PAYOUT_NOT_FOUND");
         CregisCallbackVerifier verifier = new CregisCallbackVerifier(
@@ -61,7 +61,7 @@ public class WithdrawalPayoutCallbackService {
         String payloadHash = callbackHash(callback);
         String eventNo = "CREGIS-CB-" + payloadHash.substring(0, 48);
         LocalDateTime now = LocalDateTime.now(clock);
-        mapper.insertCallbackInbox(eventNo, row.withdrawalNo(), cid, providerStatus, txid, payloadHash, now);
+        finalizer.recordVerifiedCallback(row, cid, providerStatus, txid, eventNo, payloadHash, now);
         String resultStatus = processOne(new WithdrawalPayoutMapper.CallbackInboxRow(
                 eventNo, row.withdrawalNo(), cid, providerStatus, txid, payloadHash), now);
         Map<String, Object> response = new LinkedHashMap<>();
@@ -82,13 +82,13 @@ public class WithdrawalPayoutCallbackService {
         if (mapper.claimCallbackInbox(event.eventNo(), now, now.plusMinutes(2)) != 1) return "ACCEPTED";
         try {
             WithdrawalPayoutMapper.PayoutRow row = mapper.payout(event.withdrawalNo());
-            if (row != null && ("PROCESSING".equals(row.status()) || "TX_ORPHANED".equals(row.status()))
+            CregisGateway.PayoutOrder queried = null;
+            if (row != null && ("PROCESSING".equals(row.status()) || row.orphanedProviderPayout())
                     && (row.providerCid() == null || row.providerCid().equals(event.providerCid()))) {
                 // A signed callback can recover a lost create response only after an independent query
                 // binds CID to the original business key, recipient and exact net amount. Never resend create.
-                router.provider().queryPayout(new CregisGateway.PayoutQuery(event.providerCid(),
-                        row.providerIdempotencyKey(),row.targetAddress(),row.netReceive(), CregisNetwork.fromNetwork(row.chain().substring(5)).currency()));
-                if (!finalizer.recoverProviderSubmission(row,event.providerCid()))
+                queried = queryOriginalPayout(row, event.providerCid());
+                if (!finalizer.recoverProviderSubmission(row,queried))
                     throw new IllegalStateException("CREGIS_PAYOUT_RECOVERY_CONFLICT");
                 row = mapper.payout(event.withdrawalNo());
             }
@@ -103,30 +103,34 @@ public class WithdrawalPayoutCallbackService {
                 finalizer.providerProgress(row, event.providerCid(), event.eventNo(), event.payloadHash(), code, event.txid());
                 result = "PROVIDER_PROGRESS";
             } else if (code == 7 || (event.txid() != null && code != 6)
-                    || (code != 6 && mapper.hasProviderSuccessEvidence(row.withdrawalNo()))) {
+                    || (code != 6 && finalizer.protectsProviderReservation(row, event.providerCid()))) {
                 finalizer.holdAmbiguousCallback(row, event.providerCid(), event.eventNo(),
                         event.payloadHash(), code, event.txid());
                 result = "TX_ORPHANED";
             } else if (code == 6) {
-                CregisGateway.PayoutOrder queried = router.provider().queryPayout(new CregisGateway.PayoutQuery(
-                        event.providerCid(), row.providerIdempotencyKey(), row.targetAddress(), row.netReceive(), CregisNetwork.fromNetwork(row.chain().substring(5)).currency()));
+                if (queried == null) queried = queryOriginalPayout(row, event.providerCid());
                 if (queried.status() != CregisGateway.PayoutStatus.SUCCEEDED
                         || queried.txid() == null || !CregisNetwork.fromNetwork(row.chain().substring(5)).normalizeTxid(queried.txid())
                                 .equals(CregisNetwork.fromNetwork(row.chain().substring(5)).normalizeTxid(event.txid()))) {
-                    throw new IllegalStateException("CREGIS_SUCCESS_NOT_CONFIRMED_BY_QUERY");
+                    int queryCode = queried.status().providerCode();
+                    if (queried.txid() == null && (queryCode == 0 || queryCode == 1 || queryCode == 5))
+                        throw new IllegalStateException("CREGIS_SUCCESS_NOT_CONFIRMED_BY_QUERY");
+                    result = holdQueryConflict(row, event, queried);
+                } else {
+                    // Canonical chain evidence is still required to settle a matching provider success.
+                    finalizer.providerProgress(row, event.providerCid(), event.eventNo(), event.payloadHash(), code, event.txid());
+                    result = "CHAIN_CONFIRMATION_PENDING";
                 }
-                // Provider success is not chain finality. Until an RPC receipt/confirmation observer
-                // proves the transaction canonical, keep the user's reserved balance untouched.
-                finalizer.providerProgress(row, event.providerCid(), event.eventNo(), event.payloadHash(), code, event.txid());
-                result = "CHAIN_CONFIRMATION_PENDING";
             } else {
-                CregisGateway.PayoutOrder queried = router.provider().queryPayout(new CregisGateway.PayoutQuery(
-                        event.providerCid(), row.providerIdempotencyKey(), row.targetAddress(), row.netReceive(), CregisNetwork.fromNetwork(row.chain().substring(5)).currency()));
-                if (queried.status().providerCode() != code || queried.txid() != null) {
-                    throw new IllegalStateException("CREGIS_FAILURE_NOT_CONFIRMED_PRE_BROADCAST");
+                if (queried == null) queried = queryOriginalPayout(row, event.providerCid());
+                if (queried.txid() != null || queried.status() == CregisGateway.PayoutStatus.FAILED) {
+                    result = holdQueryConflict(row, event, queried);
+                } else {
+                    if (queried.status().providerCode() != code)
+                        throw new IllegalStateException("CREGIS_FAILURE_NOT_CONFIRMED_PRE_BROADCAST");
+                    terminalOrReplay(row, event, "FAILED", null, "CREGIS_" + payoutStatus.name());
+                    result = "FAILED";
                 }
-                terminalOrReplay(row, event, "FAILED", null, "CREGIS_" + payoutStatus.name());
-                result = "FAILED";
             }
             mapper.finishCallbackInbox(event.eventNo(), LocalDateTime.now(clock));
             return result;
@@ -134,6 +138,19 @@ public class WithdrawalPayoutCallbackService {
             mapper.retryCallbackInbox(event.eventNo(), safeError(failure), LocalDateTime.now(clock));
             return "ACCEPTED";
         }
+    }
+
+    private CregisGateway.PayoutOrder queryOriginalPayout(WithdrawalPayoutMapper.PayoutRow row, long providerCid) {
+        return router.provider().queryPayout(new CregisGateway.PayoutQuery(providerCid, row.providerIdempotencyKey(),
+                row.targetAddress(), row.netReceive(), CregisNetwork.fromNetwork(row.chain().substring(5)).currency()));
+    }
+
+    private String holdQueryConflict(WithdrawalPayoutMapper.PayoutRow row, WithdrawalPayoutMapper.CallbackInboxRow event,
+                                     CregisGateway.PayoutOrder queried) {
+        finalizer.recordProviderQueryEvidence(row, queried);
+        finalizer.holdAmbiguousCallback(row, event.providerCid(), event.eventNo(), event.payloadHash(),
+                event.providerStatus(), event.txid());
+        return "TX_ORPHANED";
     }
 
     private void terminalOrReplay(WithdrawalPayoutMapper.PayoutRow row,

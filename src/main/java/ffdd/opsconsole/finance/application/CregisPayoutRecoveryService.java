@@ -2,7 +2,6 @@ package ffdd.opsconsole.finance.application;
 
 import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import ffdd.opsconsole.content.application.SupportOwnershipService;
-import ffdd.opsconsole.finance.cregis.CregisConstants;
 import ffdd.opsconsole.finance.cregis.CregisGateway;
 import ffdd.opsconsole.finance.cregis.CregisNetwork;
 import ffdd.opsconsole.finance.cregis.CregisGatewayException;
@@ -44,7 +43,7 @@ public class CregisPayoutRecoveryService {
             throw new BizException(404, "WITHDRAWAL_NOT_FOUND");
         return new Detail(row.withdrawalNo(), row.payoutSource(),
                 row.providerCid() == null ? null : row.providerCid().toString(), row.status(),
-                "provider".equals(row.payoutSource()) && "TX_ORPHANED".equals(row.status())
+                "provider".equals(row.payoutSource()) && row.orphanedProviderPayout()
                         && row.providerIdempotencyKey() != null && !row.providerIdempotencyKey().isBlank());
     }
 
@@ -70,7 +69,7 @@ public class CregisPayoutRecoveryService {
         if (!java.util.Set.of("USDT-BEP20","USDT-ERC20","USDT-TRC20").contains(row.chain()) || !"provider".equals(row.payoutSource())
                 || row.providerIdempotencyKey() == null || row.providerIdempotencyKey().isBlank()
                 || (row.providerCid() != null && row.providerCid() != cid)
-                || !("TX_ORPHANED".equals(row.status()) || row.providerCid() != null
+                || !(row.orphanedProviderPayout() || row.providerCid() != null
                     && java.util.Set.of("SENT", "CONFIRMED", "FAILED").contains(row.status())))
             throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_STATE_CONFLICT");
         CregisGateway.PayoutOrder observed;
@@ -94,7 +93,7 @@ public class CregisPayoutRecoveryService {
             throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_EVIDENCE_CONFLICT");
         String actor = AdminActorResolver.resolve(null);
         return idempotency.executeRetained(scope, key, hash, Result.class, () -> new Result(
-                withdrawalNo, Long.toString(cid), finalizer.recoverProviderSubmission(row, cid, actor, reason.trim())));
+                withdrawalNo, Long.toString(cid), finalizer.recoverProviderSubmission(row, observed, actor, reason.trim())));
     }
 
     private long requireAdmin(boolean write) {

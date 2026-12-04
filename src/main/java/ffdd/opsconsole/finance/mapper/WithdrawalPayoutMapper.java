@@ -13,6 +13,12 @@ import org.apache.ibatis.annotations.Update;
 @Mapper
 public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
 
+    String PROVIDER_OBSERVATION_STATE = """
+            CASE WHEN status='FROZEN' AND c2_frozen_by_user_status=1 AND d5_payout_source='provider'
+                 AND c2_previous_status IN ('SENT','TX_ORPHANED','PROCESSING','DEAD')
+                 THEN c2_previous_status ELSE status END
+            """;
+
     @Select("SELECT config_value FROM nx_config_item WHERE config_key=#{key} AND is_deleted=0 AND status=1 FOR SHARE")
     String lockNetworkPayoutEnabled(@Param("key") String key);
 
@@ -157,14 +163,15 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
     @Select("""
             SELECT withdrawal_no withdrawalNo,user_id userId,chain,target_address targetAddress,
                    amount,d2_net_receive netReceive,d2_nex_burned nexBurned,
-                   CASE WHEN status='FROZEN' AND c2_frozen_by_user_status=1 AND d5_payout_source='provider'
-                        AND c2_previous_status IN ('SENT','TX_ORPHANED','PROCESSING') THEN c2_previous_status ELSE status END AS status,
-                   d5_payout_due_at payoutDueAt,d5_provider_cid providerCid,
-                   d5_provider_idempotency_key providerIdempotencyKey,
+            """ + PROVIDER_OBSERVATION_STATE + """
+                   AS status,d5_payout_due_at payoutDueAt,d5_provider_cid providerCid,
+                   COALESCE(d5_provider_idempotency_key,withdrawal_no) providerIdempotencyKey,
                    d5_payout_source payoutSource,chain_broadcast_attempts attempts
               FROM nx_withdrawal_order
-             WHERE (status IN ('SENT','TX_ORPHANED') OR (status='FROZEN' AND c2_frozen_by_user_status=1
-                    AND c2_previous_status IN ('SENT','TX_ORPHANED'))) AND d5_payout_source='provider' AND completed_at IS NULL
+             WHERE (status IN ('SENT','TX_ORPHANED') OR (status='DEAD' AND chain='USDT-ERC20')
+                 OR (status='FROZEN' AND c2_frozen_by_user_status=1 AND (
+                    c2_previous_status IN ('SENT','TX_ORPHANED') OR (c2_previous_status='DEAD' AND chain='USDT-ERC20'))))
+               AND d5_payout_source='provider' AND completed_at IS NULL
                AND d5_provider_cid IS NOT NULL AND is_deleted=0
                AND withdrawal_no>#{afterWithdrawalNo}
              ORDER BY withdrawal_no LIMIT #{limit}
@@ -238,9 +245,8 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
     @Select("""
             SELECT withdrawal_no withdrawalNo,user_id userId,chain,target_address targetAddress,
                    amount,d2_net_receive netReceive,d2_nex_burned nexBurned,
-                   CASE WHEN status='FROZEN' AND c2_frozen_by_user_status=1 AND d5_payout_source='provider'
-                        AND c2_previous_status IN ('SENT','TX_ORPHANED','PROCESSING') THEN c2_previous_status ELSE status END AS status,
-                   d5_payout_due_at payoutDueAt,d5_provider_cid providerCid,
+            """ + PROVIDER_OBSERVATION_STATE + """
+                   AS status,d5_payout_due_at payoutDueAt,d5_provider_cid providerCid,
                    COALESCE(d5_provider_idempotency_key,withdrawal_no) providerIdempotencyKey,
                    d5_payout_source payoutSource,chain_broadcast_attempts attempts
               FROM nx_withdrawal_order WHERE withdrawal_no=#{withdrawalNo} AND is_deleted=0 LIMIT 1
@@ -250,9 +256,8 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
     @Select("""
             SELECT withdrawal_no withdrawalNo,user_id userId,chain,target_address targetAddress,
                    amount,d2_net_receive netReceive,d2_nex_burned nexBurned,
-                   CASE WHEN status='FROZEN' AND c2_frozen_by_user_status=1 AND d5_payout_source='provider'
-                        AND c2_previous_status IN ('SENT','TX_ORPHANED','PROCESSING') THEN c2_previous_status ELSE status END AS status,
-                   d5_payout_due_at payoutDueAt,d5_provider_cid providerCid,
+            """ + PROVIDER_OBSERVATION_STATE + """
+                   AS status,d5_payout_due_at payoutDueAt,d5_provider_cid providerCid,
                    COALESCE(d5_provider_idempotency_key,withdrawal_no) providerIdempotencyKey,
                    d5_payout_source payoutSource,chain_broadcast_attempts attempts
               FROM nx_withdrawal_order
@@ -301,7 +306,10 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
                    failed_at=CASE WHEN #{status}='FAILED' THEN #{now} ELSE failed_at END,
                    failure_reason=#{failureReason},d5_payout_lease_until=NULL,c2_frozen_by_user_status=0,c2_previous_status=NULL,updated_at=#{now}
              WHERE withdrawal_no=#{withdrawalNo} AND (status='SENT' OR (status='FROZEN'
-                    AND c2_frozen_by_user_status=1 AND c2_previous_status='SENT' AND d5_payout_source='provider'))
+                    AND c2_frozen_by_user_status=1 AND c2_previous_status='SENT' AND d5_payout_source='provider')
+                 OR (#{status}='CONFIRMED' AND d5_payout_source='provider' AND
+                     (status='TX_ORPHANED' OR (status='FROZEN' AND c2_frozen_by_user_status=1
+                                               AND c2_previous_status='TX_ORPHANED'))))
                 AND d5_provider_cid=#{providerCid}
                AND is_deleted=0
             """)
@@ -313,9 +321,9 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
             UPDATE nx_withdrawal_order
                SET status='TX_ORPHANED',c2_frozen_by_user_status=0,c2_previous_status=NULL,
                     failure_reason=#{error},last_broadcast_error=#{error},updated_at=#{now}
-             WHERE withdrawal_no=#{withdrawalNo} AND (status='SENT' OR (status='FROZEN'
-                    AND c2_frozen_by_user_status=1 AND c2_previous_status='SENT' AND d5_payout_source='provider'))
-                AND d5_provider_cid=#{providerCid}
+             WHERE withdrawal_no=#{withdrawalNo} AND (status IN ('SENT','TX_ORPHANED') OR (status='FROZEN'
+                    AND c2_frozen_by_user_status=1 AND c2_previous_status IN ('SENT','TX_ORPHANED')))
+                AND d5_provider_cid=#{providerCid} AND d5_payout_source='provider'
                AND is_deleted=0
             """)
     int holdAmbiguousCallback(@Param("withdrawalNo") String withdrawalNo,
@@ -324,21 +332,30 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
 
     @Update("""
             UPDATE nx_withdrawal_order
-               SET status='SENT',c2_frozen_by_user_status=0,c2_previous_status=NULL,
+               SET status=IF(#{retainedReason} IS NULL,'SENT','TX_ORPHANED'),c2_frozen_by_user_status=0,c2_previous_status=NULL,
                     d5_provider_cid=#{providerCid},d5_payout_source='provider',
+                   d5_provider_idempotency_key=COALESCE(d5_provider_idempotency_key,withdrawal_no),
                    d5_payout_lease_until=NULL,chain_submitted_at=COALESCE(chain_submitted_at,#{now}),
-                   failure_reason=NULL,last_broadcast_error=NULL,updated_at=#{now}
+                   failure_reason=#{retainedReason},last_broadcast_error=#{retainedReason},updated_at=#{now}
              WHERE withdrawal_no=#{withdrawalNo} AND (status IN ('PROCESSING','TX_ORPHANED')
-                OR (status='FROZEN' AND c2_frozen_by_user_status=1 AND c2_previous_status IN ('PROCESSING','TX_ORPHANED')))
+                OR (status='DEAD' AND chain='USDT-ERC20')
+                OR (status='FROZEN' AND c2_frozen_by_user_status=1 AND (c2_previous_status IN ('PROCESSING','TX_ORPHANED')
+                    OR (c2_previous_status='DEAD' AND chain='USDT-ERC20'))))
                AND (d5_payout_source IS NULL OR d5_payout_source='provider')
                AND (d5_provider_cid IS NULL OR d5_provider_cid=#{providerCid})
-               AND d5_provider_idempotency_key=#{providerKey}
+               AND (d5_provider_idempotency_key=#{providerKey} OR (d5_provider_idempotency_key IS NULL
+                    AND withdrawal_no=#{providerKey} AND d5_payout_source='provider' AND d5_provider_cid=#{providerCid}))
                AND is_deleted=0
             """)
-    int recoverOrphanToSent(@Param("withdrawalNo") String withdrawalNo,
-                            @Param("providerCid") long providerCid,
-                            @Param("providerKey") String providerKey,
-                            @Param("now") LocalDateTime now);
+    int recoverProviderIdentity(@Param("withdrawalNo") String withdrawalNo,
+                                @Param("providerCid") long providerCid,
+                                @Param("providerKey") String providerKey,
+                                @Param("retainedReason") String retainedReason,
+                                @Param("now") LocalDateTime now);
+
+    default int recoverOrphanToSent(String withdrawalNo, long providerCid, String providerKey, LocalDateTime now) {
+        return recoverProviderIdentity(withdrawalNo, providerCid, providerKey, null, now);
+    }
 
     @Update("""
             UPDATE nx_user_wallet SET pending_withdraw=pending_withdraw-#{amount},version=version+1,updated_at=#{now}
@@ -370,8 +387,36 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
     @Select("SELECT payload_hash FROM nx_withdrawal_payout_ledger WHERE event_no=#{eventNo} LIMIT 1")
     String payoutLedgerPayloadHash(@Param("eventNo") String eventNo);
 
-    @Select("SELECT COUNT(*)>0 FROM nx_withdrawal_payout_ledger WHERE withdrawal_no=#{withdrawalNo} AND status='PROVIDER_6'")
+    // Scope signed callbacks and ledger evidence to the current provider CID.
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_withdrawal_order w
+                WHERE w.withdrawal_no=#{withdrawalNo} AND w.d5_payout_source='provider' AND w.is_deleted=0
+                  AND (EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no
+                         AND l.provider_cid=w.d5_provider_cid AND l.source='provider'
+                         AND (l.status='PROVIDER_6' OR l.event_type='AMBIGUOUS_CALLBACK' OR NULLIF(TRIM(l.txid),'') IS NOT NULL))
+                    OR EXISTS(SELECT 1 FROM nx_withdrawal_payout_callback_inbox i WHERE i.withdrawal_no=w.withdrawal_no
+                         AND i.provider_cid=w.d5_provider_cid
+                         AND (i.provider_status IN (6,7) OR NULLIF(TRIM(i.txid),'') IS NOT NULL))))
+            """)
+    @org.apache.ibatis.annotations.Options(useCache=false, flushCache=org.apache.ibatis.annotations.Options.FlushCachePolicy.TRUE)
     boolean hasProviderSuccessEvidence(@Param("withdrawalNo") String withdrawalNo);
+
+    @Select("""
+            SELECT
+            """ + PROVIDER_OBSERVATION_STATE + """
+               AS status,c2_frozen_by_user_status frozenByAccount,d5_provider_cid providerCid,
+               failure_reason failureReason,last_broadcast_error lastBroadcastError,chain_tx_hash txid,
+               EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=#{withdrawalNo}
+                   AND l.source='provider' AND l.provider_cid=#{providerCid} AND l.event_type='AMBIGUOUS_CALLBACK') ledgerConflict,
+               EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=#{withdrawalNo}
+                   AND l.source='provider' AND l.provider_cid IN (0,#{providerCid}) AND l.event_type='SUBMISSION_UNKNOWN') unknownSubmission
+              FROM nx_withdrawal_order WHERE withdrawal_no=#{withdrawalNo} AND is_deleted=0
+               AND (d5_payout_source IS NULL OR d5_payout_source='provider')
+               AND (d5_provider_cid IS NULL OR d5_provider_cid=#{providerCid})
+             FOR UPDATE
+            """)
+    @org.apache.ibatis.annotations.Options(useCache=false, flushCache=org.apache.ibatis.annotations.Options.FlushCachePolicy.TRUE)
+    ProviderEvidence providerEvidence(@Param("withdrawalNo") String withdrawalNo, @Param("providerCid") long providerCid);
 
     @Insert("""
             INSERT IGNORE INTO nx_withdrawal_payout_callback_inbox
@@ -412,7 +457,14 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
     record PayoutRow(String withdrawalNo, Long userId, String chain, String targetAddress,
                      BigDecimal amount, BigDecimal netReceive, BigDecimal nexBurned, String status,
                      LocalDateTime payoutDueAt, Long providerCid, String providerIdempotencyKey,
-                     String payoutSource, Integer attempts) { }
+                     String payoutSource, Integer attempts) {
+        public boolean orphanedProviderPayout() {
+            return "TX_ORPHANED".equals(status) || ("USDT-ERC20".equals(chain) && "DEAD".equals(status));
+        }
+    }
+
+    record ProviderEvidence(String status, boolean frozenByAccount, Long providerCid, String failureReason,
+                            String lastBroadcastError, String txid, boolean ledgerConflict, boolean unknownSubmission) { }
 
     record CallbackInboxRow(String eventNo, String withdrawalNo, Long providerCid,
                             Integer providerStatus, String txid, String payloadHash) { }
