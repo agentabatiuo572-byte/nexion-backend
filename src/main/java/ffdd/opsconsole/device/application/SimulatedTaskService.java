@@ -211,6 +211,16 @@ public class SimulatedTaskService implements SchedulingConfigurer {
 
     /** The caller holds the user and OWNED device locks until the replacement transaction ends. */
     RuntimeRow lockReplacementRuntime(long userId, long deviceId, String instanceNo, boolean activated, boolean computeV2Enrolled) {
+        return lockReplacementRuntime(userId, deviceId, instanceNo, activated, computeV2Enrolled, true);
+    }
+
+    void cancelForAdminRecycle(long userId, long deviceId, String instanceNo, boolean activated, boolean computeV2Enrolled) {
+        var runtime = lockReplacementRuntime(userId, deviceId, instanceNo, activated, computeV2Enrolled, false);
+        if (runtime != null) cancelForReplacement(runtime);
+    }
+
+    private RuntimeRow lockReplacementRuntime(long userId, long deviceId, String instanceNo, boolean activated,
+            boolean computeV2Enrolled, boolean appReplacement) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("SIMULATED_LIFECYCLE_TRANSACTION_REQUIRED");
         }
@@ -219,8 +229,9 @@ public class SimulatedTaskService implements SchedulingConfigurer {
                 || !instanceNo.equals(runtime.instanceNo()))) {
             throw error(409, "SIMULATED_RUNTIME_OWNER_CHANGED");
         }
-        if (mapper.unresolvedV2(userId, deviceId) != 0
-                || mapper.hasUncancellableReplacementTask(userId, deviceId, runtime != null || !activated)) {
+        if (mapper.unresolvedV2(userId, deviceId) != 0 || (appReplacement
+                ? mapper.hasUncancellableReplacementTask(userId, deviceId, runtime != null || !activated)
+                : mapper.hasUncancellableAdminRecycleTask(userId, deviceId))) {
             throw error(409, "COMPUTE_V2_LEGACY_REQUEST_UNRESOLVED");
         }
         if (runtime == null) return null;

@@ -2,6 +2,7 @@ package ffdd.opsconsole.shared.canonical.mapper;
 
 import ffdd.opsconsole.shared.config.HardwareQuotaPeriod;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import ffdd.opsconsole.device.mapper.AppTaskAssignmentMapper;
 import ffdd.opsconsole.shared.canonical.infrastructure.CanonicalUserEntity;
 import ffdd.opsconsole.shared.canonical.OrderDeviceDelivery;
 import java.math.BigDecimal;
@@ -480,6 +481,19 @@ public interface CanonicalStateMapper extends BaseMapper<CanonicalUserEntity>, T
                AND UPPER(d.ownership_status) = 'OWNED' AND UPPER(d.status) = 'DEACTIVATED'
             """)
     int cancelActiveDeviceTasks(@Param("userId") Long userId, @Param("deviceId") Long deviceId);
+
+    @Update("""
+            UPDATE nx_compute_task t
+              JOIN nx_user_device d ON d.id = t.user_device_id AND d.user_id = t.user_id
+              JOIN nx_user u ON u.id = d.user_id AND u.sandbox = 0 AND u.is_deleted = 0
+               SET t.status = 'CANCELLED', t.proof_consumed_at = NOW(), t.updated_at = NOW()
+             WHERE t.user_id = #{userId} AND t.user_device_id = #{deviceId} AND t.is_deleted = 0
+               AND t.source_environment = 'PRODUCTION' AND UPPER(t.status) IN ('CLAIMED','RUNNING')
+               AND t.task_no NOT LIKE 'CV2-%' AND t.task_no NOT LIKE 'SIM-%'
+               AND d.source_environment = 'PRODUCTION' AND d.run_id = '' AND d.is_deleted = 0
+               AND UPPER(d.ownership_status) = 'OWNED' AND UPPER(d.status) = 'RECYCLED'
+            """ + AppTaskAssignmentMapper.NO_ASSIGNMENT_SETTLEMENT_EVIDENCE)
+    int cancelActiveRecycledDeviceTasks(@Param("userId") Long userId, @Param("deviceId") Long deviceId);
 
     @Update("""
             UPDATE nx_user_device_runtime

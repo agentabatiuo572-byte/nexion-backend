@@ -704,6 +704,19 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
             """)
     TradeinCandidateRow tradeinActionCandidate();
 
+    @Select("""
+            SELECT d.user_id AS userId, d.instance_no AS instanceNo, d.status,
+                   (d.activated_at IS NOT NULL AND d.deactivated_at IS NULL) AS activated,
+                   (d.source_environment = 'PRODUCTION' AND d.run_id = ''
+                    AND UPPER(d.ownership_status) = 'OWNED' AND COALESCE(u.sandbox, 0) = 0
+                    AND u.id IS NOT NULL) AS productionOwned
+              FROM nx_user_device d
+              LEFT JOIN nx_user u ON u.id = d.user_id AND u.is_deleted = 0
+             WHERE d.id = #{deviceId} AND d.is_deleted = 0
+             FOR UPDATE OF d
+            """)
+    TradeinSourceRow lockTradeinSource(@Param("deviceId") Long deviceId);
+
     @Insert("""
             INSERT INTO nx_trade_in_order(
                 user_id, trade_in_no, source_device_id, target_product_id, valuation_usdt, status
@@ -826,5 +839,8 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
     }
 
     record TradeinCandidateRow(Long deviceId, String instanceNo, Long userId, String status) {
+    }
+
+    record TradeinSourceRow(Long userId, String instanceNo, String status, boolean activated, boolean productionOwned) {
     }
 }

@@ -519,11 +519,21 @@ public class AppCanonicalBoundaryService {
                 : developmentRuntime
                         ? mapper.developmentOwnedDevices(userId)
                         : mapper.ownedDevices(userId);
-        if ((rawDevices == null || !rawDevices.isEmpty()) && !validE3CapacityConfig(capacityConfig)) {
+        List<CanonicalStateMapper.OwnedDevice> visibleDevices = new ArrayList<>();
+        List<Long> recycledDeviceIds = new ArrayList<>();
+        if (rawDevices != null) {
+            for (CanonicalStateMapper.OwnedDevice device : rawDevices) {
+                if (device != null && "RECYCLED".equals(normalizeState(device.status(), ""))) {
+                    recycledDeviceIds.add(device.id());
+                } else {
+                    visibleDevices.add(device);
+                }
+            }
+        }
+        if ((rawDevices == null || !visibleDevices.isEmpty()) && !validE3CapacityConfig(capacityConfig)) {
             return ApiResult.fail(409, "E3_CAPACITY_CONFIG_INCOMPLETE");
         }
-        if (rawDevices == null) rawDevices = List.of();
-        for (CanonicalStateMapper.OwnedDevice device : rawDevices) {
+        for (CanonicalStateMapper.OwnedDevice device : visibleDevices) {
             try {
                 validateDeviceSpec(device);
             } catch (BizException invalid) {
@@ -553,11 +563,14 @@ public class AppCanonicalBoundaryService {
         Map<Long, DeviceSlotReplacementMapper.Pending> pendingReplacements = new LinkedHashMap<>();
         if (!sandboxRuntime && !developmentRuntime) {
             for (var pending : slotReplacements.pending(userId)) {
+                if (recycledDeviceIds.contains(pending.oldDeviceId()) || recycledDeviceIds.contains(pending.newDeviceId())) {
+                    continue;
+                }
                 pendingReplacements.put(pending.oldDeviceId(), pending);
                 pendingReplacements.put(pending.newDeviceId(), pending);
             }
         }
-        for (CanonicalStateMapper.OwnedDevice device : rawDevices) {
+        for (CanonicalStateMapper.OwnedDevice device : visibleDevices) {
             Map<String, Object> projection = projectE3Capacity(device, capacityConfig, capacityNow, !sandboxRuntime);
             if (projection == null) continue;
             if (pendingReplacements.containsKey(device.id())) {
@@ -585,6 +598,13 @@ public class AppCanonicalBoundaryService {
         BigDecimal realizedTodayNex = devices.stream()
                 .map(device -> (BigDecimal) device.get("todayEarningsNex"))
                 .reduce(BigDecimal.ZERO, BigDecimal::add).setScale(6, RoundingMode.HALF_UP);
+        for (Long deviceId : recycledDeviceIds) {
+            CanonicalStateMapper.DeviceRealizedToday realized = realizedByDevice.get(deviceId);
+            if (realized != null) {
+                realizedTodayUsdt = realizedTodayUsdt.add(realized.todayEarningsUsdt().setScale(6, RoundingMode.HALF_UP));
+                realizedTodayNex = realizedTodayNex.add(realized.todayEarningsNex().setScale(6, RoundingMode.HALF_UP));
+            }
+        }
         BigDecimal usdt = devices.stream()
                 .filter(device -> "ACTIVE".equalsIgnoreCase(String.valueOf(device.get("status"))))
                 .map(device -> (BigDecimal) device.get("dailyUsdt"))
@@ -595,7 +615,7 @@ public class AppCanonicalBoundaryService {
                 .reduce(BigDecimal.ZERO, BigDecimal::add).setScale(6, RoundingMode.HALF_UP);
         int reservedSlots = sandboxRuntime ? 0 : Math.max(0, mapper.reservedDeviceOrderCount(userId));
         int trialSlots = sandboxRuntime ? 0 : mapper.reservedTrialSlotCount(userId);
-        long activeSlots = sandboxRuntime ? rawDevices.stream()
+        long activeSlots = sandboxRuntime ? visibleDevices.stream()
                 .filter(device -> isSlotOccupyingActiveState(device.status())).count()
                 : Math.max(0, mapper.activeDeviceCount(userId));
         return ApiResult.ok(linked(

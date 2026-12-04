@@ -142,6 +142,23 @@ public class ComputeV2DeviceLifecycleService {
 
     /** Checks the source without writes. The App already holds the user and device locks. */
     RuntimeRow lockAppReplacementRuntime(long user, long device, String instanceNo, boolean activated) {
+        requireReplacementRuntimeDrained(user, device, instanceNo);
+        return simulated.lockReplacementRuntime(user, device, instanceNo, activated,
+                runtime.isPresent() && enrolled.contains(device));
+    }
+
+    void cancelSimulatedForReplacement(RuntimeRow lockedRuntime) {
+        simulated.cancelForReplacement(lockedRuntime);
+    }
+
+    /** The admin recycle command holds the owner and source device locks. */
+    public void prepareAdminRecycle(long user, long device, String instanceNo, boolean activated) {
+        requireReplacementRuntimeDrained(user, device, instanceNo);
+        simulated.cancelForAdminRecycle(user, device, instanceNo, activated,
+                runtime.isPresent() && enrolled.contains(device));
+    }
+
+    private void requireReplacementRuntimeDrained(long user, long device, String instanceNo) {
         var view = ownedView(user, device);
         if (view.isPresent()) {
             var event = view.get().event();
@@ -155,12 +172,6 @@ public class ComputeV2DeviceLifecycleService {
         if (view.isPresent() && !drained(view.get())) {
             throw error("COMPUTE_V2_DEVICE_BUSY");
         }
-        return simulated.lockReplacementRuntime(user, device, instanceNo, activated,
-                runtime.isPresent() && enrolled.contains(device));
-    }
-
-    void cancelSimulatedForReplacement(RuntimeRow lockedRuntime) {
-        simulated.cancelForReplacement(lockedRuntime);
     }
 
     /** Called under the account and device locks before the H5 sign-in can release the phone slot. */

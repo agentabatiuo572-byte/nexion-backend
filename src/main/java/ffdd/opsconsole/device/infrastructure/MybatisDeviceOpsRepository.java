@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import org.springframework.stereotype.Repository;
@@ -314,23 +315,33 @@ public class MybatisDeviceOpsRepository implements DeviceOpsRepository {
         if (device == null || isFinalStatus(device.status())) {
             return Optional.empty();
         }
-        if(computeV2Lifecycle!=null){
-            if("deactivate".equals(operation)){
-                if(computeV2Lifecycle.deferDeactivation(device.userId(),deviceId,null))return findDevice(deviceId);
-            }else computeV2Lifecycle.requireDrainedForReplacement(device.userId(),deviceId);
-        }
-        int updated;
-        if ("replace".equals(operation)) {
-            mapper.insertTradeInOrderFromDevice(tradeInNo, deviceId);
-            updated = mapper.recycleDevice(deviceId, now);
-        } else if ("recycle".equals(operation)) {
-            updated = mapper.recycleDevice(deviceId, now);
-        } else if ("deactivate".equals(operation)) {
-            updated = mapper.deactivateDevice(deviceId, now);
+        if ("deactivate".equals(operation)) {
+            if (computeV2Lifecycle != null && computeV2Lifecycle.deferDeactivation(device.userId(), deviceId, null)) {
+                return findDevice(deviceId);
+            }
+            if (mapper.deactivateDevice(deviceId, now) != 1) return Optional.empty();
+        } else if ("recycle".equals(operation) || "replace".equals(operation)) {
+            var source = mapper.lockTradeinSource(deviceId);
+            if (source == null || !Objects.equals(device.userId(), source.userId()) || isFinalStatus(source.status())) {
+                return Optional.empty();
+            }
+            if (computeV2Lifecycle != null) {
+                if (source.productionOwned()) {
+                    computeV2Lifecycle.prepareAdminRecycle(source.userId(), deviceId, source.instanceNo(), source.activated());
+                } else {
+                    computeV2Lifecycle.requireDrainedForReplacement(source.userId(), deviceId);
+                }
+            }
+            if ("replace".equals(operation) && mapper.insertTradeInOrderFromDevice(tradeInNo, deviceId) != 1) {
+                throw new BizException(409, "INVALID_STATE_TRANSITION");
+            }
+            if (mapper.recycleDevice(deviceId, now) != 1) {
+                throw new BizException(409, "INVALID_STATE_TRANSITION");
+            }
+            if (source.productionOwned()) {
+                canonicalStateMapper.cancelActiveRecycledDeviceTasks(source.userId(), deviceId);
+            }
         } else {
-            return Optional.empty();
-        }
-        if (updated == 0) {
             return Optional.empty();
         }
         mapper.markRuntimeOffline(deviceId, now, operation);

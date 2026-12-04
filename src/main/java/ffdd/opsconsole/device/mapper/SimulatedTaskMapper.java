@@ -239,6 +239,15 @@ public interface SimulatedTaskMapper {
     boolean hasUncancellableReplacementTask(@Param("userId") long userId, @Param("deviceId") long deviceId,
             @Param("blockLegacy") boolean blockLegacy);
 
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_compute_task
+              WHERE user_device_id=#{deviceId} AND user_id=#{userId} AND is_deleted=0
+                AND UPPER(status) IN ('CLAIMED','RUNNING','PAUSED')
+                AND (UPPER(status)='PAUSED' OR NOT (source_environment <=> 'PRODUCTION')
+                     OR task_no LIKE 'CV2-%' OR task_no LIKE 'SIM-%'))
+            """)
+    boolean hasUncancellableAdminRecycleTask(@Param("userId") long userId, @Param("deviceId") long deviceId);
+
     @Insert("""
             INSERT INTO nx_simulated_device_runtime(user_device_id,user_id,instance_no,product_code,phone,generation,
               interval_started_at,phone_valid_until,stop_at,stop_after_current,finish_after_at,next_start_at,current_task_no,next_action_at,state,last_error)

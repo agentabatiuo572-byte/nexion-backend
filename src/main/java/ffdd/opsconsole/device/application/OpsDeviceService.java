@@ -3419,28 +3419,29 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
                 midEnd));
     }
 
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public ApiResult<DeviceOpsView> executeTradeinAction(
             String operation,
             String idempotencyKey,
             DeviceTradeinActionRequest request) {
-        return executeTradeinAction(operation, idempotencyKey, request, null);
+        return executeTradeinAction(operation, idempotencyKey, request, null, null);
     }
 
     /** Direct E3 controller entry: bind the receipt to the E3 reader without changing the writer scope. */
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public ApiResult<DeviceOpsView> executeTradeinActionBound(
             String operation,
             String idempotencyKey,
             DeviceTradeinActionRequest request) {
-        return executeTradeinAction(operation, idempotencyKey, request, "device_e3_read");
+        return executeTradeinAction(operation, idempotencyKey, request, "device_e3_read", null);
     }
 
     private ApiResult<DeviceOpsView> executeTradeinAction(
             String operation,
             String idempotencyKey,
             DeviceTradeinActionRequest request,
-            String readAuthority) {
+            String readAuthority,
+            Long expectedUserId) {
         ApiResult<DeviceOpsView> guard = requireTradeinCommand(operation, idempotencyKey, request);
         if (guard != null) {
             return guard;
@@ -3459,6 +3460,9 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
                     if (before == null) {
                         return new TradeinActionResult(404, "DEVICE_NOT_FOUND", null);
                     }
+                    if (expectedUserId != null && !expectedUserId.equals(before.userId())) {
+                        return new TradeinActionResult(403, "C2_DEVICE_USER_MISMATCH", null);
+                    }
                     if (lockAndCheckPendingSlotReplacement(before)) {
                         return new TradeinActionResult(409, "DEVICE_SLOT_REPLACEMENT_PENDING", null);
                     }
@@ -3471,6 +3475,9 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
                     if (updated == null) {
                         return new TradeinActionResult(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(),
                                 OpsErrorCode.INVALID_STATE_TRANSITION.name(), null);
+                    }
+                    if (!Objects.equals(before.userId(), updated.userId())) {
+                        throw new BizException(409, "DEVICE_OWNERSHIP_CHANGED");
                     }
                     Map<String, Object> event = detail(
                             "operation", normalizedOperation,
@@ -3525,7 +3532,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     }
 
     /** C2 user-detail alias. The user path is an authorization boundary, not a display hint. */
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public ApiResult<DeviceOpsView> executeUserTradeinAction(
             Long userId,
             String operation,
@@ -3541,7 +3548,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         if (!userId.equals(owned.userId())) {
             return ApiResult.fail(403, "C2_DEVICE_USER_MISMATCH");
         }
-        ApiResult<DeviceOpsView> result = executeTradeinAction(operation, idempotencyKey, request, "user_c2_read");
+        ApiResult<DeviceOpsView> result = executeTradeinAction(operation, idempotencyKey, request, "user_c2_read", userId);
         if (result.getCode() == 0 && result.getData() != null && !userId.equals(result.getData().userId())) {
             throw new IllegalStateException("C2_DEVICE_OWNERSHIP_CHANGED");
         }
