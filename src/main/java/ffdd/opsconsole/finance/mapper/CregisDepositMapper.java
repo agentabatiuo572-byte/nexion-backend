@@ -503,7 +503,9 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
               COALESCE((SELECT SUM(gross_amount) FROM nx_cregis_deposit_event
                          WHERE project_id=#{projectId} AND status IN
                          ('DUST_HOLD','REVIEW_HOLD','REORG_INVESTIGATING','PROVIDER_CONFLICT_HOLD')),0)
-              + COALESCE((SELECT SUM(CAST(o.raw_amount AS DECIMAL(18,6)))
+              + COALESCE((SELECT SUM(CASE WHEN o.status='MATCHED_PRECISION_HOLD'
+                                           THEN CAST(o.raw_amount AS DECIMAL(20,8))
+                                           ELSE CAST(o.raw_amount AS DECIMAL(18,6)) END)
                             FROM nx_cregis_chain_observation o
                            WHERE o.project_id=#{projectId} AND o.status NOT IN ('MATCHED','REFUNDED')
                              AND NOT EXISTS(SELECT 1 FROM nx_cregis_deposit_event e
@@ -626,6 +628,14 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
              ORDER BY id DESC LIMIT 50
             """)
     List<Map<String, Object>> heldDeposits(@Param("projectId") long projectId);
+    @Select("""
+            SELECT CONCAT('precision-',id) AS id,chain_id AS chainId,txid,log_index AS logIndex,
+                   address,raw_amount AS rawAmount,'REVIEW_HOLD' AS status,checked_at AS createdAt
+              FROM nx_cregis_chain_observation
+             WHERE project_id=#{projectId} AND status='MATCHED_PRECISION_HOLD'
+             ORDER BY id DESC LIMIT 50
+            """)
+    List<Map<String, Object>> matchedPrecisionHolds(@Param("projectId") long projectId);
     @Select("""
             SELECT COUNT(*) FROM nx_cregis_deposit_event
              WHERE project_id=#{projectId}
@@ -911,6 +921,12 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
              WHERE id=#{id} AND status='PROVIDER_MISSING'
             """)
     int matchObservation(@Param("id") long id);
+    @Update("""
+            UPDATE nx_cregis_chain_observation
+               SET status='MATCHED_PRECISION_HOLD',last_error=NULL,checked_at=NOW()
+             WHERE id=#{id} AND status='PROVIDER_MISSING'
+            """)
+    int holdMatchedPrecision(@Param("id") long id);
 
     @Select("""
             SELECT id,chain_id AS chainId,user_id AS userId,txid,log_index AS logIndex,address,

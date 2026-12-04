@@ -232,7 +232,7 @@ public final class HttpCregisGateway implements CregisGateway {
                     || !network.validAddress(address) || !network.validTxid(txid)
                     || height == null || !height.asText().matches("[0-9]{1,16}")
                     || time == null || !time.isIntegralNumber() || time.longValue() < startSecond
-                    || time.longValue() > endSecond || amount.scale() > 6 || amount.precision() > 18)
+                    || time.longValue() > endSecond || !CregisAmount.validReconciliationAmount(network, amount))
                 throw invalidResponse();
             parsed.add(new DepositRow(cid.longValue(), chainId, network.tokenId(),
                     network.normalizeAddress(address), amount, network.normalizeTxid(txid),

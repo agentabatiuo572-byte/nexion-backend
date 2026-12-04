@@ -442,8 +442,9 @@ public final class BscDepositProof {
     private Optional<Proof> verifyTransfer(CregisNetwork network,String txid, String address, BigDecimal amount,
                                            Long callbackHeight, boolean requireFinality) {
         if (properties.getDepositConfirmations() < 15) throw invalid();
+        int amountScale = requireFinality ? CregisAmount.reconciliationScale(network) : 6;
         if (txid == null || address == null || !txid.matches("(?i)0x[0-9a-f]{64}") || !address.matches("(?i)0x[0-9a-f]{40}")
-                || amount == null || amount.signum() <= 0 || amount.scale() > 6) throw invalid();
+                || amount == null || amount.signum() <= 0 || amount.scale() > amountScale) throw invalid();
         JsonNode receipt = call(network,"eth_getTransactionReceipt", "[\"" + txid + "\"]");
         if (receipt.isNull()) return Optional.empty();
         if (!receipt.isObject() || !"0x1".equalsIgnoreCase(receipt.path("status").asText())

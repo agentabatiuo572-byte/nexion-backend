@@ -965,7 +965,11 @@ public class CregisDepositService {
         status.put("openReviewCaseCount", db.openReviewCaseCount(config.getProjectId()));
         status.put("switchCases", db.switchCases(config.getProjectId()));
         status.put("uncertainAddresses", db.uncertainAddresses(config.getProjectId()));
-        status.put("heldDeposits", db.heldDeposits(config.getProjectId()));
+        status.put("heldDeposits", java.util.stream.Stream.concat(db.heldDeposits(config.getProjectId()).stream(),
+                db.matchedPrecisionHolds(config.getProjectId()).stream())
+                .sorted(java.util.Comparator.comparing(row -> String.valueOf(row.get("createdAt")),
+                        java.util.Comparator.reverseOrder()))
+                .limit(50).toList());
         status.put("failedDeliveries", db.failedDeliveries(config.getProjectId()));
         status.put("pendingAcceptedDeliveries", db.pendingAcceptedDeliveryCount(0));
         status.put("pendingDeliveries", db.pendingAcceptedDeliveries());
@@ -1295,7 +1299,7 @@ public class CregisDepositService {
         String txid = (String) observation.get("txid");
         String address = (String) observation.get("address");
         BigDecimal amount = new BigDecimal((String) observation.get("rawAmount"));
-        if (amount.signum() <= 0 || amount.scale() > 6 || amount.precision() > 18)
+        if (!CregisAmount.validReconciliationAmount(network, amount))
             throw new IllegalStateException("CREGIS_CHAIN_AMOUNT_REQUIRES_REVIEW");
         List<Map<String, Object>> owners = db.addressOwner(config.getProjectId(), network.chainId(), address);
         if (owners.size() != 1) throw new IllegalStateException("CREGIS_CHAIN_ADDRESS_UNATTRIBUTED");
@@ -1320,6 +1324,10 @@ public class CregisDepositService {
         }
         if (proof == null || proof.logIndex() != ((Number) observation.get("logIndex")).intValue()) return;
         long cid = trades.get(0).cid();
+        if (amount.scale() > 6) {
+            holdMatchedPrecision(network, cid, txid, address, amount, proof, observation);
+            return;
+        }
         long userId = ((Number) owners.get(0).get("userId")).longValue();
         if (Boolean.TRUE.equals(transactions.execute(ignored ->
                 settleOrHold(network,0, userId, cid, txid, address, amount, proof))))
@@ -1428,6 +1436,8 @@ public class CregisDepositService {
         if (observed == null || !network.addressEquals(row.address(),(String) observed.get("address"))
                 || row.amount().compareTo(new BigDecimal((String) observed.get("rawAmount"))) != 0
                 || row.blockHeight() != ((Number) observed.get("blockNumber")).longValue()) return false;
+        if (row.amount().scale() > 6)
+            return holdMatchedPrecision(network, row.cid(), row.txid(), row.address(), row.amount(), proof, observed);
         if (!"PROVIDER_MISSING".equals(observed.get("status"))
                 && !"MATCHED".equals(observed.get("status"))) return false;
         if (db.disputedDeliveryCount(row.cid()) != 0) return false;
@@ -1436,6 +1446,20 @@ public class CregisDepositService {
                 settleOrHold(network,0, userId, row.cid(), row.txid(), row.address(), row.amount(), proof)));
         if (handled) db.matchObservation(((Number) observed.get("id")).longValue());
         return handled;
+    }
+
+    // The provider and chain agree. Keep the exact amount in the observation until it can be booked.
+    private boolean holdMatchedPrecision(CregisNetwork network, long cid, String txid, String address,
+                                         BigDecimal amount, BscDepositProof.Proof proof, Map<String, Object> observation) {
+        if (proof.confirmations() < policies.snapshot(network, config.getProjectId(), txid).confirmations()) return false;
+        return Boolean.TRUE.equals(transactions.execute(ignored -> {
+            if (db.lockProvisionGate() == null) throw new IllegalStateException("CREGIS_DEPOSIT_RISK_GATE_MISSING");
+            if (db.disputedDeliveryCount(cid) != 0
+                    || hasBlockingPendingDelivery(network, 0, cid, txid, address, amount, proof.blockNumber())) return false;
+            if (db.holdMatchedPrecision(((Number) observation.get("id")).longValue()) == 1) return true;
+            var current = db.observationByLog(network, config.getProjectId(), txid, proof.logIndex());
+            return current != null && "MATCHED_PRECISION_HOLD".equals(current.get("status"));
+        }));
     }
 
     /** A second, independent query detects locally credited rows missing at Cregis. */
