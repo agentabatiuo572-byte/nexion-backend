@@ -47,4 +47,29 @@ class SupportExchangeFundAdapterTest {
         assertThatThrownBy(()->events("IMMEDIATE","USDT","20.0000001","1","0")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(()->events("IMMEDIATE","USDT","1","1","1")).isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test void verifyWalletPreservesEightDecimalUsdtBalancesAndRejectsOverPrecision(){
+        var before=new java.util.LinkedHashMap<String,Object>();
+        before.put("id",19L);before.put("customerId",7L);before.put("incarnation","inc-1");
+        before.put("revision",1L);before.put("version",11L);
+        before.put("usdtAvailable",new BigDecimal("100.00000012"));before.put("nexAvailable",new BigDecimal("279.000000"));
+        before.put("riskHeld",new BigDecimal("0.00000005"));before.put("pendingWithdrawal",new BigDecimal("0.000000"));
+        before.put("sandbox",0);before.put("deleted",0);
+        var after=new java.util.LinkedHashMap<>(before);
+        after.put("revision",2L);after.put("version",12L);
+        after.put("usdtAvailable",new BigDecimal("102.62664512"));after.put("nexAvailable",new BigDecimal("0.000000"));
+
+        assertThatCode(()->SupportExchangeFundAdapter.verifyWallet(before,after,new BigDecimal("2.626645"),new BigDecimal("-279.000000"),1))
+                .doesNotThrowAnyException();
+
+        var nineDecimals=new java.util.LinkedHashMap<>(after);
+        nineDecimals.put("usdtAvailable",new BigDecimal("102.626645123"));
+        assertThatThrownBy(()->SupportExchangeFundAdapter.verifyWallet(before,nineDecimals,new BigDecimal("2.626645"),new BigDecimal("-279.000000"),1))
+                .isInstanceOf(IllegalStateException.class);
+
+        var sevenDecimalNex=new java.util.LinkedHashMap<>(after);
+        sevenDecimalNex.put("nexAvailable",new BigDecimal("0.0000001"));
+        assertThatThrownBy(()->SupportExchangeFundAdapter.verifyWallet(before,sevenDecimalNex,new BigDecimal("2.626645"),new BigDecimal("-279.000000"),1))
+                .isInstanceOf(ArithmeticException.class);
+    }
 }

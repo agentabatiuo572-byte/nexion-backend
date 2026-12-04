@@ -135,4 +135,37 @@ class SupportFundExchangeEvidenceTest {
     }
     @ParameterizedTest @ValueSource(strings={"COMPLETE","CANCEL"}) void legacyTerminalWithoutTheTrueHoldCannotBeAccepted(String phase){var f=fixture(phase,"USDT");f.ops.remove(0);f.legs.remove(0);f.parties.remove(0);f.ledgers.remove(0);assertThatThrownBy(f::verify).isInstanceOf(IllegalArgumentException.class);assertThatThrownBy(()->evidence.verifyCoverage(Set.of(7L),f.input(),Set.of(NO+":"+phase))).isInstanceOf(IllegalArgumentException.class);}
     @Test void missingReversePhaseAndInventedHeldTailFailClosed(){var f=fixture("HOLD","USDT");assertThatThrownBy(()->evidence.verifyCoverage(Set.of(7L),f.input(),Set.of())).isInstanceOf(IllegalArgumentException.class);f.current.put("status","FAILED");assertThatThrownBy(()->evidence.verifyCoverage(Set.of(7L),f.input(),Set.of(NO+":HOLD"))).isInstanceOf(IllegalArgumentException.class);}
+
+    @ParameterizedTest @ValueSource(strings={"USDT","UVT"}) void eightDecimalUsdtWalletBalancesVerifyThroughAdapterAndEvidence(String asset){
+        var f=fixture("IMMEDIATE",asset);
+        BigDecimal dust=new BigDecimal("0.00000012"),riskDust=new BigDecimal("0.00000005");
+        BigDecimal oldUsdt=new BigDecimal("100.00000000").add(dust);
+        BigDecimal newUsdt=(asset.equals("USDT")?oldUsdt.subtract(n("20")):oldUsdt.add(n("59")));
+        ((ObjectNode)f.proof.get("cashBefore")).put("usdtAvailable",oldUsdt);
+        ((ObjectNode)f.proof.get("cashBefore")).put("riskHeld",riskDust);
+        ((ObjectNode)f.proof.get("cashAfter")).put("usdtAvailable",newUsdt);
+        ((ObjectNode)f.proof.get("cashAfter")).put("riskHeld",riskDust);
+        f.raw.get(0).put("oldUsdtAvailable",oldUsdt);f.raw.get(0).put("oldCregisRiskHeld",riskDust);
+        f.raw.get(0).put("newUsdtAvailable",newUsdt);f.raw.get(0).put("newCregisRiskHeld",riskDust);
+        for(var l:f.ledgers)if("USDT".equals(l.get("asset")))l.put("balanceAfter",newUsdt);
+        var journal=mock(ffdd.opsconsole.finance.facade.SupportFundJournalFacade.class);var mapper=mock(SupportExchangeSourceMapper.class);var sources=mock(SupportExchangeReadFacade.class);
+        var before=json.convertValue(f.proof.get("cashBefore"),new com.fasterxml.jackson.core.type.TypeReference<Map<String,Object>>(){});
+        var after=json.convertValue(f.proof.get("cashAfter"),new com.fasterxml.jackson.core.type.TypeReference<Map<String,Object>>(){});
+        when(mapper.wallets(7)).thenReturn(List.of(before),List.of(after));
+        when(sources.readByOrderNos(List.of(NO))).thenReturn(List.of(new SupportExchangeReadFacade.Source(f.current,f.ledgers,f.fees)));
+        when(journal.bind(any(),any())).thenAnswer(i->{var r=(ffdd.opsconsole.finance.facade.SupportFundJournalFacade.ReceiptInput)i.getArgument(1);return new ffdd.opsconsole.finance.facade.SupportFundJournalFacade.BoundReceipt(((Number)f.operation.get("id")).longValue(),r.operationKey(),"sha",1);});
+        var adapter=new ffdd.opsconsole.market.application.SupportExchangeFundAdapter(journal,mapper,sources,json);
+        adapter.recorded(adapter.begin(7),NO,"IMMEDIATE",n("1"));
+        var receipt=org.mockito.ArgumentCaptor.forClass(ffdd.opsconsole.finance.facade.SupportFundJournalFacade.ReceiptInput.class);
+        verify(journal).bind(any(),receipt.capture());
+        f.source=(ObjectNode)read(receipt.getValue().sourceSnapshotJson());
+        f.proof=(ObjectNode)read(receipt.getValue().sourceProofJson());
+        f.operation.put("orderedEventsJson",receipt.getValue().orderedEventsJson());
+        var verified=f.verify();
+        assertThat(verified.points()).singleElement().satisfies(point->{
+            assertThat(point.before().usdt()).isEqualByComparingTo(oldUsdt);
+            assertThat(point.after().usdt()).isEqualByComparingTo(newUsdt);
+            assertThat(point.after().risk()).isEqualByComparingTo(riskDust);
+        });
+    }
 }

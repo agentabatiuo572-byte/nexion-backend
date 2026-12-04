@@ -120,7 +120,7 @@ public class SupportFundExchangeEvidence {
         for(var entry:Map.of("id","Id","customerId","UserId","version","Version","usdtAvailable","UsdtAvailable","nexAvailable","NexAvailable","riskHeld","CregisRiskHeld","pendingWithdrawal","PendingWithdraw").entrySet())require(equal(wallet.path(entry.getKey()),raw.get(side+entry.getValue())));
         require(flag(wallet.path("sandbox"))==0&&flag(wallet.path("deleted"))==0&&flag(raw.get(side+"Sandbox"))==0&&flag(raw.get(side+"IsDeleted"))==0);
     }
-    private static Cash cash(Map<String,Object> raw,String side){return new Cash(money(raw.get(side+"UsdtAvailable")),money(raw.get(side+"NexAvailable")),money(raw.get(side+"PendingWithdraw")),money(raw.get(side+"CregisRiskHeld")));}
+    private static Cash cash(Map<String,Object> raw,String side){return new Cash(usdtMoney(raw.get(side+"UsdtAvailable")),money(raw.get(side+"NexAvailable")),money(raw.get(side+"PendingWithdraw")),usdtMoney(raw.get(side+"CregisRiskHeld")));}
     private void validateLedgers(SupportExchangeReadFacade.Source source,boolean reserved){
         var order=source.order();String no=text(order.get("exchangeNo")),status=text(order.get("status"));long customer=number(order.get("customerId"));String from=text(order.get("fromAsset")),to=text(order.get("toAsset"));
         Set<String> expected=switch(status){
@@ -133,7 +133,7 @@ public class SupportFundExchangeEvidence {
         };
         require(source.ledgers().size()==expected.size());var ids=new HashSet<Long>();var suffixes=new HashSet<String>();
         for(var l:source.ledgers()) {String biz=text(l.get("bizNo"));require(biz.startsWith(no));String suffix=biz.substring(no.length());require(expected.contains(suffix)&&suffixes.add(suffix)&&number(l.get("id"))>0&&ids.add(number(l.get("id")))&&number(l.get("customerId"))==customer&&no.equals(l.get("exchangeNo"))&&"EXCHANGE_SWAP".equals(l.get("bizType"))&&"SUCCESS".equals(l.get("status"))&&flag(l.get("deleted"))==0);
-            boolean in=suffix.equals("-IN");require((in?to:from).equals(l.get("asset"))&&(Set.of("-IN","-REFUND").contains(suffix)?"IN":"OUT").equals(l.get("direction"))&&money(l.get("amount")).compareTo(money(order.get(in?"toAmount":"fromAmount")))==0&&(("USDT".equals(l.get("asset"))&&"IN".equals(l.get("direction")))||money(l.get("balanceAfter")).signum()>=0)&&!time(l.get("createdAt")).isBefore(time(order.get("createdAt")))&&!time(l.get("updatedAt")).isBefore(time(l.get("createdAt"))));}
+            boolean in=suffix.equals("-IN");require((in?to:from).equals(l.get("asset"))&&(Set.of("-IN","-REFUND").contains(suffix)?"IN":"OUT").equals(l.get("direction"))&&money(l.get("amount")).compareTo(money(order.get(in?"toAmount":"fromAmount")))==0&&(("USDT".equals(l.get("asset"))&&"IN".equals(l.get("direction")))||("USDT".equals(l.get("asset"))?usdtMoney(l.get("balanceAfter")):money(l.get("balanceAfter"))).signum()>=0)&&!time(l.get("createdAt")).isBefore(time(order.get("createdAt")))&&!time(l.get("updatedAt")).isBefore(time(l.get("createdAt"))));}
     }
     private void validateFee(SupportExchangeReadFacade.Source source,BigDecimal fee){
         var order=source.order();BigDecimal rate=rate(order.get("rate")),gross=money(order.get("fromAmount")),target=money(order.get("toAmount"));String from=text(order.get("fromAsset"));
@@ -160,6 +160,7 @@ public class SupportFundExchangeEvidence {
     private static String text(JsonNode node){require(node.isTextual());return text(node.textValue());}
     private static BigDecimal decimal(Object value,int scale){require(value instanceof Number);var n=new BigDecimal(value.toString());require(n.stripTrailingZeros().scale()<=scale);return n;}
     private static BigDecimal money(Object value){return decimal(value,6);}
+    private static BigDecimal usdtMoney(Object value){return decimal(value,8);}
     private static BigDecimal money(JsonNode value){require(value.isNumber());return money(value.numberValue());}
     private static BigDecimal rate(Object value){return decimal(value,8);}
     private static long number(Object value){try{return decimal(value,0).longValueExact();}catch(ArithmeticException e){throw failure();}}
