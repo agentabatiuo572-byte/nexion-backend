@@ -4,12 +4,32 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import org.apache.ibatis.annotations.AutomapConstructor;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
 @Mapper
 public interface AppWalletBillsMapper extends BaseMapper<Object> {
+    String BILL_COLUMNS = """
+            SELECT l.id,l.biz_no bizNo,l.biz_type bizType,UPPER(l.asset) asset,UPPER(l.direction) direction,
+                   l.amount,l.balance_after balanceAfter,UPPER(l.status) status,l.remark,l.created_at createdAt,
+                   CASE WHEN h.state='FROZEN' THEN 'FROZEN' END holdState
+            """;
+
+    String VISIBLE_BILLS = """
+              FROM nx_visible_wallet_ledger l
+              LEFT JOIN nx_registration_gift_hold h
+                ON BINARY l.biz_type=BINARY 'REGISTRATION_GIFT_HOLD'
+               AND l.status='PENDING' AND l.direction='IN' AND l.asset IN ('USDT','UVT')
+               AND BINARY RIGHT(l.biz_no,5)=BINARY ':HOLD'
+               AND h.settlement_no=LEFT(l.biz_no,CHAR_LENGTH(l.biz_no)-5)
+               AND BINARY h.settlement_no=BINARY LEFT(l.biz_no,CHAR_LENGTH(l.biz_no)-5)
+               AND h.user_id=l.user_id AND h.sandbox=0 AND COALESCE(h.run_id,'')=''
+             WHERE l.user_id=#{userId} AND l.is_deleted=0
+               AND (h.state IS NULL OR h.state!='RELEASED')
+            """;
+
     @Select("SELECT sandbox,UTC_TIMESTAMP(6) snapshotAt FROM nx_user WHERE id=#{userId} AND status='ACTIVE' AND is_deleted=0 LIMIT 1")
     UserScope userScope(@Param("userId") Long userId);
 
@@ -51,24 +71,17 @@ public interface AppWalletBillsMapper extends BaseMapper<Object> {
         return rows(userId, limit, 0);
     }
 
-    @Select("""
-            SELECT id,biz_no bizNo,biz_type bizType,UPPER(asset) asset,UPPER(direction) direction,
-                   amount,balance_after balanceAfter,UPPER(status) status,remark,created_at createdAt
-              FROM nx_visible_wallet_ledger
-             WHERE user_id=#{userId} AND is_deleted=0
-             ORDER BY created_at DESC,id DESC LIMIT #{limit} OFFSET #{offset}
+    @Select(BILL_COLUMNS + VISIBLE_BILLS + """
+             ORDER BY l.created_at DESC,l.id DESC LIMIT #{limit} OFFSET #{offset}
             """)
     List<LedgerRow> rows(@Param("userId") Long userId, @Param("limit") int limit, @Param("offset") int offset);
 
-    @Select("SELECT COUNT(1) FROM nx_visible_wallet_ledger WHERE user_id=#{userId} AND is_deleted=0")
+    @Select("SELECT COUNT(1) " + VISIBLE_BILLS)
     long count(@Param("userId") Long userId);
 
     @Select("""
             <script>
-            SELECT id,biz_no bizNo,biz_type bizType,UPPER(asset) asset,UPPER(direction) direction,
-                   amount,balance_after balanceAfter,UPPER(status) status,remark,created_at createdAt
-              FROM nx_visible_wallet_ledger
-             WHERE user_id=#{userId} AND is_deleted=0
+            """ + BILL_COLUMNS + VISIBLE_BILLS + """
              <if test="asset != null">AND UPPER(asset)=#{asset}</if>
              <if test="direction != null">AND UPPER(direction)=#{direction} AND COALESCE(amount,0)&gt;0</if>
              <if test="category != null">
@@ -87,7 +100,7 @@ public interface AppWalletBillsMapper extends BaseMapper<Object> {
                  WHEN UPPER(COALESCE(biz_type,'')) REGEXP 'EARN|RELEASE|TASK|TRIAL' THEN 'earn'
                  ELSE 'other' END IN ('refer','achievement','reward')
              </if>
-             ORDER BY created_at DESC,id DESC LIMIT #{limit} OFFSET #{offset}
+             ORDER BY l.created_at DESC,l.id DESC LIMIT #{limit} OFFSET #{offset}
             </script>
             """)
     List<LedgerRow> rowsFiltered(@Param("userId") Long userId, @Param("limit") int limit,
@@ -96,8 +109,8 @@ public interface AppWalletBillsMapper extends BaseMapper<Object> {
 
     @Select("""
             <script>
-            SELECT COUNT(1) FROM nx_visible_wallet_ledger
-             WHERE user_id=#{userId} AND is_deleted=0
+            SELECT COUNT(1)
+            """ + VISIBLE_BILLS + """
              <if test="asset != null">AND UPPER(asset)=#{asset}</if>
              <if test="direction != null">AND UPPER(direction)=#{direction} AND COALESCE(amount,0)&gt;0</if>
              <if test="category != null">
@@ -123,10 +136,7 @@ public interface AppWalletBillsMapper extends BaseMapper<Object> {
 
     @Select("""
             <script>
-            SELECT id,biz_no bizNo,biz_type bizType,UPPER(asset) asset,UPPER(direction) direction,
-                   amount,balance_after balanceAfter,UPPER(status) status,remark,created_at createdAt
-              FROM nx_visible_wallet_ledger
-             WHERE user_id=#{userId} AND is_deleted=0
+            """ + BILL_COLUMNS + VISIBLE_BILLS + """
              <if test="asset != null">AND UPPER(asset)=#{asset}</if>
              <if test="direction != null">AND UPPER(direction)=#{direction} AND COALESCE(amount,0)&gt;0</if>
              <if test="category != null">
@@ -146,9 +156,9 @@ public interface AppWalletBillsMapper extends BaseMapper<Object> {
                  ELSE 'other' END IN ('refer','achievement','reward')
              </if>
              <if test="cursorCreatedAt != null">
-               AND (created_at &lt; #{cursorCreatedAt} OR (created_at = #{cursorCreatedAt} AND id &lt; #{cursorId}))
+               AND (l.created_at &lt; #{cursorCreatedAt} OR (l.created_at = #{cursorCreatedAt} AND l.id &lt; #{cursorId}))
              </if>
-             ORDER BY created_at DESC,id DESC LIMIT #{limit}
+             ORDER BY l.created_at DESC,l.id DESC LIMIT #{limit}
             </script>
             """)
     List<LedgerRow> rowsAfter(@Param("userId") Long userId, @Param("limit") int limit,
@@ -200,21 +210,17 @@ public interface AppWalletBillsMapper extends BaseMapper<Object> {
                     WHEN UPPER(COALESCE(biz_type,'')) REGEXP 'PURCHASE|ORDER|REPURCHASE|GENESIS|TRADE_IN' THEN IF(UPPER(direction)='IN','earn','purchase')
                     WHEN UPPER(COALESCE(biz_type,'')) REGEXP 'EARN|RELEASE|TASK|TRIAL' THEN 'earn'
                     ELSE 'other' END bill_category
-                  FROM nx_visible_wallet_ledger
-                 WHERE user_id=#{userId} AND is_deleted=0
+            """ + VISIBLE_BILLS + """
               ) scoped
             """)
     SummaryRow summary(@Param("userId") Long userId, @Param("dayStart") LocalDateTime dayStart,
                        @Param("nextDay") LocalDateTime nextDay, @Param("monthStart") LocalDateTime monthStart,
                        @Param("nextMonth") LocalDateTime nextMonth);
 
-    @Select("""
-            SELECT id,biz_no bizNo,biz_type bizType,UPPER(asset) asset,UPPER(direction) direction,
-                   amount,balance_after balanceAfter,UPPER(status) status,remark,created_at createdAt
-              FROM nx_visible_wallet_ledger
-             WHERE user_id=#{userId} AND is_deleted=0 AND UPPER(asset)='UVT'
+    @Select(BILL_COLUMNS + VISIBLE_BILLS + """
+               AND UPPER(l.asset)='UVT'
                AND UPPER(status) NOT IN ('FAILED','REJECTED','CANCELLED')
-             ORDER BY created_at DESC,id DESC LIMIT #{limit}
+             ORDER BY l.created_at DESC,l.id DESC LIMIT #{limit}
             """)
     List<LedgerRow> recentNexRows(@Param("userId") Long userId, @Param("limit") int limit);
 
@@ -225,7 +231,16 @@ public interface AppWalletBillsMapper extends BaseMapper<Object> {
     }
     record LedgerRow(Long id, String bizNo, String bizType, String asset, String direction,
                      BigDecimal amount, BigDecimal balanceAfter, String status, String remark,
-                     LocalDateTime createdAt) { }
+                     LocalDateTime createdAt, String holdState) {
+        @AutomapConstructor
+        public LedgerRow { }
+
+        public LedgerRow(Long id, String bizNo, String bizType, String asset, String direction,
+                         BigDecimal amount, BigDecimal balanceAfter, String status, String remark,
+                         LocalDateTime createdAt) {
+            this(id, bizNo, bizType, asset, direction, amount, balanceAfter, status, remark, createdAt, null);
+        }
+    }
     record SummaryRow(BigDecimal rewardsUsdt, BigDecimal rewardsNex, LocalDateTime latestRewardAt,
                       BigDecimal todayNexEarn, BigDecimal pendingNex, Long monthBillCount,
                       BigDecimal settledRewardsNex, BigDecimal withdrawalOffsetNexSpent) {

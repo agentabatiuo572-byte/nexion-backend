@@ -272,6 +272,7 @@ public class AppWalletBillsService {
         item.put("amountExact", amount.toPlainString());
         item.put("balanceAfterExact", balanceAfter.toPlainString());
         item.put("status", apiStatus(row.status()));
+        if (row.holdState() != null) item.put("holdState", row.holdState());
         item.put("remark", row.remark());
         item.put("createdAt", apiInstant(row.createdAt()));
         return item;
