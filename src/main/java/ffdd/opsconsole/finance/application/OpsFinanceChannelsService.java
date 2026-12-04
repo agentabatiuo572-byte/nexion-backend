@@ -67,8 +67,9 @@ public class OpsFinanceChannelsService {
             case DISABLED -> known(false);
             case UNKNOWN -> READ_FAILED;
         };
-        var payout = d1 || d5 ? cregisPayout.readPolicyCapability() : Map.<String,Object>of();
-        var payoutCapabilities = d5 ? cregisPayout.networkCapabilities(payout) : List.<Map<String,Object>>of();
+        var payout = d1 ? cregisPayout.readSharedCapability() : Map.<String,Object>of();
+        var payoutCapabilities = d5 ? cregisPayout.networkCapabilities(cregisPayout.readPolicyCapability())
+                : List.<Map<String,Object>>of();
         var depositStates = d1 ? deposits.operatorNetworkStatuses() : List.<CregisDepositService.DepositNetworkStatus>of();
         var cregisProposals = d1 ? cregisProposals() : Map.<String,Map<String,Object>>of();
         var auditProposals = readA2 && (d5 || d7) ? auditProposals() : Map.<String,Map<String,Object>>of();

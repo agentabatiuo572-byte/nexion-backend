@@ -99,7 +99,7 @@ public class CregisFundsPreparationService {
                     blockers.add(n.gasSymbol().toUpperCase(Locale.ROOT) + "_BALANCE_ZERO");
             } catch (RuntimeException unavailable) { blockers.add("CHAIN_BALANCE_UNAVAILABLE"); }
             try {
-                var capability = payout.capability(n);
+                var capability = payout.sharedCapability(n);
                 result.put("existingPayoutCapability", capability);
                 if (!Boolean.TRUE.equals(capability.get("enabled"))) blockers.add("EXISTING_PAYOUT_NOT_READY");
             } catch (RuntimeException unavailable) { blockers.add("RISK_STATUS_UNAVAILABLE"); }

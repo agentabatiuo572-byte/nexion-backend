@@ -30,7 +30,11 @@ public class CregisPayoutControl {
 
     /** The existing reconciliation/risk qualifications apply before reopening any real-money switch. */
     public String recoveryReason() {
-        String reason = riskReason();
+        return recoveryReason(false);
+    }
+
+    private String recoveryReason(boolean withdrawal) {
+        String reason = riskReason(withdrawal);
         if (reason != null) return reason;
         return db.recentCompleteReconcileCount(config.getProjectId()) == 1
                 ? null : "RECONCILIATION_REQUIRED";
@@ -38,25 +42,34 @@ public class CregisPayoutControl {
 
     /** First reconciliation needs the same risk checks without requiring its own prior success. */
     String riskReason() {
+        return riskReason(false);
+    }
+
+    private String riskReason(boolean withdrawal) {
         if (db.criticalHeldDepositCount(config.getProjectId()) != 0
                 || db.disputedDeliveryCountForProject(config.getProjectId()) != 0
                 || db.pendingAcceptedDeliveryCount(0) != 0
                 || db.openCriticalAlertCountExceptManual(config.getProjectId()) != 0
                 || db.openAutoForwardUnknownAlertCount(config.getProjectId()) != 0
                 || !db.uncertainAddresses(config.getProjectId()).isEmpty()
-                || !db.providerMissing(config.getProjectId()).isEmpty()
+                || (withdrawal ? db.hasConflictingDepositObservation(config.getProjectId())
+                        : !db.providerMissing(config.getProjectId()).isEmpty())
                 || !db.failedDeliveries(config.getProjectId()).isEmpty()) return "RISK_HOLD";
         return null;
     }
 
     public Map<String, Object> capability() {
+        return capability(false);
+    }
+
+    private Map<String, Object> capability(boolean withdrawal) {
         String reason = "NOT_CONFIGURED";
         boolean configured = configured();
         if (configured) {
             Map<String, Object> gate = db.provisionGate();
             reason = gate == null ? "PROVIDER_CAPABILITY_UNAVAILABLE"
                     : !"IDLE".equals(gate.get("state")) ? "RISK_HOLD"
-                    : !on(gate.get("payoutEnabled")) ? "SWITCH_OFF" : recoveryReason();
+                    : !on(gate.get("payoutEnabled")) ? "SWITCH_OFF" : recoveryReason(withdrawal);
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("configured", configured);
@@ -65,9 +78,18 @@ public class CregisPayoutControl {
         return result;
     }
 
+    /** Withdrawal policy treats a missing provider order as a pending deposit only. */
     public Map<String,Object> readPolicyCapability() {
+        return readCapability(true);
+    }
+
+    public Map<String,Object> readSharedCapability() {
+        return readCapability(false);
+    }
+
+    private Map<String,Object> readCapability(boolean withdrawal) {
         try {
-            return capability();
+            return capability(withdrawal);
         } catch (DataAccessException unavailable) {
             return Map.of("configured", configured(), "enabled", false, "disabledReason", "PROVIDER_CAPABILITY_UNAVAILABLE");
         }
@@ -77,16 +99,24 @@ public class CregisPayoutControl {
         String reason=recoveryReason();
         return reason!=null?reason:db.recentCompleteReconcileCountForNetwork(network,config.getProjectId())==1?null:"RECONCILIATION_REQUIRED";
     }
-    public boolean enabled() { return Boolean.TRUE.equals(capability().get("enabled")); }
+    public boolean enabled() { return Boolean.TRUE.equals(capability(true).get("enabled")); }
     public boolean configured(CregisNetwork network) {
         return network != null && configured() && StringUtils.hasText(config.rpcUrl(network))
                 && config.payoutNetworkEnabled(network);
     }
     /** Address support and payout support are distinct Cregis project permissions. */
     public Map<String,Object> capability(CregisNetwork network) {
+        return capability(network, true);
+    }
+
+    public Map<String,Object> sharedCapability(CregisNetwork network) {
+        return capability(network, false);
+    }
+
+    private Map<String,Object> capability(CregisNetwork network, boolean withdrawal) {
         boolean configured = configured(network);
         return capability(network, configured,
-                configured ? (String) capability().get("disabledReason") : "NOT_CONFIGURED");
+                configured ? (String) capability(withdrawal).get("disabledReason") : "NOT_CONFIGURED");
     }
 
     private Map<String,Object> capability(CregisNetwork network, boolean configured, String reason) {
@@ -110,7 +140,7 @@ public class CregisPayoutControl {
     }
     public boolean enabled(CregisNetwork network) { return Boolean.TRUE.equals(capability(network).get("enabled")); }
     public java.util.List<Map<String,Object>> networkCapabilities() {
-        return java.util.Arrays.stream(CregisNetwork.values()).map(this::capability).toList();
+        return java.util.Arrays.stream(CregisNetwork.values()).map(this::sharedCapability).toList();
     }
     /** Reuses only the global result supplied by the current policy response. */
     public java.util.List<Map<String,Object>> networkCapabilities(Map<String,Object> globalCapability) {
