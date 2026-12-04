@@ -58,6 +58,21 @@ public class WithdrawalPayoutFinalizer {
         return row != null && "provider".equals(row.payoutSource());
     }
 
+    public java.util.Set<String> returnedPayouts(java.util.List<String> withdrawalNos) {
+        return withdrawalNos.isEmpty() ? java.util.Set.of() : mapper.returnedPayouts(withdrawalNos);
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public String closeReturnedPayout(String withdrawalNo, Long userId, String expectedStatus) {
+        lockCashCustomer(userId);
+        if (mapper.closeReturnedPayout(withdrawalNo, expectedStatus) == 1) return null;
+        if (Boolean.TRUE.equals(mapper.closeBlockedByProviderConflict(withdrawalNo, expectedStatus))) {
+            return PAYOUT_EVIDENCE_CONFLICT;
+        }
+        return returnedPayouts(java.util.List.of(withdrawalNo)).contains(withdrawalNo)
+                ? "WITHDRAWAL_STATE_CONFLICT" : "AUTO_REFUND_UNPROVEN";
+    }
+
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public boolean providerDispatchStarted(String withdrawalNo, Long userId) {
         lockCashCustomer(userId);
@@ -327,6 +342,21 @@ public class WithdrawalPayoutFinalizer {
         mapper.insertCallbackInbox(eventNo, row.withdrawalNo(), providerCid, providerStatus, txid, payloadHash, now);
     }
 
+    @Transactional(rollbackFor = Exception.class)
+    public void acknowledgeClosedProviderFailure(WithdrawalPayoutMapper.PayoutRow row,
+            WithdrawalPayoutMapper.CallbackInboxRow event, CregisGateway.PayoutStatus failure) {
+        lockCashCustomer(row.userId());
+        var evidence = mapper.providerEvidence(row.withdrawalNo(), event.providerCid());
+        if (evidence == null || !"REFUNDED".equals(evidence.status())
+                || !("CREGIS_" + failure.name()).equals(evidence.failureReason())
+                || !mapper.returnedPayouts(java.util.List.of(row.withdrawalNo())).contains(row.withdrawalNo())
+                || !mapper.wasClosedAfterPayoutRefund(row.withdrawalNo())
+                || protectsProviderReservationUnderLock(row, evidence)) {
+            throw new BizException(409, "CREGIS_CALLBACK_TERMINAL_CONFLICT");
+        }
+        providerProgress(row, event.providerCid(), event.eventNo(), event.payloadHash(), failure.providerCode(), null);
+    }
+
     /** Preserve broadcast or conflict observed while checking a callback or binding the original CID. */
     @Transactional(rollbackFor = Exception.class)
     public void recordProviderQueryEvidence(WithdrawalPayoutMapper.PayoutRow row, CregisGateway.PayoutOrder observed) {
@@ -405,7 +435,11 @@ public class WithdrawalPayoutFinalizer {
     }
 
     private boolean protectsProviderReservationUnderLock(WithdrawalPayoutMapper.PayoutRow row, long providerCid) {
-        var evidence = mapper.providerEvidence(row.withdrawalNo(), providerCid);
+        return protectsProviderReservationUnderLock(row, mapper.providerEvidence(row.withdrawalNo(), providerCid));
+    }
+
+    private boolean protectsProviderReservationUnderLock(WithdrawalPayoutMapper.PayoutRow row,
+            WithdrawalPayoutMapper.ProviderEvidence evidence) {
         return evidence != null && evidence.providerCid() != null && (mapper.hasProviderSuccessEvidence(row.withdrawalNo())
                 || retainedProviderReason(row, evidence) != null || hasOrderTxid(row, evidence));
     }

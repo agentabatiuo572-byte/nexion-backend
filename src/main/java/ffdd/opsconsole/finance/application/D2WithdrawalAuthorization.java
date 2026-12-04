@@ -15,6 +15,7 @@ public class D2WithdrawalAuthorization {
 
     public boolean canBatch(Authentication authentication, WithdrawalBatchReviewRequest request) {
         return request != null
+                && !"CLOSE".equalsIgnoreCase(request.action() == null ? "" : request.action().trim())
                 && has(authentication, "finance_d2_withdrawal_batch")
                 && has(authentication, permission(request.action()));
     }
@@ -26,7 +27,7 @@ public class D2WithdrawalAuthorization {
             case "FREEZE" -> "finance_d2_withdrawal_freeze";
             case "UNFREEZE" -> "finance_d2_withdrawal_unfreeze";
             case "REJECT" -> "finance_d2_withdrawal_reject";
-            case "REFUND" -> "finance_d2_withdrawal_refund";
+            case "REFUND", "CLOSE" -> "finance_d2_withdrawal_refund";
             default -> "D2_ACTION_INVALID";
         };
     }

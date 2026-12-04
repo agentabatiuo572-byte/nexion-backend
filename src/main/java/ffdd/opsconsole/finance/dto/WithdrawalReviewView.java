@@ -10,16 +10,17 @@ public record WithdrawalReviewView(
         @JsonUnwrapped WithdrawalOrderView order,
         BigDecimal strongReviewThresholdUsdt,
         Boolean addressVerificationRequired,
+        boolean fundsReturned,
         @JsonInclude(JsonInclude.Include.ALWAYS) String supportAdvisorName,
         @JsonInclude(JsonInclude.Include.ALWAYS) String supportAdvisorAccount) {
 
     public WithdrawalReviewView(WithdrawalOrderView order, BigDecimal strongReviewThresholdUsdt,
-                                Boolean addressVerificationRequired) {
-        this(order, strongReviewThresholdUsdt, addressVerificationRequired, null, null);
+                                Boolean addressVerificationRequired, boolean fundsReturned) {
+        this(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned, null, null);
     }
 
     public WithdrawalReviewView withAdvisor(String name, String account) {
-        return new WithdrawalReviewView(order, strongReviewThresholdUsdt, addressVerificationRequired, name, account);
+        return new WithdrawalReviewView(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned, name, account);
     }
 
     @JsonProperty

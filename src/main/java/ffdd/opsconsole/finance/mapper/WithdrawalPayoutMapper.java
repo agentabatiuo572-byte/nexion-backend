@@ -387,17 +387,93 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
     @Select("SELECT payload_hash FROM nx_withdrawal_payout_ledger WHERE event_no=#{eventNo} LIMIT 1")
     String payoutLedgerPayloadHash(@Param("eventNo") String eventNo);
 
+    String POSTED_PAYOUT_USDT_REFUND = """
+            EXISTS(SELECT 1 FROM nx_wallet_ledger r WHERE r.biz_no=CONCAT(w.withdrawal_no,':PAYOUT:USDT:REFUND')
+                AND r.user_id=w.user_id AND r.biz_type='WITHDRAW_PAYOUT_REFUND' AND r.asset='USDT'
+                AND r.direction='IN' AND r.amount=w.amount AND r.status='POSTED' AND r.is_deleted=0)
+            """;
+    String POSTED_PAYOUT_UVT_REFUND = """
+            (COALESCE(w.d2_nex_burned,0)=0 OR (w.d2_nex_burned>0 AND EXISTS(SELECT 1 FROM nx_wallet_ledger r
+                WHERE r.biz_no=CONCAT(w.withdrawal_no,':PAYOUT:NEX:REFUND') AND r.user_id=w.user_id
+                  AND r.biz_type='WITHDRAW_PAYOUT_NEX_REFUND' AND r.asset='UVT' AND r.direction='IN'
+                  AND r.amount=w.d2_nex_burned AND r.status='POSTED' AND r.is_deleted=0)))
+            """;
+
+    String CREGIS_RETURNED_PAYOUT = """
+            (w.d5_payout_source='provider'
+               AND w.chain IN ('USDT-TRC20','USDT-BEP20','USDT-ERC20') AND w.d5_provider_cid>0
+               AND w.amount>0 AND EXISTS(
+                 SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no
+                   AND l.provider_cid=w.d5_provider_cid AND l.source='provider' AND l.event_type='CALLBACK'
+                   AND l.status='FAILED' AND l.amount_usdt=w.d2_net_receive AND l.txid IS NULL)
+               AND
+            """ + POSTED_PAYOUT_USDT_REFUND + " AND " + POSTED_PAYOUT_UVT_REFUND + ")";
+    String ALLPAY_REFUNDED_PAYOUT = """
+                 SELECT 1 FROM nx_hdpay_payout p JOIN nx_withdrawal_payout_ledger l ON l.withdrawal_no=p.withdrawal_no
+                 WHERE p.provider='allpay' AND
+            """ + BankWithdrawalMapper.PROVIDER_SETTLEMENT_MATCH + " AND " + BankWithdrawalMapper.PROVIDER_REFUND_PROOF;
+
+    @Select("""
+            <script>
+            SELECT w.withdrawal_no FROM nx_withdrawal_order w
+             WHERE w.is_deleted=0 AND w.status IN ('FAILED','TX_FAILED','REFUNDED') AND w.withdrawal_no IN
+               <foreach collection="withdrawalNos" item="no" open="(" separator="," close=")">#{no}</foreach>
+               AND (
+            """ + CREGIS_RETURNED_PAYOUT + " OR EXISTS(" + ALLPAY_REFUNDED_PAYOUT + "))</script>")
+    java.util.Set<String> returnedPayouts(@Param("withdrawalNos") List<String> withdrawalNos);
+
+    String PROVIDER_LEDGER_COUNTER_EVIDENCE = """
+            SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no
+              AND l.provider_cid=w.d5_provider_cid AND l.source='provider'
+              AND (l.status='PROVIDER_6' OR l.event_type='AMBIGUOUS_CALLBACK' OR NULLIF(TRIM(l.txid),'') IS NOT NULL)
+            """;
+    String PROVIDER_INBOX_COUNTER_EVIDENCE = """
+            SELECT 1 FROM nx_withdrawal_payout_callback_inbox i WHERE i.withdrawal_no=w.withdrawal_no
+              AND i.provider_cid=w.d5_provider_cid
+              AND (i.provider_status IN (6,7) OR NULLIF(TRIM(i.txid),'') IS NOT NULL)
+            """;
+    // Locking reads see evidence committed before the customer lock, even after earlier snapshot reads.
+    String CLOSE_PROVIDER_CONFLICT = """
+            (w.d5_payout_source='provider' AND (NULLIF(TRIM(w.chain_tx_hash),'') IS NOT NULL
+              OR COALESCE(w.last_broadcast_error,w.failure_reason,'') REGEXP '^(PAYOUT_EVIDENCE_CONFLICT$|CREGIS_FAILURE_WITH_TXID_STATUS_)'
+              OR EXISTS(
+            """ + PROVIDER_LEDGER_COUNTER_EVIDENCE + " FOR SHARE) OR EXISTS("
+            + PROVIDER_INBOX_COUNTER_EVIDENCE + " FOR SHARE)))";
+
+    @Update("""
+            UPDATE nx_withdrawal_order w
+               SET status='REFUNDED',d2_version=d2_version+1,updated_at=CURRENT_TIMESTAMP
+             WHERE w.withdrawal_no=#{withdrawalNo} AND w.status=#{status} AND w.is_deleted=0
+               AND w.status IN ('FAILED','TX_FAILED') AND ((
+            """ + CREGIS_RETURNED_PAYOUT + " AND NOT " + CLOSE_PROVIDER_CONFLICT + ") OR EXISTS("
+            + ALLPAY_REFUNDED_PAYOUT + " AND p.state='FAILED' AND p.provider_status IN (4,5)))")
+    int closeReturnedPayout(@Param("withdrawalNo") String withdrawalNo, @Param("status") String status);
+
+    @Select("SELECT " + CLOSE_PROVIDER_CONFLICT + """
+             FROM nx_withdrawal_order w WHERE w.withdrawal_no=#{withdrawalNo} AND w.status=#{status} AND w.is_deleted=0
+             FOR UPDATE
+            """)
+    Boolean closeBlockedByProviderConflict(@Param("withdrawalNo") String withdrawalNo, @Param("status") String status);
+
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_audit_log WHERE resource_type='WITHDRAWAL'
+                AND resource_id=#{withdrawalNo} AND action='D2_WITHDRAWAL_REVIEW_CLOSE'
+                AND result='SUCCESS' AND is_deleted=0)
+              OR EXISTS(SELECT 1 FROM nx_audit_log_archive
+                 WHERE content_sha256 IS NOT NULL
+                   AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.resourceType'))='WITHDRAWAL'
+                   AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.resourceId'))=#{withdrawalNo}
+                   AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.action'))='D2_WITHDRAWAL_REVIEW_CLOSE'
+                   AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.result'))='SUCCESS')
+            """)
+    boolean wasClosedAfterPayoutRefund(@Param("withdrawalNo") String withdrawalNo);
+
     // Scope signed callbacks and ledger evidence to the current provider CID.
     @Select("""
             SELECT EXISTS(SELECT 1 FROM nx_withdrawal_order w
                 WHERE w.withdrawal_no=#{withdrawalNo} AND w.d5_payout_source='provider' AND w.is_deleted=0
-                  AND (EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger l WHERE l.withdrawal_no=w.withdrawal_no
-                         AND l.provider_cid=w.d5_provider_cid AND l.source='provider'
-                         AND (l.status='PROVIDER_6' OR l.event_type='AMBIGUOUS_CALLBACK' OR NULLIF(TRIM(l.txid),'') IS NOT NULL))
-                    OR EXISTS(SELECT 1 FROM nx_withdrawal_payout_callback_inbox i WHERE i.withdrawal_no=w.withdrawal_no
-                         AND i.provider_cid=w.d5_provider_cid
-                         AND (i.provider_status IN (6,7) OR NULLIF(TRIM(i.txid),'') IS NOT NULL))))
-            """)
+                  AND (EXISTS(
+            """ + PROVIDER_LEDGER_COUNTER_EVIDENCE + ") OR EXISTS(" + PROVIDER_INBOX_COUNTER_EVIDENCE + ")))")
     @org.apache.ibatis.annotations.Options(useCache=false, flushCache=org.apache.ibatis.annotations.Options.FlushCachePolicy.TRUE)
     boolean hasProviderSuccessEvidence(@Param("withdrawalNo") String withdrawalNo);
 

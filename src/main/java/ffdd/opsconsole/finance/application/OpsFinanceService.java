@@ -752,8 +752,11 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
             ReadScope scope, Long advisorAdminId) {
         PageResult<WithdrawalOrderView> page = withdrawals(request, scope, advisorAdminId).getData();
         BigDecimal threshold = D2WithdrawalReviewThreshold.read(configFacade);
+        var returnedPayouts = withdrawalPayoutFinalizer.returnedPayouts(page.getRecords().stream()
+                .filter(this::canHavePayoutRefund).map(WithdrawalOrderView::withdrawalNo).toList());
         return ApiResult.ok(new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(),
-                page.getRecords().stream().map(order -> withD2ReviewThreshold(order, threshold)).toList()));
+                page.getRecords().stream().map(order -> withD2ReviewThreshold(order, threshold,
+                        returnedPayouts.contains(order.withdrawalNo()))).toList()));
     }
 
     private static LocalDate parseWithdrawalDate(String value) {
@@ -844,14 +847,25 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         ensureD2FallbackSeedData();
         return withdrawalRepository.findByWithdrawalNo(withdrawalNo.trim())
                 .filter(order -> scope == null || ownership.canReadCustomerOrder(scope, order.userId()))
-                .map(order -> ApiResult.ok(withD2ReviewThreshold(order, D2WithdrawalReviewThreshold.read(configFacade))))
+                .map(order -> ApiResult.ok(withD2ReviewThreshold(order, D2WithdrawalReviewThreshold.read(configFacade),
+                        fundsReturned(order))))
                 .orElseGet(() -> ApiResult.fail(404, "WITHDRAWAL_NOT_FOUND"));
     }
 
-    private WithdrawalReviewView withD2ReviewThreshold(WithdrawalOrderView order, BigDecimal threshold) {
+    private WithdrawalReviewView withD2ReviewThreshold(WithdrawalOrderView order, BigDecimal threshold, boolean fundsReturned) {
         Boolean verificationRequired = threshold == null || order.amount() == null
                 ? null : D2WithdrawalReviewThreshold.applies(threshold, order.amount());
-        return new WithdrawalReviewView(order, threshold, verificationRequired);
+        return new WithdrawalReviewView(order, threshold, verificationRequired, fundsReturned);
+    }
+
+    private boolean canHavePayoutRefund(WithdrawalOrderView order) {
+        String status = D2WithdrawalStateMachine.canonical(order.status());
+        return Set.of(D2WithdrawalStateMachine.TX_FAILED, D2WithdrawalStateMachine.REFUNDED).contains(status);
+    }
+
+    private boolean fundsReturned(WithdrawalOrderView order) {
+        return canHavePayoutRefund(order) && withdrawalPayoutFinalizer.returnedPayouts(List.of(order.withdrawalNo()))
+                .contains(order.withdrawalNo());
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -862,6 +876,9 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         ApiResult<WithdrawalOrderView> guard = requireWithdrawalCommand(withdrawalNo, idempotencyKey, request);
         if (guard != null) {
             return guard;
+        }
+        if ("CLOSE".equalsIgnoreCase(request.action().trim()) && !isD2RoleAllowed("CLOSE", false)) {
+            return ApiResult.fail(403, "WITHDRAWAL_ROLE_NOT_ALLOWED");
         }
         if (isWithdrawalLockedByA2(withdrawalNo.trim())) {
             return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
@@ -1113,6 +1130,9 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
             return ApiResult.fail(404, "WITHDRAWAL_NOT_FOUND");
         }
         String action = request.action().trim().toUpperCase(Locale.ROOT);
+        if ("CLOSE".equals(action)) {
+            return closeReturnedWithdrawal(order, idempotencyKey, request);
+        }
         D2CurrentRisk currentRisk = null;
         WithdrawalCompliancePolicy compliance = null;
         boolean strongReview = false;
@@ -1276,6 +1296,26 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         if (!"REJECT".equals(action)) {
             publishD2Event(order, "withdraw." + d2EventAction(action), newStatus, request.reason().trim(), request);
         }
+        return ApiResult.ok(updated);
+    }
+
+    private ApiResult<WithdrawalOrderView> closeReturnedWithdrawal(
+            WithdrawalOrderView order, String idempotencyKey, WithdrawalReviewRequest request) {
+        String newStatus = D2WithdrawalStateMachine.next(order.status(), "CLOSE");
+        if (newStatus == null) {
+            return ApiResult.fail(409, OpsErrorCode.INVALID_STATE_TRANSITION.name());
+        }
+        String orderNo = order.withdrawalNo();
+        String blockedReason = withdrawalPayoutFinalizer.closeReturnedPayout(orderNo, order.userId(), order.status());
+        if (blockedReason != null) {
+            return ApiResult.fail(409, blockedReason);
+        }
+        var updated = withdrawalRepository.findByWithdrawalNo(orderNo)
+                .orElseThrow(() -> new BizException(409, "WITHDRAWAL_RELOAD_FAILED"));
+        auditRequired("D2_WITHDRAWAL_REVIEW_CLOSE", "WITHDRAWAL", orderNo,
+                AdminActorResolver.resolve(request.operator()), Map.of(
+                        "from", D2WithdrawalStateMachine.canonical(order.status()), "to", newStatus,
+                        "reason", request.reason().trim(), "idempotencyKey", idempotencyKey));
         return ApiResult.ok(updated);
     }
 
@@ -1948,6 +1988,9 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
 
     private boolean isD2RoleAllowed(String action, boolean strongReview) {
         String role = trimToEmpty(operatorRoleResolver.resolveCode()).toUpperCase(Locale.ROOT);
+        if ("CLOSE".equals(action)) {
+            return Set.of("FINANCE_LEAD", "SUPER_ADMIN").contains(role);
+        }
         if (!StringUtils.hasText(role)) {
             // Endpoint authorization remains the first gate. Blank role is only expected for direct-construction
             // tests/system replay; authenticated production admins resolve through AdminOperatorRoleResolver.

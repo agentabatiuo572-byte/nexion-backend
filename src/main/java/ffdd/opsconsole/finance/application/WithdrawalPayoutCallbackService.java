@@ -99,7 +99,14 @@ public class WithdrawalPayoutCallbackService {
             int code = event.providerStatus();
             CregisGateway.PayoutStatus payoutStatus = CregisGateway.PayoutStatus.fromProviderCode(code);
             String result;
-            if (code == 0 || code == 1 || code == 5) {
+            if ("REFUNDED".equals(row.status())) {
+                if (!(code == 2 || code == 3 || code == 4) || event.txid() != null) {
+                    throw new IllegalStateException("CREGIS_CALLBACK_TERMINAL_CONFLICT");
+                }
+                // The original refund already verified the result independently. A matching signed callback just acknowledges it.
+                finalizer.acknowledgeClosedProviderFailure(row, event, payoutStatus);
+                result = "FAILED";
+            } else if (code == 0 || code == 1 || code == 5) {
                 finalizer.providerProgress(row, event.providerCid(), event.eventNo(), event.payloadHash(), code, event.txid());
                 result = "PROVIDER_PROGRESS";
             } else if (code == 7 || (event.txid() != null && code != 6)

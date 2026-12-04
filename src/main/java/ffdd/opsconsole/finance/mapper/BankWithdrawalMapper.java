@@ -95,19 +95,23 @@ public interface BankWithdrawalMapper {
             + "provider_status providerStatus,last_error lastError,provider FROM nx_hdpay_payout ";
     @Select(ORDER + "WHERE withdrawal_no=#{order} FOR UPDATE") Order lockOrder(String order);
     @Select(ORDER + "WHERE withdrawal_no=#{order}") Order order(String order);
-    // Shared by receipt projection and unresolved-intent filtering: no weaker terminal-state shortcut.
-    String PROVIDER_SETTLEMENT_PROOF = """
+    String PROVIDER_SETTLEMENT_MATCH = """
             l.withdrawal_no=p.withdrawal_no AND p.provider_order_id=l.provider_cid
               AND w.withdrawal_no=p.withdrawal_no AND w.user_id=p.user_id
               AND w.is_deleted=0 AND w.chain='BANK-VND' AND w.d5_payout_source=p.provider
-              AND w.d5_provider_cid=p.provider_order_id AND l.source=p.provider AND l.status=w.status
+              AND w.d5_provider_cid=p.provider_order_id AND l.source=p.provider
               AND l.amount_usdt=w.d2_net_receive AND l.event_type='CALLBACK'
-              AND ((p.state='PAID' AND p.provider_status=3 AND w.status='CONFIRMED')
-                OR (p.state='FAILED' AND p.provider_status IN (4,5) AND w.status='FAILED' AND EXISTS(
-                  SELECT 1 FROM nx_wallet_ledger r WHERE r.biz_no=CONCAT(w.withdrawal_no,':PAYOUT:USDT:REFUND')
-                    AND r.user_id=w.user_id AND r.biz_type='WITHDRAW_PAYOUT_REFUND' AND r.asset='USDT'
-                    AND r.direction='IN' AND r.amount=w.amount AND r.status='POSTED' AND r.is_deleted=0)))
             """;
+    String PROVIDER_REFUND_PROOF = """
+            l.status='FAILED' AND (w.status='FAILED' OR (p.provider='allpay' AND w.status IN ('TX_FAILED','REFUNDED')))
+              AND (p.provider!='allpay' OR (p.provider_order_id>0 AND w.amount>0 AND l.txid IS NULL AND
+            """ + WithdrawalPayoutMapper.POSTED_PAYOUT_UVT_REFUND + ")) AND "
+            + WithdrawalPayoutMapper.POSTED_PAYOUT_USDT_REFUND;
+    // Shared by receipt projection and unresolved-intent filtering: a genuine provider hold remains unresolved.
+    String PROVIDER_SETTLEMENT_PROOF = PROVIDER_SETTLEMENT_MATCH + """
+              AND ((p.state='PAID' AND p.provider_status=3 AND w.status='CONFIRMED' AND l.status='CONFIRMED')
+                OR (p.state='FAILED' AND p.provider_status IN (4,5) AND
+            """ + PROVIDER_REFUND_PROOF + "))";
     String D2_SETTLEMENT_PROOF = """
             w.withdrawal_no=p.withdrawal_no AND w.user_id=p.user_id
               AND r.biz_no=CONCAT('D2-REFUND-',w.withdrawal_no) AND r.user_id=w.user_id

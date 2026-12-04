@@ -133,6 +133,16 @@ public class HdPayPayoutTransactions {
         }
         if (mismatch) { hold(order, "BANK_PAYOUT_EVIDENCE_CONFLICT"); return; }
         var outcome = HdPayPayoutOutcome.from(response.status());
+        if (allPay && "REFUNDED".equals(withdrawal.status()) && (recovering || "FAILED".equals(order.state()))
+                && canonical.returnedPayouts(java.util.List.of(orderNo)).contains(orderNo)
+                && canonical.wasClosedAfterPayoutRefund(orderNo)) {
+            if (outcome == HdPayPayoutOutcome.FAILED && Integer.valueOf(response.status()).equals(order.providerStatus())) {
+                if (recovering) bank.progress(orderNo, "FAILED", response.providerOrderId(), response.status(), null, LocalDateTime.now(clock));
+            } else if (recovering || outcome != HdPayPayoutOutcome.PENDING) {
+                hold(order, "BANK_PAYOUT_TERMINAL_CONFLICT");
+            }
+            return;
+        }
         if (recovering) {
             if ("CONFIRMED".equals(withdrawal.status()) || "FAILED".equals(withdrawal.status())) {
                 String settled = "CONFIRMED".equals(withdrawal.status()) ? "PAID" : "FAILED";
