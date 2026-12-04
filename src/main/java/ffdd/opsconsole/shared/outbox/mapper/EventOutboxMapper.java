@@ -596,6 +596,32 @@ public interface EventOutboxMapper extends BaseMapper<EventOutboxEntity> {
     int redriveDeadH3ThresholdEvent(@Param("eventId") String eventId,
                                     @Param("expectedRetryCount") int expectedRetryCount);
 
+    String DEAD_H8_REFERRAL_INSTANCE_MISS = """
+               AND BINARY event_id = BINARY #{eventId}
+               AND BINARY event_type = 'H8_REFERRAL_REWARD_SETTLED'
+               AND BINARY aggregate_type = 'REFERRAL_REWARD_SETTLEMENT'
+               AND BINARY last_error = 'QUEST_NOT_ELIGIBLE_FOR_CURRENT_INSTANCE'
+               AND is_server_authoritative = 1
+               AND published_at IS NULL
+            """;
+
+    @Select("""
+            <script>
+            SELECT event_id AS eventId, event_type AS eventType, retry_count AS retryCount,
+                   last_error AS lastError, NULL AS userId
+              FROM nx_event_outbox
+             WHERE event_id = #{eventId} AND status = 'DEAD' AND is_deleted = 0
+            """ + DEAD_H8_REFERRAL_INSTANCE_MISS + """
+             <if test="forUpdate">FOR UPDATE</if>
+            </script>
+            """)
+    H3DeadLetterRow findDeadH8ReferralEvent(@Param("eventId") String eventId, @Param("forUpdate") boolean forUpdate);
+
+    @Update("UPDATE nx_event_outbox SET status = 'PENDING', next_retry_at = NOW(), updated_at = NOW()"
+            + " WHERE event_id = #{eventId} AND status = 'DEAD' AND is_deleted = 0"
+            + " AND retry_count = #{expectedRetryCount}" + DEAD_H8_REFERRAL_INSTANCE_MISS)
+    int redriveDeadH8ReferralEvent(@Param("eventId") String eventId, @Param("expectedRetryCount") int expectedRetryCount);
+
     record SchemaGateRow(String familyKey, int revision, boolean serverAuthoritative) {}
 
     record SchemaPropertyGateRow(String propertyName, String propertyType, boolean requiredField) {

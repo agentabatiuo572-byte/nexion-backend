@@ -116,7 +116,8 @@ public interface EventConsumerDeliveryMapper extends BaseMapper<EventConsumerDel
                    consumer_group AS consumerGroup,
                    status,
                    attempt_count AS attemptCount,
-                   last_error AS lastError
+                   last_error AS lastError,
+                   event_type AS eventType
               FROM nx_event_consumer_delivery
              WHERE event_id = #{eventId}
                AND consumer_group = 'h3-quest-completion'
@@ -132,7 +133,8 @@ public interface EventConsumerDeliveryMapper extends BaseMapper<EventConsumerDel
                    consumer_group AS consumerGroup,
                    status,
                    attempt_count AS attemptCount,
-                   last_error AS lastError
+                   last_error AS lastError,
+                   event_type AS eventType
               FROM nx_event_consumer_delivery
              WHERE event_id = #{eventId}
                AND consumer_group = 'h3-quest-completion'
@@ -318,6 +320,10 @@ public interface EventConsumerDeliveryMapper extends BaseMapper<EventConsumerDel
     List<Map<String, Object>> summary(@Param("consumerGroup") String consumerGroup);
 
     record H3DeadLetterDeliveryRow(
-            String eventId, String consumerGroup, String status, int attemptCount, String lastError) {
+            String eventId, String consumerGroup, String status, int attemptCount, String lastError, String eventType) {
+        public H3DeadLetterDeliveryRow(String eventId, String consumerGroup, String status, int attemptCount,
+                                      String lastError) {
+            this(eventId, consumerGroup, status, attemptCount, lastError, null);
+        }
     }
 }

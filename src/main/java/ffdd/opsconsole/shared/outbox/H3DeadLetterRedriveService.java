@@ -31,6 +31,8 @@ public class H3DeadLetterRedriveService {
     private static final String PENDING_STATUS = "PENDING";
     private static final String FAILED_STATUS = "FAILED";
     private static final String H3_QUEST_COMPLETION_CONSUMER = "h3-quest-completion";
+    private static final String H8_REFERRAL_EVENT = "H8_REFERRAL_REWARD_SETTLED";
+    private static final String H8_INSTANCE_MISS = "QUEST_NOT_ELIGIBLE_FOR_CURRENT_INSTANCE";
     private static final String ELIGIBILITY_ERROR = "A4_H3_OUTBOX_REDRIVE_NOT_ELIGIBLE";
     private static final String STALE_ERROR = "A4_H3_OUTBOX_REDRIVE_STATE_STALE";
 
@@ -66,9 +68,14 @@ public class H3DeadLetterRedriveService {
     }
 
     public H3OutboxRedriveView redrive(String eventId, String idempotencyKey, H3OutboxRedriveRequest request) {
+        return redrive(eventId, idempotencyKey, request, false);
+    }
+
+    public H3OutboxRedriveView redrive(String eventId, String idempotencyKey, H3OutboxRedriveRequest request,
+                                     boolean h8Referral) {
         String normalizedEventId = normalizeEventId(eventId);
         if (!StringUtils.hasText(idempotencyKey)) throw new BizException(400, "IDEMPOTENCY_KEY_REQUIRED");
-        if (request == null) throw new BizException(422, "REASON_REQUIRED");
+        if (request == null || request.reason() == null) throw new BizException(422, "REASON_REQUIRED");
         int expectedRetryCount = requiredCount(request.expectedRetryCount(), "A4_H3_OUTBOX_RETRY_COUNT_INVALID");
         String expectedDeliveryStatus = requiredDeadDeliveryStatus(request.expectedDeliveryStatus());
         int expectedDeliveryAttemptCount = requiredCount(
@@ -79,39 +86,49 @@ public class H3DeadLetterRedriveService {
         H3OutboxRedriveView receipt = idempotencyService.execute(
                 IDEMPOTENCY_SCOPE_PREFIX + normalizedEventId, normalizedKey,
                 requestHash(actor, normalizedEventId, normalizedReason, expectedRetryCount,
-                        expectedDeliveryStatus, expectedDeliveryAttemptCount), H3OutboxRedriveView.class,
+                        expectedDeliveryStatus, expectedDeliveryAttemptCount, h8Referral), H3OutboxRedriveView.class,
                 () -> redriveLocked(actor, normalizedKey, normalizedEventId, normalizedReason, expectedRetryCount,
-                        expectedDeliveryStatus, expectedDeliveryAttemptCount));
+                        expectedDeliveryStatus, expectedDeliveryAttemptCount, h8Referral));
         // The replayable POST receipt never carries a user number. This also strips
         // a value from a receipt written by the prior candidate implementation.
         return receipt == null ? null : receipt.withoutUserNo();
     }
 
     public H3OutboxRedriveView preview(String eventId) {
+        return preview(eventId, false);
+    }
+
+    public H3OutboxRedriveView preview(String eventId, boolean h8Referral) {
         String normalizedEventId = normalizeEventId(eventId);
-        EventOutboxMapper.H3DeadLetterRow outbox = outboxMapper.findDeadH3ThresholdEvent(normalizedEventId);
+        EventOutboxMapper.H3DeadLetterRow outbox = h8Referral
+                ? outboxMapper.findDeadH8ReferralEvent(normalizedEventId, false)
+                : outboxMapper.findDeadH3ThresholdEvent(normalizedEventId);
         EventConsumerDeliveryMapper.H3DeadLetterDeliveryRow delivery =
                 deliveryMapper.findDeadH3QuestCompletionDelivery(normalizedEventId);
-        if (outbox == null || delivery == null) throw new BizException(409, ELIGIBILITY_ERROR);
+        if (outbox == null || !eligibleDelivery(delivery, normalizedEventId, h8Referral))
+            throw new BizException(409, ELIGIBILITY_ERROR);
         return view(outbox, DEAD_STATUS, delivery, DEAD_STATUS, true);
     }
 
     private H3OutboxRedriveView redriveLocked(
             String actor, String idempotencyKey, String eventId, String reason, int expectedRetryCount,
-            String expectedDeliveryStatus, int expectedDeliveryAttemptCount) {
+            String expectedDeliveryStatus, int expectedDeliveryAttemptCount, boolean h8Referral) {
         a2RuntimePolicy.validateReason(reason);
-        EventOutboxMapper.H3DeadLetterRow outbox = outboxMapper.lockDeadH3ThresholdEvent(eventId);
+        EventOutboxMapper.H3DeadLetterRow outbox = h8Referral
+                ? outboxMapper.findDeadH8ReferralEvent(eventId, true)
+                : outboxMapper.lockDeadH3ThresholdEvent(eventId);
         if (outbox == null) throw new BizException(409, ELIGIBILITY_ERROR);
         EventConsumerDeliveryMapper.H3DeadLetterDeliveryRow delivery =
                 deliveryMapper.lockDeadH3QuestCompletionDelivery(eventId);
-        if (delivery == null) throw new BizException(409, ELIGIBILITY_ERROR);
+        if (!eligibleDelivery(delivery, eventId, h8Referral)) throw new BizException(409, ELIGIBILITY_ERROR);
         if (outbox.retryCount() != expectedRetryCount
                 || !expectedDeliveryStatus.equals(delivery.status())
                 || delivery.attemptCount() != expectedDeliveryAttemptCount) {
             throw new BizException(409, STALE_ERROR);
         }
         int deliveryRecovered = deliveryMapper.redriveDeadH3QuestCompletionDelivery(eventId, expectedDeliveryAttemptCount);
-        int outboxRedriven = outboxMapper.redriveDeadH3ThresholdEvent(eventId, expectedRetryCount);
+        int outboxRedriven = h8Referral ? outboxMapper.redriveDeadH8ReferralEvent(eventId, expectedRetryCount)
+                : outboxMapper.redriveDeadH3ThresholdEvent(eventId, expectedRetryCount);
         if (deliveryRecovered != 1 || outboxRedriven != 1) {
             throw new BizException(409, STALE_ERROR);
         }
@@ -119,6 +136,7 @@ public class H3DeadLetterRedriveService {
                 .action("A4_H3_OUTBOX_REDRIVEN")
                 .resourceType("EVENT_OUTBOX")
                 .resourceId(eventId)
+                .bizNo(h8Referral ? eventId : null)
                 .actorType("ADMIN")
                 .actorUsername(actor)
                 .result("SUCCESS")
@@ -126,6 +144,14 @@ public class H3DeadLetterRedriveService {
                 .detail(auditDetail(reason, idempotencyKey, outbox, delivery))
                 .build());
         return view(outbox, PENDING_STATUS, delivery, FAILED_STATUS, false);
+    }
+
+    private boolean eligibleDelivery(EventConsumerDeliveryMapper.H3DeadLetterDeliveryRow delivery,
+                                     String eventId, boolean h8Referral) {
+        return delivery != null && (!h8Referral || (eventId.equals(delivery.eventId())
+                && H3_QUEST_COMPLETION_CONSUMER.equals(delivery.consumerGroup())
+                && H8_REFERRAL_EVENT.equals(delivery.eventType())
+                && H8_INSTANCE_MISS.equals(delivery.lastError())));
     }
 
     private H3OutboxRedriveView view(
@@ -189,9 +215,10 @@ public class H3DeadLetterRedriveService {
     }
 
     private String requestHash(String actor, String eventId, String reason, int expectedRetryCount,
-                               String expectedDeliveryStatus, int expectedDeliveryAttemptCount) {
+                               String expectedDeliveryStatus, int expectedDeliveryAttemptCount, boolean h8Referral) {
         try {
-            String value = "A4_H3_OUTBOX_REDRIVE\u001f" + actor + "\u001f" + eventId + "\u001f"
+            String variant = h8Referral ? "A4_H8_REFERRAL_OUTBOX_REDRIVE" : "A4_H3_OUTBOX_REDRIVE";
+            String value = variant + "\u001f" + actor + "\u001f" + eventId + "\u001f"
                     + expectedRetryCount + "\u001f" + expectedDeliveryStatus + "\u001f"
                     + expectedDeliveryAttemptCount + "\u001f" + reason;
             return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")

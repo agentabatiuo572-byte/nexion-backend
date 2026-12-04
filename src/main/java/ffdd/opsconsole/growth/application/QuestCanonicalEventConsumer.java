@@ -30,6 +30,7 @@ public class QuestCanonicalEventConsumer {
 
     static final String CONSUMER_GROUP = "h3-quest-completion";
     static final String TOPIC = "spring-local-h3-quest-completion";
+    static final String H8_REFERRAL_SETTLED_EVENT = "H8_REFERRAL_REWARD_SETTLED";
     private static final ZoneId WEEK_ZONE = StorageTime.ZONE;
     private static final Set<String> WEEKLY_THRESHOLD_EVENTS = Set.of(
             "H3_STOREFRONT_THREE_PRODUCTS_VIEWED", "H3_GENESIS_SECONDARY_MARKET_VIEWED",
@@ -132,7 +133,8 @@ public class QuestCanonicalEventConsumer {
                 frozenDayOneBinding = bindings != null && !bindings.isEmpty();
             }
         }
-        if (!activeBinding && !frozenDayOneBinding && !frozenWeeklyBinding && !publishedWeeklyWindow) {
+        if (!H8_REFERRAL_SETTLED_EVENT.equals(eventType)
+                && !activeBinding && !frozenDayOneBinding && !frozenWeeklyBinding && !publishedWeeklyWindow) {
             if (!EventOutboxDispatchScheduler.H3_BINDING_WAIT_EVENT_TYPES.contains(eventType)) {
                 return;
             }

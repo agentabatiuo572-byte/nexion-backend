@@ -1,5 +1,6 @@
 package ffdd.opsconsole.growth.mapper;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -10,6 +11,33 @@ import org.apache.ibatis.annotations.Select;
 // Statement-only canonical-event routing projection with no mutable CRUD entity.
 @SuppressWarnings("MybatisPlusBaseMapper")
 public interface QuestCanonicalEventBindingMapper {
+
+    @Select("""
+            SELECT CASE WHEN EXISTS (
+                SELECT 1 FROM nx_audit_log
+                 WHERE biz_no=#{eventId} AND BINARY biz_no=BINARY #{eventId}
+                   AND resource_id=#{eventId} AND resource_type='EVENT_OUTBOX'
+                   AND action='A4_H3_OUTBOX_REDRIVEN' AND result='SUCCESS' AND is_deleted=0
+                   AND JSON_UNQUOTE(JSON_EXTRACT(detail_json,'$.eventType'))='H8_REFERRAL_REWARD_SETTLED'
+                   AND JSON_UNQUOTE(JSON_EXTRACT(detail_json,'$.lastErrorBefore'))='QUEST_NOT_ELIGIBLE_FOR_CURRENT_INSTANCE'
+                   AND JSON_UNQUOTE(JSON_EXTRACT(detail_json,'$.deliveryLastErrorBefore'))='QUEST_NOT_ELIGIBLE_FOR_CURRENT_INSTANCE'
+            ) THEN TRUE
+            WHEN #{eventCreatedAt} <= DATE_SUB(NOW(), INTERVAL 13 MONTH) THEN EXISTS (
+                SELECT 1 FROM nx_audit_log_archive
+                 WHERE expire_at >= TIMESTAMPADD(MONTH, 13, #{eventCreatedAt})
+                   AND original_created_at >= #{eventCreatedAt}
+                   AND BINARY JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.bizNo'))=BINARY #{eventId}
+                   AND BINARY JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.resourceId'))=BINARY #{eventId}
+                   AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.resourceType'))='EVENT_OUTBOX'
+                   AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.action'))='A4_H3_OUTBOX_REDRIVEN'
+                   AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.result'))='SUCCESS'
+                   AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.detail.eventType'))='H8_REFERRAL_REWARD_SETTLED'
+                   AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.detail.lastErrorBefore'))='QUEST_NOT_ELIGIBLE_FOR_CURRENT_INSTANCE'
+                   AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.detail.deliveryLastErrorBefore'))='QUEST_NOT_ELIGIBLE_FOR_CURRENT_INSTANCE'
+            ) ELSE FALSE END
+            """)
+    boolean hasH8ReferralInstanceMissRedrive(@Param("eventId") String eventId,
+                                             @Param("eventCreatedAt") LocalDateTime eventCreatedAt);
 
     @Select("""
             SELECT COUNT(*)

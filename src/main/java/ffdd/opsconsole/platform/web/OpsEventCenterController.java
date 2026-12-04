@@ -131,10 +131,25 @@ public class OpsEventCenterController {
         return ApiResult.ok(h3DeadLetterRedriveService.redrive(eventId, idempotencyKey, request));
     }
 
+    @PostMapping(value = "/outbox/{eventId}/redrive", params = "h8Referral=true")
+    @PreAuthorize("hasAuthority('platform_a4_write') && hasAuthority('platform_a2_write')")
+    public ApiResult<H3OutboxRedriveView> redriveH8ReferralDeadLetter(
+            @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
+            @PathVariable String eventId,
+            @RequestBody(required = false) H3OutboxRedriveRequest request) {
+        return ApiResult.ok(h3DeadLetterRedriveService.redrive(eventId, idempotencyKey, request, true));
+    }
+
     @GetMapping("/outbox/{eventId}/redrive-preview")
     @PreAuthorize("hasAuthority('platform_a4_read') || (hasAuthority('platform_a4_write') && hasAuthority('platform_a2_write'))")
     public ApiResult<H3OutboxRedriveView> h3DeadLetterRedrivePreview(@PathVariable String eventId) {
         return ApiResult.ok(h3DeadLetterRedriveService.preview(eventId));
+    }
+
+    @GetMapping(value = "/outbox/{eventId}/redrive-preview", params = "h8Referral=true")
+    @PreAuthorize("hasAuthority('platform_a4_read') || (hasAuthority('platform_a4_write') && hasAuthority('platform_a2_write'))")
+    public ApiResult<H3OutboxRedriveView> h8ReferralDeadLetterRedrivePreview(@PathVariable String eventId) {
+        return ApiResult.ok(h3DeadLetterRedriveService.preview(eventId, true));
     }
 
     private RetentionExecutionView executeRetention(

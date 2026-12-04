@@ -77,6 +77,15 @@ public class QuestCompletionFactConsumer {
 
     @Transactional(rollbackFor = Exception.class)
     public CompletionResult consume(QuestCompletionCommand command) {
+        return consume(command, false);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public CompletionResult consumeLegacyDayOneReferral(QuestCompletionCommand command) {
+        return consume(command, true);
+    }
+
+    private CompletionResult consume(QuestCompletionCommand command, boolean skipMissingCurrentInstance) {
         if (command == null) throw new BizException(422, "QUEST_COMPLETION_FACT_REQUIRED");
         String producer = reference(command.producer(), 32, "QUEST_COMPLETION_PRODUCER_INVALID")
                 .toUpperCase(Locale.ROOT);
@@ -94,18 +103,7 @@ public class QuestCompletionFactConsumer {
             if (sandboxService.unknownProfile()) throw new BizException(503, "WHEEL_RUNTIME_PROFILE_UNSUPPORTED");
         }
         Long userId = command.userId();
-        UserAuthEnvironment runtime = environment == null
-                ? UserAuthEnvironment.PRODUCTION
-                : UserAuthEnvironment.resolve(environment)
-                        .orElseThrow(() -> new BizException(503, "USER_AUTH_ENVIRONMENT_UNSUPPORTED"));
-        Long activeUser = userId == null || userId <= 0
-                ? null
-                : runtime == UserAuthEnvironment.SANDBOX
-                        ? mapper.lockActiveSandboxUser(userId)
-                        : mapper.lockActiveUser(userId);
-        if (activeUser == null) {
-            throw new BizException(404, "USER_NOT_FOUND_OR_INACTIVE");
-        }
+        requireActiveUser(userId);
         boolean snapshotTarget = command.sourceMissionId() != null || StringUtils.hasText(command.instanceKey());
         if (snapshotTarget && (command.sourceMissionId() == null || command.sourceMissionId() <= 0
                 || !StringUtils.hasText(command.instanceKey()) || command.occurredAt() == null)) {
@@ -130,6 +128,7 @@ public class QuestCompletionFactConsumer {
                 throw new BizException(409, "QUEST_NOT_ELIGIBLE_FOR_SNAPSHOT_INSTANCE");
             }
             if (mapper.activeMissionCount(questCode) > 0) {
+                if (skipMissingCurrentInstance) return new CompletionResult(questCode, "SKIPPED", false);
                 throw new BizException(409, "QUEST_NOT_ELIGIBLE_FOR_CURRENT_INSTANCE");
             }
             throw new BizException(409, "QUEST_NOT_CONFIGURED");
@@ -195,6 +194,19 @@ public class QuestCompletionFactConsumer {
                 Integer.parseInt(String.valueOf(attribution.get("accountAgeMonths"))),
                 String.valueOf(attribution.get("cohort")), detail);
         return new CompletionResult(questCode, "COMPLETED", false);
+    }
+
+    void requireActiveUser(Long userId) {
+        UserAuthEnvironment runtime = environment == null
+                ? UserAuthEnvironment.PRODUCTION
+                : UserAuthEnvironment.resolve(environment)
+                        .orElseThrow(() -> new BizException(503, "USER_AUTH_ENVIRONMENT_UNSUPPORTED"));
+        Long activeUser = userId == null || userId <= 0
+                ? null
+                : runtime == UserAuthEnvironment.SANDBOX
+                        ? mapper.lockActiveSandboxUser(userId)
+                        : mapper.lockActiveUser(userId);
+        if (activeUser == null) throw new BizException(404, "USER_NOT_FOUND_OR_INACTIVE");
     }
 
     private String normalizePhase(Object raw) {

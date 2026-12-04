@@ -90,6 +90,20 @@ public class QuestCanonicalEventProjector {
             throw new IllegalArgumentException("QUEST_CANONICAL_EVENT_TIMESTAMP_REQUIRED");
         }
         Map<String, Object> payload = readPayload(message.getPayload());
+        boolean settledReferral = QuestCanonicalEventConsumer.H8_REFERRAL_SETTLED_EVENT.equals(message.getEventType());
+        if (settledReferral) {
+            Long inviterId = positiveLong(String.valueOf(payload.get("inviter_user_id")));
+            if (inviterId == null) throw new IllegalArgumentException("QUEST_CANONICAL_USER_ID_REQUIRED");
+            factConsumer.requireActiveUser(inviterId);
+            // An approved historical redrive preserves the original instance miss
+            // even if the live Day-One window has since changed.
+            if ("REFERRAL_REWARD_SETTLEMENT".equals(message.getAggregateType())
+                    && bindingMapper.hasH8ReferralInstanceMissRedrive(message.getEventId(), message.getCreatedAt())) {
+                deliveryService.markSkipped(QuestCanonicalEventConsumer.CONSUMER_GROUP, deliveryEventId,
+                        "QUEST_NOT_ELIGIBLE_FOR_CURRENT_INSTANCE");
+                return;
+            }
+        }
         List<CanonicalQuestEventBinding> bindings = bindingMapper.listActiveBindings(message.getEventType());
         if (bindings == null) bindings = List.of();
         var routed = new java.util.ArrayList<BindingTarget>();
@@ -175,9 +189,15 @@ public class QuestCanonicalEventProjector {
             if (factEventId.length() > 96) {
                 throw new IllegalArgumentException("QUEST_CANONICAL_FACT_EVENT_ID_TOO_LONG");
             }
-            factConsumer.consume(new QuestCompletionCommand(
+            var command = new QuestCompletionCommand(
                     binding.producer(), factEventId, userId, binding.questCode(),
-                    message.getEventTs(),target.missionId(),target.instanceKey()));
+                    message.getEventTs(), target.missionId(), target.instanceKey());
+            if (settledReferral && "REFERRAL".equals(binding.producer()) && "DAY_ONE".equals(binding.missionType())
+                    && "invite_friend".equals(binding.questCode()) && "inviter_user_id".equals(binding.userIdField())) {
+                if ("SKIPPED".equals(factConsumer.consumeLegacyDayOneReferral(command).status())) continue;
+            } else {
+                factConsumer.consume(command);
+            }
             processed += 1;
         }
         deliveryService.markSuccess(
