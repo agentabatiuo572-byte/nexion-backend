@@ -494,7 +494,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                                AND e.gross_amount=d.gross_amount AND e.block_number=d.snapshot_block)
                  AND NOT EXISTS(SELECT 1 FROM nx_cregis_chain_observation o
                                  WHERE o.project_id=#{projectId} AND o.chain_id=d.chain_id AND o.txid=d.txid AND o.address=d.address
-                                   AND CAST(o.raw_amount AS DECIMAL(18,6))=d.gross_amount
+                                   AND CAST(o.raw_amount AS DECIMAL(36,18))=d.gross_amount
                                    AND o.block_number=d.snapshot_block))
                GROUP BY CASE WHEN snapshot_valid=1 THEN 0 ELSE id END,
                         cid,txid,address,gross_amount,snapshot_block
@@ -505,7 +505,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                          ('DUST_HOLD','REVIEW_HOLD','REORG_INVESTIGATING','PROVIDER_CONFLICT_HOLD')),0)
               + COALESCE((SELECT SUM(CASE WHEN o.status='MATCHED_PRECISION_HOLD'
                                            THEN CAST(o.raw_amount AS DECIMAL(20,8))
-                                           ELSE CAST(o.raw_amount AS DECIMAL(18,6)) END)
+                                           ELSE CAST(o.raw_amount AS DECIMAL(36,18)) END)
                             FROM nx_cregis_chain_observation o
                            WHERE o.project_id=#{projectId} AND o.status NOT IN ('MATCHED','REFUNDED')
                              AND NOT EXISTS(SELECT 1 FROM nx_cregis_deposit_event e
@@ -629,8 +629,9 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """)
     List<Map<String, Object>> heldDeposits(@Param("projectId") long projectId);
     @Select("""
-            SELECT CONCAT('precision-',id) AS id,chain_id AS chainId,txid,log_index AS logIndex,
-                   address,raw_amount AS rawAmount,'REVIEW_HOLD' AS status,checked_at AS createdAt
+            SELECT CONCAT('precision-',id) AS id,CAST(id AS CHAR) AS observationId,
+                   chain_id AS chainId,txid,log_index AS logIndex,address,raw_amount AS rawAmount,
+                   status,checked_at AS createdAt
               FROM nx_cregis_chain_observation
              WHERE project_id=#{projectId} AND status='MATCHED_PRECISION_HOLD'
              ORDER BY id DESC LIMIT 50

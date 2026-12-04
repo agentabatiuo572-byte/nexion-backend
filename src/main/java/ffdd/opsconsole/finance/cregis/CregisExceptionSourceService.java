@@ -17,9 +17,10 @@ public class CregisExceptionSourceService {
     public record Source(long projectId,long cid,String txid,int logIndex,String address,BigDecimal grossAmount,CregisNetwork network) {
         public Source(long projectId,long cid,String txid,int logIndex,String address,BigDecimal grossAmount) { this(projectId,cid,txid,logIndex,address,grossAmount,CregisNetwork.BEP20); }
         public Source {
+            BigDecimal normalizedAmount = CregisAmount.normalizePositive(grossAmount);
             if(network==null || projectId<=0 || cid<=0 || logIndex<0 || !network.validTxid(txid)
-                    || !network.validAddress(address) || CregisAmount.normalizePositive(grossAmount)==null
-                    || grossAmount.stripTrailingZeros().scale()>6 || grossAmount.compareTo(new BigDecimal("999999999999.999999"))>0)
+                    || !network.validAddress(address) || normalizedAmount==null
+                    || !CregisAmount.validReconciliationAmount(network, normalizedAmount))
                 throw new BizException(422,"CREGIS_EXCEPTION_SOURCE_INVALID");
             txid=network.normalizeTxid(txid);
             address=network.normalizeAddress(address);

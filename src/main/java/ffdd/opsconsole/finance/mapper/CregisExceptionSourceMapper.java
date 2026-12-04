@@ -23,7 +23,7 @@ public interface CregisExceptionSourceMapper extends BaseMapper<Object> {
     int consumeAlias(@Param("s") Source source,@Param("origin") int originalIndex,@Param("ref") String reference,@Param("version") long version);
     @Update("UPDATE nx_cregis_deposit_event SET status='REFUNDED' WHERE project_id=#{s.projectId} AND chain_id=#{s.network.chainId,javaType=java.lang.String} AND txid=#{s.txid} AND log_index=#{s.logIndex} AND cid=#{s.cid} AND ledger_id IS NULL AND status IN ('DUST_HOLD','REVIEW_HOLD')")
     int refundEvent(@Param("s") Source source);
-    @Update("UPDATE nx_cregis_chain_observation SET status=#{state},checked_at=NOW(),last_error=NULL WHERE project_id=#{s.projectId} AND chain_id=#{s.network.chainId,javaType=java.lang.String} AND txid=#{s.txid} AND log_index=#{s.logIndex} AND address=#{s.address} AND CAST(raw_amount AS DECIMAL(18,6))=#{s.grossAmount}")
+    @Update("UPDATE nx_cregis_chain_observation SET status=#{state},checked_at=NOW(),last_error=NULL WHERE project_id=#{s.projectId} AND chain_id=#{s.network.chainId,javaType=java.lang.String} AND txid=#{s.txid} AND log_index=#{s.logIndex} AND address=#{s.address} AND CAST(raw_amount AS DECIMAL(36,18))=#{s.grossAmount}")
     int finishObservation(@Param("s") Source source,@Param("state") String state);
     @Update("UPDATE nx_cregis_deposit_delivery SET processed_at=NOW(),reason=#{state} WHERE accepted=1 AND JSON_UNQUOTE(JSON_EXTRACT(raw_json,'$.pid'))=CAST(#{s.projectId} AS CHAR) AND chain_id=#{s.network.chainId,javaType=java.lang.String} AND cid=#{s.cid} AND txid=#{s.txid} AND address=#{s.address} AND gross_amount=#{s.grossAmount} AND processed_at IS NULL")
     int finishDeliveries(@Param("s") Source source,@Param("state") String state);

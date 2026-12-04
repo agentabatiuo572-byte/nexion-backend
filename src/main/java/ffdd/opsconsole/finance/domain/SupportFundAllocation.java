@@ -25,8 +25,10 @@ public final class SupportFundAllocation {
     public record Event(String id, Action action, Account from, Account to, String reference, BigDecimal amount, BigDecimal targetAmount) {
         public Event {
             require(id != null && !id.isBlank() && id.equals(id.trim()) && id.length() <= 192 && action != null, "Invalid operation");
-            amount = amount == null ? null : money(amount);
-            targetAmount = targetAmount == null ? null : money(targetAmount);
+            Account amountAccount = from == null ? to : from;
+            boolean usdtDeposit = action == Action.REVOKE_DEPOSIT || action == Action.RESTORE_DEPOSIT;
+            amount = amount == null ? null : money(amount, usdtDeposit || isUsdt(amountAccount));
+            targetAmount = targetAmount == null ? null : money(targetAmount, isUsdt(to));
         }
     }
     public record Change(String contributionId, String currency, BigDecimal amount) {}
@@ -157,7 +159,7 @@ public final class SupportFundAllocation {
                     for (int i = 0; i < take.picked().size(); i++) {
                         Lot lot = take.picked().get(i);
                         BigDecimal quantity = i == take.picked().size() - 1 ? remaining
-                                : e.targetAmount().multiply(lot.quantity()).divide(e.amount(), 6, RoundingMode.DOWN);
+                                : e.targetAmount().multiply(lot.quantity()).divide(e.amount(), e.targetAmount().scale(), RoundingMode.DOWN);
                         // shortcut: sub-six-decimal source splits require UNKNOWN; upgrade to exact rational allocation if supported FX produces them.
                         require(quantity.signum() > 0, "Exchange cannot preserve every source at asset precision");
                         converted.add(lot.part(quantity, lot.basis()));
@@ -278,7 +280,7 @@ public final class SupportFundAllocation {
 
     private static BigDecimal basisPart(Lot lot, BigDecimal quantity) {
         return quantity.compareTo(lot.quantity()) == 0 ? lot.basis()
-                : lot.basis().multiply(quantity).divide(lot.quantity(), 6, RoundingMode.DOWN);
+                : lot.basis().multiply(quantity).divide(lot.quantity(), Math.max(6, lot.basis().scale()), RoundingMode.DOWN);
     }
     private void add(Account account, List<Lot> lots) {
         List<Lot> all = new ArrayList<>(balances.getOrDefault(account, List.of()));
@@ -294,10 +296,14 @@ public final class SupportFundAllocation {
         totals.merge(currency, amount, BigDecimal::add);
     }
     private static BigDecimal sum(List<Lot> lots) { return lots.stream().map(Lot::quantity).reduce(ZERO, BigDecimal::add); }
-    private static BigDecimal money(BigDecimal value) {
+    private static boolean isUsdt(Account account) {
+        return account != null && "USDT".equals(account.currency());
+    }
+    private static BigDecimal money(BigDecimal value, boolean usdt) {
         require(value.signum() > 0 && value.precision() - value.scale() <= 12, "Invalid amount");
-        try { return value.setScale(6, RoundingMode.UNNECESSARY); }
-        catch (ArithmeticException ex) { throw new IllegalArgumentException("Invalid asset precision", ex); }
+        int scale = Math.max(6, value.stripTrailingZeros().scale());
+        require(scale <= (usdt ? 8 : 6), "Invalid asset precision");
+        return value.setScale(scale);
     }
     public static void validate(Event e) {
         require(e != null, "Missing operation event");

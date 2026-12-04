@@ -433,7 +433,7 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
                 compactKey("RSV-TOPUP-", safePaymentNo, 64),
                 safePaymentNo,
                 "IN",
-                nz(amountUsd).setScale(6, java.math.RoundingMode.UNNECESSARY),
+                nz(amountUsd).setScale(8, java.math.RoundingMode.UNNECESSARY),
                 reason,
                 operator,
                 trim(eventId)) != 1) {
@@ -448,12 +448,18 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
                 compactKey("RSV-CB-", safePaymentNo, 64),
                 compactKey("CB-", safePaymentNo, 96),
                 "OUT",
-                nz(amountUsd).setScale(6, java.math.RoundingMode.UNNECESSARY),
+                nz(amountUsd).setScale(8, java.math.RoundingMode.UNNECESSARY),
                 "D1 chargeback reserve reversal",
                 "d1-chargeback",
                 trim(idempotencyKey)) != 1) {
             throw new IllegalStateException("TOPUP_RESERVE_REVERSAL_FAILED");
         }
+    }
+
+    private static void requireLedgerPrecision(BigDecimal amount, String asset, String businessType) {
+        int scale = "USDT".equals(asset) && businessType.startsWith("CREGIS_REORG_") ? 8 : 6;
+        if (amount.stripTrailingZeros().scale() > scale || amount.precision() - amount.scale() > 12)
+            throw new IllegalArgumentException("D4_LEDGER_AMOUNT_PRECISION_OR_OVERFLOW");
     }
 
     @Override
@@ -558,7 +564,7 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
         if (amount == null || amount.signum() <= 0) {
             throw new IllegalArgumentException("D4_LEDGER_AMOUNT_MUST_BE_POSITIVE");
         }
-        if(amount.stripTrailingZeros().scale()>6||amount.precision()-amount.scale()>12)throw new IllegalArgumentException("D4_LEDGER_AMOUNT_PRECISION_OR_OVERFLOW");
+        requireLedgerPrecision(amount, normalizedAsset, normalizedBizType);
         Long safeUserId = userId;
         BigDecimal safeAmount = amount.abs();
         String uniqueKey = "D4_BIZ_" + UUID.nameUUIDFromBytes(
@@ -659,9 +665,7 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
         if (amount == null || amount.signum() <= 0) {
             throw new IllegalArgumentException("D4_LEDGER_AMOUNT_MUST_BE_POSITIVE");
         }
-        if (amount.stripTrailingZeros().scale() > 6 || amount.precision() - amount.scale() > 12) {
-            throw new IllegalArgumentException("D4_LEDGER_AMOUNT_PRECISION_OR_OVERFLOW");
-        }
+        requireLedgerPrecision(amount, normalizedAsset, normalizedBizType);
         String uniqueKey = "D4_BIZ_" + UUID.nameUUIDFromBytes(
                 (normalizedBizNo + "|" + normalizedAsset + "|" + normalizedDirection)
                         .getBytes(StandardCharsets.UTF_8));

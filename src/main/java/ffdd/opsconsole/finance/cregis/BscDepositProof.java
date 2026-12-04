@@ -91,7 +91,7 @@ public final class BscDepositProof {
         if(network==CregisNetwork.TRC20)return tron.verifyExact(txid,logIndex,address,amount,expectedBlock);
         String normalized=hash(txid);
         if(logIndex<0 || address==null || !address.matches("(?i)0x[0-9a-f]{40}")
-                || amount==null || amount.signum()<=0 || amount.stripTrailingZeros().scale()>6
+                || amount==null || !CregisAmount.validReconciliationAmount(network, amount.stripTrailingZeros())
                 || properties.getDepositConfirmations()<15) throw invalid();
         JsonNode receipt=call(network,"eth_getTransactionReceipt","[\""+normalized+"\"]");
         return verifyReceipt(network,normalized,logIndex,address,amount,expectedBlock,receipt);
@@ -444,7 +444,7 @@ public final class BscDepositProof {
         if (properties.getDepositConfirmations() < 15) throw invalid();
         int amountScale = requireFinality ? CregisAmount.reconciliationScale(network) : 6;
         if (txid == null || address == null || !txid.matches("(?i)0x[0-9a-f]{64}") || !address.matches("(?i)0x[0-9a-f]{40}")
-                || amount == null || amount.signum() <= 0 || amount.scale() > amountScale) throw invalid();
+                || amount == null || amount.signum() <= 0 || amount.stripTrailingZeros().scale() > amountScale) throw invalid();
         JsonNode receipt = call(network,"eth_getTransactionReceipt", "[\"" + txid + "\"]");
         if (receipt.isNull()) return Optional.empty();
         if (!receipt.isObject() || !"0x1".equalsIgnoreCase(receipt.path("status").asText())

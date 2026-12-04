@@ -1436,10 +1436,12 @@ public class CregisDepositService {
         if (observed == null || !network.addressEquals(row.address(),(String) observed.get("address"))
                 || row.amount().compareTo(new BigDecimal((String) observed.get("rawAmount"))) != 0
                 || row.blockHeight() != ((Number) observed.get("blockNumber")).longValue()) return false;
-        if (row.amount().scale() > 6)
+        String observationStatus = (String) observed.get("status");
+        if (row.amount().stripTrailingZeros().scale() > 6
+                && !"MATCHED".equals(observationStatus) && !"CREDITED".equals(observationStatus))
             return holdMatchedPrecision(network, row.cid(), row.txid(), row.address(), row.amount(), proof, observed);
-        if (!"PROVIDER_MISSING".equals(observed.get("status"))
-                && !"MATCHED".equals(observed.get("status"))) return false;
+        if (!"PROVIDER_MISSING".equals(observationStatus)
+                && !"MATCHED".equals(observationStatus) && !"CREDITED".equals(observationStatus)) return false;
         if (db.disputedDeliveryCount(row.cid()) != 0) return false;
         long userId = ((Number) owner.get("userId")).longValue();
         boolean handled = Boolean.TRUE.equals(transactions.execute(ignored ->
@@ -1573,8 +1575,9 @@ public class CregisDepositService {
         boolean observed = eventId == 0;
         CregisNetwork network = networkOf(event);
         String txid = (String) event.get("txid"), address = (String) event.get("address");
-        BigDecimal amount = observed ? new BigDecimal((String) event.get("rawAmount")) : (BigDecimal) event.get("grossAmount");
-        if (observed && amount.stripTrailingZeros().scale() > 8)
+        BigDecimal amount = (observed ? new BigDecimal((String) event.get("rawAmount"))
+                : (BigDecimal) event.get("grossAmount")).stripTrailingZeros();
+        if (observed && !CregisAmount.validReconciliationAmount(network, amount))
             throw new BizException(409, "CREGIS_REVIEW_PRECISION_UNAVAILABLE");
         if (observed && directPurchases != null && directPurchases.getObject().ownsCregisAddress(network, address))
             throw new BizException(409, "CREGIS_REVIEW_OWNER_MISMATCH");
@@ -1753,6 +1756,7 @@ public class CregisDepositService {
         if (db.disputedDeliveryCount(cid) != 0) return false;
         List<Map<String, Object>> existing = db.lockEvent(network,config.getProjectId(), cid);
         if (!existing.isEmpty()) return settle(network,deliveryId, userId, cid, txid, address, amount, proof);
+        if (amount.stripTrailingZeros().scale() > 6) return false;
         if (depositEnabledLocked(network) && config.isDepositCreditEnabled() && "IDLE".equals(gate.get("state"))
                 && on(gate, "creditEnabled")
                 && !hasBlockingPendingDelivery(network,deliveryId, cid, txid, address, amount, proof.blockNumber())) {
