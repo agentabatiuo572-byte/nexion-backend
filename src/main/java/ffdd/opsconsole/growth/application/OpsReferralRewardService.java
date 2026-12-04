@@ -362,7 +362,8 @@ public class OpsReferralRewardService {
         boolean enabled = referralEnabled();
         LocalDateTime effectiveAt = effectiveAtRequired();
         long currentVersion = version(config.activeValue(VERSION_KEY).orElse("1"));
-        List<ReferralRewardMapper.ReferralRow> fixtures = mapper.findEligibleSandboxReferral(effectiveAt, runId, null,"risk_bucket".equals(lockMode()));
+        List<ReferralRewardMapper.ReferralRow> fixtures = enabled && hasPositiveRewards(rewards)
+                ? mapper.findEligibleSandboxReferral(effectiveAt, runId, null, "risk_bucket".equals(lockMode())) : List.of();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("params", Map.of(
                 "enabled", enabled,
@@ -582,10 +583,13 @@ public class OpsReferralRewardService {
                             // Even if temporarily no one qualifies, keep a sealed positive policy for its cohort.
                             LocalDateTime priorEffectiveAt = hasEffectiveAt ? effectiveAtRequired() : null;
                             if (hasEffectiveAt && referralEnabled()) {
-                                var stop = LocalDateTime.ofInstant(policyChangeAt, DATABASE_ZONE);
-                                pendingBeforePolicyChange = mapper.rewardCounts(priorEffectiveAt, stop, 0,
-                                        "risk_bucket".equals(lockMode()), hasNewcomerReward(effectiveRewards()), stop, stop).pending();
-                                storePriorPolicy(priorEffectiveAt, policyChangeAt);
+                                EffectiveRewards priorRewards = effectiveRewards();
+                                if (hasPositiveRewards(priorRewards)) {
+                                    var stop = LocalDateTime.ofInstant(policyChangeAt, DATABASE_ZONE);
+                                    pendingBeforePolicyChange = mapper.rewardCounts(priorEffectiveAt, stop, 0,
+                                            "risk_bucket".equals(lockMode()), hasNewcomerReward(priorRewards), stop, stop).pending();
+                                    storePriorPolicy(priorEffectiveAt, policyChangeAt, priorRewards);
+                                }
                             }
                             boolean disabling = "enabled".equals(paramKey) && "false".equals(value);
                             if (!disabling || !hasEffectiveAt) {
@@ -879,8 +883,9 @@ public class OpsReferralRewardService {
         if (!snapshot.enabled()) throw new BizException(409, REWARD_DISABLED);
         if (!automatic) requireHealthyCoverage();
 
+        List<PriorPolicy> prior = priorPolicies();
         List<PriorPolicy> cohorts = rewardCohorts(true, snapshot.effectiveAt(),
-                snapshot.rewards(), snapshot.lockMode(), priorPolicies());
+                snapshot.rewards(), snapshot.lockMode(), prior);
         var selected = new LinkedHashMap<PriorPolicy, List<ReferralRewardMapper.RewardCandidate>>();
         int remaining = limit;
         for (PriorPolicy cohort : cohorts) {
@@ -910,7 +915,7 @@ public class OpsReferralRewardService {
         int priorSkipped = 0;
         for (var entry : selected.entrySet()) {
             PriorPolicy cohort = entry.getKey();
-            boolean prior = cohort.effectiveUntil() != null;
+            boolean archived = cohort.effectiveUntil() != null;
             int added = 0;
             for (var row : entry.getValue()) {
                 var settlement = settleReward(row, cohort, reason, operator, key, accountSandbox, automatic);
@@ -919,13 +924,13 @@ public class OpsReferralRewardService {
                         throw new BizException(409, "REFERRAL_REWARD_USER_NOT_ELIGIBLE_OR_SETTLED");
                     }
                     skipped++;
-                    if (prior) priorSkipped++;
+                    if (archived) priorSkipped++;
                     continue;
                 }
                 paid.add(settlement);
                 added++;
             }
-            if (prior) priorSettled += added;
+            if (archived) priorSettled += added;
         }
         // The registration hand-off has no batch or alert side effects when it cannot settle.
         if (automatic && onlyInvitedUserId != null && paid.isEmpty()) return SettlementResult.empty();
@@ -940,8 +945,8 @@ public class OpsReferralRewardService {
         batchAudit.put("effectiveAt", snapshot.effectiveAt());
         batchAudit.put("sourceEnvironment", SETTLEMENT_ENVIRONMENT);
         batchAudit.put("coverage", coverageDetail(confirmedCoverage));
-        if (cohorts.size() > 1) {
-            batchAudit.put("priorPolicyIntervals", cohorts.size() - 1);
+        if (!prior.isEmpty()) {
+            batchAudit.put("priorPolicyIntervals", prior.size());
             batchAudit.put("priorCohortSettled", priorSettled);
             batchAudit.put("priorCohortSkipped", priorSkipped);
         }
@@ -982,7 +987,7 @@ public class OpsReferralRewardService {
     private List<PriorPolicy> rewardCohorts(boolean enabled, LocalDateTime effectiveAt, EffectiveRewards rewards,
                                             String lockMode, List<PriorPolicy> prior) {
         var cohorts = new java.util.ArrayList<PriorPolicy>();
-        if (enabled) cohorts.add(new PriorPolicy(effectiveAt, null, lockMode, rewards));
+        if (enabled && hasPositiveRewards(rewards)) cohorts.add(new PriorPolicy(effectiveAt, null, lockMode, rewards));
         cohorts.addAll(prior);
         return cohorts;
     }
@@ -1154,8 +1159,7 @@ public class OpsReferralRewardService {
             EffectiveRewards rewards) {
     }
 
-    private void storePriorPolicy(LocalDateTime priorEffectiveAt, Instant nextEffectiveAt) {
-        EffectiveRewards priorRewards = effectiveRewards();
+    private void storePriorPolicy(LocalDateTime priorEffectiveAt, Instant nextEffectiveAt, EffectiveRewards priorRewards) {
         String record = String.join("|",
                 priorEffectiveAt.atZone(DATABASE_ZONE).toInstant().toString(),
                 nextEffectiveAt.toString(),
@@ -1187,17 +1191,14 @@ public class OpsReferralRewardService {
             Instant effectiveAt = Instant.parse(p[0]);
             // The legacy default is not evidence that a reward policy covered this cohort.
             if (Instant.EPOCH.equals(effectiveAt)) continue;
+            EffectiveRewards rewards = new EffectiveRewards(
+                    Integer.parseInt(p[3]), new BigDecimal(p[4]), new BigDecimal(p[5]),
+                    new BigDecimal(p[6]), new BigDecimal(p[7]), new BigDecimal(p[8]));
+            if (!hasPositiveRewards(rewards)) continue;
             policies.add(new PriorPolicy(
                     LocalDateTime.ofInstant(effectiveAt, DATABASE_ZONE),
                     LocalDateTime.ofInstant(Instant.parse(p[1]), DATABASE_ZONE),
-                    p[2],
-                    new EffectiveRewards(
-                            Integer.parseInt(p[3]),
-                            new BigDecimal(p[4]),
-                            new BigDecimal(p[5]),
-                            new BigDecimal(p[6]),
-                            new BigDecimal(p[7]),
-                            new BigDecimal(p[8]))));
+                    p[2], rewards));
         }
         return policies;
     }

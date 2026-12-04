@@ -63,7 +63,7 @@ public class AppReferralRewardService {
         if (sandboxFacts) {
             pendingCount = currentPayable ? mapper.appSandboxPendingCount(userId, effectiveAt, runId) : 0L;
         } else {
-            LocalDateTime currentStart = config.enabled() ? effectiveAt : null;
+            LocalDateTime currentStart = currentPayable ? effectiveAt : null;
             List<AppPendingRewardWindow> priorWindows = rewardConfig.appPriorPendingRewardWindows();
             pendingCount = priorWindows.isEmpty()
                     ? mapper.appPendingCount(userId, currentStart, environment, accountSandbox)
