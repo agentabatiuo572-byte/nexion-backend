@@ -6,8 +6,12 @@ local function err(s) return redis.error_reply('COMPUTE_V2_' .. s) end
 local function hasExited(task,gen)
   return redis.call('HEXISTS',key('lifecycle-events'),task .. ':' .. gen .. ':EXITED') == 1
 end
+local function adminCancelled(task,gen)
+  return redis.call('HGET',key('admin-cancelled'),task) == gen
+end
 local function releasePermit(task,gen)
   redis.call('SREM',key('permits'),task .. ':' .. gen)
+  redis.call('SREM',key('cancelled-host-permits'),task .. ':' .. gen)
   redis.call('HDEL',key('executors'),task)
   redis.call('ZREM',key('leases'),task)
 end
@@ -15,7 +19,7 @@ local function restorePermit(task,gen,lease,payload,started)
   if started ~= '1' or hasExited(task,gen) or redis.call('HEXISTS',key('executors'),task) == 1 then return false end
   redis.call('HSETNX',key('start-events'),task,payload)
   redis.call('HSET',key('executors'),task,'RECOVERY_REQUIRED')
-  redis.call('SADD',key('permits'),task .. ':' .. gen)
+  redis.call('SADD',key(adminCancelled(task,gen) and 'cancelled-host-permits' or 'permits'),task .. ':' .. gen)
   redis.call('ZADD',key('leases'),lease,task)
   return true
 end
@@ -57,6 +61,7 @@ local function prune(task, replacing, postedTtl)
   for _,name in ipairs({'owners','instances','generation','states','snapshots','issued-events','start-events','completed','failed-events','fenced-events','task-devices','pending-count','verification-id','task-requests','posted-requests'}) do
     redis.call('HDEL',key(name),task)
   end
+  redis.call('HDEL',key('admin-cancelled'),task)
   redis.call('ZREM',key('leases'),task)
   redis.call('ZREM',key('queue'),task)
   return true
@@ -153,19 +158,23 @@ if op == 'restore' then
   if kind == 'ISSUED' then
     redis.call('HSET',key('issued-events'),task,ARGV[8])
     if ARGV[13] ~= '1' then redis.call('SET',key('request-event:' .. request),ARGV[8],'EX',ARGV[12] or '604800') end
-    if redis.call('HEXISTS',key('states'),task) == 0 then
+    if adminCancelled(task,gen) then
+      redis.call('HSET',key('states'),task,'FAILED')
+    elseif redis.call('HEXISTS',key('states'),task) == 0 then
       redis.call('HSET',key('states'),task,'QUEUED')
       redis.call('ZADD',key('queue'),ARGV[9],task)
     end
   elseif kind == 'STARTED' then
     redis.call('HSET',key('start-events'),task,ARGV[8])
     local state = redis.call('HGET',key('states'),task)
-    if not state or state == 'QUEUED' then
+    if adminCancelled(task,gen) then
+      restorePermit(task,gen,ARGV[10],ARGV[8],ARGV[14])
+    elseif not state or state == 'QUEUED' then
       redis.call('HSET',key('states'),task,'RECOVERING')
       restorePermit(task,gen,ARGV[10],ARGV[8],ARGV[14])
       redis.call('ZREM',key('queue'),task)
     end
-  elseif kind == 'VERIFIED' then
+  elseif kind == 'VERIFIED' and not adminCancelled(task,gen) then
     redis.call('HSET',key('states'),task,'COMPLETED')
     redis.call('HSET',key('completed'),task,ARGV[8])
     redis.call('ZREM',key('queue'),task)
@@ -182,6 +191,35 @@ if op == 'restore' then
     releasePermit(task,gen)
     if redis.call('HGET',key('states'),task) ~= 'COMPLETED' then redis.call('HSET',key('states'),task,'FAILED') end
   end
+  return '1'
+end
+if op == 'admin-cancel' then
+  local task,gen = ARGV[2],ARGV[3]
+  local known = redis.call('HGET',key('generation'),task)
+  if known and (known ~= gen or redis.call('HGET',key('owners'),task) ~= ARGV[4]
+      or redis.call('HGET',key('task-devices'),task) ~= ARGV[5]
+      or redis.call('HGET',key('instances'),task) ~= ARGV[6]) then return err('CANCELLATION_IDENTITY_CHANGED') end
+  redis.call('HSET',key('admin-cancelled'),task,gen)
+  if known then redis.call('HSET',key('states'),task,'FAILED') end
+  -- Release execution admission at once. Keep charging the host until its trusted EXITED observation.
+  if redis.call('SREM',key('permits'),task .. ':' .. gen) == 1 then
+    redis.call('SADD',key('cancelled-host-permits'),task .. ':' .. gen)
+  end
+  redis.call('ZREM',key('queue'),task)
+  local id = task .. ':' .. gen .. ':VERIFIED'
+  local proof = redis.call('HGET',key('staged'),id) or redis.call('HGET',key('completed'),task)
+      or redis.call('HGET',key('pending'),id)
+  if proof then
+    local evidence = cjson.decode(proof).evidence
+    if type(evidence) == 'table' and type(evidence.dailyEntitlementKey) == 'string' then
+      local daily = key('daily:' .. evidence.dailyEntitlementKey)
+      if redis.call('GET',daily) == id then redis.call('DEL',daily) end
+    end
+  end
+  redis.call('HDEL',key('completed'),task)
+  redis.call('HDEL',key('staged'),id)
+  redis.call('HDEL',key('outgoing'),id)
+  redis.call('ZREM',key('outgoing-age'),id)
   return '1'
 end
 if op == 'reserve' then
@@ -228,7 +266,7 @@ if op == 'start' then
   if ARGV[11]~='1' then return err('ADMISSION_PAUSED') end
   local blocked = admissionError(ARGV[8],ARGV[9],ARGV[10])
   if blocked then return err(blocked) end
-  if redis.call('SCARD',key('permits')) >= tonumber(ARGV[7]) then return '' end
+  if redis.call('SCARD',key('permits')) + redis.call('SCARD',key('cancelled-host-permits')) >= tonumber(ARGV[7]) then return '' end
   local policy = ARGV[12] and cjson.decode(ARGV[12]) or {}
   if policy.enabled then
     local function phone(snapshot)
@@ -248,7 +286,7 @@ if op == 'start' then
     local modalMemory,serverCpu,emCount = 0,0,0
     -- Permits are bounded by executionCapacity (at most six). Failed, fenced or
     -- expired work still consumes its frozen resources until the existing EXITED event removes it.
-    for _,permit in ipairs(redis.call('SMEMBERS',key('permits'))) do
+    for _,permit in ipairs(redis.call('SUNION',key('permits'),key('cancelled-host-permits'))) do
       local activeTask = string.match(permit,'(.+):%d+$')
       local activePool,activeMemory,activeCpu = cost(snapshot(activeTask))
       if not activePool then return err('RESOURCE_MODEL_UNCONFIGURED') end
@@ -321,6 +359,7 @@ end
 if op == 'stage' then
   local task = ARGV[2]
   if redis.call('HGET',key('generation'),task) ~= ARGV[3] then return err('STALE_GENERATION') end
+  if adminCancelled(task,ARGV[3]) and ARGV[6] ~= 'EXITED' then return err('ADMIN_CANCELLED') end
   local existing = redis.call('HGET',key('staged'),ARGV[4]) or redis.call('HGET',key('lifecycle-events'),ARGV[4])
   if existing then return existing end
   local state = redis.call('HGET',key('states'),task)
@@ -354,6 +393,8 @@ if op == 'stage' then
   return ARGV[5]
 end
 if op == 'outgoing' then
+  local task,gen = string.match(ARGV[2],'(.+):(%d+):VERIFIED$')
+  if task and adminCancelled(task,gen) then return err('ADMIN_CANCELLED') end
   local prior = redis.call('HGET',key('outgoing'),ARGV[2])
   if prior then return prior end
   if redis.call('HLEN',key('outgoing')) >= tonumber(ARGV[5]) then return err('SEND_CAPACITY') end
@@ -375,6 +416,12 @@ if op == 'apply' then
   end
   if prior then
     if string.sub(prior,-64) ~= ARGV[15] then return err('EVENT_PAYLOAD_CONFLICT') end
+    redis.call('HDEL',key('outgoing'),id)
+    redis.call('ZREM',key('outgoing-age'),id)
+    return '0'
+  end
+  if kind == 'VERIFIED' and adminCancelled(task,gen) then
+    redis.call('SET',seen,'persisted:' .. ARGV[15],'EX',ARGV[10])
     redis.call('HDEL',key('outgoing'),id)
     redis.call('ZREM',key('outgoing-age'),id)
     return '0'
@@ -416,7 +463,9 @@ if op == 'apply' then
       redis.call('ZADD',key('queue'),ARGV[8],task)
     elseif kind == 'STARTED' then
       redis.call('HSET',key('start-events'),task,ARGV[6])
-      if state == 'STARTING' or state == 'QUEUED' then
+      if adminCancelled(task,gen) then
+        restorePermit(task,gen,ARGV[18],ARGV[6],ARGV[19])
+      elseif state == 'STARTING' or state == 'QUEUED' then
         local restored = restorePermit(task,gen,ARGV[18],ARGV[6],ARGV[19])
         redis.call('HSET',key('states'),task,restored and 'RECOVERING' or 'COMPUTING')
         redis.call('ZREM',key('queue'),task)
@@ -428,12 +477,12 @@ if op == 'apply' then
       redis.call('HSET',key('completed'),task,ARGV[6])
       redis.call('ZREM',key('queue'),task)
       restorePermit(task,gen,ARGV[18],ARGV[6],ARGV[19])
-    elseif kind == 'FAILED' and state ~= 'COMPLETED' then
+    elseif kind == 'FAILED' and state ~= 'COMPLETED' and not adminCancelled(task,gen) then
       redis.call('HSET',key('failed-events'),task,ARGV[6])
       redis.call('HSET',key('states'),task,'FAILED')
       redis.call('ZREM',key('queue'),task)
       restorePermit(task,gen,ARGV[18],ARGV[6],ARGV[19])
-    elseif kind == 'FENCED' and state ~= 'COMPLETED' then
+    elseif kind == 'FENCED' and state ~= 'COMPLETED' and not adminCancelled(task,gen) then
       redis.call('HSET',key('fenced-events'),task,ARGV[6])
       redis.call('HSET',key('states'),task,hasExited(task,gen) and 'FAILED' or 'RECOVERING')
       redis.call('ZREM',key('queue'),task)
@@ -450,6 +499,8 @@ if op == 'apply' then
   return '1'
 end
 if op == 'daily' then
+  local task,gen = string.match(ARGV[3],'(.+):(%d+):VERIFIED$')
+  if task and adminCancelled(task,gen) then return '0' end
   local current = redis.call('GET',key('daily:' .. ARGV[2]))
   if current then return current == ARGV[3] and '1' or '0' end
   redis.call('SET',key('daily:' .. ARGV[2]),ARGV[3],'EX',ARGV[4])

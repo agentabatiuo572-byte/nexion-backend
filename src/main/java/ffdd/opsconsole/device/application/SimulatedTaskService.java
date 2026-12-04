@@ -229,7 +229,7 @@ public class SimulatedTaskService implements SchedulingConfigurer {
                 || !instanceNo.equals(runtime.instanceNo()))) {
             throw error(409, "SIMULATED_RUNTIME_OWNER_CHANGED");
         }
-        if (mapper.unresolvedV2(userId, deviceId) != 0 || (appReplacement
+        if (mapper.unresolvedV2(userId, deviceId, !appReplacement && computeV2Enrolled) != 0 || (appReplacement
                 ? mapper.hasUncancellableReplacementTask(userId, deviceId, runtime != null || !activated)
                 : mapper.hasUncancellableAdminRecycleTask(userId, deviceId))) {
             throw error(409, "COMPUTE_V2_LEGACY_REQUEST_UNRESOLVED");

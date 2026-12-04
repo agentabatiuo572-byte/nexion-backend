@@ -14,6 +14,21 @@ public interface ComputeV2Persistence {
     default Optional<ComputeV2Event> findIssued(long userId,long deviceId,String requestId) { return Optional.empty(); }
     default Optional<ComputeV2Event> findLifecycle(String eventId) { return Optional.empty(); }
 
+    record AdminCancellation(String taskNo, long generation, long userId, long deviceId, String instanceNo, String scope) {
+        public static AdminCancellation from(ComputeV2Event event) {
+            return new AdminCancellation(event.taskNo(), event.generation(), event.userId(), event.deviceId(),
+                    event.instanceNo(), event.deploymentScope());
+        }
+    }
+
+    default boolean recordAdminCancellation(AdminCancellation cancellation) {
+        throw new UnsupportedOperationException("Compute V2 cancellation persistence unavailable");
+    }
+
+    default boolean isAdminCancelled(AdminCancellation cancellation) { return false; }
+    default List<AdminCancellation> adminCancellations(String scope, boolean pendingOnly) { return List.of(); }
+    default void markAdminCancellationApplied(AdminCancellation cancellation) { }
+
     record SealedBatch(String batchId, Instant windowStart, Instant windowEnd, List<ComputeV2Event> events) {
         public SealedBatch {
             if (batchId == null || batchId.isBlank() || batchId.length() > 192 || windowStart == null

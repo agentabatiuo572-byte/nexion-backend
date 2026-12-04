@@ -146,6 +146,13 @@ public interface TestCloudRequestMapper extends BaseMapper<TestCloudRequestEntit
     Long lockExecutionOwner(@Param("ownerId") long ownerId);
     @Select("SELECT id FROM nx_user_device WHERE id=#{deviceId} AND user_id=#{ownerId} AND BINARY instance_no=BINARY #{instanceNo} AND is_deleted=0 AND source_environment='PRODUCTION' FOR UPDATE")
     Long lockExecutionDevice(@Param("ownerId") long ownerId,@Param("deviceId") long deviceId,@Param("instanceNo") String instanceNo);
+    @Select("""
+        SELECT id FROM nx_user_device WHERE id=#{deviceId} AND user_id=#{ownerId}
+          AND BINARY instance_no=BINARY #{instanceNo} AND is_deleted=0 AND source_environment='PRODUCTION'
+          AND status!='RECYCLED' FOR UPDATE
+        """)
+    Long lockUnrecycledExecutionDevice(@Param("ownerId") long ownerId,@Param("deviceId") long deviceId,
+                                       @Param("instanceNo") String instanceNo);
     String COLUMNS="executor_id executorId,operation,key_hash keyHash,body_hash bodyHash,owner_id ownerId,device_id deviceId,"
             +"instance_no instanceNo,task_config_id taskConfigId,task_no taskNo,state,generation,recovery_token recoveryToken,"
             +"recovery_used recoveryUsed,proof_timestamp proofTimestamp,proof_validated proofValidated,reviewed_termination reviewedTermination,response_json responseJson,updated_at updatedAt";

@@ -68,17 +68,23 @@ public class TestCloudRequests {
         validate(operation,key,hash);
         var candidate=new Request(i.executorId(),operation,TestCloudExecutorService.sha256(key),hash,i.ownerId(),i.deviceId(),
                 i.instanceNo(),i.taskConfigId(),taskNo,"PROCESSING",1,null,false,proofTimestamp,false,false,null,now());
-        if("NEXT".equals(operation) && admission!=null) {
+        boolean nextAdmission="NEXT".equals(operation) && admission!=null;
+        if(nextAdmission) {
             // The intent is the physical reservation until the business transaction commits its manifest.
             // Never acquire this mutex after locking a request or an owner/device row.
             admission.lock();
-            Request observed=mapper.read(i.executorId(),operation,candidate.keyHash());
-            if(observed==null) admission.requireNextExecution(i,candidate.keyHash(),false);
-            else {
-                requireBound(i,observed,hash,taskNo);
-                if(canRecover(observed,token,generation)) admission.requireNextExecution(i,candidate.keyHash(),true);
-            }
         }
+        if(mapper.lockExecutionOwner(i.ownerId())==null) throw new BizException(403,"TEST_CLOUD_BINDING_INVALID");
+        Request observed=mapper.lock(i.executorId(),operation,candidate.keyHash());
+        if(observed!=null) {
+            requireBound(i,observed,hash,taskNo);
+            if("COMMITTED".equals(observed.state())) return observed;
+        }
+        if(mapper.lockUnrecycledExecutionDevice(i.ownerId(),i.deviceId(),i.instanceNo())==null)
+            throw new BizException(409,"TEST_CLOUD_REQUEST_FENCED");
+        if(nextAdmission && observed==null) admission.requireNextExecution(i,candidate.keyHash(),false);
+        if(nextAdmission && observed!=null && canRecover(observed,token,generation))
+            admission.requireNextExecution(i,candidate.keyHash(),true);
         if(mapper.insertIntent(candidate)==1) {
             if("COMPLETE".equals(operation) && mapper.markStabilityAttempt(i.executorId(),candidate.keyHash())>0)
                 return mapper.lock(i.executorId(),operation,candidate.keyHash());
@@ -114,6 +120,8 @@ public class TestCloudRequests {
         businessStarted.set(true);
         var completion=new java.util.concurrent.atomic.AtomicInteger(TransactionSynchronization.STATUS_UNKNOWN);
         try { return db(()->{
+            if (mapper.lockExecutionOwner(ticket.ownerId())==null)
+                throw new BizException(403,"TEST_CLOUD_BINDING_INVALID");
             var current=mapper.lock(ticket.executorId(),ticket.operation(),ticket.keyHash());
             if(current==null || !"PROCESSING".equals(current.state()) || current.generation()!=ticket.generation()
                     || !current.bodyHash().equals(ticket.bodyHash())) throw new BizException(409,"TEST_CLOUD_REQUEST_FENCED");
@@ -171,6 +179,8 @@ public class TestCloudRequests {
             Function<Request,Map<String,Object>> terminate) {
         return outside(()->db(()->{
             validate("COMPLETE",key,hash);
+            if (mapper.lockExecutionOwner(i.ownerId())==null)
+                throw new BizException(403,"TEST_CLOUD_BINDING_INVALID");
             var value=mapper.lock(i.executorId(),"COMPLETE",TestCloudExecutorService.sha256(key));
             requireBound(i,value,hash,taskNo);
             if(!"ROLLED_BACK".equals(value.state()) || token==null || value.recoveryToken()==null || !(value.proofValidated() || value.reviewedTermination())

@@ -73,11 +73,16 @@ public class ComputeV2SettlementService implements ComputeV2Persistence {
         Instant posted = mapper.nowUtc().toInstant(ZoneOffset.UTC);
         List<ComputeV2Event> fresh = new ArrayList<>();
         var persistedEvents=new HashMap<String,String>();
+        var cancelledResults = new HashSet<String>();
         for(var row:mapper.lockEvents(events.stream().map(ComputeV2Event::eventId).toList()))
             persistedEvents.put(row.get("event_id").toString(),row.get("payload_sha256").toString());
         for (var event : events) {
             String previous=persistedEvents.get(event.eventId());
-            if (previous==null) fresh.add(event);
+            if (previous==null) {
+                if (event.kind()==Kind.VERIFIED && isAdminCancelled(AdminCancellation.from(event)))
+                    cancelledResults.add(event.eventId());
+                else fresh.add(event);
+            }
             else if (!sha(encode(event)).equals(previous))
                 throw failure("EVENT_CONTENT_CHANGED");
         }
@@ -112,11 +117,11 @@ public class ComputeV2SettlementService implements ComputeV2Persistence {
                 e.deviceId(), e.kind().name(), utc(e.occurredAt()), sha(encode(e)), encode(e)});
         insert(WriteTarget.EVENTS,rows);
         var allocations = new ArrayList<String>();
-        var verifiedEvents=events.stream().filter(e->e.kind()==Kind.VERIFIED).toList();
+        var verifiedEvents=events.stream().filter(e->e.kind()==Kind.VERIFIED && !cancelledResults.contains(e.eventId())).toList();
         var taskAllocations=new HashMap<String,List<Map<String,Object>>>();
         if(!verifiedEvents.isEmpty())for(var a:mapper.allocationsForTasks(verifiedEvents.stream().map(ComputeV2Event::taskNo).toList()))
             taskAllocations.computeIfAbsent(a.get("task_no").toString(),ignored->new ArrayList<>()).add(a);
-        for (var e : events) if (e.kind() == Kind.VERIFIED) {
+        for (var e : verifiedEvents) {
             var actual = taskAllocations.getOrDefault(e.taskNo(),List.of());
             int expected = e.evidence().rewardNexMicros() > 0 ? 2 : 1;
             if (actual.size() != expected) throw failure("ORPHAN_VERIFIED_EVENT");
@@ -259,6 +264,30 @@ public class ComputeV2SettlementService implements ComputeV2Persistence {
             if(!eventId.equals(event.eventId()))throw failure("HISTORY_EVENT_IDENTITY_CHANGED");
             return event;
         });
+    }
+
+    @Override
+    public boolean recordAdminCancellation(AdminCancellation cancellation) {
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+            throw failure("CANCELLATION_TRANSACTION_REQUIRED");
+        // C2 and the checkpoint share the owner lock. An already posted result wins that lock once.
+        String verified = ComputeV2Event.eventId(cancellation.taskNo(), cancellation.generation(), Kind.VERIFIED);
+        if (!mapper.lockEvents(List.of(verified)).isEmpty()) return false;
+        if (!isAdminCancelled(cancellation) && mapper.insertAdminCancellation(cancellation)!=1)
+            throw failure("CANCELLATION_WRITE_FAILED");
+        return true;
+    }
+
+    @Override public boolean isAdminCancelled(AdminCancellation cancellation) {
+        return mapper.isAdminCancelled(cancellation);
+    }
+
+    @Override public List<AdminCancellation> adminCancellations(String scope, boolean pendingOnly) {
+        return mapper.adminCancellations(scope, pendingOnly);
+    }
+
+    @Override public void markAdminCancellationApplied(AdminCancellation cancellation) {
+        mapper.markAdminCancellationApplied(cancellation);
     }
 
     private Optional<ComputeV2Event> retained(List<Map<String,Object>> rows) {

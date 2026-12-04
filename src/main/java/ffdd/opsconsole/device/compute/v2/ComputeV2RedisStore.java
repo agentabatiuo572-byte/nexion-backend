@@ -80,6 +80,14 @@ public class ComputeV2RedisStore {
         restore(event,true);
         markPersisted(List.of(event));
     }
+    public void applyAdminCancellation(ComputeV2Persistence.AdminCancellation cancellation) {
+        execute("admin-cancel",cancellation.taskNo(),Long.toString(cancellation.generation()),
+                Long.toString(cancellation.userId()),Long.toString(cancellation.deviceId()),cancellation.instanceNo());
+        String verified = ComputeV2Event.eventId(cancellation.taskNo(),cancellation.generation(),ComputeV2Event.Kind.VERIFIED);
+        String pending = field("pending",verified);
+        if (pending!=null) markPersisted(List.of(decode(pending,ComputeV2Event.class)));
+    }
+
     public void markPersisted(Collection<ComputeV2Event> events) {
         List<String> args = new ArrayList<>(List.of("persisted",Integer.toString(config.getPostedDedupSeconds())));
         for (var e : events) {

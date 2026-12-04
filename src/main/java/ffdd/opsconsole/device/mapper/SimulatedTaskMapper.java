@@ -225,10 +225,20 @@ public interface SimulatedTaskMapper {
             SELECT COUNT(DISTINCT e.task_no,e.generation) FROM nx_compute_v2_event e
             WHERE e.user_id=#{userId} AND e.user_device_id=#{deviceId} AND e.kind IN ('ISSUED','STARTED','VERIFIED')
               AND NOT EXISTS(SELECT 1 FROM nx_compute_v2_event x WHERE x.task_no=e.task_no AND x.generation=e.generation AND x.kind='EXITED')
+              AND (NOT #{allowAdminTerminal} OR NOT EXISTS(SELECT 1 FROM nx_compute_v2_admin_cancellation c
+                WHERE c.task_no=e.task_no AND c.generation=e.generation AND c.user_id=e.user_id
+                  AND c.user_device_id=e.user_device_id AND c.deployment_scope=e.deployment_scope))
+              AND (NOT #{allowAdminTerminal} OR NOT EXISTS(SELECT 1 FROM nx_compute_v2_event v
+                WHERE v.task_no=e.task_no AND v.generation=e.generation AND v.kind='VERIFIED'))
               AND (EXISTS(SELECT 1 FROM nx_compute_v2_event s WHERE s.task_no=e.task_no AND s.generation=e.generation AND s.kind='STARTED')
                 OR NOT EXISTS(SELECT 1 FROM nx_compute_v2_event f WHERE f.task_no=e.task_no AND f.generation=e.generation AND f.kind='FAILED'))
             """)
-    int unresolvedV2(@Param("userId")long userId,@Param("deviceId")long deviceId);
+    int unresolvedV2(@Param("userId")long userId,@Param("deviceId")long deviceId,
+                     @Param("allowAdminTerminal")boolean allowAdminTerminal);
+
+    default int unresolvedV2(long userId,long deviceId) {
+        return unresolvedV2(userId,deviceId,false);
+    }
 
     @Select("""
             SELECT EXISTS(SELECT 1 FROM nx_compute_task

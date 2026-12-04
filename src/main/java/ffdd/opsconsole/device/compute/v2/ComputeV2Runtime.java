@@ -2,12 +2,15 @@ package ffdd.opsconsole.device.compute.v2;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import ffdd.opsconsole.device.compute.v2.ComputeV2Event.*;
+import ffdd.opsconsole.device.compute.v2.ComputeV2Persistence.AdminCancellation;
 import ffdd.opsconsole.shared.exception.BizException;
 import java.time.*;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** Trusted adapters validate eligibility and real proof before entering this runtime. */
 @Service
@@ -35,19 +38,23 @@ public class ComputeV2Runtime {
         this.store = store; this.log = log; this.config = config; this.clock = clock; this.persistence = persistence;
     }
 
+    public record ReservedIssue(ComputeV2Event event, boolean historical) { }
+
     public ComputeV2Event issue(long userId, long deviceId, String instanceNo, TaskSnapshot frozen) {
+        return confirmIssue(reserveIssue(userId,deviceId,instanceNo,frozen));
+    }
+
+    /** Reserve while the device owner is locked. Broker I/O happens after the SQL transaction. */
+    public ReservedIssue reserveIssue(long userId, long deviceId, String instanceNo, TaskSnapshot frozen) {
         String request = userId + ":" + deviceId + ":" + frozen.requestId();
         String mapping = store.value("request:"+request);
         String cached = store.value("request-event:"+request);
         if (cached == null && mapping != null) cached = store.field("issued-events",mapping.substring(0,mapping.lastIndexOf('|')));
-        if (cached != null) {
-            var original = store.decode(cached,ComputeV2Event.class);
-            return store.persisted(original.eventId()) || store.field("posted-requests",original.taskNo()) != null ? original : send(original);
-        }
+        if (cached != null) return new ReservedIssue(store.decode(cached,ComputeV2Event.class),false);
         String recoveredAt = store.value("recovered-at");
         boolean coldRequest = frozen.issuedAt().isBefore(clock.instant().minusSeconds(config.getPostedDedupSeconds()))
                 || recoveredAt != null && frozen.issuedAt().toEpochMilli()<Long.parseLong(recoveredAt);
-        if (mapping != null || coldRequest) return historicalIssue(userId,deviceId,frozen.requestId());
+        if (mapping != null || coldRequest) return new ReservedIssue(historicalIssue(userId,deviceId,frozen.requestId()),true);
         if (!config.isAccepting()) throw new IllegalStateException("COMPUTE_V2_ADMISSION_PAUSED");
         String candidate = "CV2-" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
         List<?> reserved = store.reserve("reserve",request,Long.toString(deviceId),candidate,Long.toString(userId),
@@ -66,7 +73,13 @@ public class ComputeV2Runtime {
             store.field("issued-events",taskNo,store.encode(event));
             store.cache("request-event:"+request,store.encode(event));
         }
-        return store.persisted(event.eventId()) || store.field("posted-requests",event.taskNo()) != null ? event : send(event);
+        return new ReservedIssue(event,false);
+    }
+
+    public ComputeV2Event confirmIssue(ReservedIssue reserved) {
+        var event = reserved.event();
+        return reserved.historical() || store.persisted(event.eventId())
+                || store.field("posted-requests",event.taskNo()) != null ? event : send(event);
     }
     private ComputeV2Event historicalIssue(long userId,long deviceId,String requestId) {
         var original = persistence == null ? Optional.<ComputeV2Event>empty() : persistence.findIssued(userId,deviceId,requestId);
@@ -100,7 +113,15 @@ public class ComputeV2Runtime {
         if (reserved.kind()!=Kind.STARTED) throw new IllegalArgumentException("Reserved STARTED event required");
         return send(reserved);
     }
-    public int activeExecutionCount() { return Math.toIntExact(store.setSize("permits")); }
+    public int activeExecutionCount() {
+        return Math.toIntExact(store.setSize("permits") + store.setSize("cancelled-host-permits"));
+    }
+
+    private Set<String> physicalPermits() {
+        var permits = new HashSet<>(store.members("permits"));
+        permits.addAll(store.members("cancelled-host-permits"));
+        return permits;
+    }
 
     public ComputeV2Event renew(long userId, long deviceId, long generation, String executorId) {
         var current = require(userId,deviceId,generation);
@@ -152,6 +173,27 @@ public class ComputeV2Runtime {
             throw new IllegalArgumentException("Reserved queued cancellation required");
         send(reserved);
     }
+
+    /** Database rollback leaves the queue and executing generation untouched. */
+    public void cancelForAdminRecycle(ComputeV2Event event) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive() || persistence==null)
+            throw new IllegalStateException("COMPUTE_V2_CANCELLATION_TRANSACTION_REQUIRED");
+        var cancellation = AdminCancellation.from(event);
+        if (!persistence.recordAdminCancellation(cancellation)) return;
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() {
+                try {
+                    store.applyAdminCancellation(cancellation);
+                } catch (RuntimeException unavailable) {
+                    // The checkpoint retries the committed cancellation.
+                }
+            }
+        });
+    }
+
+    public boolean isAdminCancelled(ComputeV2Event event) {
+        return persistence!=null && persistence.isAdminCancelled(AdminCancellation.from(event));
+    }
     public ComputeV2Event fenceExpired(long userId,long deviceId,long generation) {
         var current = require(userId,deviceId,generation);
         return stageAndSend(event(Kind.FENCED,userId,deviceId,current.instanceNo(),current.taskNo(),generation,
@@ -191,7 +233,7 @@ public class ComputeV2Runtime {
     }
 
     public List<Long> executingDevices() {
-        return store.members("permits").stream()
+        return physicalPermits().stream()
                 .map(permit -> permit.substring(0,permit.lastIndexOf(':')))
                 .map(task -> store.field("task-devices",task)).filter(Objects::nonNull)
                 .map(Long::parseLong).distinct().toList();
@@ -364,7 +406,7 @@ public class ComputeV2Runtime {
         return Optional.ofNullable(store.field("blocked-events",ComputeV2Event.eventId(taskNo,generation,Kind.VERIFIED)));
     }
     public Optional<RuntimeView> forExecutor(String executorId) {
-        for (String permit : store.members("permits")) {
+        for (String permit : physicalPermits()) {
             String taskNo = permit.substring(0,permit.lastIndexOf(':'));
             if (executorId.equals(store.field("executors",taskNo))) {
                 long user = Long.parseLong(store.field("owners",taskNo));

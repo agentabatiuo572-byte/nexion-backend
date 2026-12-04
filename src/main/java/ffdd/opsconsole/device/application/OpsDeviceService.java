@@ -3464,6 +3464,9 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
                     if (expectedUserId != null && !expectedUserId.equals(before.userId())) {
                         return new TradeinActionResult(403, "C2_DEVICE_USER_MISMATCH", null);
                     }
+                    if ("recycle".equals(normalizedOperation) || "replace".equals(normalizedOperation)) {
+                        testCloudAdmission.lock();
+                    }
                     if (lockAndCheckPendingSlotReplacement(before)) {
                         return new TradeinActionResult(409, "DEVICE_SLOT_REPLACEMENT_PENDING", null);
                     }

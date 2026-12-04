@@ -153,9 +153,23 @@ public class ComputeV2DeviceLifecycleService {
 
     /** The admin recycle command holds the owner and source device locks. */
     public void prepareAdminRecycle(long user, long device, String instanceNo, boolean activated) {
-        requireReplacementRuntimeDrained(user, device, instanceNo);
+        boolean enrolledInV2 = runtime.isPresent() && enrolled.contains(device);
+        if (enrolledInV2) {
+            var view = runtime.orElseThrow().replacementView(user,device);
+            if (view.isPresent()) {
+                var event = view.get().event();
+                if (!instanceNo.equals(event.instanceNo()) || !scope.equals(event.deploymentScope()))
+                    throw error("COMPUTE_V2_OWNER_CHANGED");
+                runtime.orElseThrow().cancelForAdminRecycle(event);
+            }
+            mapper.cancelUnresolvedComputeV1Requests(user, device, instanceNo);
+            if (mapper.hasUnresolvedComputeV1Request(user, device))
+                throw error("COMPUTE_V2_LEGACY_REQUEST_UNRESOLVED");
+        } else {
+            requireReplacementRuntimeDrained(user, device, instanceNo);
+        }
         simulated.cancelForAdminRecycle(user, device, instanceNo, activated,
-                runtime.isPresent() && enrolled.contains(device));
+                enrolledInV2);
     }
 
     private void requireReplacementRuntimeDrained(long user, long device, String instanceNo) {

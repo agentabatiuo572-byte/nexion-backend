@@ -383,6 +383,26 @@ public interface CanonicalStateMapper extends BaseMapper<CanonicalUserEntity>, T
             +ffdd.opsconsole.device.mapper.LegacyZeroCreditResolutionSql.RESOLVED_REQUEST+"))")
     boolean hasUnresolvedComputeV1Request(@Param("userId") long userId,@Param("deviceId") long deviceId);
 
+    @Update("""
+            UPDATE nx_test_cloud_request r
+            SET r.state='ROLLED_BACK',r.recovery_used=1,r.recovery_token=NULL,
+                r.response_json=JSON_OBJECT('reason','DEVICE_RECYCLED'),r.updated_at=NOW(6)
+            WHERE r.owner_id=#{userId} AND r.device_id=#{deviceId}
+              AND BINARY r.instance_no=BINARY #{instanceNo} AND r.state IN ('PROCESSING','UNKNOWN')
+              AND NOT EXISTS (""" + ffdd.opsconsole.device.mapper.LegacyZeroCreditResolutionSql.RESOLVED_REQUEST + """
+              )
+              AND ((r.operation='NEXT' AND r.task_no IS NULL) OR EXISTS (
+                SELECT 1 FROM nx_compute_task t
+                WHERE t.task_no=r.task_no AND BINARY t.task_no=BINARY r.task_no
+                  AND t.user_id=r.owner_id AND t.user_device_id=r.device_id
+                  AND BINARY t.task_config_id=BINARY r.task_config_id
+                  AND t.is_deleted=0 AND t.source_environment='PRODUCTION'
+                  AND t.task_no NOT LIKE 'CV2-%' AND t.task_no NOT LIKE 'SIM-%'
+                  AND t.completed_at IS NULL AND t.status IN ('CLAIMED','RUNNING','CANCELLED','EXPIRED')
+            """ + AppTaskAssignmentMapper.NO_ASSIGNMENT_SETTLEMENT_EVIDENCE + "))")
+    int cancelUnresolvedComputeV1Requests(@Param("userId") long userId,@Param("deviceId") long deviceId,
+                                         @Param("instanceNo") String instanceNo);
+
     @Select("SELECT EXISTS(SELECT 1 FROM nx_compute_task t WHERE t.user_id=#{userId} AND t.user_device_id=#{deviceId} AND "
             + ACTIVE_CANONICAL_COMPUTE_TASK + " AND t.task_no NOT LIKE 'CV2-%')")
     boolean hasActiveComputeV1Task(@Param("userId") long userId,@Param("deviceId") long deviceId);

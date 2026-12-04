@@ -267,6 +267,7 @@ public class TestComputeV2Service {
             throw new IllegalStateException("COMPUTE_V2_INFERENCE_OUTER_TRANSACTION");
         var view=ownedExecution(caller,runner,taskNo,request.generation(),request.claimToken());
         var event=view.event();
+        if (runtime.isAdminCancelled(event)) throw error(409,"COMPUTE_V2_ADMIN_CANCELLED");
         if(event.kind()==Kind.VERIFIED) {
             if(!event.evidence().resultSha256().equals(request.resultHash()) || !event.task().inputSha256().equals(request.inputHash())
                     || !("sha256:"+event.task().modelSha256()).equals(request.modelDigest())
@@ -318,6 +319,7 @@ public class TestComputeV2Service {
                 return amount==null?0L:ComputeV2Selection.micros(amount);
             });
             var current=ownedExecution(caller,runner,taskNo,event.generation(),request.claimToken());
+            if (runtime.isAdminCancelled(event)) throw error(409,"COMPUTE_V2_ADMIN_CANCELLED");
             if(current.leaseExpiresAt()==null || !current.leaseExpiresAt().isAfter(clock.instant()))
                 throw error(409,"COMPUTE_V2_LEASE_EXPIRED");
             Instant completed=completedAt;
@@ -328,12 +330,13 @@ public class TestComputeV2Service {
             runtime.verifiedComplete(event.userId(),event.deviceId(),event.generation(),new Verified(proof,
                     event.task().inputSha256(),request.resultHash(),clock.instant(),completed,artifact,bytes.length,nex,
                     nex>0?"CLOUD_SHARE_DAILY:"+event.deviceId()+":"+day:null,day));
+            if (runtime.isAdminCancelled(event)) throw error(409,"COMPUTE_V2_ADMIN_CANCELLED");
             return manifest(runtime.view(event.userId(),event.deviceId()).orElseThrow());
         } catch(InterruptedException interrupted) {
             Thread.currentThread().interrupt();throw error(503,"COMPUTE_V2_VALIDATION_INTERRUPTED");
         } catch(RuntimeException failure) {
             // Unknown MQ send already has a staged immutable VERIFIED event; fencing must not discard it.
-            if(verifying && failure instanceof BizException)
+            if(verifying && failure instanceof BizException && !runtime.isAdminCancelled(event))
                 runtime.failVerification(event.userId(),event.deviceId(),event.generation(),submission,"VALIDATION_REQUIRES_RECOVERY");
             throw failure;
         } finally {
@@ -406,12 +409,13 @@ public class TestComputeV2Service {
         result.put("generation",event.generation());result.put("inputHash",event.task().inputSha256());
         result.put("startedAt",event.task().startedAt()==null?null:event.task().startedAt().toString());
         boolean exited=runtime.hasExited(taskNo,generation) || admission.exitCount(taskNo,generation)>0;
-        boolean failed=exited || runtime.viewDevice(event.deviceId())
+        boolean cancelled=runtime.isAdminCancelled(event);
+        boolean failed=cancelled || exited || runtime.viewDevice(event.deviceId())
                 .filter(view->view.event().taskNo().equals(taskNo) && view.event().generation()==generation
                         && Set.of("FAILED","RECOVERING").contains(view.status()))
                 .filter(view->!runtime.completionPending(taskNo,generation)).isPresent();
-        result.put("state",event.kind()==Kind.VERIFIED?"COMPLETED":failed?"FAILED":"IN_PROGRESS");result.put("exitConfirmed",exited);
-        if(event.evidence()!=null) {result.put("resultHash",event.evidence().resultSha256());result.put("receiptNo",event.receiptNo());}
+        result.put("state",!cancelled && event.kind()==Kind.VERIFIED?"COMPLETED":failed?"FAILED":"IN_PROGRESS");result.put("exitConfirmed",exited);
+        if(!cancelled && event.evidence()!=null) {result.put("resultHash",event.evidence().resultSha256());result.put("receiptNo",event.receiptNo());}
         return result;
     }
 
@@ -504,11 +508,21 @@ public class TestComputeV2Service {
     private void issue(Issuance issuance) {
         String object=issuance.snapshot().inputArtifactRef();
         if(issuance.manifest().length>0)objects.put(object,"application/json",new ByteArrayInputStream(issuance.manifest()),issuance.manifest().length);
-        runtime.issue(issuance.identity().ownerId(),issuance.identity().deviceId(),issuance.identity().instanceNo(),issuance.snapshot());
+        Identity identity=issuance.identity();
+        var reserved=transactions.db(()->{
+            var caller=PhoneComputeV2Access.isPhone(identity)?identity:fleetCaller();
+            var owned=eligible(caller,identity.deviceId(),identity.ownerId(),false);
+            if (!identity.instanceNo().equals(owned.instanceNo())) throw error(409,"COMPUTE_V2_OWNER_CHANGED");
+            return runtime.reserveIssue(identity.ownerId(),identity.deviceId(),identity.instanceNo(),issuance.snapshot());
+        });
+        runtime.confirmIssue(reserved);
+    }
+    private Identity fleetCaller() {
+        return new Identity("fleet",0,0,"fleet",environment.getProperty(TestCloudExecutorService.PREFIX+"task-config-id"),
+                environment.getProperty(TestCloudExecutorService.PREFIX+"model"),environment.getProperty(TestCloudExecutorService.PREFIX+"model-digest"));
     }
     private Issuance freeze(long deviceId,Identity phone) {
-        Identity fleet=new Identity("fleet",0,0,"fleet",environment.getProperty(TestCloudExecutorService.PREFIX+"task-config-id"),
-                environment.getProperty(TestCloudExecutorService.PREFIX+"model"),environment.getProperty(TestCloudExecutorService.PREFIX+"model-digest"));
+        Identity fleet=fleetCaller();
         Identity caller=phone==null?fleet:phone;
         Identity device=phone==null?cloud.computeV2Identity(fleet,deviceId):phone;
         var owned=eligible(caller,deviceId,device.ownerId(),false);

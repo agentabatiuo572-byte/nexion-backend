@@ -33,6 +33,7 @@ public class ComputeV2Checkpoint {
             "COMPUTE_V2_DEVICE_MISSING","COMPUTE_V2_WALLET_NOT_PRODUCTION","COMPUTE_V2_ORPHAN_VERIFIED_EVENT",
             "COMPUTE_V2_ALLOCATION_REPLAY_MISMATCH","COMPUTE_V2_FUND_BINDING_MISMATCH","COMPUTE_V2_WALLET_JOURNAL_NOT_CAPTURED");
     private final AtomicLong lastDurabilityCheck = new AtomicLong();
+    private long lastCancellationCheck;
     private final AtomicBoolean bootstrapped = new AtomicBoolean();
     private record Pending(ComputeV2Event event, boolean applied, boolean persisted) {
         String eventId() { return event.eventId(); }
@@ -48,6 +49,8 @@ public class ComputeV2Checkpoint {
     private void recover() throws Exception {
         bootstrapped.set(false); store.ready(false); queues.clear(); nextOffsets.clear(); recoveryEnds.clear(); retryAfter.clear();
         for (var event : persistence.recover(config.getDeploymentScope())) store.restorePersisted(event);
+        for (var cancellation : persistence.adminCancellations(config.getDeploymentScope(),false))
+            store.applyAdminCancellation(cancellation);
         var consumer = messageLog.consumer();
         for (var queue : consumer.fetchMessageQueues(config.getTopic()))
             recoveryEnds.put(queue,messageLog.producer().maxOffset(queue));
@@ -64,6 +67,13 @@ public class ComputeV2Checkpoint {
             if (!bootstrapped.get() || !store.initialized()) recover();
             if (clock.millis()-lastDurabilityCheck.get() >= 30000) {
                 messageLog.verifyDurability(); lastDurabilityCheck.set(clock.millis());
+            }
+            if (clock.millis()-lastCancellationCheck >= 1000) {
+                lastCancellationCheck = clock.millis();
+                for (var cancellation : persistence.adminCancellations(config.getDeploymentScope(),true)) {
+                    store.applyAdminCancellation(cancellation);
+                    persistence.markAdminCancellationApplied(cancellation);
+                }
             }
             var consumer = messageLog.consumer(); var assigned = consumer.assignment();
             queues.keySet().retainAll(assigned); nextOffsets.keySet().retainAll(assigned);
@@ -130,6 +140,14 @@ public class ComputeV2Checkpoint {
     }
     /** Cold duplicates use immutable SQL evidence after the bounded posted hot cache expires. */
     private void apply(ComputeV2Event event) {
+        var cancellation = ComputeV2Persistence.AdminCancellation.from(event);
+        if (persistence.isAdminCancelled(cancellation)) {
+            store.applyAdminCancellation(cancellation);
+            if (event.kind()==ComputeV2Event.Kind.VERIFIED) {
+                store.markPersisted(List.of(event));
+                return;
+            }
+        }
         if (store.value("seen:"+event.eventId()) == null && store.field("pending",event.eventId()) == null) {
             var committed = persistence.findLifecycle(event.eventId());
             if (committed.isPresent()) {

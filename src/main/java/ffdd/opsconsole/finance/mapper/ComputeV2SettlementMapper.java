@@ -1,6 +1,7 @@
 package ffdd.opsconsole.finance.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import ffdd.opsconsole.device.compute.v2.ComputeV2Persistence.AdminCancellation;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -23,6 +24,45 @@ public interface ComputeV2SettlementMapper extends BaseMapper<ComputeV2EventEnti
     @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE)
     @Select("<script>SELECT event_id,payload_sha256 FROM nx_compute_v2_event WHERE event_id IN <foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach> FOR UPDATE</script>")
     List<Map<String,Object>> lockEvents(@Param("ids") List<String> ids);
+
+    @Insert("""
+        INSERT INTO nx_compute_v2_admin_cancellation
+          (task_no,generation,user_id,user_device_id,instance_no,deployment_scope)
+        VALUES (#{c.taskNo},#{c.generation},#{c.userId},#{c.deviceId},#{c.instanceNo},#{c.scope})
+        """)
+    int insertAdminCancellation(@Param("c") AdminCancellation cancellation);
+
+    @Select("""
+        SELECT EXISTS(SELECT 1 FROM nx_compute_v2_admin_cancellation
+          WHERE task_no=#{c.taskNo} AND generation=#{c.generation} AND user_id=#{c.userId}
+            AND user_device_id=#{c.deviceId} AND BINARY instance_no=BINARY #{c.instanceNo}
+            AND deployment_scope=#{c.scope})
+        """)
+    boolean isAdminCancelled(@Param("c") AdminCancellation cancellation);
+
+    @Select("""
+        <script>
+        SELECT c.task_no taskNo,c.generation,c.user_id userId,c.user_device_id deviceId,
+               c.instance_no instanceNo,c.deployment_scope scope
+        FROM nx_compute_v2_admin_cancellation c WHERE c.deployment_scope=#{scope}
+        <if test='pendingOnly'>AND c.applied_at_utc IS NULL</if>
+        <if test='!pendingOnly'>
+          AND (c.applied_at_utc IS NULL OR NOT EXISTS (
+            SELECT 1 FROM nx_compute_v2_event e WHERE e.deployment_scope=c.deployment_scope
+              AND e.user_device_id=c.user_device_id AND e.generation &gt; c.generation))
+        </if>
+        ORDER BY c.cancelled_at_utc,c.task_no,c.generation
+        <if test='pendingOnly'>LIMIT 100</if>
+        </script>
+        """)
+    List<AdminCancellation> adminCancellations(@Param("scope") String scope, @Param("pendingOnly") boolean pendingOnly);
+
+    @Update("""
+        UPDATE nx_compute_v2_admin_cancellation SET applied_at_utc=UTC_TIMESTAMP(6)
+         WHERE task_no=#{c.taskNo} AND generation=#{c.generation} AND user_id=#{c.userId}
+           AND user_device_id=#{c.deviceId} AND deployment_scope=#{c.scope} AND applied_at_utc IS NULL
+        """)
+    int markAdminCancellationApplied(@Param("c") AdminCancellation cancellation);
 
     @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE)
     @Select("<script>SELECT payload FROM nx_compute_v2_event WHERE task_no IN <foreach collection='tasks' item='task' open='(' separator=',' close=')'>#{task}</foreach> ORDER BY task_no,occurred_at_utc,event_id FOR UPDATE</script>")
