@@ -41,6 +41,7 @@ public class AllPayPayInGateway {
     private final ObjectMapper json;
     private final Clock clock;
     private final boolean selected;
+    private final boolean testMerchantOnly;
     private final String merchantId;
     private final String key;
     private final String callbackUrl;
@@ -49,6 +50,7 @@ public class AllPayPayInGateway {
 
     public AllPayPayInGateway(ObjectMapper json, Clock clock,
             @Value("${nexion.finance.allpay.enabled:false}") boolean selected,
+            @Value("${nexion.finance.allpay.test-merchant-only:false}") boolean testMerchantOnly,
             @Value("${nexion.finance.allpay.merchant-id:}") String merchantId,
             @Value("${nexion.finance.allpay.key:}") String key,
             @Value("${nexion.finance.allpay.callback-url:}") String callbackUrl,
@@ -56,6 +58,7 @@ public class AllPayPayInGateway {
         this.json = json;
         this.clock = clock;
         this.selected = selected;
+        this.testMerchantOnly = testMerchantOnly;
         this.merchantId = merchantId;
         this.key = key;
         this.callbackUrl = callbackUrl;
@@ -67,7 +70,8 @@ public class AllPayPayInGateway {
     }
 
     public boolean callbackConfigured() {
-        return merchantId.matches("[0-9]{9}") && !key.isBlank();
+        return merchantId.matches("[0-9]{9}") && !key.isBlank()
+                && (!testMerchantOnly || AllPayPayoutGateway.TEST_MERCHANT.equals(merchantId));
     }
 
     public boolean ready() {
@@ -103,7 +107,7 @@ public class AllPayPayInGateway {
         fields.put("bank_code", bankCode);
         fields.put("goods_name", description);
         fields.put("sign_type", "MD5");
-        fields.put("sign", signature(fields));
+        fields.put("sign", signature(fields, key));
         String form = fields.entrySet().stream()
                 .map(entry -> encode(entry.getKey()) + "=" + encode(entry.getValue()))
                 .collect(Collectors.joining("&"));
@@ -130,7 +134,7 @@ public class AllPayPayInGateway {
         }
         String paymentUrl = result.get("payInfo");
         String providerOrderNo = result.get("orderNo");
-        if (!signed(result) || !merchantId.equals(result.get("mchId"))
+        if (!signed(result, key) || !merchantId.equals(result.get("mchId"))
                 || !orderNo.equals(result.get("mchOrderNo")) || !orderToken(providerOrderNo)
                 || !sameAmount(amount, result.get("oriAmount")) || !sameAmount(amount, result.get("tradeAmount"))
                 || !trustsCheckout(paymentUrl)) {
@@ -156,7 +160,7 @@ public class AllPayPayInGateway {
         if (originalAmount == null || paidAmount == null) {
             throw new BizException(400, "ALLPAY_CALLBACK_AMOUNT_INVALID");
         }
-        if (!signed(fields)) throw new BizException(400, "ALLPAY_CALLBACK_INVALID");
+        if (!signed(fields, key)) throw new BizException(400, "ALLPAY_CALLBACK_INVALID");
         return new Payment(fields.get("mchOrderNo"), fields.get("orderNo"), originalAmount, paidAmount,
                 fields.get("sign").toLowerCase(java.util.Locale.ROOT));
     }
@@ -165,13 +169,13 @@ public class AllPayPayInGateway {
     public record Payment(String merchantOrderNo, String orderNo, BigDecimal originalAmount,
             BigDecimal paidAmount, String signature) {}
 
-    private boolean signed(Map<String, String> fields) {
+    static boolean signed(Map<String, String> fields, String key) {
         String sign = fields.get("sign");
         return "MD5".equals(fields.get("signType")) && sign != null && sign.matches("[a-fA-F0-9]{32}")
-                && MessageDigest.isEqual(HexFormat.of().parseHex(sign), HexFormat.of().parseHex(signature(fields)));
+                && MessageDigest.isEqual(HexFormat.of().parseHex(sign), HexFormat.of().parseHex(signature(fields, key)));
     }
 
-    private String signature(Map<String, String> fields) {
+    static String signature(Map<String, String> fields, String key) {
         String sorted = new TreeMap<>(fields).entrySet().stream()
                 .filter(entry -> !entry.getKey().equals("sign") && !entry.getKey().equals("sign_type")
                         && !entry.getKey().equals("signType") && entry.getValue() != null && !entry.getValue().isEmpty())
@@ -184,7 +188,7 @@ public class AllPayPayInGateway {
         }
     }
 
-    private static URI httpsUri(String raw) {
+    static URI httpsUri(String raw) {
         if (raw == null || raw.isBlank()) return null;
         try {
             URI uri = URI.create(raw);
@@ -205,13 +209,13 @@ public class AllPayPayInGateway {
         return observed != null && expected.compareTo(observed) == 0;
     }
 
-    private static BigDecimal decimal(String value) {
+    static BigDecimal decimal(String value) {
         if (value == null || !value.matches("[0-9]{1,18}(\\.[0-9]{1,2})?")) return null;
         BigDecimal amount = new BigDecimal(value);
         return amount.signum() > 0 ? amount : null;
     }
 
-    private static String encode(String value) {
+    static String encode(String value) {
         return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 }

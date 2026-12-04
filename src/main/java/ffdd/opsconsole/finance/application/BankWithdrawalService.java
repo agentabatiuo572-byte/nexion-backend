@@ -38,8 +38,7 @@ public class BankWithdrawalService {
     private final AppWithdrawalService withdrawals;
     private final PayoutVndConfigService d7;
     private final BankChannelOperatorPolicy operators;
-    private final HdPayProperties transport;
-    private final HdPayPayoutProperties payout;
+    private final HdPayPayoutReadiness payoutReadiness;
     private final AdminIdempotencyService idempotency;
     private final AuditLogService audit;
     private final Environment environment;
@@ -73,7 +72,8 @@ public class BankWithdrawalService {
         Map<String, Object> capacity = null;
         try { capacity = withdrawals.bankCapacity(userId); }
         catch (BizException unavailable) { /* New quotes fail closed; original intents remain recoverable. */ }
-        return ApiResult.ok(map("enabled", enabled, "provider", "HDPAY", "currency", "VND", "banks", List.of(),
+        String provider = payoutReadiness.source().toUpperCase(Locale.ROOT);
+        return ApiResult.ok(map("enabled", enabled, "provider", provider, "currency", "VND", "banks", List.of(),
                 // Existing App versions use BANKQR as their direct-binding capability token, not a provider request field.
                 "bankCodeRequired", false, "bindingOtpRequired", current != null, "payType", "BANKQR",
                 // The provider takes no client-selected bank code: it routes by the receiving account
@@ -83,7 +83,7 @@ public class BankWithdrawalService {
                 "bankRoutingVerified", routingVerified,
                 "bankNameSource", "NONE",
                 "reason", channelReason, "beneficiary", beneficiaryView(current),
-                "policy", data, "capacity", capacity, "source", "D7+HDPAY", "bindingDelayHours", 0, "changeCooldownDays", 0,
+                "policy", data, "capacity", capacity, "source", "D7+" + provider, "bindingDelayHours", 0, "changeCooldownDays", 0,
                 "unresolvedIntent", intent, "bindingAllowed", bindingBlockedReason == null,
                 "bindingBlockedReason", bindingBlockedReason));
     }
@@ -231,7 +231,8 @@ public class BankWithdrawalService {
                     var result = withdrawals.reserveBank(userId, quote, "BANK:" + HdPayPayoutDigest.sha(userId + "|" + key));
                     if (result.getCode() != 0) throw error(result.getCode(), result.getMessage());
                     String order = result.getData().get("withdrawalNo").toString();
-                    if (bank.useQuote(quoteNo, order) != 1 || bank.insertOrder(order, quoteNo, userId, now, requestIp) != 1)
+                    if (bank.useQuote(quoteNo, order) != 1
+                            || bank.insertOrder(order, quoteNo, userId, now, requestIp, payoutReadiness.source()) != 1)
                         throw error(409, "BANK_ORDER_LINK_CONFLICT");
                     withdrawalFunds.reserved(fundBefore,order);
                     return orderView(userId, order);
@@ -285,7 +286,7 @@ public class BankWithdrawalService {
         }
         if (config.getCode() != 0) return "BANK_WITHDRAWAL_CONFIG_UNAVAILABLE";
         if (!routingVerified) return "BANK_ROUTING_IDENTITY_UNVERIFIED";
-        return payout.ready(transport) && Boolean.TRUE.equals(config.getData().get("providerReady"))
+        return Boolean.TRUE.equals(config.getData().get("providerReady"))
                 ? "" : "BANK_WITHDRAWAL_CHANNEL_UNAVAILABLE";
     }
 
@@ -302,7 +303,7 @@ public class BankWithdrawalService {
     private Map<String, Object> requireChannel() {
         if (!accountRouting.contractConfirmed()) throw error(409, "BANK_ROUTING_IDENTITY_UNVERIFIED");
         var result = d7.overview();
-        if (!payout.ready(transport) || result.getCode() != 0
+        if (result.getCode() != 0
                 || !Boolean.TRUE.equals(result.getData().get("providerReady")))
             throw error(409, "BANK_WITHDRAWAL_CHANNEL_UNAVAILABLE");
         return result.getData();

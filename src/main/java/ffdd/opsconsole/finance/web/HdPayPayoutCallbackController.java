@@ -24,7 +24,7 @@ public class HdPayPayoutCallbackController {
             parser.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
             com.fasterxml.jackson.databind.JsonNode body = json.readTree(parser);
             if (parser.nextToken() != null) throw new BizException(422, "BANK_CALLBACK_INVALID");
-            return transactions.accept(verifier.verify(body));
+            return transactions.accept("hdpay", verifier.verify(body));
         }
     }
 }

@@ -14,6 +14,12 @@ public class HdPayPayoutReadiness {
     private final BankWithdrawalMapper mapper;
     private final FinanceSensitiveDataCipher cipher;
     private final Environment environment;
+    private final AllPayPayoutGateway allPay;
+
+    public String source() {
+        return allPay.selected() ? AllPayPayoutGateway.SOURCE : "hdpay";
+    }
+
     public boolean ready() {
         try {
             return read();
@@ -21,8 +27,9 @@ public class HdPayPayoutReadiness {
     }
 
     public boolean read() {
-        if (!properties.ready(transport) || !FundsSandboxProfileGuard.isStrictProductionProfile(environment.getActiveProfiles())
-                || mapper.schemaTables() != 4 || mapper.clientIpColumn() != 1) return false;
+        if (!FundsSandboxProfileGuard.isStrictProductionProfile(environment.getActiveProfiles())
+                || mapper.schemaTables() != 4 || mapper.clientIpColumn() != 1 || mapper.providerColumn() != 1
+                || !(allPay.selected() ? allPay.ready() : properties.ready(transport))) return false;
         cipher.validateConfiguration();
         return true;
     }

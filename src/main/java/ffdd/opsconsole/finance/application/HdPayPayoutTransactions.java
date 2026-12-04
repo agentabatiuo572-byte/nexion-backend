@@ -24,6 +24,7 @@ public class HdPayPayoutTransactions {
     private final FinanceSensitiveDataCipher cipher;
     private final HdPayProperties transport;
     private final HdPayPayoutProperties properties;
+    private final HdPayPayoutReadiness readiness;
     private final PayoutVndConfigService config;
     private final BankChannelOperatorPolicy operators;
     private final OpsFinanceService finance;
@@ -36,14 +37,14 @@ public class HdPayPayoutTransactions {
         var read = bank.order(orderNo);
         if (read == null || users.lockActiveUser(read.userId()) == null || Integer.valueOf(1).equals(users.isSandboxUser(read.userId()))) return null;
         var order = bank.lockOrder(orderNo);
-        if (order == null || !"READY".equals(order.state()) || !operators.withdrawalForAdmission().enabled()) return null;
+        if (order == null || !"READY".equals(order.state()) || !readiness.source().equals(order.provider())
+                || !operators.withdrawalForAdmission().enabled()) return null;
         if (!accountRouting.contractConfirmed()) {
             String reason = "BANK_ROUTING_IDENTITY_UNVERIFIED";
             if (bank.returnForReview(orderNo, LocalDateTime.now(clock), reason) == 1)
                 record(order, "BANK_PAYOUT_ROUTING_IDENTITY_UNVERIFIED", Map.of("reason", reason));
             return null;
         }
-        if (!properties.ready(transport)) return null;
         var gate = config.overview();
         if (gate.getCode() != 0
                 || !Boolean.TRUE.equals(gate.getData().get("providerReady"))) return null;
@@ -63,34 +64,49 @@ public class HdPayPayoutTransactions {
         if (BankWithdrawalEligibility.quoteBlock(beneficiary, quote) != null) return null;
         String[] recipient = recipient(quote);
         // The gateway uses deployment-owned egress IP; client_ip remains original user audit evidence.
-        var request = new HdPayPayoutGateway.Request(orderNo, quote.amountVnd(), "", recipient[0], recipient[1]);
-        if (bank.processing(orderNo, now) != 1 || bank.dispatch(orderNo, now) != 1) throw new BizException(409, "BANK_PAYOUT_CLAIM_CONFLICT");
-        record(order, "BANK_PAYOUT_DISPATCH_INTENT", Map.of("amountVnd", quote.amountVnd(), "bankCode", "", "payType", HdPayPayoutProperties.PAY_TYPE,
-                "serverIp", properties.serverIp(transport)));
+        boolean allPay = AllPayPayoutGateway.SOURCE.equals(order.provider());
+        String bankCode = allPay ? AllPayPayoutGateway.BANK_CODE : "";
+        var request = new HdPayPayoutGateway.Request(orderNo, quote.amountVnd(), bankCode, recipient[0], recipient[1]);
+        if (bank.processing(orderNo, now, order.provider()) != 1 || bank.dispatch(orderNo, now) != 1)
+            throw new BizException(409, "BANK_PAYOUT_CLAIM_CONFLICT");
+        record(order, "BANK_PAYOUT_DISPATCH_INTENT", allPay
+                ? Map.of("amountVnd", quote.amountVnd(), "bankCode", bankCode, "provider", "ALLPAY")
+                : Map.of("amountVnd", quote.amountVnd(), "bankCode", "", "payType", HdPayPayoutProperties.PAY_TYPE,
+                    "serverIp", properties.serverIp(transport)));
         return request;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
-    public void reconcile(String orderNo, HdPayPayoutGateway.Order response) {
+    public void acknowledgeAllPay(AllPayPayoutGateway.Order receipt) {
+        var order = bank.lockOrder(receipt.merchantOrderId());
+        if (order == null || !AllPayPayoutGateway.SOURCE.equals(order.provider()) || !"DISPATCHING".equals(order.state())) return;
+        if (bank.acceptAllPaySubmission(order.withdrawalNo(), receipt.providerOrderId(), receipt.ledgerOrder().status(),
+                LocalDateTime.now(clock)) != 1) throw new BizException(409, "BANK_PAYOUT_SUBMISSION_CONFLICT");
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
+    public void reconcile(String orderNo, String provider, HdPayPayoutGateway.Order response) {
         var read = bank.order(orderNo);
         if (read == null) return;
         // Customer first, shared with withdrawal submit/binding; suspension does not block reconciliation.
         finalizer.lockCashCustomer(read.userId());
         users.lockWallet(read.userId());
         var order = bank.lockOrder(orderNo);
-        if (order == null || "READY".equals(order.state()) || "MANUAL_REVIEW".equals(order.state())) return;
+        if (order == null || !provider.equals(order.provider()) || "READY".equals(order.state())
+                || "MANUAL_REVIEW".equals(order.state())) return;
         reconcileLocked(order, response, false);
     }
 
     /** Called only by the privileged query-only recovery command, never by a generic refund action. */
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
-    public String recover(String orderNo, long expectedVersion, HdPayPayoutGateway.Order response, String actor, String reason) {
+    public String recover(String orderNo, String provider, long expectedVersion, HdPayPayoutGateway.Order response, String actor, String reason) {
         var read = bank.order(orderNo);
         if (read == null) throw new BizException(404, "BANK_WITHDRAWAL_NOT_FOUND");
         finalizer.lockCashCustomer(read.userId());
         users.lockWallet(read.userId());
         var order = bank.lockOrder(orderNo);
-        if (order == null || !"MANUAL_REVIEW".equals(order.state()) || !Long.valueOf(expectedVersion).equals(bank.version(orderNo)))
+        if (order == null || !provider.equals(order.provider()) || !"MANUAL_REVIEW".equals(order.state())
+                || !Long.valueOf(expectedVersion).equals(bank.version(orderNo)))
             throw new BizException(409, "BANK_PAYOUT_RECOVERY_STALE");
         reconcileLocked(order, response, true);
         String state = bank.order(orderNo).state();
@@ -103,27 +119,31 @@ public class HdPayPayoutTransactions {
 
     private void reconcileLocked(BankWithdrawalMapper.Order order, HdPayPayoutGateway.Order response, boolean recovering) {
         String orderNo = order.withdrawalNo();
+        String source = order.provider();
+        boolean allPay = AllPayPayoutGateway.SOURCE.equals(source);
         var quote = bank.quote(order.quoteNo());
         var withdrawal = canonical.payout(orderNo);
         if (!snapshotMatches(order, quote, withdrawal)) { hold(order, "BANK_PAYOUT_SNAPSHOT_MISMATCH"); return; }
-        String[] recipient = recipient(quote);
         boolean mismatch = !orderNo.equals(response.merchantOrderId()) || quote.amountVnd().compareTo(response.amount()) != 0
-                || !recipient[0].equals(response.account()) || !recipient[1].equals(response.holder()) || !"2".equals(response.type())
                 || (order.providerOrderId() != null && order.providerOrderId() != response.providerOrderId())
                 || bank.conflictingCallbacks(orderNo, response.providerOrderId(), response.amount(), response.status()) > 0;
+        if (!allPay) {
+            String[] recipient = recipient(quote);
+            mismatch = mismatch || !recipient[0].equals(response.account()) || !recipient[1].equals(response.holder()) || !"2".equals(response.type());
+        }
         if (mismatch) { hold(order, "BANK_PAYOUT_EVIDENCE_CONFLICT"); return; }
         var outcome = HdPayPayoutOutcome.from(response.status());
         if (recovering) {
             if ("CONFIRMED".equals(withdrawal.status()) || "FAILED".equals(withdrawal.status())) {
                 String settled = "CONFIRMED".equals(withdrawal.status()) ? "PAID" : "FAILED";
-                if (settled.equals(outcome.name()) && "hdpay".equals(withdrawal.payoutSource())
+                if (settled.equals(outcome.name()) && source.equals(withdrawal.payoutSource())
                         && withdrawal.providerCid() != null && withdrawal.providerCid() == response.providerOrderId())
                     bank.progress(orderNo, settled, response.providerOrderId(), response.status(), null, LocalDateTime.now(clock));
                 else hold(order, "BANK_PAYOUT_TERMINAL_CONFLICT");
                 return; // Never change money already settled by a previous finalizer.
             }
             if (outcome == HdPayPayoutOutcome.PENDING) { hold(order, "BANK_PAYOUT_QUERY_STILL_PENDING"); return; }
-            if (bank.resumeHeld(orderNo, LocalDateTime.now(clock)) != 1) {
+            if (bank.resumeHeld(orderNo, LocalDateTime.now(clock), source) != 1) {
                 hold(order, "BANK_PAYOUT_CANONICAL_STATE_CONFLICT"); return;
             }
             withdrawal = canonical.payout(orderNo);
@@ -134,10 +154,12 @@ public class HdPayPayoutTransactions {
         }
         if (outcome == HdPayPayoutOutcome.MANUAL_REVIEW) { hold(order, "BANK_PAYOUT_RETURN_REVIEW_REQUIRED"); return; }
         if ("PROCESSING".equals(withdrawal.status())) {
-            if (!finalizer.submitted(withdrawal, response.providerOrderId(), "hdpay")) throw new BizException(409, "BANK_PAYOUT_SUBMISSION_CONFLICT");
+            if (!source.equals(withdrawal.payoutSource())
+                    || !finalizer.submitted(withdrawal, response.providerOrderId(), source))
+                throw new BizException(409, "BANK_PAYOUT_SUBMISSION_CONFLICT");
             withdrawal = canonical.payout(orderNo);
         }
-        if (!"SENT".equals(withdrawal.status()) || !"hdpay".equals(withdrawal.payoutSource())
+        if (!"SENT".equals(withdrawal.status()) || !source.equals(withdrawal.payoutSource())
                 || withdrawal.providerCid() == null || withdrawal.providerCid() != response.providerOrderId()) {
             hold(order, "BANK_PAYOUT_CANONICAL_STATE_CONFLICT"); return;
         }
@@ -148,22 +170,27 @@ public class HdPayPayoutTransactions {
         }
         String status = outcome == HdPayPayoutOutcome.PAID ? "CONFIRMED" : "FAILED";
         String digest = HdPayPayoutDigest.sha(orderNo + "|" + response.providerOrderId() + "|" + status + "|" + quote.amountVnd());
-        if (!finalizer.terminal(withdrawal, response.providerOrderId(), "hdpay", "HDP-" + digest.substring(0, 48), digest,
-                status, null, outcome == HdPayPayoutOutcome.FAILED
-                        ? response.status() == 4 ? "HDPAY_PAYOUT_RETURNED" : "HDPAY_PAYOUT_FAILED" : null)) throw new BizException(409, "BANK_PAYOUT_SETTLEMENT_CONFLICT");
+        String provider = source.toUpperCase(java.util.Locale.ROOT);
+        String failure = allPay
+                ? (response.status() == 4 ? "ALLPAY_PAYOUT_REJECTED" : "ALLPAY_PAYOUT_FAILED")
+                : (response.status() == 4 ? "HDPAY_PAYOUT_RETURNED" : "HDPAY_PAYOUT_FAILED");
+        if (!finalizer.terminal(withdrawal, response.providerOrderId(), source,
+                (allPay ? "ALP-" : "HDP-") + digest.substring(0, 48), digest, status, null,
+                outcome == HdPayPayoutOutcome.FAILED ? failure : null))
+            throw new BizException(409, "BANK_PAYOUT_SETTLEMENT_CONFLICT");
         bank.progress(orderNo, outcome.name(), response.providerOrderId(), response.status(), null, now);
         var facts = bank.settlementEventFacts(orderNo);
         if (facts == null || !orderNo.equals(facts.withdrawalNo())) throw new BizException(409, "BANK_PAYOUT_EVENT_FACTS_MISSING");
         var payload = BankWithdrawalService.map("withdrawal_id", orderNo, "user_id", order.userId(),
                 "amount", quote.amountUsdt(), "currency", "USDT", "state", status, "rail", "BANK-VND",
-                "provider", "HDPAY", "provider_order_id", Long.toString(response.providerOrderId()),
-                "amount_vnd", quote.amountVnd(), "operator", "hdpay-payout");
+                "provider", provider, "provider_order_id", Long.toString(response.providerOrderId()),
+                "amount_vnd", quote.amountVnd(), "operator", source + "-payout");
         if (outcome == HdPayPayoutOutcome.PAID) {
             if (facts.completedAt() == null) throw new BizException(409, "BANK_PAYOUT_EVENT_FACTS_MISSING");
             payload.put("confirmed_at", facts.completedAt().toString());
-            payload.put("reason", "HDPAY_PAYOUT_CONFIRMED");
+            payload.put("reason", provider + "_PAYOUT_CONFIRMED");
         } else {
-            payload.put("reason", response.status() == 4 ? "HDPAY_PAYOUT_RETURNED" : "HDPAY_PAYOUT_FAILED");
+            payload.put("reason", failure);
             payload.put("address_hash", HdPayPayoutDigest.sha(withdrawal.targetAddress()));
             if (facts.riskScore() == null) payload.put("risk_score_status", "UNAVAILABLE");
             else payload.put("risk_score", facts.riskScore());
@@ -173,12 +200,13 @@ public class HdPayPayoutTransactions {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
-    public String accept(HdPayPayoutCallbackVerifier.Callback callback) {
+    public String accept(String provider, HdPayPayoutCallbackVerifier.Callback callback) {
         var read = bank.order(callback.merchantOrderId());
         if (read == null) throw new BizException(409, "BANK_PAYOUT_CALLBACK_ORDER_UNKNOWN");
         finalizer.lockCashCustomer(read.userId());
         var order = bank.lockOrder(callback.merchantOrderId());
-        if (order == null || "READY".equals(order.state())) throw new BizException(409, "BANK_PAYOUT_CALLBACK_ORDER_UNKNOWN");
+        if (order == null || !provider.equals(order.provider()) || "READY".equals(order.state()))
+            throw new BizException(409, "BANK_PAYOUT_CALLBACK_ORDER_UNKNOWN");
         var quote = bank.quote(order.quoteNo());
         if (quote == null) throw new BizException(409, "BANK_PAYOUT_CALLBACK_SNAPSHOT_MISSING");
         bank.callback(callback);
@@ -187,7 +215,7 @@ public class HdPayPayoutTransactions {
                 || ("PAID".equals(order.state()) && (callback.status() == 4 || callback.status() == 5))
                 || ("FAILED".equals(order.state()) && callback.status() == 3)) {
             hold(order, "BANK_PAYOUT_CALLBACK_CONFLICT");
-        } else if ("DISPATCHING".equals(order.state()) || "PENDING".equals(order.state())) {
+        } else if ("hdpay".equals(provider) && ("DISPATCHING".equals(order.state()) || "PENDING".equals(order.state()))) {
             // Persist evidence, never settle directly from a callback. Query scheduler performs authoritative readback.
             bank.progress(order.withdrawalNo(), order.state(), null, order.providerStatus(), null, LocalDateTime.now(clock).minusMinutes(2));
         }
@@ -236,7 +264,7 @@ public class HdPayPayoutTransactions {
     }
     private void record(BankWithdrawalMapper.Order order, String action, Map<String, Object> detail) {
         audit.recordRequired(AuditLogWriteRequest.builder().action(action).resourceType("WITHDRAWAL").resourceId(order.withdrawalNo())
-                .bizNo(order.withdrawalNo()).userId(order.userId()).actorType("SYSTEM").actorUsername("hdpay-payout")
+                .bizNo(order.withdrawalNo()).userId(order.userId()).actorType("SYSTEM").actorUsername(order.provider() + "-payout")
                 .riskLevel("CRITICAL").result("SUCCESS").detail(detail).build());
     }
 }

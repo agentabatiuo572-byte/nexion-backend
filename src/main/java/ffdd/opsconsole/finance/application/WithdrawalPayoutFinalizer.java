@@ -247,12 +247,12 @@ public class WithdrawalPayoutFinalizer {
             throw new BizException(409, "WITHDRAWAL_PAYOUT_TERMINAL_STATE_CONFLICT");
         }
         if ("CONFIRMED".equals(status)) {
-            if ("BANK-VND".equals(row.chain()) && "hdpay".equals(source))
+            if ("BANK-VND".equals(row.chain()) && bankProvider(source))
                 ledger.settleBankWithdrawalReserve(row.withdrawalNo(), row.amount(), providerCid, now);
             settlePending(row.userId(),row.amount(),now);
             if(fundBefore!=null)withdrawalFunds.confirmed(fundBefore,row.withdrawalNo(),now);
         } else {
-            if ("BANK-VND".equals(row.chain()) && "hdpay".equals(source))
+            if ("BANK-VND".equals(row.chain()) && bankProvider(source))
                 ledger.reverseLegacyBankWithdrawalReserve(row.withdrawalNo(), row.amount(), now);
             if (java.util.Set.of("USDT-BEP20","USDT-ERC20","USDT-TRC20").contains(row.chain()) && "provider".equals(source))
                 ledger.reverseBep20WithdrawalReserve(row.withdrawalNo(), row.amount(), now);
@@ -350,7 +350,11 @@ public class WithdrawalPayoutFinalizer {
         return row.attempts() == null ? 1 : row.attempts() + 1;
     }
 
-    private boolean productionSource(String source) { return "provider".equals(source) || "hdpay".equals(source); }
+    private boolean productionSource(String source) { return "provider".equals(source) || bankProvider(source); }
+
+    private static boolean bankProvider(String source) {
+        return "hdpay".equals(source) || "allpay".equals(source);
+    }
 
     private String safeError(String value) {
         String safe = value == null || value.isBlank() ? "CREGIS_PROVIDER_UNAVAILABLE" : value.trim();

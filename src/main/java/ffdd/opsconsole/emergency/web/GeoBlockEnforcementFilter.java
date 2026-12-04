@@ -92,10 +92,11 @@ public class GeoBlockEnforcementFilter extends OncePerRequestFilter {
             return true;
         }
         // Provider settlement notifications are not user-origin requests. The exact
-        // pay-in endpoint independently enforces mode, signature and order-query
+        // payment endpoints independently enforce mode, signature and order-query
         // reconciliation; a provider's hosting country must not strand a payment.
         if ("POST".equals(request.getMethod())
                 && (ffdd.opsconsole.finance.hdpay.AllPayPayInGateway.CALLBACK_PATH.equals(path)
+                    || ffdd.opsconsole.finance.hdpay.AllPayPayoutGateway.CALLBACK_PATH.equals(path)
                     || "/openapi/v1/payments/hdpay/pay-in/callback".equals(path)
                     || "/openapi/v1/payments/hdpay/payout/callback".equals(path)
                     || "/api/cregis/callbacks/deposit".equals(path)

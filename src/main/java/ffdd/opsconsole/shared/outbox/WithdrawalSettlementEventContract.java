@@ -19,7 +19,7 @@ final class WithdrawalSettlementEventContract {
             else require(payload.path("risk_score").isNumber());
             return;
         }
-        require("HDPAY".equals(payload.path("provider").asText())
+        require(java.util.Set.of("HDPAY", "ALLPAY").contains(payload.path("provider").asText())
                 && payload.path("provider_order_id").asText().matches("[1-9][0-9]{0,18}")
                 && positive(payload.path("amount_vnd")) && positive(payload.path("amount"))
                 && "USDT".equals(payload.path("currency").asText())

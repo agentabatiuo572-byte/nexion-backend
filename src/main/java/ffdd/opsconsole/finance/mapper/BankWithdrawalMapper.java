@@ -13,6 +13,8 @@ public interface BankWithdrawalMapper {
     int schemaTables();
     @Select("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='nx_hdpay_payout' AND column_name='client_ip'")
     int clientIpColumn();
+    @Select("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='nx_hdpay_payout' AND column_name='provider'")
+    int providerColumn();
     // Immediate activation also applies to existing bindings. Keep the historical delay column intact.
     String BENEFICIARY = "SELECT user_id userId,beneficiary_no beneficiaryNo,bank_code bankCode,masked_account maskedAccount,"
             + "recipient_cipher recipientCipher,updated_at effectiveAt,next_change_at nextChangeAt,version FROM nx_bank_payout_beneficiary ";
@@ -81,24 +83,24 @@ public interface BankWithdrawalMapper {
             + "AND NOT EXISTS(SELECT 1 FROM nx_bank_payout_quote_expiry e WHERE e.quote_no=#{quote})")
     int useQuote(@Param("quote") String quote, @Param("order") String order);
     @Insert("""
-            INSERT INTO nx_hdpay_payout(withdrawal_no,quote_no,user_id,state,created_at,updated_at,client_ip)
-            VALUES(#{order},#{quote},#{userId},'READY',#{now},#{now},#{clientIp})
+            INSERT INTO nx_hdpay_payout(withdrawal_no,quote_no,user_id,state,created_at,updated_at,client_ip,provider)
+            VALUES(#{order},#{quote},#{userId},'READY',#{now},#{now},#{clientIp},#{provider})
             """)
     int insertOrder(@Param("order") String order, @Param("quote") String quote, @Param("userId") long userId,
-            @Param("now") LocalDateTime now, @Param("clientIp") String clientIp);
+            @Param("now") LocalDateTime now, @Param("clientIp") String clientIp, @Param("provider") String provider);
 
     @Select("SELECT client_ip FROM nx_hdpay_payout WHERE withdrawal_no=#{order}") String clientIp(String order);
 
     String ORDER = "SELECT withdrawal_no withdrawalNo,quote_no quoteNo,user_id userId,state,provider_order_id providerOrderId,"
-            + "provider_status providerStatus,last_error lastError FROM nx_hdpay_payout ";
+            + "provider_status providerStatus,last_error lastError,provider FROM nx_hdpay_payout ";
     @Select(ORDER + "WHERE withdrawal_no=#{order} FOR UPDATE") Order lockOrder(String order);
     @Select(ORDER + "WHERE withdrawal_no=#{order}") Order order(String order);
     // Shared by receipt projection and unresolved-intent filtering: no weaker terminal-state shortcut.
     String PROVIDER_SETTLEMENT_PROOF = """
             l.withdrawal_no=p.withdrawal_no AND p.provider_order_id=l.provider_cid
               AND w.withdrawal_no=p.withdrawal_no AND w.user_id=p.user_id
-              AND w.is_deleted=0 AND w.chain='BANK-VND' AND w.d5_payout_source='hdpay'
-              AND w.d5_provider_cid=p.provider_order_id AND l.source='hdpay' AND l.status=w.status
+              AND w.is_deleted=0 AND w.chain='BANK-VND' AND w.d5_payout_source=p.provider
+              AND w.d5_provider_cid=p.provider_order_id AND l.source=p.provider AND l.status=w.status
               AND l.amount_usdt=w.d2_net_receive AND l.event_type='CALLBACK'
               AND ((p.state='PAID' AND p.provider_status=3 AND w.status='CONFIRMED')
                 OR (p.state='FAILED' AND p.provider_status IN (4,5) AND w.status='FAILED' AND EXISTS(
@@ -116,7 +118,7 @@ public interface BankWithdrawalMapper {
             """;
     @Select("""
             SELECT p.withdrawal_no withdrawalNo,p.quote_no quoteNo,p.user_id userId,p.state,
-              p.provider_order_id providerOrderId,p.provider_status providerStatus,p.last_error lastError
+              p.provider_order_id providerOrderId,p.provider_status providerStatus,p.last_error lastError,p.provider
             FROM nx_hdpay_payout p WHERE p.user_id=#{userId}
               AND NOT EXISTS(SELECT 1 FROM nx_withdrawal_order w JOIN nx_withdrawal_payout_ledger l
                 ON l.withdrawal_no=w.withdrawal_no WHERE
@@ -149,25 +151,35 @@ public interface BankWithdrawalMapper {
     @Select("""
             SELECT p.withdrawal_no FROM nx_hdpay_payout p JOIN nx_withdrawal_order w ON w.withdrawal_no=p.withdrawal_no
             JOIN nx_user u ON u.id=w.user_id AND u.status='ACTIVE' AND u.is_deleted=0 AND COALESCE(u.sandbox,0)=0
-            WHERE p.state='READY' AND w.chain='BANK-VND' AND w.status='REVIEW_PASSED' AND w.is_deleted=0
+            WHERE p.provider=#{provider} AND p.state='READY' AND w.chain='BANK-VND' AND w.status='REVIEW_PASSED' AND w.is_deleted=0
               AND w.d2_hold_until <= #{now} ORDER BY w.id LIMIT 10
-            """) List<String> ready(LocalDateTime now);
+            """) List<String> ready(@Param("now") LocalDateTime now, @Param("provider") String provider);
     @Update("""
-            UPDATE nx_hdpay_payout SET state='DISPATCHING',next_query_at=DATE_ADD(#{now},INTERVAL 1 MINUTE),updated_at=#{now}
+            UPDATE nx_hdpay_payout SET state='DISPATCHING',updated_at=#{now},
+              next_query_at=CASE WHEN provider='allpay' THEN DATE_ADD(#{now},INTERVAL 3 MINUTE)
+                                 ELSE DATE_ADD(#{now},INTERVAL 1 MINUTE) END
             WHERE withdrawal_no=#{order} AND state='READY'
             """) int dispatch(@Param("order") String order, @Param("now") LocalDateTime now);
     @Update("""
-            UPDATE nx_withdrawal_order SET status='PROCESSING',d5_payout_source='hdpay',d5_provider_idempotency_key=withdrawal_no,
+            UPDATE nx_withdrawal_order SET status='PROCESSING',d5_payout_source=#{provider},d5_provider_idempotency_key=withdrawal_no,
               chain_broadcast_attempts=chain_broadcast_attempts+1,updated_at=#{now},d2_version=d2_version+1
             WHERE withdrawal_no=#{order} AND chain='BANK-VND' AND status='REVIEW_PASSED' AND d2_hold_until <= #{now} AND is_deleted=0
-            """) int processing(@Param("order") String order, @Param("now") LocalDateTime now);
+            """) int processing(@Param("order") String order, @Param("now") LocalDateTime now, @Param("provider") String provider);
     @Select("""
             SELECT withdrawal_no FROM nx_hdpay_payout
-            WHERE state IN ('DISPATCHING','PENDING') AND next_query_at <= #{now} ORDER BY next_query_at LIMIT 20
-            """) List<String> queryDue(LocalDateTime now);
+            WHERE provider=#{provider} AND state IN ('DISPATCHING','PENDING') AND next_query_at <= #{now} ORDER BY next_query_at LIMIT 20
+            """) List<String> queryDue(@Param("now") LocalDateTime now, @Param("provider") String provider);
+    @Update("""
+            UPDATE nx_hdpay_payout SET state='PENDING',provider_order_id=#{providerId},provider_status=#{providerStatus},
+              version=version+1,updated_at=#{now}
+            WHERE withdrawal_no=#{order} AND provider='allpay' AND state='DISPATCHING' AND provider_order_id IS NULL
+            """) int acceptAllPaySubmission(@Param("order") String order, @Param("providerId") long providerId,
+                @Param("providerStatus") int providerStatus, @Param("now") LocalDateTime now);
     @Update("""
             UPDATE nx_hdpay_payout SET state=#{state},provider_order_id=COALESCE(provider_order_id,#{providerId}),version=version+1,
-              provider_status=#{providerStatus},last_error=#{error},next_query_at=DATE_ADD(#{now},INTERVAL 2 MINUTE),updated_at=#{now}
+              provider_status=#{providerStatus},last_error=#{error},updated_at=#{now},
+              next_query_at=CASE WHEN provider='allpay' THEN DATE_ADD(#{now},INTERVAL 5 MINUTE)
+                                 ELSE DATE_ADD(#{now},INTERVAL 2 MINUTE) END
             WHERE withdrawal_no=#{order}
             """)
     int progress(@Param("order") String order, @Param("state") String state, @Param("providerId") Long providerId,
@@ -179,9 +191,9 @@ public interface BankWithdrawalMapper {
     @Update("""
             UPDATE nx_withdrawal_order SET status=IF(d5_provider_cid IS NULL,'PROCESSING','SENT'),failure_reason=NULL,
               updated_at=#{now},d2_version=d2_version+1
-            WHERE withdrawal_no=#{order} AND chain='BANK-VND' AND d5_payout_source='hdpay'
+            WHERE withdrawal_no=#{order} AND chain='BANK-VND' AND d5_payout_source=#{provider}
               AND status='TX_ORPHANED' AND is_deleted=0
-            """) int resumeHeld(@Param("order") String order, @Param("now") LocalDateTime now);
+            """) int resumeHeld(@Param("order") String order, @Param("now") LocalDateTime now, @Param("provider") String provider);
     @Insert("""
             INSERT IGNORE INTO nx_hdpay_payout_callback(event_hash,withdrawal_no,provider_order_id,provider_status,amount_vnd,received_at)
             VALUES(#{hash},#{merchantOrderId},#{providerOrderId},#{status},#{amount},CURRENT_TIMESTAMP(6))
@@ -210,7 +222,8 @@ public interface BankWithdrawalMapper {
             LocalDateTime createdAt, LocalDateTime expiresAt, String withdrawalNo) {
         @Override public String toString() { return "BankQuote[REDACTED]"; }
     }
-    record Order(String withdrawalNo, String quoteNo, Long userId, String state, Long providerOrderId, Integer providerStatus, String lastError) {}
+    record Order(String withdrawalNo, String quoteNo, Long userId, String state, Long providerOrderId, Integer providerStatus,
+                 String lastError, String provider) {}
     record Verification(String beneficiaryNo, Long userId, Long beneficiaryVersion, String verificationStatus,
             String payoutCapability, String ownershipStatus, String accountType, String reasonCode,
             LocalDateTime checkedAt, LocalDateTime expiresAt, String evidenceRef, String capabilityVersion,

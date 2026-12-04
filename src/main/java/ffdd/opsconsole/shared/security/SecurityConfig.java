@@ -108,6 +108,7 @@ public class SecurityConfig {
                                 "/openapi/v1/withdrawals/cregis/callbacks/deposit",
                                 "/api/cregis/callbacks/deposit",
                                 ffdd.opsconsole.finance.hdpay.AllPayPayInGateway.CALLBACK_PATH,
+                                ffdd.opsconsole.finance.hdpay.AllPayPayoutGateway.CALLBACK_PATH,
                                 "/openapi/v1/payments/hdpay/pay-in/callback",
                                 "/openapi/v1/payments/hdpay/payout/callback")
                         .permitAll()

@@ -2,6 +2,7 @@ package ffdd.opsconsole.finance.application;
 
 import ffdd.opsconsole.finance.hdpay.HdPayPayoutDigest;
 import ffdd.opsconsole.finance.hdpay.HdPayPayoutGateway;
+import ffdd.opsconsole.finance.hdpay.AllPayPayoutGateway;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
@@ -12,6 +13,7 @@ import org.springframework.stereotype.Service;
 @Service @RequiredArgsConstructor
 public class BankPayoutRecoveryService {
     private final HdPayPayoutGateway gateway;
+    private final AllPayPayoutGateway allPay;
     private final HdPayPayoutTransactions transactions;
     private final AdminIdempotencyService idempotency;
     private final ffdd.opsconsole.finance.mapper.BankWithdrawalMapper bank;
@@ -35,8 +37,9 @@ public class BankPayoutRecoveryService {
         if (!"MANUAL_REVIEW".equals(order.state()) || !expectedVersion.equals(bank.version(orderNo)))
             throw new BizException(409, "BANK_PAYOUT_RECOVERY_STALE");
         // Bounded read-only HTTP is outside the business transaction. Even repeats only query the original order.
-        var result = gateway.query(orderNo);
+        String provider = order.provider();
+        var result = AllPayPayoutGateway.SOURCE.equals(provider) ? allPay.query(orderNo).ledgerOrder() : gateway.query(orderNo);
         return idempotency.executeRetained(scope, key, hash, String.class,
-                () -> transactions.recover(orderNo, expectedVersion, result, actor, reason.trim()));
+                () -> transactions.recover(orderNo, provider, expectedVersion, result, actor, reason.trim()));
     }
 }

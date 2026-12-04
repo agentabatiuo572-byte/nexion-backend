@@ -219,7 +219,9 @@ public class PayoutVndConfigService {
         result.put("channelEnabled", providerReady);
         result.put("providerReady", providerReady);
         result.put("providerStatusAvailable", providerStatusAvailable);
+        // The deployed operations console still requires the legacy wire value.
         result.put("provider", "HDPAY");
+        result.put("payoutProvider", payoutReadiness.source().toUpperCase(java.util.Locale.ROOT));
         result.put("payoutConfigured", providerReady);
         result.put("sandboxAvailable", providerProperties.getMode() == PayoutVndProviderProperties.Mode.LOCAL_SANDBOX);
         result.put("defaults", defaults());

@@ -29,7 +29,8 @@ public class OpsBankWithdrawalController {
             throw new BizException(404, "BANK_WITHDRAWAL_NOT_FOUND");
         var quote = mapper.quote(order.quoteNo());
         if (quote == null) throw new BizException(409, "BANK_PAYOUT_SNAPSHOT_MISMATCH");
-        return ApiResult.ok(BankWithdrawalService.map("withdrawalNo", withdrawalNo, "provider", "HDPAY", "state", order.state(),
+        return ApiResult.ok(BankWithdrawalService.map("withdrawalNo", withdrawalNo, "provider", "HDPAY",
+                "payoutProvider", order.provider().toUpperCase(java.util.Locale.ROOT), "state", order.state(),
                 "providerOrderId", order.providerOrderId() == null ? null : order.providerOrderId().toString(),
                 "providerStatus", order.providerStatus(), "lastError", order.lastError(),
                 "version", mapper.version(withdrawalNo),

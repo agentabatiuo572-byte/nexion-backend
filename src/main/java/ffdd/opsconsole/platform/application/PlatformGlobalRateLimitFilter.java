@@ -35,6 +35,7 @@ public class PlatformGlobalRateLimitFilter extends OncePerRequestFilter {
         String uri = request.getRequestURI();
         boolean protectedProviderCallback =
                 ffdd.opsconsole.finance.hdpay.AllPayPayInGateway.CALLBACK_PATH.equals(uri)
+                || ffdd.opsconsole.finance.hdpay.AllPayPayoutGateway.CALLBACK_PATH.equals(uri)
                 || "/openapi/v1/payments/hdpay/pay-in/callback".equals(uri)
                 || "/openapi/v1/payments/hdpay/payout/callback".equals(uri)
                 || "/api/cregis/callbacks/deposit".equals(uri)

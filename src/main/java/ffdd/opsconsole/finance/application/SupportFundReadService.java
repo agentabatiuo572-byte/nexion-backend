@@ -872,8 +872,9 @@ public class SupportFundReadService {
                             .map(row->decimal(row.get("amount"))).reduce(BigDecimal.ZERO,BigDecimal::add);
                     if(settlements.size()==1)capture.withdrawals().accept(new ConfirmedWithdrawal(no,customer,chain,requestedAt,completedAt,
                             gross,fee,networkFee,net,null,evidence,settlements.get(0)));
-                }else if("BANK-VND".equals(chain) && "hdpay".equals(recorded.path("payoutSource").asText())) {
+                }else if("BANK-VND".equals(chain) && Set.of("hdpay","allpay").contains(recorded.path("payoutSource").asText())) {
                     var settlement=verifiedBankSettlement(no,customer,at,gross,recorded.path("providerCid").asText(),
+                            recorded.path("payoutSource").asText().toUpperCase(java.util.Locale.ROOT),
                             bankEvents.getOrDefault(no,List.of()));
                     if(settlement!=null)capture.withdrawals().accept(new ConfirmedWithdrawal(no,customer,chain,requestedAt,completedAt,
                             gross,fee,null,net,settlement.receivedVnd(),evidence,settlement.eventId()));
@@ -911,7 +912,7 @@ public class SupportFundReadService {
     private record VerifiedBankSettlement(BigDecimal receivedVnd,String eventId) { }
 
     private VerifiedBankSettlement verifiedBankSettlement(String no,long customer,LocalDateTime completedAt,BigDecimal gross,
-            String recordedProvider,List<BankSettlementEvent> events) {
+            String recordedProvider,String recordedSource,List<BankSettlementEvent> events) {
         if(events.size()!=1)return null;
         var event=events.get(0);
         String provider=Long.toString(event.providerOrderId());
@@ -923,9 +924,9 @@ public class SupportFundReadService {
         var vnd=payload.path("amount_vnd");
         if(!event.eventId().equals(payload.path("event_id").asText()) || !no.equals(payload.path("withdrawal_id").asText())
                 || !Long.toString(customer).equals(payload.path("user_id").asText())
-                || !"BANK-VND".equals(payload.path("rail").asText()) || !"HDPAY".equals(payload.path("provider").asText())
+                || !"BANK-VND".equals(payload.path("rail").asText()) || !recordedSource.equals(payload.path("provider").asText())
                 || !provider.equals(payload.path("provider_order_id").asText()) || !"CONFIRMED".equals(payload.path("state").asText())
-                || !"HDPAY_PAYOUT_CONFIRMED".equals(payload.path("reason").asText())
+                || !(recordedSource + "_PAYOUT_CONFIRMED").equals(payload.path("reason").asText())
                 || !completedAt.toString().equals(payload.path("confirmed_at").asText()) || !"USDT".equals(payload.path("currency").asText())
                 || !amount.isNumber() || amount.decimalValue().compareTo(gross)!=0 || !vnd.isNumber()
                 || vnd.decimalValue().signum()<=0 || vnd.decimalValue().compareTo(event.quotedVnd())!=0)return null;
