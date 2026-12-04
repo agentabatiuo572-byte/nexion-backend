@@ -735,7 +735,18 @@ SELECT f.id, f.original_nickname, f.target_nickname
     })
   }
   $readerModeSql = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'local/support_fund_reader_replay.sql')
-  $readerMode = & $MySql @mysqlArgs -N -B -e $readerModeSql
+  $walletScale = & $MySql @mysqlArgs -N -B -e "SELECT NUMERIC_SCALE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='nx_user_wallet' AND COLUMN_NAME='usdt_available';"
+  if ($LASTEXITCODE -ne 0) {
+    throw 'Could not inspect the local wallet precision.'
+  }
+  if ($walletScale -eq '8') {
+    $migrations = @($migrations | Where-Object {
+      [IO.Path]::GetFileName($_) -notin '20261011_support_fund_journal.sql', '20261011_support_fund_schema_reader.sql'
+    })
+    $readerMode = 'ARCHIVE'
+  } else {
+    $readerMode = & $MySql @mysqlArgs -N -B -e $readerModeSql
+  }
   if ($LASTEXITCODE -ne 0 -or $readerMode -notin 'ARCHIVE','UPGRADE') {
     throw 'Could not inspect the local support funds reader.'
   }

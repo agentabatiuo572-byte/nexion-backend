@@ -13,7 +13,6 @@ import ffdd.opsconsole.finance.domain.SupportFundAllocation.Event;
 import ffdd.opsconsole.finance.facade.SupportFundJournalFacade;
 import ffdd.opsconsole.finance.mapper.SupportFundJournalMapper;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.Connection;
@@ -393,8 +392,7 @@ public class SupportFundJournalBindingService implements SupportFundJournalFacad
         if (!(value instanceof BigDecimal amount) || (!allowNegative && amount.signum() < 0)
                 || amount.precision() - amount.scale() > 12)
             throw failure("INVALID_FUND_ROW:" + key);
-        try { return amount.setScale(6, RoundingMode.UNNECESSARY); }
-        catch (ArithmeticException ex) { throw failure("INVALID_FUND_ROW:" + key); }
+        return amount;
     }
     private static LocalDateTime time(Map<String,Object> row, String key) {
         Object value = row == null ? null : row.get(key);

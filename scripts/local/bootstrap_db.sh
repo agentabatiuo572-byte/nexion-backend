@@ -27,6 +27,13 @@ cd "$BACKEND"  # migrations `source` repo-relative paths (the .ps1 does Push-Loc
 run_file() { # label path [db]  (schema.sql creates the database, so it passes db="")
   local label=$1 file=$2 db=${3-nexion}
   echo "-> $label"
+  case "${file##*/}" in
+    20261011_support_fund_journal.sql|20261011_support_fund_schema_reader.sql)
+      if [[ "$(mysql_storage -N -B "$db" -e "SELECT NUMERIC_SCALE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='nx_user_wallet' AND COLUMN_NAME='usdt_available';")" == 8 ]]; then
+        return
+      fi
+      ;;
+  esac
   if [[ ${file##*/} == 20261011_support_fund_schema_reader.sql ]]; then
     local mode
     mode=$(mysql_storage -N -B "$db" < "$BACKEND/scripts/local/support_fund_reader_replay.sql")

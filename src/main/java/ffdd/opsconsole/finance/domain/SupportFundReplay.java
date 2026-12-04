@@ -17,10 +17,13 @@ public final class SupportFundReplay {
             // The other three cash buckets remain non-negative.
             if(usdt==null || nex==null || pending==null || risk==null
                     || nex.signum()<0 || pending.signum()<0 || risk.signum()<0
-                    || usdt.stripTrailingZeros().scale()>6 || nex.stripTrailingZeros().scale()>6
-                    || pending.stripTrailingZeros().scale()>6 || risk.stripTrailingZeros().scale()>6)
+                    || usdt.stripTrailingZeros().scale()>8 || nex.stripTrailingZeros().scale()>6
+                    || pending.stripTrailingZeros().scale()>6 || risk.stripTrailingZeros().scale()>8)
                 throw new IllegalArgumentException("Invalid four-bucket cash");
-            usdt=usdt.setScale(6);nex=nex.setScale(6);pending=pending.setScale(6);risk=risk.setScale(6);
+            usdt = usdt.setScale(Math.max(6, usdt.stripTrailingZeros().scale()));
+            nex = nex.setScale(6);
+            pending = pending.setScale(6);
+            risk = risk.setScale(Math.max(6, risk.stripTrailingZeros().scale()));
         }
     }
     public record Stamp(String sourceReference,LocalDateTime succeededAt,String businessZone,int fractionalSecondDigits) {
@@ -169,7 +172,8 @@ public final class SupportFundReplay {
         for(var holding:holdings) {
             require(holding!=null &&holding.account()!=null &&component.contains(holding.account().customerId())
                 &&!holding.account().slot().equals("available") &&holding.amount()!=null &&holding.amount().signum()>=0
-                &&holding.amount().stripTrailingZeros().scale()<=6 &&holding.sourceReference()!=null &&!holding.sourceReference().isBlank()
+                &&holding.amount().stripTrailingZeros().scale()<=("USDT".equals(holding.account().currency()) ? 8 : 6)
+                &&holding.sourceReference()!=null &&!holding.sourceReference().isBlank()
                 &&seenHoldings.add(holding.account()),Gap.SOURCE);
             if(holding.amount().signum()>0)expectedHoldings.put(holding.account(),holding.amount());
         }
