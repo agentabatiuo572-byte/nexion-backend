@@ -130,6 +130,7 @@ nexion:
       auto-forward-poll-ms: ${NEXION_CREGIS_AUTO_FORWARD_POLL_MS:60000}
       callback-source-ips: ${NEXION_CREGIS_CALLBACK_SOURCE_IPS:}
       bsc-rpc-url: ${NEXION_CREGIS_BSC_RPC_URL:}
+      bsc-review-receipt-rpc-url: ${NEXION_CREGIS_BSC_REVIEW_RECEIPT_RPC_URL:https://bsc-dataseed.bnbchain.org}
       ethereum-rpc-url: ${NEXION_CREGIS_ETHEREUM_RPC_URL:}
       ethereum-history-rpc-url: ${NEXION_CREGIS_ETHEREUM_HISTORY_RPC_URL:}
       tron-rpc-url: ${NEXION_CREGIS_TRON_RPC_URL:}
