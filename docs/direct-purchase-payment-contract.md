@@ -117,7 +117,7 @@ The team quota response reports `soldThisMonth`, `usedThisMonth`, `pendingThisMo
 
 ## Refund closeout (BUG-549 phase 2b)
 
-`GET /api/admin/finance/purchase-payment-records/{intentNo}` requires `finance_d1_read` and returns the boolean `refundCloseoutEligible`. It is true when the stored payment has a confirmation time, its stored status is `FUNDS_CONFIRMED` or `MANUAL_REVIEW`, and it has neither a fulfilment receipt nor a refund receipt. This reports eligibility to submit the existing closeout command for verification. The command still checks reconciliation permission, version and external refund proof.
+`GET /api/admin/finance/purchase-payment-records/{intentNo}` requires `finance_d1_read` and returns the boolean `refundCloseoutEligible`. For a supported payment channel, it is true when the payment has a confirmation time, its stored status is `FUNDS_CONFIRMED` or `MANUAL_REVIEW`, and both receipts are absent. AllPay bank payments return `false` in the detail and in new revalidation results. The closeout command checks reconciliation permission, version and external refund proof.
 
 `POST /api/admin/finance/purchase-payment-records/{intentNo}/refund-closeout` requires D1 reconciliation permission, the administrator's `Idempotency-Key`, the current `expectedVersion`, and a 10–300 character `reason`. Use it after finance has completed a refund for a confirmed external payment with no fulfilment receipt. The command verifies the existing refund and records it without initiating a transfer or changing the user's wallet.
 

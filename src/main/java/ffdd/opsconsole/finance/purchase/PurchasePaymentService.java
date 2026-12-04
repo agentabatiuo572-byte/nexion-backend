@@ -124,6 +124,10 @@ public class PurchasePaymentService {
         return AllPayPayInGateway.PROVIDER.equals(row.get("bank_provider"));
     }
 
+    private static boolean allPayBankPayment(Map<String, Object> row) {
+        return "HDPAY_BANK".equals(row.get("payment_method")) && allPayOrder(row);
+    }
+
     private void requirePurchaseBankProvider() {
         if (allPaySelected()) {
             if (!allPay.ready()) throw new BizException(503, "ALLPAY_CONFIGURATION_INCOMPLETE");
@@ -1567,7 +1571,8 @@ public class PurchasePaymentService {
         if (scope != null && !ownership.canReadCustomerOrder(scope, ((Number) row.get("user_id")).longValue()))
             throw new BizException(404, "PURCHASE_PAYMENT_INTENT_NOT_FOUND");
         var result = view(row, true);
-        result.put("refundCloseoutEligible", row.get("refund_receipt_json") == null && isRefundCloseoutCandidate(row));
+        result.put("refundCloseoutEligible", !allPayBankPayment(row) && row.get("refund_receipt_json") == null
+                && isRefundCloseoutCandidate(row));
         return result;
     }
 
@@ -1759,7 +1764,9 @@ public class PurchasePaymentService {
         var arrivals = admin ? db.rows(
                 "SELECT txid,log_index,CAST(amount AS CHAR) amount,block_number,block_hash,confirmations,status FROM nx_purchase_payment_arrival WHERE intent_no=? ORDER BY id",
                 row.get("intent_no")) : List.<Map<String,Object>>of();
-        return view(row, admin, networkOpen, arrivals);
+        var result = view(row, admin, networkOpen, arrivals);
+        if (admin && allPayBankPayment(row)) result.put("refundCloseoutEligible", false);
+        return result;
     }
 
     private Map<String,Object> view(Map<String,Object> row, boolean admin, boolean networkOpen,
