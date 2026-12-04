@@ -70,19 +70,18 @@ class CregisPayoutControlTest {
         return config;
     }
 
-    @Test void ethereumRequiresExplicitTransportApprovalRpcAndIndependentPayoutPermission() {
+    @Test void ethereumWithdrawalRequiresTransportAndAssetWithoutRecentReconciliation() {
         var config=configuredProperties();config.setCallbackSourceIps("18.143.53.174");
         var db=mock(CregisDepositMapper.class);var router=mock(CregisGatewayRouter.class);var gateway=mock(CregisGateway.class);
         when(router.provider()).thenReturn(gateway);
         when(db.provisionGate()).thenReturn(Map.of("state","IDLE","payoutEnabled",1));
-        when(db.unresolvedExposure(88)).thenReturn(BigDecimal.ZERO);when(db.recentCompleteReconcileCount(88)).thenReturn(1);
+        when(db.unresolvedExposure(88)).thenReturn(BigDecimal.ZERO);
         var control=new CregisPayoutControl(config,db,router,mock(BscDepositProof.class));
         assertThat(control.configured(CregisNetwork.ERC20)).isFalse();
         config.setEthereumRpcUrl("https://ethereum.invalid");
         assertThat(control.configured(CregisNetwork.ERC20)).isFalse();
         config.setErc20PayoutEnabled(true);
-        assertThat(control.capability(CregisNetwork.ERC20)).containsEntry("enabled",false).containsEntry("disabledReason","RECONCILIATION_REQUIRED");
-        when(db.recentCompleteReconcileCountForNetwork(CregisNetwork.ERC20,88)).thenReturn(1);
+        assertThat(control.sharedCapability(CregisNetwork.ERC20)).containsEntry("enabled",false).containsEntry("disabledReason","RECONCILIATION_REQUIRED");
         when(gateway.projectCoins()).thenReturn(java.util.List.of(new CregisGateway.Coin(CregisNetwork.ERC20.currency(),"USDT-ERC20","60",CregisNetwork.ERC20.tokenId(),false,true)));
         assertThat(control.capability(CregisNetwork.ERC20)).containsEntry("enabled",false).containsEntry("disabledReason","PAYOUT_ASSET_UNAVAILABLE");
         when(gateway.projectCoins()).thenReturn(java.util.List.of(new CregisGateway.Coin(CregisNetwork.ERC20.currency(),"USDT-ERC20","60",CregisNetwork.ERC20.tokenId(),true,false)));

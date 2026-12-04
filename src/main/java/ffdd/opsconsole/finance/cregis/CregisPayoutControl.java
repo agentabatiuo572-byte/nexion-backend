@@ -30,11 +30,7 @@ public class CregisPayoutControl {
 
     /** The existing reconciliation/risk qualifications apply before reopening any real-money switch. */
     public String recoveryReason() {
-        return recoveryReason(false);
-    }
-
-    private String recoveryReason(boolean withdrawal) {
-        String reason = riskReason(withdrawal);
+        String reason = riskReason();
         if (reason != null) return reason;
         return db.recentCompleteReconcileCount(config.getProjectId()) == 1
                 ? null : "RECONCILIATION_REQUIRED";
@@ -69,7 +65,7 @@ public class CregisPayoutControl {
             Map<String, Object> gate = db.provisionGate();
             reason = gate == null ? "PROVIDER_CAPABILITY_UNAVAILABLE"
                     : !"IDLE".equals(gate.get("state")) ? "RISK_HOLD"
-                    : !on(gate.get("payoutEnabled")) ? "SWITCH_OFF" : recoveryReason(withdrawal);
+                    : !on(gate.get("payoutEnabled")) ? "SWITCH_OFF" : (withdrawal ? riskReason(true) : recoveryReason());
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("configured", configured);
@@ -116,12 +112,14 @@ public class CregisPayoutControl {
     private Map<String,Object> capability(CregisNetwork network, boolean withdrawal) {
         boolean configured = configured(network);
         return capability(network, configured,
-                configured ? (String) capability(withdrawal).get("disabledReason") : "NOT_CONFIGURED");
+                configured ? (String) capability(withdrawal).get("disabledReason") : "NOT_CONFIGURED", withdrawal);
     }
 
-    private Map<String,Object> capability(CregisNetwork network, boolean configured, String reason) {
+    private Map<String,Object> capability(CregisNetwork network, boolean configured, String reason, boolean withdrawal) {
         var result = new LinkedHashMap<String,Object>();
-        if (configured && reason == null && db.recentCompleteReconcileCountForNetwork(network, config.getProjectId()) != 1)
+        if (configured && reason == null && (!withdrawal || network == CregisNetwork.TRC20)
+                && ((withdrawal && db.recentCompleteReconcileCount(config.getProjectId()) != 1)
+                    || db.recentCompleteReconcileCountForNetwork(network, config.getProjectId()) != 1))
             reason = "RECONCILIATION_REQUIRED";
         if (configured && reason == null) {
             try {
@@ -148,7 +146,7 @@ public class CregisPayoutControl {
             boolean configured = configured(network);
             try {
                 return capability(network, configured,
-                        configured ? (String) globalCapability.get("disabledReason") : "NOT_CONFIGURED");
+                        configured ? (String) globalCapability.get("disabledReason") : "NOT_CONFIGURED", true);
             } catch (DataAccessException unavailable) {
                 return Map.<String,Object>of("network", network.network(), "configured", configured, "enabled", false,
                         "disabledReason", "PROVIDER_CAPABILITY_UNAVAILABLE");
