@@ -943,10 +943,12 @@ public class CregisDepositService {
         } catch (IllegalArgumentException invalid) { /* preserve rejected delivery */ }
         boolean ipValid = config.allowsCallbackSourceIp(sourceIp);
         boolean accepted = timestampValid && signatureValid && ipValid && valid(callback, true);
-        if(accepted&&directPurchases!=null&&directPurchases.getObject().observeCregisCallback(callback))return "success";
+        CregisNetwork acceptedNetwork=accepted ? CregisNetwork.fromAsset(String.valueOf(callback.get("chain_id")),String.valueOf(callback.get("token_id"))) : null;
+        BigDecimal acceptedAmount = accepted ? CregisAmount.parsePositive((String) callback.get("amount")) : null;
+        if (accepted && acceptedAmount.scale() <= acceptedNetwork.decimals()
+                && directPurchases != null && directPurchases.getObject().observeCregisCallback(callback)) return "success";
         String reason = accepted ? "OK" : !signatureValid ? "INVALID_SIGNATURE"
                 : !ipValid ? "INVALID_SOURCE_IP" : !timestampValid ? "INVALID_TIMESTAMP" : "INVALID_FIELDS";
-        CregisNetwork acceptedNetwork=accepted ? CregisNetwork.fromAsset(String.valueOf(callback.get("chain_id")),String.valueOf(callback.get("token_id"))) : null;
         String txid = accepted ? acceptedNetwork.normalizeTxid(String.valueOf(callback.get("txid"))) : null;
         String peer = sourceIp != null && sourceIp.length() <= 45
                 && sourceIp.matches("[0-9a-fA-F:.]+") ? sourceIp : null;
@@ -961,7 +963,7 @@ public class CregisDepositService {
             if (accepted) policies.discover(CregisNetwork.fromAsset(String.valueOf(parsed.get("chain_id")),String.valueOf(parsed.get("token_id"))),config.getProjectId(), normalizedTxid);
             db.insertDelivery(sha256(payload), payload, accepted ? ((Number) parsed.get("cid")).longValue() : null,
                     normalizedTxid, accepted ? acceptedNetwork.normalizeAddress(String.valueOf(parsed.get("address"))) : null,
-                    accepted ? CregisAmount.parsePositive((String) parsed.get("amount")) : null,
+                    acceptedAmount,
                     accepted ? 1 : 0, reason, peer, verifiedSignature ? 1 : 0,
                     timestampValid ? 1 : 0, ipValid ? 1 : 0);
         });
@@ -987,10 +989,8 @@ public class CregisDepositService {
                     || network.currencyMatches(String.valueOf(c.get("currency"))))
                 || !network.validAddress(String.valueOf(c.get("address")))
                 || !network.validTxid(String.valueOf(c.get("txid")))
-                || !(c.get("amount") instanceof String amount) || CregisAmount.parsePositive(amount) == null
-                || CregisAmount.parsePositive(amount).scale() > 6
-                || CregisAmount.parsePositive(amount).precision() > 18
-                || CregisAmount.parsePositive(amount).compareTo(new BigDecimal("999999999999.999999")) > 0
+                || !(c.get("amount") instanceof String amount)
+                || !CregisAmount.validReconciliationAmount(network, CregisAmount.parsePositive(amount))
                 || !String.valueOf(c.get("block_height")).matches("[0-9]{1,16}")
                 || !("1".equals(String.valueOf(c.get("status"))) || "2".equals(String.valueOf(c.get("status"))))
                 || !String.valueOf(c.get("nonce")).matches("[A-Za-z0-9]{6}")) return false;
@@ -1253,11 +1253,11 @@ public class CregisDepositService {
             return;
         }
         long cid = trades.get(0).cid();
+        long userId = ((Number) owners.get(0).get("userId")).longValue();
         if (amount.scale() > 6) {
-            holdMatchedPrecision(network, cid, txid, address, amount, proof, observation);
+            holdMatchedPrecision(network, 0, userId, cid, txid, address, amount, proof);
             return;
         }
-        long userId = ((Number) owners.get(0).get("userId")).longValue();
         if (Boolean.TRUE.equals(transactions.execute(ignored ->
                 settleOrHold(network,0, userId, cid, txid, address, amount, proof))))
             db.matchObservation(((Number) observation.get("id")).longValue());
@@ -1269,8 +1269,10 @@ public class CregisDepositService {
         catch (Exception invalid) { throw new IllegalStateException("CREGIS_DELIVERY_INVALID"); }
         if (!valid(c, false)) throw new IllegalStateException("CREGIS_DELIVERY_REVERIFY_FAILED");
         CregisNetwork network=CregisNetwork.fromAsset(String.valueOf(c.get("chain_id")),String.valueOf(c.get("token_id")));
+        BigDecimal amount = CregisAmount.parsePositive((String) c.get("amount"));
+        long cid = ((Number) c.get("cid")).longValue();
+        if (amount.scale() > network.decimals() && finishUnrepresentableDelivery(network, deliveryId, cid)) return;
         if (!"1".equals(String.valueOf(c.get("status")))) {
-            long cid = ((Number) c.get("cid")).longValue();
             List<Map<String, Object>> existing = db.lockEvent(network,config.getProjectId(), cid);
             if (!existing.isEmpty() && "CREDITED".equals(existing.get(0).get("status"))) {
                 creditedIncident(network,Map.of("cid", cid), "PROVIDER_CONFLICT_HOLD");
@@ -1285,8 +1287,6 @@ public class CregisDepositService {
         List<Map<String, Object>> owners = db.addressOwner(config.getProjectId(), network.chainId(), address);
         if (owners.size() != 1) throw new IllegalStateException("CREGIS_ADDRESS_UNATTRIBUTED");
         String txid = network.normalizeTxid(String.valueOf(c.get("txid")));
-        BigDecimal amount = CregisAmount.parsePositive((String) c.get("amount"));
-        long cid = ((Number) c.get("cid")).longValue();
         long blockHeight = Long.parseLong(String.valueOf(c.get("block_height")));
         List<CregisGateway.DepositTrade> trades = router.provider().depositsByTxid(network,txid);
         boolean providerConfirmed = trades.size() == 1 && network.chainId().equals(trades.get(0).chainId()) && network.tokenMatches(trades.get(0).tokenId()) && trades.get(0).cid() == cid
@@ -1319,9 +1319,21 @@ public class CregisDepositService {
         if (proof.blockNumber() <= ((Number) owner.get("allocationBlock")).longValue())
             throw new IllegalStateException("CREGIS_DEPOSIT_BEFORE_ALLOCATION");
         requireAllocationAnchor(network,owner);
-        final String verifiedTxid = txid;
-        transactions.execute(ignored -> settleOrHold(network,deliveryId,
-                ((Number) owner.get("userId")).longValue(), cid, verifiedTxid, address, amount, proof));
+        long userId = ((Number) owner.get("userId")).longValue();
+        if (amount.scale() > 6) {
+            holdMatchedPrecision(network, deliveryId, userId, cid, txid, address, amount, proof);
+            return;
+        }
+        transactions.execute(ignored -> settleOrHold(network, deliveryId, userId, cid, txid, address, amount, proof));
+    }
+
+    private boolean finishUnrepresentableDelivery(CregisNetwork network, long deliveryId, long cid) {
+        return Boolean.TRUE.equals(transactions.execute(ignored -> {
+            if (db.lockProvisionGate() == null) throw new IllegalStateException("CREGIS_DEPOSIT_RISK_GATE_MISSING");
+            // An existing wallet event must still go through the provider and chain conflict checks.
+            if (!db.lockEvent(network, config.getProjectId(), cid).isEmpty()) return false;
+            return db.finishDelivery(deliveryId, "CHAIN_AMOUNT_PRECISION_MISMATCH") == 1;
+        }));
     }
 
     void discoverProviderRow(CregisGateway.DepositRow row) {
@@ -1368,7 +1380,7 @@ public class CregisDepositService {
         String observationStatus = (String) observed.get("status");
         if (row.amount().stripTrailingZeros().scale() > 6
                 && !"MATCHED".equals(observationStatus) && !"CREDITED".equals(observationStatus))
-            return holdMatchedPrecision(network, row.cid(), row.txid(), row.address(), row.amount(), proof, observed);
+            return holdMatchedPrecision(network, 0, ((Number) owner.get("userId")).longValue(), row.cid(), row.txid(), row.address(), row.amount(), proof);
         if (!"PROVIDER_MISSING".equals(observationStatus)
                 && !"MATCHED".equals(observationStatus) && !"CREDITED".equals(observationStatus)) return false;
         if (db.disputedDeliveryCount(row.cid()) != 0) return false;
@@ -1379,17 +1391,38 @@ public class CregisDepositService {
         return handled;
     }
 
-    // The provider and chain agree. Keep the exact amount in the observation until it can be booked.
-    private boolean holdMatchedPrecision(CregisNetwork network, long cid, String txid, String address,
-                                         BigDecimal amount, BscDepositProof.Proof proof, Map<String, Object> observation) {
-        if (proof.confirmations() < policies.snapshot(network, config.getProjectId(), txid).confirmations()) return false;
+    // A verified high-precision callback and a reconciled observation share the same review queue.
+    private boolean holdMatchedPrecision(CregisNetwork network, long deliveryId, long userId, long cid,
+                                         String txid, String address, BigDecimal amount, BscDepositProof.Proof proof) {
+        long projectId = config.getProjectId();
+        if (proof.confirmations() < policies.snapshot(network, projectId, txid).confirmations()) return false;
         return Boolean.TRUE.equals(transactions.execute(ignored -> {
             if (db.lockProvisionGate() == null) throw new IllegalStateException("CREGIS_DEPOSIT_RISK_GATE_MISSING");
             if (db.disputedDeliveryCount(cid) != 0
-                    || hasBlockingPendingDelivery(network, 0, cid, txid, address, amount, proof.blockNumber())) return false;
-            if (db.holdMatchedPrecision(((Number) observation.get("id")).longValue()) == 1) return true;
-            var current = db.observationByLog(network, config.getProjectId(), txid, proof.logIndex());
-            return current != null && "MATCHED_PRECISION_HOLD".equals(current.get("status"));
+                    || hasBlockingPendingDelivery(network, deliveryId, cid, txid, address, amount, proof.blockNumber())) return false;
+            if (!db.lockEvent(network, projectId, cid).isEmpty())
+                return settle(network, deliveryId, userId, cid, txid, address, amount, proof);
+
+            var observation = db.observationByLog(network, projectId, txid, proof.logIndex());
+            String status = "MATCHED_PRECISION_HOLD";
+            if (observation == null) {
+                if (db.insertObservation(network, projectId, txid, proof.logIndex(), address, amount.toPlainString(),
+                        proof.blockNumber(), status) != 1) throw new IllegalStateException("CREGIS_CHAIN_OBSERVATION_INSERT_FAILED");
+            } else {
+                long observationId = ((Number) observation.get("id")).longValue();
+                if (!network.addressEquals(address, (String) observation.get("address"))
+                        || amount.compareTo(new BigDecimal((String) observation.get("rawAmount"))) != 0
+                        || proof.blockNumber() != ((Number) observation.get("blockNumber")).longValue()) {
+                    db.holdChainMismatch(observationId);
+                    db.blockProvisionGateAny();
+                    if (deliveryId > 0) db.finishDelivery(deliveryId, "CHAIN_MISMATCH_HOLD");
+                    return false;
+                }
+                if ("REFUNDED".equals(observation.get("status"))) status = "REFUNDED";
+                else if (!status.equals(observation.get("status")) && db.holdMatchedPrecision(observationId) != 1) return false;
+            }
+            if (deliveryId > 0) db.finishDelivery(deliveryId, status);
+            return true;
         }));
     }
 
