@@ -213,8 +213,8 @@ public class MybatisDeviceOpsRepository implements DeviceOpsRepository {
     }
 
     @Override
-    public boolean canRepairRestoredRecycle(Long deviceId, Long userId) {
-        return mapper.canRepairRestoredRecycle(deviceId, userId);
+    public Optional<E5RestoreState> e5RestoreState(Long deviceId, boolean lock) {
+        return Optional.ofNullable(mapper.e5RestoreState(deviceId, simEnabled, true, lock));
     }
 
     @Override

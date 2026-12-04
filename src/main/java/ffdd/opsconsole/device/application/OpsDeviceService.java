@@ -32,6 +32,7 @@ import ffdd.opsconsole.device.domain.DeviceOrderView;
 import ffdd.opsconsole.device.domain.OrderCloseReason;
 import ffdd.opsconsole.device.domain.OrderRefundReason;
 import ffdd.opsconsole.device.domain.DeviceOpsRepository;
+import ffdd.opsconsole.device.domain.DeviceOpsRepository.E5RestoreState;
 import ffdd.opsconsole.device.domain.DeviceOpsView;
 import ffdd.opsconsole.device.domain.StoreDeviceView;
 import ffdd.opsconsole.device.domain.DevicePhaseView;
@@ -129,6 +130,7 @@ import lombok.extern.slf4j.Slf4j;
 import ffdd.opsconsole.promotion.application.PromotionOrderService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.security.core.Authentication;
@@ -145,7 +147,6 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     private CatalogProductSeriesService catalogSeries;
 
     private static final ObjectMapper E1_AUDIT_JSON = new ObjectMapper();
-    private static final Set<String> RESTORABLE_STATUSES = Set.of("RECYCLED");
     private static final Set<String> SKU_STATUSES = Set.of("on", "off", "pending");
     private static final Set<String> SKU_TIERS = Set.of("Entry", "Pro", "Flagship", "Share");
     private static final Set<String> SKU_LIFECYCLES = Set.of("active", "legacy");
@@ -3561,39 +3562,54 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
 
     @Transactional(rollbackFor = Exception.class)
     public ApiResult<DeviceOpsView> restoreDevice(Long deviceId, String idempotencyKey, DeviceRestoreRequest request) {
+        return restoreDevice(deviceId, idempotencyKey, request, Map.of());
+    }
+
+    private ApiResult<DeviceOpsView> restoreDevice(Long deviceId, String idempotencyKey, DeviceRestoreRequest request,
+            Map<String, Object> approval) {
+        if (!A2ReplayContext.isReplaying() || !StringUtils.hasText(A2ReplayContext.operationId())) {
+            return ApiResult.fail(409, "DEVICE_RESTORE_REQUIRES_A2");
+        }
+        Long expectedUser = longVal(approval, "restoreExpectedUserId");
+        String expectedBefore = str(approval, "restoreExpectedBeforeStatus");
+        String expectedPause = str(approval, "restoreExpectedBeforePauseSource");
+        String expectedAfter = str(approval, "restoreExpectedAfterStatus");
+        String expectedAfterDisplay = str(approval, "restoreExpectedAfterDisplay");
+        if (expectedUser == null || expectedBefore == null || expectedPause == null || expectedAfter == null
+                || expectedAfterDisplay == null) {
+            return ApiResult.fail(409, "DEVICE_RESTORE_APPROVAL_SNAPSHOT_REQUIRED");
+        }
         testCloudAdmission.lock();
-        requireDeviceScope(deviceReadScope(), deviceId);
         ApiResult<DeviceOpsView> guard = requireDeviceCommand(deviceId, idempotencyKey, request);
         if (guard != null) {
             return guard;
         }
-        if (!A2ReplayContext.isReplaying()
-                && lockMapper.countActiveByTarget("E", "device", String.valueOf(deviceId)) > 0) {
-            return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
-        }
+        var scope = deviceReadScope();
         DeviceOpsView device = deviceRepository.findDevice(deviceId).orElse(null);
+        requireDeviceCustomer(scope, device == null ? null : device.userId(), "DEVICE_NOT_FOUND");
         if (device == null) {
             return ApiResult.fail(404, "DEVICE_NOT_FOUND");
         }
-        // Restore accepts a RECYCLED row, but only while it is still this user's device: a trade-in
-        // leaves ownership RECYCLED on the same row, and restoring it would make it operable again.
-        if (!"OWNED".equals(deviceRepository.ownershipStatus(deviceId).orElse(""))) {
-            return ApiResult.fail(409, "DEVICE_OWNERSHIP_NOT_OWNED");
+        if (!expectedUser.equals(device.userId())) {
+            return ApiResult.fail(409, "DEVICE_RESTORE_APPROVAL_STALE");
         }
         if (lockAndCheckPendingSlotReplacement(device)) {
             return ApiResult.fail(409, "DEVICE_SLOT_REPLACEMENT_PENDING");
         }
-        if (!canRestore(device) && !("OFFLINE".equals(device.status()) && device.userId() != null
-                && deviceRepository.canRepairRestoredRecycle(deviceId, device.userId()))) {
-            return ApiResult.fail(
-                    OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(),
-                    OpsErrorCode.INVALID_STATE_TRANSITION.name());
+        E5RestoreState current = readE5RestoreState(deviceId, true);
+        E5RestoreProposalSnapshot snapshot = restoreProposalSnapshot(current);
+        if (!expectedUser.equals(current.userId()) || !expectedBefore.equals(current.beforeStatus())
+                || !expectedBefore.equals(device.status()) || !expectedPause.equals(snapshot.beforePauseSource())
+                || !expectedAfter.equals(snapshot.afterStatus()) || !expectedAfterDisplay.equals(snapshot.afterDisplay())) {
+            return ApiResult.fail(409, "DEVICE_RESTORE_APPROVAL_STALE");
         }
-        if (device.userId() != null && deviceRepository.restoreOccupiesProductionSlot(deviceId)
-                && deviceRepository.countOccupiedSlotsForE5Activation(device.userId()) >= e5MaxDevicesPerUser()) {
+        requireE5Restorable(current);
+        if (deviceRepository.restoreOccupiesProductionSlot(deviceId)
+                && deviceRepository.countOccupiedSlotsForE5Activation(current.userId()) >= e5MaxDevicesPerUser()) {
             return ApiResult.fail(409, "MAX_DEVICES_PER_USER_EXCEEDED");
         }
         testCloudAdmission.requireRestoreCapacity(deviceId);
+        requireE5RestoreCoverage();
         Optional<DeviceOpsView> updated = deviceRepository.restoreDevice(device, LocalDateTime.now(clock));
         if (updated.isEmpty()) {
             return ApiResult.fail(409, "INVALID_STATE_TRANSITION");
@@ -3602,7 +3618,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         audit("E3B_DEVICE_RESTORE", "DEVICE", String.valueOf(deviceId), request.operator(), Map.of(
                 "fromStatus", device.status(),
                 "toStatus", restored.status(),
-                "instanceNo", device.instanceNo(),
+                "instanceNo", snapshot.serialNumber(),
                 "reason", request.reason().trim(),
                 "idempotencyKey", idempotencyKey.trim()));
         return ApiResult.ok(restored);
@@ -3613,13 +3629,81 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
 
 
 
-    private boolean canRestore(DeviceOpsView device) {
-        String status = device.status() == null ? "" : device.status().trim().toUpperCase(Locale.ROOT);
-        // findDevice projects ownership_status=UNBOUND into simState; recycling an already
-        // unbound device leaves raw status RECYCLED while ownership remains UNBOUND.
-        return RESTORABLE_STATUSES.contains(status)
-                && !"UNBOUND".equalsIgnoreCase(device.simState());
+    public E5RestoreProposalSnapshot e5RestoreProposalSnapshot(Long deviceId) {
+        if (deviceId == null || deviceId <= 0) {
+            throw new BizException(422, "DEVICE_ID_REQUIRED");
+        }
+        E5RestoreState current = readE5RestoreState(deviceId, false);
+        requireDeviceCustomer(deviceReadScope(), current.userId(), "DEVICE_NOT_FOUND");
+        requireE5Restorable(current);
+        requireE5RestoreCoverage();
+        return restoreProposalSnapshot(current);
     }
+
+    public boolean canReadE5RestoreProposal(long deviceId, long actorId) {
+        if (!supportOwnership.supportReader(actorId)) return true;
+        var scope = supportOwnership.defaultQueryScopeForActor(actorId);
+        return deviceRepository.findDevice(deviceId)
+                .map(device -> supportOwnership.canReadInScope(scope, device.userId())).orElse(false);
+    }
+
+    private E5RestoreState readE5RestoreState(Long deviceId, boolean lock) {
+        return deviceRepository.e5RestoreState(deviceId, lock)
+                .orElseThrow(() -> new BizException(404, "DEVICE_NOT_FOUND"));
+    }
+
+    private void requireE5Restorable(E5RestoreState state) {
+        // Recycle can leave its old device row behind after ownership has passed to a trade-in.
+        if (state.userId() == null || state.userId() <= 0 || !"OWNED".equals(state.ownershipStatus())) {
+            throw new BizException(409, "DEVICE_OWNERSHIP_NOT_OWNED");
+        }
+        if (!state.restorable()) {
+            throw new BizException(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(),
+                    OpsErrorCode.INVALID_STATE_TRANSITION.name());
+        }
+    }
+
+    private E5RestoreProposalSnapshot restoreProposalSnapshot(E5RestoreState state) {
+        String pause = normalizeExact(state.beforePauseReason());
+        if (state.opsPaused()) {
+            String opsPause = "运营暂停 " + normalizeExact(state.opsPauseReason());
+            pause = pause.isEmpty() ? opsPause.trim() : (pause + " · " + opsPause).trim();
+        }
+        String before = "RECYCLED".equals(state.beforeStatus()) ? "已回收" : "离线";
+        if (!pause.isEmpty()) before += "（" + pause + "）";
+        String after;
+        if (!state.activated()) {
+            after = "待激活";
+        } else if (state.opsPaused() || StringUtils.hasText(state.afterPauseReason())) {
+            after = "已激活，保留暂停";
+        } else if (state.hardware() && "ACTIVE".equals(state.afterStatus())) {
+            after = "已激活，恢复派单";
+        } else {
+            after = "已激活，等待上线";
+        }
+        return new E5RestoreProposalSnapshot(state.deviceId(), state.userId(), state.userNo(),
+                Objects.toString(state.instanceNo(), ""), state.name(), state.beforeStatus(), pause,
+                state.afterStatus(), before, after);
+    }
+
+    private void requireE5RestoreCoverage() {
+        TreasuryCoverageSnapshot coverage;
+        try {
+            coverage = coverageFacade.snapshotIsolated();
+        } catch (DataAccessException | CannotCreateTransactionException unavailable) {
+            throw new BizException(503, OpsErrorCode.COVERAGE_UNAVAILABLE.name());
+        }
+        if (e2CoverageUnavailable(coverage) || coverage.redlinePct().signum() <= 0) {
+            throw new BizException(503, OpsErrorCode.COVERAGE_UNAVAILABLE.name());
+        }
+        if (coverage.redlineBreached()) {
+            throw new BizException(409, OpsErrorCode.COVERAGE_BELOW_REDLINE.name());
+        }
+    }
+
+    public record E5RestoreProposalSnapshot(Long deviceId, Long userId, String userNo, String serialNumber,
+            String name, String beforeStatus, String beforePauseSource, String afterStatus,
+            String beforeDisplay, String afterDisplay) { }
 
     private ApiResult<Map<String, Object>> requireCommand(String idempotencyKey, String reason) {
         if (!StringUtils.hasText(idempotencyKey)) {
@@ -6249,6 +6333,9 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     @Override
     public ApiResult<Void> validateReplayPermission(AuditReplayCommand cmd) {
         Map<String, Object> params = cmd.params() == null ? Map.of() : cmd.params();
+        if ("e3_restore".equals(cmd.op()) && !hasAuthority("device_e5_write")) {
+            return ApiResult.fail(403, "A2_BUSINESS_PERMISSION_DENIED:device_e5_write");
+        }
         if ("e6_compute_config".equals(cmd.op())) {
             String key = str(params, "paramKey");
             if (!key.startsWith(PhoneReplacementPolicyPublicationService.PREFIX) && !ComputeConfigRegistry.isComputeParamKey(key))
@@ -6479,7 +6566,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
             }
             case "e3_restore" -> {
                 DeviceRestoreRequest req = new DeviceRestoreRequest(reason, operator);
-                return restoreDevice(longVal(p, "deviceId"), idem, req);
+                return restoreDevice(longVal(p, "deviceId"), idem, req, p);
             }
             case "e5_device_activate" -> {
                 return activateE5Device(longVal(p, "deviceId"), false, idem,

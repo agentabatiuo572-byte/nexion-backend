@@ -1,6 +1,7 @@
 package ffdd.opsconsole.device.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import ffdd.opsconsole.device.domain.DeviceOpsRepository.E5RestoreState;
 import ffdd.opsconsole.device.domain.DeviceOpsView;
 import ffdd.opsconsole.device.infrastructure.UserDeviceEntity;
 import java.math.BigDecimal;
@@ -519,29 +520,49 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
              LEFT JOIN nx_simulated_device_runtime sim ON sim.user_device_id = d.id
             """;
 
+    String RESTORE_STATUS = " CASE WHEN d.activated_at IS NULL"
+            + " OR (NULLIF(TRIM(r.paused_reason), '') IS NOT NULL AND NOT " + RECYCLE_PAUSE + ")"
+            + " THEN 'OFFLINE' ELSE " + E5_ACTIVATION_STATUS + " END ";
+    String RESTORE_PAUSE_REASON = """
+             CASE WHEN NULLIF(TRIM(r.paused_reason), '') IS NULL THEN NULL
+                  WHEN UPPER(TRIM(r.paused_reason)) IN ('UNBIND', 'DEACTIVATE') THEN NULL
+                  WHEN #{restoringRecycle} AND """ + ACTIVATED_HARDWARE + " AND " + RECYCLE_PAUSE + """
+                    THEN NULL
+                  ELSE r.paused_reason END
+            """;
+    String RESTORABLE_DEVICE = " (d.status = 'RECYCLED' OR (" + HISTORICAL_RECYCLE + ")) ";
+
     @Select("""
-            SELECT EXISTS(SELECT 1 FROM nx_user_device d
+            <script>
+            SELECT d.id AS deviceId, d.user_id AS userId,
+                   CONCAT('U', LPAD(d.user_id, GREATEST(8, LENGTH(CAST(d.user_id AS CHAR))), '0')) AS userNo,
+                   d.instance_no AS instanceNo, d.name, d.status AS beforeStatus,
+                   UPPER(d.ownership_status) AS ownershipStatus, r.paused_reason AS beforePauseReason,
+                   COALESCE(r.ops_paused, 0) AS opsPaused, r.ops_pause_reason AS opsPauseReason,
+            """ + RESTORE_STATUS + " AS afterStatus, " + RESTORE_PAUSE_REASON + " AS afterPauseReason, " + """
+                   d.activated_at IS NOT NULL AS activated,
+                   COALESCE(NOT """ + PHONE_IDENTITY + " , 0) AS hardware, "
+            + "COALESCE(" + RESTORABLE_DEVICE + ", 0) AS restorable " + """
+              FROM nx_user_device d
             """ + RESTORE_JOINS + """
-             WHERE d.id = #{deviceId} AND d.user_id = #{userId} AND d.is_deleted = 0
-               AND d.ownership_status = 'OWNED' AND""" + " " + HISTORICAL_RECYCLE + " FOR SHARE)")
-    boolean canRepairRestoredRecycle(@Param("deviceId") Long deviceId, @Param("userId") Long userId);
+             WHERE d.id = #{deviceId} AND d.is_deleted = 0
+             <if test="lock">FOR UPDATE</if>
+            </script>
+            """)
+    E5RestoreState e5RestoreState(@Param("deviceId") Long deviceId, @Param("simEnabled") boolean simEnabled,
+                                  @Param("restoringRecycle") boolean restoringRecycle, @Param("lock") boolean lock);
 
     @Update("""
             UPDATE nx_user_device d
             """ + RESTORE_JOINS + """
-               SET d.status = CASE WHEN d.activated_at IS NULL
-                                     OR (NULLIF(TRIM(r.paused_reason), '') IS NOT NULL
-                                         AND NOT """ + RECYCLE_PAUSE + """
-                                     ) THEN 'OFFLINE'
-                                   ELSE """ + E5_ACTIVATION_STATUS + """
-                              END,
-                   d.pending_deactivate = 0,
+               SET d.status = """ + RESTORE_STATUS + """
+                   , d.pending_deactivate = 0,
                    d.deactivated_at = NULL,
                    d.last_seen_at = #{restoredAt},
                    d.updated_at = NOW()
              WHERE d.id = #{deviceId} AND d.user_id = #{userId} AND d.is_deleted = 0
                AND d.ownership_status = 'OWNED' AND d.status = #{expectedStatus}
-               AND (d.status = 'RECYCLED' OR (""" + HISTORICAL_RECYCLE + "))")
+               AND """ + RESTORABLE_DEVICE)
     int restoreDevice(@Param("deviceId") Long deviceId, @Param("userId") Long userId,
                       @Param("expectedStatus") String expectedStatus, @Param("restoredAt") LocalDateTime restoredAt,
                       @Param("simEnabled") boolean simEnabled);
@@ -565,13 +586,8 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
             UPDATE nx_user_device_runtime r
               JOIN nx_user_device d ON d.id = r.user_device_id
                SET r.online_status = 'OFFLINE',
-                   r.paused_reason = CASE
-                     WHEN NULLIF(TRIM(r.paused_reason), '') IS NULL THEN NULL
-                     WHEN UPPER(TRIM(r.paused_reason)) IN ('UNBIND', 'DEACTIVATE') THEN NULL
-                     WHEN #{restoringRecycle} AND """ + ACTIVATED_HARDWARE + " AND " + RECYCLE_PAUSE + """
-                       THEN NULL
-                     ELSE r.paused_reason END,
-                   r.heartbeat_at = #{restoredAt},
+                   r.paused_reason = """ + RESTORE_PAUSE_REASON + """
+                   , r.heartbeat_at = #{restoredAt},
                    r.updated_at = NOW()
              WHERE r.user_device_id = #{deviceId} AND r.is_deleted = 0
             """)

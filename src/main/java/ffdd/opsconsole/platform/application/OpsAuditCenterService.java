@@ -227,6 +227,13 @@ public class OpsAuditCenterService {
     private boolean canReadOriginalKeyProposal(AuditOperationTicketEntity ticket, AuditReplayCommand command,
             A2AccessPolicy.OriginalKeyReader reader) {
         if (replayBusinessPermissionGuard.isScopedD1D2Replay(command, reader.actorId())) return false;
+        if (AuditReplayBusinessPermissionGuard.isE5Restore(command)) {
+            var target = AuditReplayBusinessPermissionGuard.e5RestoreTarget(command);
+            var grants = reader.grants();
+            return target != null && "E".equals(ticket.getSourceDomain()) && grants.contains("device_e5_write")
+                    && (grants.contains("platform_a2_proposal_create") || grants.contains("platform_a2_write"))
+                    && devices.canReadE5RestoreProposal(Long.parseLong(target.id()), reader.actorId());
+        }
         if (SponsorChangeService.supports(command)) {
             return sponsorChanges.canView() || (reader.grants().contains("platform_a2_read")
                     && accessPolicy.canAccessTicket(ticket, reader.actorId()));
@@ -438,11 +445,12 @@ public class OpsAuditCenterService {
         String roleGate;
         String reason;
         String sourceDomain;
+        boolean e5Restore = AuditReplayBusinessPermissionGuard.isE5Restore(request.command());
         try {
-            operationType = normalizeOperationType(request.type());
-            action = normalizeLimitedText(request.action(), "ACTION_REQUIRED", 160);
-            objectText = normalizeLimitedText(request.obj(), "OBJECT_REQUIRED", 255);
-            boolean serverReview = isSkuReviewCommand(request.command()) || isHostingCenterCommand(request.command());
+            operationType = e5Restore ? "fund" : normalizeOperationType(request.type());
+            action = e5Restore ? "撤销回收" : normalizeLimitedText(request.action(), "ACTION_REQUIRED", 160);
+            objectText = e5Restore ? "—" : normalizeLimitedText(request.obj(), "OBJECT_REQUIRED", 255);
+            boolean serverReview = e5Restore || isSkuReviewCommand(request.command()) || isHostingCenterCommand(request.command());
             beforeValue = serverReview ? "完整旧值" : normalizeOptionalText(request.beforeValue(), "—", 128);
             afterValue = serverReview ? "完整新值" : normalizeOptionalText(request.afterValue(), "—", 128);
             operator = normalizeLimitedText(authenticatedOperator, "OPERATOR_REQUIRED", 128);
@@ -533,7 +541,7 @@ public class OpsAuditCenterService {
             boolean e1CatalogChange = AuditReplayBusinessPermissionGuard.isE1CatalogChangeOperation(command);
             boolean superAdminProposal = j1Restore || "A1".equals(descriptor.sourceDomain())
                     || superAdminProposalCommand(command) || A4RegistryApproval.supports(command)
-                    || AuditReplayBusinessPermissionGuard.isE4Refund(command);
+                    || AuditReplayBusinessPermissionGuard.isE4Refund(command) || e5Restore;
             ticket.setAction(descriptor.action());
             String descriptorObjectId = descriptor.objectId();
             if ("F".equalsIgnoreCase(command.domain()) && "f_config_batch".equalsIgnoreCase(command.op())
@@ -545,7 +553,7 @@ public class OpsAuditCenterService {
             ticket.setAfterValue(H4GrowthApproval.supports(command) ? "H4 proposed configuration: " + command.op() : descriptor.afterValue());
             if (j1Restore) {
                 ticket.setOperatorRole(normalizeOptionalText(accessPolicy.current().roleCode(), "运营员", 32));
-            } else if (AuditReplayBusinessPermissionGuard.isE4Refund(command)) {
+            } else if (AuditReplayBusinessPermissionGuard.isE4Refund(command) || e5Restore) {
                 ticket.setOperatorRole(accessPolicy.authenticatedOperatorRoleLabel());
             } else if (H7VoucherDisposition.isOperation(command)) {
                 ticket.setOperatorRole(accessPolicy.authenticatedOperatorRoleLabel());
@@ -1201,6 +1209,8 @@ public class OpsAuditCenterService {
             boolean decision = "APPROVE".equals(verb) || "REJECT".equals(verb);
             boolean catalogProposal = proposal && request instanceof AuditOperationProposalRequest value
                     && G4CatalogApproval.supports(value.command());
+            boolean restoreProposal = proposal && request instanceof AuditOperationProposalRequest value
+                    && AuditReplayBusinessPermissionGuard.isE5Restore(value.command());
             boolean catalogReceipt = catalogProposal;
             String operationId = separator < 0 ? null : operation.substring(separator + 1).trim().toUpperCase(Locale.ROOT);
             if (request instanceof AuditOperationProposalRequest value
@@ -1261,7 +1271,7 @@ public class OpsAuditCenterService {
                 }
             }
             if (recovery.status() == AdminIdempotencyService.RecoveryStatus.SUCCEEDED) {
-                if (catalogProposal) return proposalByIdempotencyKey(idempotencyKey);
+                if (catalogProposal || restoreProposal) return proposalByIdempotencyKey(idempotencyKey);
                 if (request instanceof AuditOperationProposalRequest proposed)
                     devices.requireScopedCommandTarget(proposed.command(), actorId);
                 if (proposal && !Objects.equals(recovery.response().id(),
@@ -1322,7 +1332,7 @@ public class OpsAuditCenterService {
                             this::approvalRollbackFinalizer)
                     : idempotencyService.executeOwned(A2_COMMAND, idempotencyKey, requestHash,
                             AuditOperationTicket.class, actorId, originAuthority, originTargets, () -> requireSuccess(action.get()));
-            if (catalogProposal || (proposal && receipt.v8PromotionSnapshot() != null)) {
+            if (catalogProposal || restoreProposal || (proposal && receipt.v8PromotionSnapshot() != null)) {
                 return proposalByIdempotencyKey(idempotencyKey);
             }
             if (createDraft != null) return ticketReceipt(receipt, actorId, verb, operationId);
@@ -1526,6 +1536,19 @@ public class OpsAuditCenterService {
     }
 
     private ApiResult<Void> approvalIntegrity(AuditOperationTicketEntity ticket, AuditReplayCommand cmd, Long actorId) {
+        if (AuditReplayBusinessPermissionGuard.isE5Restore(cmd)) {
+            if (cmd.params() == null || !cmd.params().containsKey("restoreExpectedUserId")) {
+                return ApiResult.fail(409, "DEVICE_RESTORE_APPROVAL_SNAPSHOT_REQUIRED");
+            }
+            var target = AuditReplayBusinessPermissionGuard.e5RestoreTarget(cmd);
+            var locks = lockMapper.selectActiveByTicketId(ticket.getOperationId());
+            if (target == null || !target.id().equals(ticket.getObjectText()) || !"E".equals(ticket.getSourceDomain())
+                    || !"fund".equals(ticket.getOperationType()) || !isTrue(ticket.getAmplifies())
+                    || locks.size() != 1 || !target.equals(new AuditLockTarget(locks.get(0).getTargetDomain(),
+                            locks.get(0).getTargetType(), locks.get(0).getTargetId()))) {
+                return ApiResult.fail(403, "A2_BUSINESS_CONTEXT_MISMATCH");
+            }
+        }
         if (SponsorChangeService.supports(cmd)) {
             String subject = Objects.toString(cmd.params().get("subjectUserNo"), "");
             String target = Objects.toString(cmd.params().get("newSponsorUserNo"), "");
@@ -2107,6 +2130,7 @@ public class OpsAuditCenterService {
             if (skuId != null) detail.put(RESULT_SKU_ID, skuId);
         }
         detail.put("domain", TreasuryThresholdApproval.supports(command) || E2TaskPricingApproval.supports(command)
+                || AuditReplayBusinessPermissionGuard.isE5Restore(command)
                 || LearningCourseActivationApproval.supports(command) || OpsI18nLearningService.isCourseRewardAdjustment(command)
                 || OpsI18nLearningService.isCourseRewardRangeAdjustment(command) || TeamFundApproval.supports(command) || HardwareQuotaApproval.supports(command)
                 || G3MarketApproval.supports(command) || H8RewardParamApproval.supports(command)
@@ -2536,6 +2560,7 @@ public class OpsAuditCenterService {
                 reason,
                 status(row.getStatus()), phoneCalibrationProposal(command),
                 OpsKillSwitchService.RESTORE_OPERATION.equals(metadata.operationCode()) && isTrue(row.getAmplifies())
+                        || AuditReplayBusinessPermissionGuard.isE5Restore(command)
                         || H5GrowthApproval.isEarnMilestoneCreate(command)
                         || command != null && "K".equals(command.domain())
                             && ("k1_cluster_release".equals(command.op()) || "k1_cluster_cleared".equals(command.op()))

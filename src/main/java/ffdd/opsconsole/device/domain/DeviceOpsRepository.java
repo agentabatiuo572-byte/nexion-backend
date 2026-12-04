@@ -44,9 +44,14 @@ public interface DeviceOpsRepository {
 
     Optional<DeviceOpsView> restoreDevice(DeviceOpsView device, LocalDateTime restoredAt);
 
-    default boolean canRepairRestoredRecycle(Long deviceId, Long userId) {
-        return false;
+    default Optional<E5RestoreState> e5RestoreState(Long deviceId, boolean lock) {
+        return Optional.empty();
     }
+
+    record E5RestoreState(Long deviceId, Long userId, String userNo, String instanceNo, String name,
+                          String beforeStatus, String ownershipStatus, String beforePauseReason,
+                          boolean opsPaused, String opsPauseReason, String afterStatus, String afterPauseReason,
+                          boolean activated, boolean hardware, boolean restorable) { }
 
     /** FALSE/empty when the row is missing; the caller decides the refusal. */
     default Optional<String> ownershipStatus(Long deviceId) {

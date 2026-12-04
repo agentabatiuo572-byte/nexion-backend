@@ -89,6 +89,8 @@ public class AuditReplayBusinessPermissionGuard {
     static final String J4_PLAYBOOK_SNAPSHOT_CHANGED = "J4_PLAYBOOK_SNAPSHOT_CHANGED";
     private static final String J4_EXECUTE_AUTHORITY = "emergency_j4_playbook_execute";
     private static final String E1_WRITE_AUTHORITY = "device_e1_write";
+    private static final String E5_RESTORE_OPERATION = "e3_restore";
+    private static final String E5_RESTORE_AUTHORITY = "device_e5_write";
     private static final Set<String> E1_RELEASE_RULE_OPERATIONS = Set.of(
             "e1_phase_create", "e1_phase_patch", "e1_phase_archive", "e1_gate_create", "e1_gate_patch",
             "e1_gate_archive", "e1_gate_field", "e1_bundle_discount", "e1_early_access_update");
@@ -307,6 +309,16 @@ public class AuditReplayBusinessPermissionGuard {
 
     static boolean isE4Refund(AuditReplayCommand command) {
         return command != null && "E".equals(command.domain()) && "e4_order_refund".equals(command.op());
+    }
+
+    static boolean isE5Restore(AuditReplayCommand command) {
+        return command != null && "E".equalsIgnoreCase(Objects.toString(command.domain(), "").trim())
+                && E5_RESTORE_OPERATION.equalsIgnoreCase(Objects.toString(command.op(), "").trim());
+    }
+
+    static AuditLockTarget e5RestoreTarget(AuditReplayCommand command) {
+        String id = command.params() == null ? "" : positiveIdentifier(command.params().get("deviceId"));
+        return id.isEmpty() ? null : new AuditLockTarget("E", "device", id);
     }
 
     static boolean isE1ReleaseRuleOperation(AuditReplayCommand command) {
@@ -726,6 +738,7 @@ public class AuditReplayBusinessPermissionGuard {
     ApiResult<AuditReplayCommand> bindProposalCommand(AuditOperationProposalRequest request) {
         AuditReplayCommand command = request.command();
         if (SponsorChangeService.supports(command)) return ApiResult.ok(command);
+        if (isE5Restore(command)) return bindE5RestoreProposal(request, command);
         if (isSponsorChangeTarget(request.target()) || request.targets() != null
                 && request.targets().stream().anyMatch(AuditReplayBusinessPermissionGuard::isSponsorChangeTarget)) {
             return ApiResult.fail(422, "A2_TARGET_MISMATCH");
@@ -790,6 +803,34 @@ public class AuditReplayBusinessPermissionGuard {
             return ApiResult.fail(403, "A2_BUSINESS_CONTEXT_MISMATCH");
         }
         return ApiResult.ok(learningCourseActivationApproval.prepare(request, A2ReplayContext.authenticatedAdminId()));
+    }
+
+    private ApiResult<AuditReplayCommand> bindE5RestoreProposal(AuditOperationProposalRequest request,
+                                                               AuditReplayCommand command) {
+        if (!hasAuthority(E5_RESTORE_AUTHORITY)) {
+            return ApiResult.fail(403, "A2_BUSINESS_PERMISSION_DENIED:" + E5_RESTORE_AUTHORITY);
+        }
+        AuditLockTarget target = e5RestoreTarget(command);
+        if (target == null) return ApiResult.fail(422, "DEVICE_ID_REQUIRED");
+        if ((request.target() != null && !target.equals(request.target()))
+                || (request.targets() != null && !request.targets().isEmpty())) {
+            return ApiResult.fail(403, "A2_BUSINESS_CONTEXT_MISMATCH");
+        }
+        try {
+            var snapshot = devices.e5RestoreProposalSnapshot(Long.valueOf(target.id()));
+            String owner = Objects.toString(snapshot.userNo(), String.valueOf(snapshot.userId()));
+            Map<String, Object> params = Map.of(
+                    "deviceId", snapshot.deviceId(), "restoreExpectedUserId", snapshot.userId(),
+                    "restoreExpectedBeforeStatus", snapshot.beforeStatus(),
+                    "restoreExpectedBeforePauseSource", snapshot.beforePauseSource(),
+                    "restoreExpectedAfterStatus", snapshot.afterStatus(),
+                    "restoreExpectedAfterDisplay", snapshot.afterDisplay(),
+                    "restoreBeforeDisplay", "用户 " + owner + " · " + snapshot.beforeDisplay(),
+                    "restoreSerialNumber", Objects.toString(snapshot.serialNumber(), target.id()));
+            return ApiResult.ok(new AuditReplayCommand("E", E5_RESTORE_OPERATION, params));
+        } catch (ffdd.opsconsole.shared.exception.BizException invalid) {
+            return ApiResult.fail(invalid.getCode(), invalid.getMessage());
+        }
     }
 
     private static boolean isCourseRewardRangeTarget(AuditLockTarget target) {
@@ -1423,6 +1464,7 @@ public class AuditReplayBusinessPermissionGuard {
     ApiResult<DelegatedProposalDescriptor> validateProposalContext(
             AuditOperationProposalRequest request, AuditReplayCommand boundCommand) {
         if (SponsorChangeService.supports(boundCommand)) return ApiResult.ok(null);
+        if (isE5Restore(boundCommand)) return ApiResult.ok(e5RestoreDescriptor(boundCommand.params()));
         if (isVRankOverride(boundCommand)) {
             if (delegatedProposal()) {
                 return ApiResult.fail(403, "A2_BUSINESS_CONTEXT_UNMAPPED");
@@ -1566,6 +1608,11 @@ public class AuditReplayBusinessPermissionGuard {
 
     public ApiResult<DelegatedProposalDescriptor> validateProposalContext(
             AuditOperationProposalRequest request) {
+        if (request != null && isE5Restore(request.command())) {
+            var bound = bindE5RestoreProposal(request, request.command());
+            return bound.getCode() == 0 ? validateProposalContext(request, bound.getData())
+                    : ApiResult.fail(bound.getCode(), bound.getMessage());
+        }
         return validateRequestContext(request, request == null ? null : request.command());
     }
 
@@ -2313,6 +2360,7 @@ public class AuditReplayBusinessPermissionGuard {
             case "e1_legacy_unknown_zero_credit_cancel" -> legacyUnknownDescriptor(params);
             case "e3_config" -> e3ConfigDescriptor(params);
             case "e3_config_batch" -> e3ConfigBatchDescriptor(params);
+            case E5_RESTORE_OPERATION -> e5RestoreDescriptor(params);
             case "e5_device_force_activate" -> deviceDescriptor(
                     "强制激活设备", deviceId, "e5_device_force_activate");
             case "e5_device_unbind" -> deviceDescriptor(
@@ -2603,6 +2651,15 @@ public class AuditReplayBusinessPermissionGuard {
                 new AuditLockTarget("E", "device", deviceId));
     }
 
+    private DelegatedProposalDescriptor e5RestoreDescriptor(Map<String, Object> params) {
+        String deviceId = positiveIdentifier(params.get("deviceId"));
+        if (deviceId.isEmpty()) return null;
+        String serial = value(params, "restoreSerialNumber");
+        return new DelegatedProposalDescriptor("撤销回收 · " + (serial.isBlank() ? deviceId : serial), deviceId,
+                value(params, "restoreBeforeDisplay"), value(params, "restoreExpectedAfterDisplay"), "E5", "fund", true,
+                new AuditLockTarget("E", "device", deviceId));
+    }
+
     private DelegatedProposalDescriptor delegatedC2Descriptor(String operation, Map<String, Object> params) {
         return switch (operation) {
             case "c2_account_freeze" -> userStatusDescriptor(params, "冻结账户", "FROZEN", false);
@@ -2698,7 +2755,7 @@ public class AuditReplayBusinessPermissionGuard {
             &&Set.of("DEVICE","USDT","UVT").contains(value(p,"asset"));
     }
 
-    private String positiveIdentifier(Object value) {
+    private static String positiveIdentifier(Object value) {
         String identifier = value == null ? "" : String.valueOf(value).trim();
         try {
             long parsed = Long.parseLong(identifier);
@@ -2836,7 +2893,7 @@ public class AuditReplayBusinessPermissionGuard {
             case "E" -> switch (operation) {
                 case HostingCenterService.OPERATION, CatalogProductSeriesService.OPERATION, "e1_sku_create", "e1_sku_update", "e1_sku_status", "e1_sku_delete", "e1_phone_task_policy" -> E1_WRITE_AUTHORITY;
                 case "e2_task_create", "e2_task_update", "e2_task_price", "e2_task_status", "e2_task_delete" -> "device_e2_write";
-                case "e1_legacy_unknown_zero_credit_cancel" -> "device_e5_write";
+                case E5_RESTORE_OPERATION, "e1_legacy_unknown_zero_credit_cancel" -> E5_RESTORE_AUTHORITY;
                 case "e3_config", "e3_config_batch" -> "device_e3_write";
                 case "e4_order_refund" -> E4_REFUND_AUTHORITY;
                 case "e4_order_cancel", "e4_order_terminal", "e4_order_state" -> "device_e4_write";
@@ -2896,6 +2953,7 @@ public class AuditReplayBusinessPermissionGuard {
         }
         return switch (operation) {
             case "e3_config", "e3_config_batch" -> "device_e3_read";
+            case E5_RESTORE_OPERATION -> E5_RESTORE_AUTHORITY;
             case "e6_compute_config", "e6_compute_config_batch", "e6_phone_calibration", "e6_onboarding_yield_sku" -> "device_e6_read";
             default -> null;
         };
