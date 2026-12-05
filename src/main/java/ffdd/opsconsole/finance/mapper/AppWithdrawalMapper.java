@@ -392,7 +392,7 @@ public interface AppWithdrawalMapper {
     Map<String, Object> userWithdrawal(@Param("userId") Long userId,
                                        @Param("withdrawalNo") String withdrawalNo);
 
-    String WITHDRAWAL_REFUND_ROUNDS = """
+    String WITHDRAWAL_REFUND_ORDER_KEYS = """
             <script>
             WITH refund_order_keys AS (
                 SELECT w.withdrawal_no,w.user_id,w.amount,w.d2_nex_burned,w.d2_net_receive,
@@ -401,8 +401,9 @@ public interface AppWithdrawalMapper {
                        AS review_key
                   FROM nx_withdrawal_order w
                  WHERE w.user_id=#{userId} AND w.is_deleted=0 AND w.asset='USDT' AND w.amount>0
-                   AND w.withdrawal_no IN
-            """ + WithdrawalPayoutMapper.WITHDRAWAL_NOS + """
+            """;
+
+    String WITHDRAWAL_REFUND_ROUND_ROWS = """
             ), refund_rounds AS (
                 SELECT k.*,1 payout_attempt_no,NULL provider_cid,
                        k.withdrawal_no round_key,k.review_key review_body
@@ -422,8 +423,10 @@ public interface AppWithdrawalMapper {
             )
             """;
 
-    /** Use the later credit time when both assets were returned. */
-    @Select(WITHDRAWAL_REFUND_ROUNDS + """
+    String WITHDRAWAL_REFUND_ROUNDS = WITHDRAWAL_REFUND_ORDER_KEYS + " AND w.withdrawal_no IN "
+            + WithdrawalPayoutMapper.WITHDRAWAL_NOS + WITHDRAWAL_REFUND_ROUND_ROWS;
+
+    String WITHDRAWAL_REFUND_LEDGER_KEYS = """
             , refund_orders AS (
                 SELECT k.*,
                        CONCAT(k.round_key,':PAYOUT:USDT:REFUND') payout_usdt_key,
@@ -432,6 +435,10 @@ public interface AppWithdrawalMapper {
                        CONCAT('D2-NEX-REFUND-',IF(CHAR_LENGTH(k.review_body)>82,SHA2(k.review_body,256),k.review_body)) review_uvt_key
                   FROM refund_rounds k
             )
+            """;
+
+    /** Use the later credit time when both assets were returned. */
+    @Select(WITHDRAWAL_REFUND_ROUNDS + WITHDRAWAL_REFUND_LEDGER_KEYS + """
             SELECT w.withdrawal_no withdrawalNo,w.payout_attempt_no payoutAttemptNo,
                    COALESCE(payout_usdt.amount,review_usdt.amount) usdtRefunded,
                    CAST(COALESCE(payout_uvt.amount,review_uvt.amount,0) AS DECIMAL(18,6)) nexRefunded,

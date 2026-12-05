@@ -62,6 +62,49 @@ public interface AppWalletBillsMapper extends BaseMapper<Object> {
 
     record PurchaseRefundOrder(String intentNo, String orderNo) { }
 
+    /** Match manual refunds and ambiguous legacy keys against the same rounds as payout refund history. */
+    @Select(AppWithdrawalMapper.WITHDRAWAL_REFUND_ORDER_KEYS + AppWithdrawalMapper.WITHDRAWAL_REFUND_ROUND_ROWS
+            + AppWithdrawalMapper.WITHDRAWAL_REFUND_LEDGER_KEYS + """
+            , wallet_keys AS (
+                SELECT w.user_id,w.payout_attempt_no,k.biz_type,k.direction,k.asset,k.suffix,
+                       CASE k.biz_type
+                           WHEN 'WITHDRAW_REFUND' THEN w.review_usdt_key
+                           WHEN 'WITHDRAW_FEE_OFFSET_REFUND' THEN w.review_uvt_key
+                           ELSE CONCAT(w.round_key,k.suffix) END AS biz_no,
+                       CASE k.biz_type
+                           WHEN 'WITHDRAW_REFUND' THEN w.amount
+                           WHEN 'WITHDRAW_FEE_OFFSET_REFUND' THEN w.d2_nex_burned END AS manual_amount
+                  FROM refund_orders w
+                 CROSS JOIN (
+                     SELECT 'WITHDRAW_NET_PRINCIPAL' biz_type,'OUT' direction,'USDT' asset,':USDT:PRINCIPAL' suffix
+                     UNION ALL SELECT 'WITHDRAW_NETWORK_FEE','OUT','USDT',':USDT:NETWORK_FEE'
+                     UNION ALL SELECT 'WITHDRAW_PENALTY_FEE','OUT','USDT',':USDT:PENALTY_FEE'
+                     UNION ALL SELECT 'WITHDRAW_BANK_FEE','OUT','USDT',':USDT:BANK_FEE'
+                     UNION ALL SELECT 'WITHDRAW_FEE_OFFSET','OUT','UVT',':NEX:OFFSET'
+                     UNION ALL SELECT 'WITHDRAW_PAYOUT_REFUND','IN','USDT',':PAYOUT:USDT:REFUND'
+                     UNION ALL SELECT 'WITHDRAW_PAYOUT_NEX_REFUND','IN','UVT',':PAYOUT:NEX:REFUND'
+                     UNION ALL SELECT 'WITHDRAW_REFUND','IN','USDT',NULL
+                     UNION ALL SELECT 'WITHDRAW_FEE_OFFSET_REFUND','IN','UVT',NULL
+                 ) k
+            )
+            SELECT l.id ledgerId, MAX(w.payout_attempt_no) payoutAttemptNo
+              FROM nx_wallet_ledger l
+              JOIN wallet_keys w ON w.user_id=l.user_id
+               AND w.biz_no=l.biz_no AND CAST(w.biz_no AS BINARY)=CAST(l.biz_no AS BINARY)
+               AND w.biz_type=l.biz_type AND w.direction=l.direction AND w.asset=l.asset
+               AND (w.suffix IS NOT NULL OR (l.status='SUCCESS' AND l.amount=w.manual_amount))
+             WHERE l.user_id=#{userId} AND l.is_deleted=0 AND l.amount&gt;0
+               AND l.id IN
+             <foreach collection="ledgerIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+             GROUP BY l.id
+            HAVING COUNT(*)=1
+            </script>
+            """)
+    List<WithdrawalBillAttempt> withdrawalBillAttempts(@Param("userId") long userId,
+                                                         @Param("ledgerIds") List<Long> ledgerIds);
+
+    record WithdrawalBillAttempt(long ledgerId, int payoutAttemptNo) { }
+
     // D4 embeds the commission event ID in its release and reversal business numbers.
     @Select("""
             <script>

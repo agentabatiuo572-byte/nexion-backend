@@ -236,8 +236,16 @@ public class AppWalletBillsService {
         var refundOrders = refundIntentNos.isEmpty() ? Map.<String, String>of()
                 : mapper.purchaseRefundOrders(userId, refundIntentNos).stream().collect(Collectors.toMap(
                         AppWalletBillsMapper.PurchaseRefundOrder::intentNo, AppWalletBillsMapper.PurchaseRefundOrder::orderNo));
+        var unresolvedWithdrawalIds = rows.stream().filter(this::needsWithdrawalAttemptLookup)
+                .map(AppWalletBillsMapper.LedgerRow::id).toList();
+        var knownWithdrawalAttempts = unresolvedWithdrawalIds.isEmpty() ? Map.<Long, Integer>of()
+                : mapper.withdrawalBillAttempts(userId, unresolvedWithdrawalIds).stream().collect(Collectors.toMap(
+                        AppWalletBillsMapper.WithdrawalBillAttempt::ledgerId,
+                        AppWalletBillsMapper.WithdrawalBillAttempt::payoutAttemptNo));
         return rows.stream().map(row -> {
             var item = bill(row);
+            Integer attempt = knownWithdrawalAttempts.getOrDefault(row.id(), withdrawalAttempt(row));
+            if (attempt != null) item.put("payoutAttemptNo", attempt);
             if (salaryLedgerIds.contains(row.id())) item.put("presentationCode", "vrankSalary");
             if (refundOrders.containsKey(row.bizNo())) item.put("publicReference", refundOrders.get(row.bizNo()));
             if (chainTopup(row)) {
@@ -251,6 +259,43 @@ public class AppWalletBillsService {
             }
             return item;
         }).toList();
+    }
+
+    private boolean needsWithdrawalAttemptLookup(AppWalletBillsMapper.LedgerRow row) {
+        return "WITHDRAW_REFUND".equals(row.bizType()) || "WITHDRAW_FEE_OFFSET_REFUND".equals(row.bizType())
+                || (componentSuffix(row.bizType()) != null && withdrawalAttempt(row) == null);
+    }
+
+    private String componentSuffix(String type) {
+        if (type == null) return null;
+        return switch (type) {
+            case "WITHDRAW_NET_PRINCIPAL" -> ":USDT:PRINCIPAL";
+            case "WITHDRAW_NETWORK_FEE" -> ":USDT:NETWORK_FEE";
+            case "WITHDRAW_PENALTY_FEE" -> ":USDT:PENALTY_FEE";
+            case "WITHDRAW_BANK_FEE" -> ":USDT:BANK_FEE";
+            case "WITHDRAW_FEE_OFFSET" -> ":NEX:OFFSET";
+            case "WITHDRAW_PAYOUT_REFUND" -> ":PAYOUT:USDT:REFUND";
+            case "WITHDRAW_PAYOUT_NEX_REFUND" -> ":PAYOUT:NEX:REFUND";
+            default -> null;
+        };
+    }
+
+    private Integer withdrawalAttempt(AppWalletBillsMapper.LedgerRow row) {
+        String key = row.bizNo();
+        if (key == null || key.isBlank() || row.bizType() == null) return null;
+        String suffix = componentSuffix(row.bizType());
+        if (suffix != null) return componentAttempt(key, suffix);
+        return switch (row.bizType()) {
+            case "WITHDRAW", "WITHDRAWAL", "WITHDRAWAL_DEBIT", "WITHDRAWAL_RELEASE",
+                 "WITHDRAW_RESERVE", "WITHDRAW_PAYOUT" -> 1;
+            default -> null;
+        };
+    }
+
+    private Integer componentAttempt(String key, String suffix) {
+        if (!key.endsWith(suffix) || key.length() == suffix.length()) return null;
+        String base = key.substring(0, key.length() - suffix.length());
+        return base.contains(":R") ? null : Integer.valueOf(1);
     }
 
     private boolean chainTopup(AppWalletBillsMapper.LedgerRow row) {
