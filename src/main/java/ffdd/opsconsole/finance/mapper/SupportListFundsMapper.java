@@ -27,10 +27,21 @@ public interface SupportListFundsMapper {
 
     @Select("<script>" + SCOPED_ACCOUNTS + VERIFIED_CREDITS + CREDIT_ANOMALIES + """
         , grouped AS (
-          SELECT user_id,asset,SUM(amount) total,COUNT(*) creditCount,0 anomaly FROM credits GROUP BY user_id,asset
-          UNION ALL SELECT user_id,asset,NULL,0,1 FROM anomalies GROUP BY user_id,asset
+          SELECT user_id,asset,SUM(amount) total,COUNT(*) creditCount,SUM(amount) walletTotal,COUNT(*) walletCount,
+                 CAST(0 AS DECIMAL(24,6)) directPurchaseTotal,0 directPurchaseCount,0 anomaly
+            FROM credits GROUP BY user_id,asset
+          UNION ALL
+          SELECT user_id,asset,SUM(amount) total,COUNT(*) creditCount,CAST(0 AS DECIMAL(24,6)) walletTotal,0 walletCount,
+                 SUM(amount) directPurchaseTotal,COUNT(*) directPurchaseCount,0 anomaly
+            FROM direct_purchases GROUP BY user_id,asset
+          UNION ALL
+          SELECT user_id,asset,NULL,0,NULL,0,NULL,0,1 FROM anomalies GROUP BY user_id,asset
         )
-        SELECT user_id customerId,asset,SUM(total) total,SUM(creditCount) creditCount,MAX(anomaly) anomaly
+        SELECT user_id customerId,asset,
+               COALESCE(SUM(total),0) total,SUM(creditCount) creditCount,
+               COALESCE(SUM(walletTotal),0) walletTotal,SUM(walletCount) walletCount,
+               COALESCE(SUM(directPurchaseTotal),0) directPurchaseTotal,SUM(directPurchaseCount) directPurchaseCount,
+               MAX(anomaly) anomaly
           FROM grouped GROUP BY user_id,asset
         </script>
         """)
@@ -145,6 +156,14 @@ public interface SupportListFundsMapper {
               AND c.biz_type='VIETQR_DEPOSIT' AND i.settlement_target_type='WALLET_TOPUP'
           LEFT JOIN nx_hdpay_payin_order h ON h.merchant_order_id=i.intent_no
               AND i.payment_rail='HDPAY' AND h.wallet_ledger_biz_no=c.biz_no
+          UNION ALL
+          SELECT CRC32(dp.intent_no)+1 businessId,CRC32(dp.intent_no)+1 rowId,
+                 CONCAT('DIRECT_PURCHASE:',dp.intent_no) sourceId,
+                 dp.intent_no bizNo,'DEPOSIT' kind,dp.asset currency,
+                 dp.amount principal,NULL fee,dp.amount net,
+                 'DELIVERED' status,dp.submitted_at createdAt,dp.settled_at completedAt,
+                 dp.payment_currency paymentCurrency,dp.payment_amount paymentAmount
+          FROM direct_purchases dp
         )
         """;
     @Select("<script>" + SCOPED_ACCOUNTS + VERIFIED_CREDITS + CREDIT_FLOW_ROWS + " SELECT * FROM selected "

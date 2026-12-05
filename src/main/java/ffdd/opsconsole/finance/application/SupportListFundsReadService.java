@@ -103,7 +103,11 @@ public class SupportListFundsReadService {
         var usdtAvailable = fields.put("usdtAvailable", usdt.available());
         var uvtAvailable = fields.put("uvtAvailable", uvt.available());
         var deposit = object("totalUsdt", fields.put("deposit.totalUsdt", usdt.depositTotal()),
-                "count", fields.put("deposit.count", usdt.depositCount()));
+                "count", fields.put("deposit.count", usdt.depositCount()),
+                "walletTotalUsdt", usdt.walletDepositTotal().value(),
+                "walletCount", usdt.walletDepositCount().value(),
+                "directPurchaseTotalUsdt", usdt.directPurchaseTotal().value(),
+                "directPurchaseCount", usdt.directPurchaseCount().value());
         var withdrawal = object("principalTotalUsdt", fields.put("withdrawal.principalTotalUsdt", usdt.withdrawalPrincipal()),
                 "count", fields.put("withdrawal.count", usdt.withdrawalCount()));
         var unfinished = unfinished(fields, usdt, "principalTotalUsdt");
@@ -117,7 +121,11 @@ public class SupportListFundsReadService {
         Fields fields = new Fields();
         return object("currency", currency, "available", fields.put("available", facts.available()),
                 "deposit", object("total", fields.put("deposit.total", facts.depositTotal()),
-                        "count", fields.put("deposit.count", facts.depositCount())),
+                        "count", fields.put("deposit.count", facts.depositCount()),
+                        "walletTotal", facts.walletDepositTotal().value(),
+                        "walletCount", facts.walletDepositCount().value(),
+                        "directPurchaseTotal", facts.directPurchaseTotal().value(),
+                        "directPurchaseCount", facts.directPurchaseCount().value()),
                 "withdrawal", object("principal", fields.put("withdrawal.principal", facts.withdrawalPrincipal()),
                         "fee", fields.put("withdrawal.fee", facts.withdrawalFee()), "net", fields.put("withdrawal.net", facts.withdrawalNet()),
                         "count", fields.put("withdrawal.count", facts.withdrawalCount())),
@@ -208,19 +216,23 @@ public class SupportListFundsReadService {
         private Map<String, Object> withdrawals = Map.of();
     }
 
-    private record CurrencyFacts(Field available, Field depositTotal, Field depositCount, Field withdrawalPrincipal,
+    private record CurrencyFacts(Field available, Field depositTotal, Field depositCount,
+                                 Field walletDepositTotal, Field walletDepositCount,
+                                 Field directPurchaseTotal, Field directPurchaseCount,
+                                 Field withdrawalPrincipal,
                                  Field withdrawalFee, Field withdrawalNet, Field withdrawalCount, Field unfinishedCount,
                                  Field unfinishedPrincipal, Field unknownCount, Field earliest) {
         static CurrencyFacts error() {
             Field error = new Field(null, "ERROR", READ_FAILED);
-            return new CurrencyFacts(error, error, error, error, error, error, error, error, error, error, error);
+            return new CurrencyFacts(error, error, error, error, error, error, error, error, error, error, error, error, error, error, error);
         }
 
         static CurrencyFacts unobserved(String balance) {
             Field history = field(null, HISTORY_UNKNOWN);
             Field pending = field(null, STAGE_UNKNOWN);
-            return new CurrencyFacts(field(balance, balance == null ? "WALLET_SOURCE_MISSING" : null), history, history, history, history,
-                    history, history, pending, pending, pending, pending);
+            return new CurrencyFacts(field(balance, balance == null ? "WALLET_SOURCE_MISSING" : null),
+                    history, history, history, history, history, history,
+                    history, history, history, history, pending, pending, pending, pending);
         }
 
         static CurrencyFacts from(boolean historyKnown, String balance, Map<String, Object> deposits, Map<String, Object> withdrawals) {
@@ -252,8 +264,15 @@ public class SupportListFundsReadService {
                     "submittedAt", utc(withdrawals.get("earliestAt")));
             Field earliestField = unknownCount == 0 ? field(earliest, null)
                     : earliest == null ? field(null, STAGE_UNKNOWN) : new Field(earliest, "PARTIAL", STAGE_UNKNOWN);
+            boolean splitProvided = deposits.containsKey("walletTotal") || deposits.containsKey("directPurchaseTotal");
+            String walletTotal = splitProvided ? amount(deposits, "walletTotal") : amount(deposits, "total");
+            long walletCount = splitProvided ? count(deposits, "walletCount") : count(deposits, "creditCount");
+            String directTotal = splitProvided ? amount(deposits, "directPurchaseTotal") : decimal(BigDecimal.ZERO);
+            long directCount = splitProvided ? count(deposits, "directPurchaseCount") : 0L;
             return new CurrencyFacts(field(balance, balance == null ? "WALLET_SOURCE_MISSING" : null),
                     field(amount(deposits, "total"), depositProblem), field(count(deposits, "creditCount"), depositProblem),
+                    field(walletTotal, depositProblem), field(walletCount, depositProblem),
+                    field(directTotal, depositProblem), field(directCount, depositProblem),
                     field(amount(withdrawals, "principal"), withdrawalProblem), field(amount(withdrawals, "fee"), settlementProblem),
                     field(amount(withdrawals, "net"), settlementProblem), field(count(withdrawals, "successCount"), withdrawalProblem),
                     pendingCount, pendingPrincipal, field(unknownCount, null), earliestField);

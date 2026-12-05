@@ -122,7 +122,24 @@ public final class SupportListFundsSql {
           WHERE l.is_deleted=0 AND l.direction='IN' AND l.status='SUCCESS'
             AND l.amount&gt;0 AND (a.historyStart IS NULL OR l.created_at&gt;=a.historyStart)
             AND
-        """ + SupportFinanceSql.CREDIT_MATCH + ") ";
+        """ + SupportFinanceSql.CREDIT_MATCH + """
+        ), direct_purchases AS (
+          SELECT p.intent_no,p.user_id,'USDT' asset,
+        """ + SupportFinanceSql.DIRECT_PURCHASE_AMOUNT_EXPR + """
+                 amount,p.created_at submitted_at,COALESCE(p.confirmed_at,p.paid_at,p.created_at) settled_at,
+                 CASE WHEN p.payment_method='HDPAY_BANK' THEN 'VND' END payment_currency,
+        """ + SupportFinanceSql.DIRECT_PURCHASE_VND_EXPR + """
+                 payment_amount
+          FROM nx_purchase_payment_intent p JOIN accounts a ON a.customerId=p.user_id
+          WHERE p.confirmed_at IS NOT NULL AND p.receipt_json IS NOT NULL
+            AND p.payment_method IN
+        """ + SupportFinanceSql.DIRECT_PURCHASE_METHODS + """
+            AND (p.reason IS NULL OR p.reason!='PAYMENT_REORG_REVIEW')
+            AND (
+        """ + SupportFinanceSql.DIRECT_PURCHASE_AMOUNT_EXPR + """
+                )&gt;0
+            AND (a.historyStart IS NULL OR COALESCE(p.confirmed_at,p.paid_at,p.created_at)&gt;=a.historyStart)
+        ) """;
 
     static final String CREDIT_ANOMALIES = """
         , anomalies AS (
@@ -185,6 +202,16 @@ public final class SupportListFundsSql {
                AND (other.biz_no=r.intent_no OR EXISTS (
                  SELECT 1 FROM nx_vietqr_reconciliation v WHERE v.user_id=r.user_id AND v.intent_no=r.intent_no
                    AND v.id&lt;&gt;r.id AND v.is_deleted=0 AND other.biz_no=CONCAT('D1-VIETQR-',v.reconciliation_no))))
+          UNION ALL
+          SELECT p.user_id,'USDT' FROM nx_purchase_payment_intent p JOIN accounts a ON a.customerId=p.user_id
+           WHERE a.historyStart IS NOT NULL AND p.confirmed_at IS NOT NULL AND p.receipt_json IS NOT NULL
+             AND p.payment_method IN
+        """ + SupportFinanceSql.DIRECT_PURCHASE_METHODS + """
+             AND COALESCE(p.confirmed_at,p.paid_at,p.created_at)&gt;=a.historyStart
+             AND (p.reason='PAYMENT_REORG_REVIEW'
+                  OR (
+        """ + SupportFinanceSql.DIRECT_PURCHASE_AMOUNT_EXPR + """
+                     )&lt;=0)
         )
         """;
 
