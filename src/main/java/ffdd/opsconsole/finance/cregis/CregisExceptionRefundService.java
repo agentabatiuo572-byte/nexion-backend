@@ -24,6 +24,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class CregisExceptionRefundService {
+    private static final String DISPATCH_RISK_HOLD = "CREGIS_REFUND_DISPATCH_RISK_HOLD";
+
     private final CregisExceptionRefundMapper db;
     private final CregisDepositMapper deposits;
     private final CregisExceptionOwnershipService ownership;
@@ -190,9 +192,8 @@ public class CregisExceptionRefundService {
         requireFresh(proof,row);
         var reasons=dispatchHoldReasons(row,gate);
         if(!reasons.isEmpty()) {
-            String code="CREGIS_REFUND_DISPATCH_RISK_HOLD";
-            if(db.dispatchRiskHold(project(),id,code,String.join(",",reasons))==1)
-                record("DISPATCH_BLOCKED",Long.toString(id),null,map("reason",code,"dispatchHoldReasons",reasons));
+            if(db.dispatchRiskHold(project(),id,DISPATCH_RISK_HOLD,String.join(",",reasons))==1)
+                record("DISPATCH_BLOCKED",Long.toString(id),null,map("reason",DISPATCH_RISK_HOLD,"dispatchHoldReasons",reasons));
             return null;
         }
         if(!CregisPayoutControl.on(gate.get("payoutEnabled"))) {
@@ -383,7 +384,8 @@ public class CregisExceptionRefundService {
         for(String field:List.of("id","projectId","sourceId","claimantUserId","depositCid","makerId","checkerId","providerCid"))
             if(result.get(field)!=null)result.put(field,result.get(field).toString());
         if(result.containsKey("caseNo")) {
-            String reasons=text(row,"dispatchHoldReasons");
+            String reasons="APPROVED".equals(row.get("state"))&&DISPATCH_RISK_HOLD.equals(row.get("lastError"))
+                    ?text(row,"dispatchHoldReasons"):"";
             result.put("dispatchHoldReasons",reasons.isEmpty()?List.of():List.of(reasons.split(",")));
         }
         result.replaceAll((k,v)->v instanceof BigDecimal amount?amount.toPlainString():v);
