@@ -529,8 +529,8 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
             throw new IllegalStateException("WITHDRAWAL_REFUND_ORDER_MISMATCH");
         boolean crypto = java.util.Set.of("USDT-BEP20", "USDT-ERC20", "USDT-TRC20").contains(order.chain());
         String key = laterAttempt ? "R" + payoutAttemptNo + "-" + safeBiz(withdrawalNo) : safeBiz(withdrawalNo);
-        String refundNo = compactKey("D2-REFUND-", key, 96);
-        String nexRefundNo = compactKey("D2-NEX-REFUND-", key, 96);
+        String refundNo = withdrawalReviewRefundKey("D2-REFUND-", key);
+        String nexRefundNo = withdrawalReviewRefundKey("D2-NEX-REFUND-", key);
         if (frozenClose || crypto) {
             WalletLedgerEntity manualRefund = mapper.findLedgerEntry(refundNo, "USDT", "IN");
             if (manualRefund != null) {
@@ -1052,6 +1052,12 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
     private String safeBiz(String value) {
         String normalized = trim(value);
         return normalized == null ? "UNKNOWN" : normalized.replaceAll("[^A-Za-z0-9_.-]", "-");
+    }
+
+    private String withdrawalReviewRefundKey(String prefix, String value) {
+        String candidate = prefix + value;
+        // App refund history uses a full SHA-256 hex digest when the original key exceeds the ledger column.
+        return candidate.length() <= 96 ? candidate : compactKey(prefix, value, prefix.length() + 64);
     }
 
     private String compactKey(String prefix, String value, int maxLength) {
