@@ -88,17 +88,27 @@ public final class BscDepositProof {
 
     /** Exact log identity; transaction.from is deliberately never used as token ownership. */
     public TransferProof verifyExact(CregisNetwork network,String txid,int logIndex,String address,BigDecimal amount,Long expectedBlock) {
+        return verifyExact(network,txid,logIndex,address,amount,expectedBlock,"");
+    }
+
+    public TransferProof verifyRefundSource(CregisNetwork network,String txid,int logIndex,String address,BigDecimal amount,Long expectedBlock) {
+        String archiveUrl=network==CregisNetwork.BEP20?properties.getBscRefundArchiveRpcUrl():"";
+        return verifyExact(network,txid,logIndex,address,amount,expectedBlock,archiveUrl);
+    }
+
+    private TransferProof verifyExact(CregisNetwork network,String txid,int logIndex,String address,BigDecimal amount,
+                                      Long expectedBlock,String archiveUrl) {
         if(network==CregisNetwork.TRC20)return tron.verifyExact(txid,logIndex,address,amount,expectedBlock);
         String normalized=hash(txid);
         if(logIndex<0 || address==null || !address.matches("(?i)0x[0-9a-f]{40}")
                 || amount==null || !CregisAmount.validReconciliationAmount(network, amount.stripTrailingZeros())
                 || properties.getDepositConfirmations()<15) throw invalid();
-        JsonNode receipt=call(network,"eth_getTransactionReceipt","[\""+normalized+"\"]");
-        return verifyReceipt(network,normalized,logIndex,address,amount,expectedBlock,receipt);
+        JsonNode receipt=readWithBep20Fallback(network,"eth_getTransactionReceipt","[\""+normalized+"\"]",archiveUrl,"refund-archive");
+        return verifyReceipt(network,normalized,logIndex,address,amount,expectedBlock,receipt,archiveUrl);
     }
 
     private TransferProof verifyReceipt(CregisNetwork network,String normalized,int logIndex,String address,BigDecimal amount,
-                                         Long expectedBlock,JsonNode receipt) {
+                                         Long expectedBlock,JsonNode receipt,String archiveUrl) {
         if(receipt.isNull()) return null;
         if(!receipt.isObject() || !"0x1".equalsIgnoreCase(receipt.path("status").asText())
                 || !normalized.equalsIgnoreCase(receipt.path("transactionHash").asText())) throw invalid();
@@ -131,7 +141,7 @@ public final class BscDepositProof {
         String raw=selected.path("data").asText();
         if(!raw.matches("(?i)0x[0-9a-f]{64}") || !recipient.equalsIgnoreCase(address)
                 || new BigDecimal(new BigInteger(raw.substring(2),16),network.decimals()).compareTo(amount)!=0) throw invalid();
-        JsonNode code=call(network,"eth_getCode","[\""+sender+"\",\""+hex(height)+"\"]");
+        JsonNode code=readWithBep20Fallback(network,"eth_getCode","[\""+sender+"\",\""+hex(height)+"\"]",archiveUrl,"refund-archive");
         if(!code.isTextual() || !code.asText().matches("(?i)0x(?:[0-9a-f]{2})*")) throw invalid();
         boolean eoa="0x".equalsIgnoreCase(code.asText()) && !sender.equals("0x"+"0".repeat(40));
         return new TransferProof(logIndex,height,blockHash,
@@ -182,7 +192,7 @@ public final class BscDepositProof {
                 if(match==null) throw invalid();
                 selectedIndex=match;
             }
-            TransferProof canonical=verifyReceipt(network,normalized,selectedIndex,address,amount,null,first);
+            TransferProof canonical=verifyReceipt(network,normalized,selectedIndex,address,amount,null,first,"");
             if(canonical!=null && expectedFrom!=null && !expectedFrom.equalsIgnoreCase(canonical.fromAddress())) throw invalid();
             // Legacy rows without a persisted sender cannot authenticate a relocated source.
             if(canonical!=null && expectedFrom==null && (canonical.blockNumber()!=originalBlock
@@ -502,17 +512,20 @@ public final class BscDepositProof {
     }
 
     private JsonNode transferReceipt(CregisNetwork network, String txid, String fallbackUrl) {
-        String method = "eth_getTransactionReceipt";
-        String params = "[\"" + txid + "\"]";
+        return readWithBep20Fallback(network,"eth_getTransactionReceipt","[\"" + txid + "\"]",fallbackUrl,"review-receipt");
+    }
+
+    private JsonNode readWithBep20Fallback(CregisNetwork network, String method, String params, String fallbackUrl, String node) {
         try {
             return call(network, method, params);
         } catch (IllegalStateException failure) {
-            if (fallbackUrl.isBlank() || !"CREGIS_BSC_PROOF_UNAVAILABLE".equals(failure.getMessage())) throw failure;
+            if (network != CregisNetwork.BEP20 || fallbackUrl.isBlank()
+                    || !"CREGIS_BSC_PROOF_UNAVAILABLE".equals(failure.getMessage())) throw failure;
         }
         long deadline = System.nanoTime() + Duration.ofSeconds(8).toNanos();
-        if (!"0x38".equalsIgnoreCase(call(network, fallbackUrl, "review-receipt", "eth_chainId", "[]", deadline).asText()))
+        if (!network.rpcChainId().equalsIgnoreCase(call(network, fallbackUrl, node, "eth_chainId", "[]", deadline).asText()))
             throw invalid();
-        return call(network, fallbackUrl, "review-receipt", method, params, deadline);
+        return call(network, fallbackUrl, node, method, params, deadline);
     }
 
     private JsonNode call(CregisNetwork network,String method, String params) {
