@@ -7,7 +7,7 @@ import org.apache.ibatis.annotations.*;
 
 @Mapper
 public interface CregisExceptionOwnershipMapper extends BaseMapper<Object> {
-    @Select("SELECT id,chain_id chainId,user_id userId,cid,txid,log_index logIndex,address,gross_amount grossAmount,block_number blockNumber,block_hash blockHash,transfer_from_address transferFromAddress,status FROM nx_cregis_deposit_event WHERE project_id=#{project} AND id=#{id}")
+    @Select("SELECT id,chain_id chainId,user_id userId,cid,txid,log_index logIndex,address,gross_amount grossAmount,block_number blockNumber,block_hash blockHash,transfer_from_address transferFromAddress,status,hold_reason holdReason FROM nx_cregis_deposit_event WHERE project_id=#{project} AND id=#{id}")
     Map<String,Object> event(@Param("project") long project,@Param("id") long id);
     @Select("SELECT id,chain_id chainId,txid,log_index logIndex,address,raw_amount grossAmount,block_number blockNumber,status FROM nx_cregis_chain_observation WHERE project_id=#{project} AND id=#{id}")
     Map<String,Object> observation(@Param("project") long project,@Param("id") long id);

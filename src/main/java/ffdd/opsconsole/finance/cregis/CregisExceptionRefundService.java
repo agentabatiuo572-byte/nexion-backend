@@ -295,9 +295,14 @@ public class CregisExceptionRefundService {
         ownership.requireConsumed(text(row,"ownershipReceipt"),text(row,"ownershipReference"),"REFUND_ORIGIN",null,proof.evidenceHash());
     }
     private void requireEligible(CregisExceptionOwnershipService.Evidence proof) {
-        if(proof==null||proof.source().projectId()!=project()||!Set.of("DUST_HOLD","UNATTRIBUTED_HOLD").contains(proof.sourceStatus())
+        if(proof==null||proof.source().projectId()!=project()||!refundableHold(proof)
                 ||proof.confirmations()<Math.max(15,transport.requiredConfirmations())||proof.fromAddress()==null
                 ||!proof.source().network().validAddress(proof.fromAddress()))throw new BizException(409,"CREGIS_REFUND_SOURCE_NOT_ELIGIBLE");
+    }
+    private static boolean refundableHold(CregisExceptionOwnershipService.Evidence proof) {
+        return Set.of("DUST_HOLD", "UNATTRIBUTED_HOLD").contains(proof.sourceStatus())
+                || "EVENT".equals(proof.ref().type()) && "REVIEW_HOLD".equals(proof.sourceStatus())
+                && CregisDepositService.isAccountOrAllocationHold(proof.holdReason());
     }
     private void requireDispatchSafe(Map<String,Object> row) {
         var gate=deposits.lockProvisionGate();String reason=gate==null?"":text(gate,"switchReason");

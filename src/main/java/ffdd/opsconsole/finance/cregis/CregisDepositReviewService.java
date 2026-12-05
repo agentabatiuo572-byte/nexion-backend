@@ -137,17 +137,19 @@ public class CregisDepositReviewService {
         if (cid != proof.cid() || !evidenceHash.equalsIgnoreCase(proof.evidenceHash(action, evidenceId)))
             throw new BizException(409, "CREGIS_REVIEW_EVIDENCE_CHANGED");
         return new TransactionTemplate(txManager).execute(ignored -> {
-                if (lowAmount || observationId != null) lockGate();
+                lockGate();
                 if (action == ReviewAction.CREDIT_OBSERVED_DEPOSIT) requireUnlocked(cid, proof.userId());
                 long eventId = observationId == null ? existingEventId : deposits.stageObservedDepositForReview(observationId, proof);
                 List<Map<String, Object>> events = db.lockReviewEvent(eventId);
-                if (events.size() != 1 || !action.holdStatus.equals(events.get(0).get("status")))
+                if (events.size() != 1 || !action.accepts(events.get(0)))
                     throw new BizException(409, "CREGIS_REVIEW_EVENT_CHANGED");
                 if (db.pendingReviewCaseCount(config.getProjectId(), eventId) != 0)
                     throw new BizException(409, "CREGIS_REVIEW_CASE_EXISTS");
-                if (lowAmount) {
+                if (action.reservesAtProposal(events.get(0))) {
                     requireUnlocked(cid, proof.userId());
-                    deposits.reserveLowAmountReview(events.get(0));
+                    if (!Long.valueOf(proof.userId()).equals(db.lockActiveUser(proof.userId())))
+                        throw new BizException(409, "CREGIS_DEPOSIT_USER_FROZEN");
+                    deposits.reserveHeldReview(events.get(0));
                 }
                 String caseEvidenceHash = proof.evidenceHash(action, eventId);
                 if (db.createReviewCase(config.getProjectId(), eventId, action.name(), reason.trim(),
@@ -210,6 +212,7 @@ public class CregisDepositReviewService {
         CregisDepositService.ReviewProof checkedProof = proof;
         try {
             return new TransactionTemplate(txManager).execute(ignored -> {
+            lockGate();
             Map<String, Object> row = db.lockReviewCase(caseId);
             if (row == null || ((Number) row.get("projectId")).longValue() != config.getProjectId()
                     || !"MAKER_DONE".equals(row.get("status"))
@@ -223,24 +226,22 @@ public class CregisDepositReviewService {
             if (approve && !checkedProof.evidenceHash(action).equalsIgnoreCase(String.valueOf(row.get("evidenceHash"))))
                 throw new BizException(409, "CREGIS_REVIEW_EVIDENCE_CHANGED");
             long eventId = ((Number) row.get("eventId")).longValue();
-            if (approve || action == ReviewAction.CREDIT_DUST_HOLD) {
-                lockGate();
-                List<Map<String, Object>> events = db.lockReviewEvent(eventId);
-                if (events.size() != 1 || (approve && !action.holdStatus.equals(events.get(0).get("status"))))
+            List<Map<String, Object>> events = db.lockReviewEvent(eventId);
+            if (events.size() != 1 || (approve && !action.accepts(events.get(0))))
+                throw new BizException(409, "CREGIS_REVIEW_EVENT_CHANGED");
+            Map<String, Object> event = events.get(0);
+            if (approve) {
+                if (checkedProof.eventId() != eventId)
                     throw new BizException(409, "CREGIS_REVIEW_EVENT_CHANGED");
-                if (approve) {
-                    if (checkedProof.eventId() != eventId)
-                        throw new BizException(409, "CREGIS_REVIEW_EVENT_CHANGED");
-                    long cid = ((Number) events.get(0).get("cid")).longValue();
-                    if (action == ReviewAction.CREDIT_OBSERVED_DEPOSIT) requireUnlocked(cid, checkedProof.userId());
-                    if (action == ReviewAction.CREDIT_DUST_HOLD) {
-                        administrators.requireFinanceMaker(((Number) row.get("makerId")).longValue());
-                        requireUnlocked(cid, checkedProof.userId());
-                        deposits.creditReviewedHold(cid, checkedProof, action);
-                    } else deposits.creditReviewedHold(cid, checkedProof);
-                } else {
-                    deposits.releaseLowAmountReview(events.get(0));
-                }
+                long cid = ((Number) event.get("cid")).longValue();
+                if (action == ReviewAction.CREDIT_OBSERVED_DEPOSIT || action.reservesAtProposal(event))
+                    requireUnlocked(cid, checkedProof.userId());
+                if (action == ReviewAction.CREDIT_DUST_HOLD) {
+                    administrators.requireFinanceMaker(((Number) row.get("makerId")).longValue());
+                    deposits.creditReviewedHold(cid, checkedProof, action);
+                } else deposits.creditReviewedHold(cid, checkedProof);
+            } else if (action.reservesAtProposal(event)) {
+                deposits.releaseHeldReview(event);
             }
             String status = approve ? "RESOLVED" : "REJECTED";
             if (db.checkReviewCase(caseId, adminId, status, expectedVersion) != 1)

@@ -42,7 +42,13 @@ public class CregisExceptionOwnershipService {
     }
     public record Evidence(SourceRef ref,CregisExceptionSourceService.Source source,String fromAddress,
                             String sourceStatus,Long userId,long blockNumber,String blockHash,int confirmations,
-                            String evidenceHash,Instant checkedAt) { }
+                            String evidenceHash,Instant checkedAt,String holdReason) {
+        public Evidence(SourceRef ref,CregisExceptionSourceService.Source source,String fromAddress,
+                        String sourceStatus,Long userId,long blockNumber,String blockHash,int confirmations,
+                        String evidenceHash,Instant checkedAt) {
+            this(ref,source,fromAddress,sourceStatus,userId,blockNumber,blockHash,confirmations,evidenceHash,checkedAt,null);
+        }
+    }
     public record VerifiedOwnership(String challengeId,String action,Long targetUserId,Evidence evidence,
                                      String signatureHash,String signature) {
         public VerifiedOwnership(String challengeId,String action,Long targetUserId,Evidence evidence,String signatureHash) {
@@ -71,7 +77,9 @@ public class CregisExceptionOwnershipService {
                 || height<=((Number)allocation.get("creationBlock")).longValue()) throw fail("CREGIS_EXCEPTION_PROJECT_ADDRESS_UNVERIFIED");
         if(!router.provider().addressBelongs(network.chainId(),address)) throw fail("CREGIS_EXCEPTION_PROJECT_ADDRESS_UNVERIFIED");
         String recordedSender=(String)row.get("transferFromAddress");
-        boolean refundArchive=ref.refund() && "EVENT".equals(ref.type()) && "DUST_HOLD".equals(state)
+        String holdReason = (String) row.get("holdReason");
+        boolean refundArchive=ref.refund() && "EVENT".equals(ref.type())
+                && ("DUST_HOLD".equals(state) || "REVIEW_HOLD".equals(state) && CregisDepositService.isAccountOrAllocationHold(holdReason))
                 && network==CregisNetwork.BEP20 && network.validAddress(recordedSender);
         var proof=refundArchive?chain.verifyRefundSource(network,txid,index,address,amount,height)
                 :chain.verifyExact(network,txid,index,address,amount,height);
@@ -106,7 +114,7 @@ public class CregisExceptionOwnershipService {
                 amount.stripTrailingZeros().toPlainString(),proof.fromAddress(),Long.toString(height),proof.blockHash(),state,
                 String.valueOf(user),String.valueOf(allocation.get("userId")),String.valueOf(allocation.get("allocationBlock")),
                 String.valueOf(allocation.get("allocationHash"))));
-        return new Evidence(ref,source,proof.fromAddress(),state,user,height,proof.blockHash(),proof.confirmations(),hash,Instant.now());
+        return new Evidence(ref,source,proof.fromAddress(),state,user,height,proof.blockHash(),proof.confirmations(),hash,Instant.now(),holdReason);
     }
 
     public Challenge prepare(SourceRef ref,String action,Long targetUserId) {

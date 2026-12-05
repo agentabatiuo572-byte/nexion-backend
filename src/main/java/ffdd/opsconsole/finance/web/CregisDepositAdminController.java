@@ -78,8 +78,8 @@ public class CregisDepositAdminController {
 
     @GetMapping("/exceptions")
     @PreAuthorize("hasAuthority('finance_d1_read')")
-    public ApiResult<Map<String, Object>> exceptions() {
-        var exceptions = d1Customers.page(deposits.exceptions(), "uncertainAddresses", "heldDeposits", "reviewCases");
+    public ApiResult<Map<String, Object>> exceptions(@RequestParam(defaultValue = "0") long heldBeforeId) {
+        var exceptions = d1Customers.page(deposits.exceptions(heldBeforeId), "uncertainAddresses", "heldDeposits", "reviewCases");
         return ApiResult.ok(makerNames.page(exceptions, "reviewCases", "switchCases"));
     }
 
