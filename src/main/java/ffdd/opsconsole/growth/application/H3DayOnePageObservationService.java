@@ -10,6 +10,7 @@ import ffdd.opsconsole.shared.canonical.H3StorefrontTargets;
 import ffdd.opsconsole.shared.outbox.EventOutboxService;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -66,7 +67,7 @@ public class H3DayOnePageObservationService {
         if (completionFactMapper.lockActiveUser(userId) == null) {
             return ignored();
         }
-        LocalDateTime observedAt = LocalDateTime.now(clock);
+        LocalDateTime observedAt = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MILLIS);
         DayOneSnapshotBinding binding = roi ? dayOneInstanceMapper.findInWindowRoiItem(userId, observedAt)
                 : matchingSnapshotBinding(userId, rule, observedAt);
         if (binding == null) return ignored();
