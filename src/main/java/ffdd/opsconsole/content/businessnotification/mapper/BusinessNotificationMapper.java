@@ -39,10 +39,12 @@ public interface BusinessNotificationMapper {
     List<BusinessNotificationFact> newProductionSupportReplies(@Param("sinceUtc") java.time.LocalDateTime sinceUtc);
 
     @Update("""
-        UPDATE nx_notification SET push_status='NATIVE_ONLY'
+        UPDATE nx_notification
+        SET push_status='DELIVERED',pushed_at=NOW(6),next_push_at=NULL,updated_at=NOW(6)
         WHERE biz_no=#{bizNo} AND user_id=#{userId} AND type='SUPPORT_REPLY' AND push_status='QUEUED'
+          AND is_deleted=0
         """)
-    int markProductionSupportNativeOnly(@Param("bizNo") String bizNo, @Param("userId") long userId);
+    int markProductionSupportDelivered(@Param("bizNo") String bizNo, @Param("userId") long userId);
 
     // ponytail: bounded anti-receipt scan retains late commits; partition by source if volume warrants it.
     @Select("""

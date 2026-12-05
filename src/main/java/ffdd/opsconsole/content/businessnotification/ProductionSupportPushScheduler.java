@@ -47,7 +47,7 @@ public class ProductionSupportPushScheduler {
                 String bizNo = BusinessNotificationService.bizNo(fact.factKey());
                 if (mapper.receipt(fact.factKey(), bizNo, fact.userId()) != 0) {
                     mapper.notify(fact, bizNo, copy.zh(), copy.en(), copy.vi());
-                    mapper.markProductionSupportNativeOnly(bizNo, fact.userId());
+                    mapper.markProductionSupportDelivered(bizNo, fact.userId());
                 }
             }
         });
