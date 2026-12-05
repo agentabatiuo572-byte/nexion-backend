@@ -31,6 +31,7 @@ public class OpsMediaController {
     // purpose; every other purpose keeps its existing rule, so this grants no E1, banner or general
     // media write and the plain H4 read authority still cannot upload.
     @PreAuthorize("hasAuthority('device_e1_write')"
+            + " or (hasAuthority('content_i8_write') and #domain == 'content' and #usage == 'website-sku-image')"
             + " or (hasAuthority('growth_promotion_edit') and #domain == 'growth' and #usage == 'promotion-banner')"
             + " or (#domain == 'growth' and #usage == 'promotion-evidence'"
             + " and hasAnyAuthority('growth_promotion_reward_cancel', 'growth_promotion_reward_reverse', 'growth_promotion_reward_resolve'))")
