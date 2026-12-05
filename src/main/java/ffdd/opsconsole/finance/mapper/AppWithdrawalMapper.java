@@ -311,6 +311,7 @@ public interface AppWithdrawalMapper {
     @Select("""
             SELECT w.withdrawal_no withdrawalNo,w.amount,w.fee,w.chain,w.target_address targetAddress,
                    w.status,w.d2_hold_until holdUntil,w.d5_payout_due_at payoutDueAt,w.d2_penalty_fee_rate penaltyFeeRate,
+                   w.d5_payout_attempt_no payoutAttemptNo,
                    w.d2_network_fee_rate networkFeeRate,w.d2_network_fee_min networkFeeMin,
                    w.d2_network_fee_max networkFeeMax,w.d2_network_fee networkFee,
                    w.d2_gross_fee grossFee,w.d2_nex_burned nexBurned,w.d2_fee_waived feeWaived,
@@ -363,6 +364,7 @@ public interface AppWithdrawalMapper {
     @Select("""
             SELECT w.withdrawal_no withdrawalNo,w.amount,w.fee,w.chain,w.target_address targetAddress,
                    w.status,w.d2_hold_until holdUntil,w.d5_payout_due_at payoutDueAt,w.d2_penalty_fee_rate penaltyFeeRate,
+                   w.d5_payout_attempt_no payoutAttemptNo,
                    w.d2_network_fee_rate networkFeeRate,w.d2_network_fee_min networkFeeMin,
                    w.d2_network_fee_max networkFeeMax,w.d2_network_fee networkFee,
                    w.d2_network_fee networkConfirmUsd,0 penaltyFee,
