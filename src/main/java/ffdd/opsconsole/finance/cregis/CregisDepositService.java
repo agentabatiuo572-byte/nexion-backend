@@ -1833,11 +1833,11 @@ public class CregisDepositService {
         if (!readOnly && !db.userIsActive(userId)) throw new BizException(409, "CREGIS_DEPOSIT_USER_FROZEN");
         if ("WALLET_MISSING".equals(event.get("holdReason")) && !db.walletExists(userId))
             throw new BizException(409, "CREGIS_WALLET_MISSING");
+        requireAllocationAnchor(network, owner, !readOnly);
         long allocationBlock = ((Number) owner.get("allocationBlock")).longValue();
         long blockNumber = ((Number) event.get("blockNumber")).longValue();
         if (observed && blockNumber <= allocationBlock)
             throw new BizException(409, "CREGIS_REVIEW_OWNER_MISMATCH");
-        requireAllocationAnchor(network, owner, !readOnly);
         List<CregisGateway.DepositTrade> trades = router.provider().depositsByTxid(network,txid);
         if (trades.size() != 1 || !network.chainId().equals(trades.get(0).chainId()) || !network.tokenMatches(trades.get(0).tokenId())
                 || trades.get(0).cid() <= 0 || (!observed && trades.get(0).cid() != ((Number) event.get("cid")).longValue()) || trades.get(0).status() != 1
@@ -1955,7 +1955,8 @@ public class CregisDepositService {
         List<Map<String, Object>> owners = db.addressOwner(config.getProjectId(), network.chainId(), address);
         if (owners.size() != 1 || ((Number) owners.get(0).get("userId")).longValue() != userId)
             throw new BizException(409, "CREGIS_REVIEW_OWNER_MISMATCH");
-        if (((Number) owners.get(0).get("allocationBlock")).longValue() != proof.allocationBlock()
+        if (!(owners.get(0).get("allocationBlock") instanceof Number allocationBlock)
+                || allocationBlock.longValue() != proof.allocationBlock()
                 || !proof.allocationHash().equalsIgnoreCase((String) owners.get(0).get("allocationHash")))
             throw new IllegalStateException("CREGIS_ALLOCATION_ANCHOR_MISMATCH");
         requireReviewProofFresh(proof);

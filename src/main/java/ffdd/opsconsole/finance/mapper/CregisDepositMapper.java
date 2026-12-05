@@ -707,10 +707,14 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                          FROM nx_cregis_chain_observation o
                         WHERE o.project_id=d.received_project_id AND o.chain_id=d.chain_id AND o.txid=d.txid
                           AND CAST(o.address AS BINARY)=CAST(d.address AS BINARY)
-                          AND CAST(o.raw_amount AS DECIMAL(65,18))=d.gross_amount
+                          AND CAST(o.raw_amount AS DECIMAL(65,18))=d.original_amount
                           AND o.block_number=d.received_block_number AND o.status='UNATTRIBUTED_HOLD'
                    ) END AS observationId
-              FROM nx_cregis_deposit_delivery d
+              FROM (
+                  SELECT delivery.*, JSON_VALUE(IF(JSON_VALID(raw_json) AND payload_sha256=SHA2(raw_json,256),raw_json,NULL),
+                             '$.amount' RETURNING DECIMAL(65,18) NULL ON EMPTY NULL ON ERROR) AS original_amount
+                    FROM nx_cregis_deposit_delivery delivery
+              ) d
              WHERE accepted=1 AND processed_at IS NOT NULL AND reason IN
                    ('PROVIDER_FAILED_HOLD','PROVIDER_MISMATCH_HOLD','PROVIDER_CONFLICT_HOLD','CHAIN_MISMATCH_HOLD',
                     'CHAIN_AMOUNT_PRECISION_MISMATCH','ADDRESS_UNATTRIBUTED','BEFORE_ALLOCATION','RECEIPT_INVALID','DISPUTED_RECEIPT')
@@ -718,8 +722,9 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                AND (#{beforeId}=0 OR id<#{beforeId})
                AND NOT (d.reason IN ('ADDRESS_UNATTRIBUTED','BEFORE_ALLOCATION') AND EXISTS (
                    SELECT 1 FROM nx_cregis_chain_observation o
-                    WHERE o.project_id=#{projectId} AND o.chain_id=d.chain_id AND o.txid=d.txid AND o.address=d.address
-                      AND CAST(o.raw_amount AS DECIMAL(65,18))=d.gross_amount
+                    WHERE o.project_id=#{projectId} AND o.chain_id=d.chain_id AND o.txid=d.txid
+                      AND CAST(o.address AS BINARY)=CAST(d.address AS BINARY)
+                      AND CAST(o.raw_amount AS DECIMAL(65,18))=d.original_amount
                       AND (d.received_block_number IS NULL OR o.block_number=d.received_block_number)
                       AND o.status IN ('MATCHED','REFUNDED')
                ))
