@@ -1826,10 +1826,12 @@ public class CregisDepositService {
         List<Map<String, Object>> owners = db.addressOwner(config.getProjectId(), network.chainId(), address);
         if (owners.size() != 1 || (!observed && ((Number) owners.get(0).get("userId")).longValue()
                 != ((Number) event.get("userId")).longValue()))
-            throw new IllegalStateException("CREGIS_REVIEW_OWNER_MISMATCH");
+            throw new BizException(409, "CREGIS_REVIEW_OWNER_MISMATCH");
         Map<String, Object> owner = owners.get(0);
         long userId = ((Number) owner.get("userId")).longValue();
         if (!readOnly && !db.userIsActive(userId)) throw new BizException(409, "CREGIS_DEPOSIT_USER_FROZEN");
+        if ("WALLET_MISSING".equals(event.get("holdReason")) && !db.walletExists(userId))
+            throw new BizException(409, "CREGIS_WALLET_MISSING");
         long allocationBlock = ((Number) owner.get("allocationBlock")).longValue();
         long blockNumber = ((Number) event.get("blockNumber")).longValue();
         if (observed && blockNumber <= allocationBlock)
@@ -1951,7 +1953,7 @@ public class CregisDepositService {
         BigDecimal amount = (BigDecimal) event.get("grossAmount");
         List<Map<String, Object>> owners = db.addressOwner(config.getProjectId(), network.chainId(), address);
         if (owners.size() != 1 || ((Number) owners.get(0).get("userId")).longValue() != userId)
-            throw new IllegalStateException("CREGIS_REVIEW_OWNER_MISMATCH");
+            throw new BizException(409, "CREGIS_REVIEW_OWNER_MISMATCH");
         if (((Number) owners.get(0).get("allocationBlock")).longValue() != proof.allocationBlock()
                 || !proof.allocationHash().equalsIgnoreCase((String) owners.get(0).get("allocationHash")))
             throw new IllegalStateException("CREGIS_ALLOCATION_ANCHOR_MISMATCH");
@@ -1974,7 +1976,7 @@ public class CregisDepositService {
         if (released != 1)
             throw new IllegalStateException("CREGIS_REVIEW_EVENT_CONFLICT");
         Map<String, Object> wallet = db.lockWallet(userId);
-        if (wallet == null) throw new IllegalStateException("CREGIS_WALLET_MISSING");
+        if (wallet == null) throw new BizException(409, "CREGIS_WALLET_MISSING");
         requireReviewProofFresh(proof);
         BigDecimal after = ((BigDecimal) wallet.get("usdtAvailable")).add(net);
         paymentAttribution.beforeCash(prepared);

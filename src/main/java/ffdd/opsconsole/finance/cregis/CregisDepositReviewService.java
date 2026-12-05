@@ -145,11 +145,14 @@ public class CregisDepositReviewService {
                     throw new BizException(409, "CREGIS_REVIEW_EVENT_CHANGED");
                 if (db.pendingReviewCaseCount(config.getProjectId(), eventId) != 0)
                     throw new BizException(409, "CREGIS_REVIEW_CASE_EXISTS");
-                if (action.reservesAtProposal(events.get(0))) {
+                var event = events.get(0);
+                if (action.reservesAtProposal(event)) {
                     requireUnlocked(cid, proof.userId());
                     if (!Long.valueOf(proof.userId()).equals(db.lockActiveUser(proof.userId())))
                         throw new BizException(409, "CREGIS_DEPOSIT_USER_FROZEN");
-                    deposits.reserveHeldReview(events.get(0));
+                    if ("WALLET_MISSING".equals(event.get("holdReason")) && db.lockWallet(proof.userId()) == null)
+                        throw new BizException(409, "CREGIS_WALLET_MISSING");
+                    deposits.reserveHeldReview(event);
                 }
                 String caseEvidenceHash = proof.evidenceHash(action, eventId);
                 if (db.createReviewCase(config.getProjectId(), eventId, action.name(), reason.trim(),
