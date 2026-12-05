@@ -63,6 +63,14 @@ An unfinished transaction, failed rollback or unknown shared ingress/state still
 halts promotion for recovery. These are runtime recovery safeguards, not business
 source approvals. Publishing UniApp replaces H5 assets; it does not reboot EC2.
 
+On the TEST host using `uvel-deploy.timer`, maintain its entry point
+`/srv/uvel-release/auto_deploy.py` from [auto_deploy.py](auto_deploy.py).
+Verify the reviewed source digest, back up the installed file and install it
+as root while the deployment unit is idle. In this flow the common artifact
+broker must succeed before promotion starts. Each component then runs its own
+promotion checks, and the timer's service reports a failed cycle after all
+components have run if any promotion returned a nonzero status.
+
 ## Verified operator sequence
 
 All commands below require `/usr/bin/python3 -I /srv/jenkins/release/trusted_entry.py`.
