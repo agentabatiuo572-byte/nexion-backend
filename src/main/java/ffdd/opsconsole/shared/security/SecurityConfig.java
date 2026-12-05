@@ -228,6 +228,12 @@ public class SecurityConfig {
         appleCallback.setAllowedHeaders(List.of("Content-Type"));
         appleCallback.setAllowCredentials(true);
         source.registerCorsConfiguration("/auth/users/oauth/provider/callback/APPLE", appleCallback);
+        CorsConfiguration websitePublic = new CorsConfiguration();
+        websitePublic.setAllowedOrigins(List.of("*"));
+        websitePublic.setAllowedMethods(List.of("GET", "HEAD", "OPTIONS"));
+        websitePublic.setAllowedHeaders(List.of("*"));
+        websitePublic.setAllowCredentials(false);
+        source.registerCorsConfiguration("/api/content/website/**", websitePublic);
         source.registerCorsConfiguration("/**", configuration);
         return source;
     }
