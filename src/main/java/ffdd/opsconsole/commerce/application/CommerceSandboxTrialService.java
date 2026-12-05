@@ -216,7 +216,9 @@ public class CommerceSandboxTrialService {
                 Map.entry("trialPriceUSD", (row == null ? product.price() : row.priceUsdt()).toPlainString()),
                 Map.entry("shadowDailyUSD", (row == null ? product.effectiveDailyUsdt() : row.shadowDailyUsdt()).toPlainString()),
                 Map.entry("shadowDailyNEX", (row == null ? product.dailyNex() : row.shadowDailyNex()).toPlainString()),
-                Map.entry("phaseOpen", PHASE_OPEN)));
+                Map.entry("phaseOpen", PHASE_OPEN), Map.entry("autoPushEnabled", true),
+                Map.entry("autoPushDelayMs", "1500"), Map.entry("autoPushCooldownHours", "24"),
+                Map.entry("autoPushMaxPerSession", "1")));
         if (row == null) return result;
         result.put("claimNo", row.claimNo());
         result.put("deviceName", row.deviceName());

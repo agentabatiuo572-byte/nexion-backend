@@ -1373,10 +1373,11 @@ public class AppTrialLifecycleService {
                 "autoChargeAtEnd", "false", "highQualityThresholdUSD", "100",
                 "trialPriceUSD", "1299",
                 "cooldownDays", "30",
-                "phaseOpen", "true",
+                "phaseOpen", "true", "autoPushEnabled", "true", "autoPushDelayMs", "1500",
+                "autoPushCooldownHours", "24", "autoPushMaxPerSession", "1",
                 "seatsLeftToday", "0", EARLY_DISCOUNT_KEY, "0");
         defaults.forEach((key, fallback) -> {
-            if (List.of("phaseOpen", "autoChargeAtEnd").contains(key)) {
+            if (List.of("phaseOpen", "autoPushEnabled", "autoChargeAtEnd").contains(key)) {
                 result.put(key, !"autoChargeAtEnd".equals(key) && flag(policy, key, Boolean.parseBoolean(fallback)));
             } else {
                 result.put(key, policy.getOrDefault(key, fallback));
@@ -1386,6 +1387,12 @@ public class AppTrialLifecycleService {
         result.put("discountRate", conversionPromoRate(policy).stripTrailingZeros().toPlainString());
         String offsetCap = policy.get("trialOffsetCapUSD");
         result.put("trialOffsetCapUSD",StringUtils.hasText(offsetCap)?offsetCap:null);
+        // The retired H2 switch still suppresses unsolicited prompts on supported legacy clients.
+        String killed = mapper.autoPushKilled();
+        if (killed != null && List.of("true", "1", "yes", "on", "enabled", "active")
+                .contains(killed.trim().toLowerCase(Locale.ROOT))) {
+            result.put("autoPushEnabled", false);
+        }
         if (StringUtils.hasText(productCode)) result.put("trialProductId", productCode);
         if (StringUtils.hasText(productName)) result.put("trialProductName", productName.trim());
         if (productPrice != null && productPrice.signum() > 0) {
