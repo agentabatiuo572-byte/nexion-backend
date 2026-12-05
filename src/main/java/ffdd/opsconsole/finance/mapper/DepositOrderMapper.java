@@ -89,6 +89,14 @@ public interface DepositOrderMapper extends BaseMapper<DepositOrderEntity> {
          AND l.status='SUCCESS' AND l.is_deleted=0 AND l.amount=h.settled_usdt AND l.amount=i.credited_usdt
          AND l.amount=i.requested_usdt AND h.settled_at IS NOT NULL AND i.payable_vnd=h.amount_vnd AND i.received_vnd=h.amount_vnd)
        HAVING COUNT(*)>0
+       UNION ALL
+       SELECT 'USDT',COUNT(*) FROM nx_purchase_payment_intent p
+       WHERE p.user_id=#{userId} AND p.confirmed_at IS NOT NULL AND p.receipt_json IS NOT NULL
+        AND p.payment_method IN
+      """+SupportFinanceSql.DIRECT_PURCHASE_METHODS+"""
+        AND (p.reason='PAYMENT_REORG_REVIEW' OR (
+      """+SupportFinanceSql.DIRECT_PURCHASE_AMOUNT_EXPR+")<=0)\n"+"""
+       HAVING COUNT(*)>0
       ) anomalies GROUP BY currency
       """)
     List<java.util.Map<String,Object>> supportCreditAnomalies(@Param("userId") Long userId);

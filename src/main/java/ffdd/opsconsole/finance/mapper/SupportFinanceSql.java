@@ -27,11 +27,31 @@ final class SupportFinanceSql {
           AND h.settled_usdt=l.amount AND i.credited_usdt=l.amount AND i.requested_usdt=l.amount
           AND i.payable_vnd=h.amount_vnd AND i.received_vnd=h.amount_vnd)))
       """;
+    static final String DIRECT_PURCHASE_METHODS="('HDPAY_BANK','CREGIS_USDT_BSC','CREGIS_USDT_ERC20','CREGIS_USDT_TRC20')";
+    static final String DIRECT_PURCHASE_AMOUNT_EXPR="""
+      CASE WHEN JSON_VALID(p.quote_json) AND JSON_UNQUOTE(JSON_EXTRACT(p.quote_json,'$.subtotalUsdt')) REGEXP '^[0-9]+([.][0-9]+)?$'
+        THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(p.quote_json,'$.subtotalUsdt')) AS DECIMAL(24,6)) ELSE 0 END
+      """;
+    static final String DIRECT_PURCHASE_VND_EXPR="""
+      CASE WHEN p.payment_method='HDPAY_BANK' AND JSON_VALID(p.quote_json)
+        AND JSON_UNQUOTE(JSON_EXTRACT(p.quote_json,'$.amountVnd')) REGEXP '^[0-9]+([.][0-9]+)?$'
+        THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(p.quote_json,'$.amountVnd')) AS DECIMAL(24,0)) END
+      """;
     static final String CREDITS="""
       SELECT l.id,l.user_id,l.biz_no,l.asset,l.amount,l.created_at FROM nx_wallet_ledger l
       WHERE l.user_id=#{userId} AND l.is_deleted=0 AND l.direction='IN' AND l.status='SUCCESS'
         AND l.amount>0 AND
-      """+CREDIT_MATCH;
+      """+CREDIT_MATCH+"""
+      UNION ALL
+      SELECT -(CRC32(p.intent_no)+1),p.user_id,p.intent_no,'USDT',
+      """+DIRECT_PURCHASE_AMOUNT_EXPR+",COALESCE(p.confirmed_at,p.paid_at,p.created_at)\n"+"""
+      FROM nx_purchase_payment_intent p
+      WHERE p.user_id=#{userId} AND p.confirmed_at IS NOT NULL AND p.receipt_json IS NOT NULL
+        AND p.payment_method IN
+      """+DIRECT_PURCHASE_METHODS+"""
+        AND (p.reason IS NULL OR p.reason!='PAYMENT_REORG_REVIEW')
+        AND (
+      """+DIRECT_PURCHASE_AMOUNT_EXPR+")>0";
 
     static final String FLOWS="""
       WITH flows AS (
@@ -98,6 +118,25 @@ final class SupportFinanceSql {
          AND h.wallet_ledger_biz_no=l.biz_no AND h.settled_at IS NOT NULL AND i.credited_usdt=l.amount
          AND i.requested_usdt=l.amount AND i.payable_vnd=h.amount_vnd AND i.received_vnd=h.amount_vnd
        WHERE i.user_id=#{userId} AND i.is_deleted=0 AND i.payment_rail='HDPAY' AND i.settlement_target_type='WALLET_TOPUP'
+       UNION ALL
+       SELECT CONCAT('DIRECT_PURCHASE:',p.intent_no),p.intent_no,'DEPOSIT','USDT',
+      """+DIRECT_PURCHASE_AMOUNT_EXPR+",\n"+"""
+         NULL,
+         CASE WHEN p.confirmed_at IS NOT NULL AND p.receipt_json IS NOT NULL
+           AND (p.reason IS NULL OR p.reason!='PAYMENT_REORG_REVIEW')
+           AND (
+      """+DIRECT_PURCHASE_AMOUNT_EXPR+")&gt;0\n"+"""
+           THEN
+      """+DIRECT_PURCHASE_AMOUNT_EXPR+" END,\n"+"""
+         CASE WHEN p.refund_receipt_json IS NOT NULL AND p.receipt_json IS NULL THEN 'REFUNDED'
+           WHEN p.confirmed_at IS NOT NULL AND p.receipt_json IS NOT NULL AND p.reason='PAYMENT_REORG_REVIEW' THEN 'ABNORMAL'
+           ELSE p.status END,
+         p.created_at,COALESCE(p.confirmed_at,p.paid_at),
+         CASE WHEN p.payment_method='HDPAY_BANK' THEN 'VND' END,
+      """+DIRECT_PURCHASE_VND_EXPR+"""
+       FROM nx_purchase_payment_intent p
+       WHERE p.user_id=#{userId} AND p.payment_method IN
+      """+DIRECT_PURCHASE_METHODS+"""
        UNION ALL
        SELECT CONCAT('WITHDRAWAL:',w.id),w.withdrawal_no,'WITHDRAWAL',w.asset,w.amount,w.d2_actual_fee,w.d2_net_receive,
          w.status,w.created_at,w.completed_at,CASE WHEN w.chain='BANK-VND' THEN 'VND' END,q.amount_vnd

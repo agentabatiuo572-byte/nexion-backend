@@ -8,6 +8,7 @@ import org.apache.ibatis.annotations.Select;
 
 public interface UserLatestFundActivityMapper {
     @Select("""
+            <script>
             WITH deposits AS (
               SELECT 'DEPOSIT_ORDER' AS sourceType, d.id AS sourceId, d.deposit_no AS bizNo,
                      d.created_at AS createdAt, d.amount, d.asset AS currency, d.status,
@@ -31,10 +32,10 @@ public interface UserLatestFundActivityMapper {
                                     AND d.deposit_no IN (p.payment_no,p.order_no))
               UNION ALL
               SELECT 'CARD_ADMISSION', a.id, a.order_no, a.created_at, a.amount_usdt, 'USDT',
-                     CASE WHEN a.decision<>'ALLOWED' THEN 'REJECTED'
+                     CASE WHEN a.decision!='ALLOWED' THEN 'REJECTED'
                           WHEN a.failure_event_id IS NOT NULL THEN 'FAILED'
                           WHEN a.settlement_event_id IS NOT NULL THEN 'ABNORMAL'
-                          WHEN a.expires_at<=#{asOf} THEN 'EXPIRED' ELSE 'PENDING' END,
+                          WHEN a.expires_at&lt;=#{asOf} THEN 'EXPIRED' ELSE 'PENDING' END,
                      NULL, NULL
                 FROM nx_topup_card_admission a
                WHERE a.user_id=#{userId} AND a.is_deleted=0
@@ -60,11 +61,29 @@ public interface UserLatestFundActivityMapper {
                WHERE r.user_id=#{userId} AND r.is_deleted=0
                  AND NOT EXISTS (SELECT 1 FROM nx_vietqr_intent i
                                   WHERE i.intent_no=r.intent_no AND i.user_id=r.user_id AND i.is_deleted=0)
+              UNION ALL
+              SELECT 'DIRECT_PURCHASE', CRC32(p.intent_no) + 1, p.intent_no, p.created_at,
+                     CASE WHEN JSON_VALID(p.quote_json)
+                           AND JSON_UNQUOTE(JSON_EXTRACT(p.quote_json,'$.subtotalUsdt')) REGEXP '^[0-9]+([.][0-9]+)?$'
+                          THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(p.quote_json,'$.subtotalUsdt')) AS DECIMAL(24,6))
+                          ELSE NULL END,
+                     'USDT',
+                     CASE WHEN p.refund_receipt_json IS NOT NULL AND p.receipt_json IS NULL THEN 'REFUNDED'
+                          ELSE p.status END,
+                     CASE WHEN p.payment_method='HDPAY_BANK' AND JSON_VALID(p.quote_json)
+                           AND JSON_UNQUOTE(JSON_EXTRACT(p.quote_json,'$.amountVnd')) REGEXP '^[0-9]+([.][0-9]+)?$'
+                          THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(p.quote_json,'$.amountVnd')) AS DECIMAL(24,0))
+                          ELSE NULL END,
+                     CASE WHEN p.payment_method='HDPAY_BANK' THEN 'VND' ELSE NULL END
+                FROM nx_purchase_payment_intent p
+               WHERE p.user_id=#{userId}
+                 AND p.payment_method IN ('HDPAY_BANK','CREGIS_USDT_BSC','CREGIS_USDT_ERC20','CREGIS_USDT_TRC20')
             )
             SELECT sourceType, sourceId, bizNo, createdAt, amount, currency, status, paymentAmount, paymentCurrency
               FROM deposits
              ORDER BY createdAt DESC, sourceType DESC, sourceId DESC
              LIMIT 1
+            </script>
             """)
     UserLatestFundActivityView latestDeposit(@Param("userId") Long userId, @Param("asOf") LocalDateTime asOf);
 
