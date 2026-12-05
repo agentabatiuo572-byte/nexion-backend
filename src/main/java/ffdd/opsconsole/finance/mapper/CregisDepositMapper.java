@@ -620,12 +620,18 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """)
     List<Map<String, Object>> uncertainAddresses(@Param("projectId") long projectId);
     @Select("""
-            SELECT id,chain_id AS chainId,user_id AS userId,CAST(cid AS CHAR) AS cid,txid,address,gross_amount AS grossAmount,
-                   status,created_at AS createdAt
-              FROM nx_cregis_deposit_event
-             WHERE project_id=#{projectId} AND status IN
+            SELECT e.id,e.chain_id AS chainId,e.user_id AS userId,CAST(e.cid AS CHAR) AS cid,
+                   e.txid,e.address,e.gross_amount AS grossAmount,e.status,e.created_at AS createdAt
+              FROM nx_cregis_deposit_event e
+             WHERE e.project_id=#{projectId} AND e.status IN
                ('DUST_HOLD','REVIEW_HOLD','REORG_INVESTIGATING','PROVIDER_CONFLICT_HOLD')
-             ORDER BY id DESC LIMIT 50
+               AND (e.status<>'DUST_HOLD' OR NOT EXISTS (
+                   SELECT 1 FROM nx_cregis_exception_source s
+                    WHERE s.project_id=e.project_id AND s.chain_id=e.chain_id AND s.txid=e.txid
+                      AND s.log_index=e.log_index AND s.cid=e.cid AND s.address=e.address
+                      AND s.gross_amount=e.gross_amount AND s.state='TEST_CLOSED' AND s.operation_kind='TEST_CLOSE'
+               ))
+             ORDER BY e.id DESC LIMIT 50
             """)
     List<Map<String, Object>> heldDeposits(@Param("projectId") long projectId);
     @Select("""
