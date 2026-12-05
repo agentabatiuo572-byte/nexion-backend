@@ -83,14 +83,16 @@ curl --cacert "$CREGIS_CERT" -H "Authorization: Bearer $CREGIS_CONTROL" \
 
 ## AllPay 收款和银行卡打款
 
-以仅用于本次模拟的两个九位商户号和临时签名密钥设置以下环境变量。模拟进程和隔离 Java 使用同一组值，控制令牌独立生成，至少 24 位 URL 安全字符。
+隔离 `dev` Java 的 AllPay 打款固定使用测试商户号 `300900002`。收款也可以使用这个号。Java 设置 `NEXION_ALLPAY_TEST_MERCHANT_ONLY=true` 时，收款必须使用这个号。该开关为 `false`（默认）时，收款可以使用其他本机模拟用的九位商户号。
+
+模拟进程和隔离 Java 在同一通道使用相同的商户号和临时签名密钥。收款和打款分别生成临时密钥，控制令牌独立生成，至少 24 位 URL 安全字符。
 
 ```text
 NEXION_LOCAL_PAYMENT_SIMULATOR=1
 NEXION_LOCAL_PAYMENT_CONTROL_TOKEN=<临时控制令牌>
-NEXION_ALLPAY_MERCHANT_ID=<本机收款商户号>
+NEXION_ALLPAY_MERCHANT_ID=300900002
 NEXION_ALLPAY_PAY_IN_KEY=<本机收款签名密钥>
-NEXION_ALLPAY_PAYOUT_MERCHANT_ID=<本机打款商户号>
+NEXION_ALLPAY_PAYOUT_MERCHANT_ID=300900002
 NEXION_ALLPAY_PAYOUT_KEY=<本机打款签名密钥>
 ```
 
@@ -116,6 +118,8 @@ python3 scripts/local/allpay_simulator.py --port 18376 --java-port "$JAVA_PORT" 
 ```
 
 Java 的 `NEXION_ALLPAY_PAY_IN_ENABLED`、`NEXION_ALLPAY_PAYOUT_ENABLED` 设为 `true`。把 `NEXION_ALLPAY_CALLBACK_URL` 设为 `https://127.0.0.1/openapi/v1/payments/allpay/pay-in/callback`，把 `NEXION_ALLPAY_PAYOUT_CALLBACK_URL` 设为 `https://127.0.0.1/openapi/v1/payments/allpay/payout/callback`。通知的实际发送目标由模拟端的 `--java-port` 决定。无需改系统 hosts、系统证书或全局代理。
+
+开启 D7 银行卡提现后，用 App 登录，在 `GET /api/withdrawals/bank/config` 确认 `enabled=true` 和 `policy.providerReady=true`，再用 `POST /api/withdrawals/bank/quotes` 报价。若返回 `BANK_WITHDRAWAL_CHANNEL_UNAVAILABLE`，先检查 Java 与模拟端的打款商户号及密钥是否按上文设置，再检查 Java 的 `dev` 配置和通知地址。
 
 | 动作 | 本机控制接口 |
 | --- | --- |
