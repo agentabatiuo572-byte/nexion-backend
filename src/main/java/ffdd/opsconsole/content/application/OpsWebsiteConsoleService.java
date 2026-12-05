@@ -51,6 +51,7 @@ public class OpsWebsiteConsoleService {
     private final OpsMediaUploadService mediaUploadService;
     private final ObjectStorageService objectStorageService;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final Map<String, List<Map<String, String>>> defaultFaqsByLocale = loadDefaultFaqs();
 
     @Autowired
     public OpsWebsiteConsoleService(
@@ -390,6 +391,14 @@ public class OpsWebsiteConsoleService {
                 try {
                     Map<String, Object> doc = objectMapper.readValue(raw.get(), new TypeReference<>() { });
                     if (doc.get("config") instanceof Map<?, ?>) {
+                        Map<String, Object> cfg = asMap(doc.get("config"));
+                        Map<String, Object> faqs = asMap(cfg.get("faqs"));
+                        Map<String, Object> faqI18n = asMap(faqs.get("i18n"));
+                        if (faqI18n.isEmpty() && !defaultFaqsByLocale.isEmpty()) {
+                            faqs.put("i18n", new LinkedHashMap<>(defaultFaqsByLocale));
+                            cfg.put("faqs", faqs);
+                            doc.put("config", cfg);
+                        }
                         return doc;
                     }
                 } catch (Exception ex) {
@@ -552,7 +561,7 @@ public class OpsWebsiteConsoleService {
         cfg.put("announcement", announcement);
 
         Map<String, Object> faqs = new LinkedHashMap<>();
-        faqs.put("i18n", new LinkedHashMap<>());
+        faqs.put("i18n", new LinkedHashMap<>(defaultFaqsByLocale));
         cfg.put("faqs", faqs);
 
         Map<String, Object> seo = new LinkedHashMap<>();
@@ -560,6 +569,18 @@ public class OpsWebsiteConsoleService {
         cfg.put("seo", seo);
 
         return cfg;
+    }
+
+    private Map<String, List<Map<String, String>>> loadDefaultFaqs() {
+        try (InputStream in = OpsWebsiteConsoleService.class.getResourceAsStream("/published-defaults/website-faqs.json")) {
+            if (in == null) {
+                return Map.of();
+            }
+            return objectMapper.readValue(in, new TypeReference<>() { });
+        } catch (Exception ex) {
+            log.warn("Failed to load default website FAQs: {}", ex.getMessage());
+            return Map.of();
+        }
     }
 
     @SuppressWarnings("unchecked")

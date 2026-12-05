@@ -1,0 +1,380 @@
+{
+  "en": [
+    {
+      "q": "What is Uvel?",
+      "a": "A distributed AI compute network. Idle phones and dedicated devices run AI tasks, and their owners get paid for the work completed."
+    },
+    {
+      "q": "How do I earn?",
+      "a": "Install the app, connect your phone's idle compute, and tasks run automatically. You can scale up later with dedicated devices. Real-time earnings show inside the app."
+    },
+    {
+      "q": "Do I have to spend money to start?",
+      "a": "No. The phone tier is free — no hardware, no deposit. Paid devices are optional and add compute capacity."
+    },
+    {
+      "q": "How do I know the earnings are real?",
+      "a": "Every completed task generates a Proof-of-Compute receipt recorded on the platform ledger with on-chain attestation. Your app shows the full receipt trail for every payout."
+    },
+    {
+      "q": "What does datacenter hosting mean?",
+      "a": "Dedicated devices run in professional datacenters — no shipping, no home setup. Your device activates shortly after purchase and appears in your app."
+    },
+    {
+      "q": "How do withdrawals work?",
+      "a": "Earnings settle in USDT inside the app, and you withdraw USDT to your own wallet. The app walks you through it step by step."
+    },
+    {
+      "q": "Will it drain my battery or overheat my phone?",
+      "a": "It's managed — work is scheduled to respect battery and heat, so plugged-in, cool devices do more. You can turn phone compute off anytime in the app."
+    },
+    {
+      "q": "Which countries is Uvel available in?",
+      "a": "The sign-up flow in the app decides availability — it is the authoritative check for your region."
+    },
+    {
+      "q": "Are there any fees?",
+      "a": "Starting is free. USDT withdrawals carry a network confirmation fee, shown on the withdrawal screen before you confirm; you can burn UVT to offset it."
+    },
+    {
+      "q": "Why would AI companies pay for compute on everyday devices?",
+      "a": "Not every AI job needs a flagship data-center GPU. Image, language and speech inference run well on consumer hardware — and top-tier compute is booked out (NVIDIA says its compute is fully utilized across every cloud it serves), so demand spills into every layer. Distributed networks of everyday devices have reached supercomputer scale before: Folding@home hit 2.4 exaFLOPS in 2020, more than the top 500 supercomputers combined at the time."
+    }
+  ],
+  "vi": [
+    {
+      "q": "Uvel là gì?",
+      "a": "Một mạng lưới tính toán AI phân tán. Điện thoại nhàn rỗi và thiết bị chuyên dụng chạy tác vụ AI, chủ sở hữu được trả cho công việc hoàn thành."
+    },
+    {
+      "q": "Tôi kiếm thu nhập thế nào?",
+      "a": "Cài ứng dụng, kết nối năng lực nhàn rỗi của điện thoại, tác vụ chạy tự động. Sau này có thể mở rộng với thiết bị chuyên dụng. Thu nhập theo thời gian thực hiển thị trong ứng dụng."
+    },
+    {
+      "q": "Có phải bỏ tiền để bắt đầu không?",
+      "a": "Không. Bậc điện thoại miễn phí — không phần cứng, không đặt cọc. Thiết bị trả phí là tùy chọn để tăng năng lực."
+    },
+    {
+      "q": "Làm sao biết thu nhập là thật?",
+      "a": "Mỗi tác vụ hoàn thành tạo biên nhận Proof-of-Compute ghi vào sổ cái nền tảng kèm chứng thực on-chain. Ứng dụng hiển thị toàn bộ chuỗi biên nhận cho từng lần chi trả."
+    },
+    {
+      "q": "Đặt tại trung tâm dữ liệu nghĩa là gì?",
+      "a": "Thiết bị chuyên dụng chạy trong trung tâm dữ liệu chuyên nghiệp — không vận chuyển, không lắp đặt tại nhà. Thiết bị kích hoạt ngay sau khi mua và xuất hiện trong ứng dụng."
+    },
+    {
+      "q": "Rút tiền thế nào?",
+      "a": "Thu nhập kết toán bằng USDT trong ứng dụng, bạn rút USDT về ví của mình. Ứng dụng hướng dẫn từng bước."
+    },
+    {
+      "q": "Có làm hao pin hay nóng máy không?",
+      "a": "Luôn trong tầm kiểm soát — tác vụ được lên lịch theo mức pin và nhiệt độ: thiết bị đang cắm sạc và mát sẽ nhận nhiều việc hơn. Bạn có thể tắt tính năng này bất cứ lúc nào trong ứng dụng."
+    },
+    {
+      "q": "Uvel dùng được ở những quốc gia nào?",
+      "a": "Phạm vi khả dụng do luồng đăng ký trong ứng dụng quyết định — đó là bước kiểm tra chính thức cho khu vực của bạn."
+    },
+    {
+      "q": "Có mất phí gì không?",
+      "a": "Bắt đầu hoàn toàn miễn phí. Rút USDT có một khoản phí xác nhận mạng, hiển thị rõ trên màn hình rút trước khi bạn xác nhận; có thể đốt UVT để bù khoản phí này."
+    },
+    {
+      "q": "Vì sao các công ty AI trả tiền cho sức mạnh tính toán trên thiết bị hằng ngày?",
+      "a": "Không phải tác vụ AI nào cũng cần GPU trung tâm dữ liệu cao cấp nhất. Suy luận hình ảnh, ngôn ngữ và giọng nói chạy tốt trên phần cứng phổ thông — trong khi hạ tầng cao cấp đã kín chỗ (NVIDIA cho biết sức mạnh tính toán của họ đã được dùng hết trên mọi đám mây họ phục vụ), nên nhu cầu tràn xuống mọi tầng. Mạng lưới phân tán từ thiết bị hằng ngày từng đạt quy mô siêu máy tính: Folding@home đạt 2,4 exaFLOPS năm 2020, vượt tổng sức mạnh của 500 siêu máy tính mạnh nhất thế giới lúc bấy giờ."
+    }
+  ],
+  "zh": [
+    {
+      "q": "Uvel 是什么？",
+      "a": "一个分布式 AI 算力网络。闲置手机与专用设备承接 AI 任务，设备主人按完成的工作获得报酬。"
+    },
+    {
+      "q": "我怎么获得收益？",
+      "a": "装上 App，连接手机闲置算力，任务自动运行。之后可以用专用设备扩大规模。实时收益在 App 内可查。"
+    },
+    {
+      "q": "开始需要花钱吗？",
+      "a": "不需要。手机档完全免费——无硬件、无押金。付费设备是可选项，用于增加算力。"
+    },
+    {
+      "q": "怎么知道收益是真实的？",
+      "a": "每个完成的任务都会生成 Proof-of-Compute 收据，记录于平台账本并附链上存证。App 内可查看每笔结算的完整收据链路。"
+    },
+    {
+      "q": "机房托管是什么意思？",
+      "a": "专用设备运行在专业数据中心——无需物流、无需在家安装。购买后设备很快激活并出现在你的 App 里。"
+    },
+    {
+      "q": "提现怎么操作？",
+      "a": "收益以 USDT 在 App 内结算，你把 USDT 提现到自己的钱包。App 会一步步引导你完成。"
+    },
+    {
+      "q": "会不会耗电、让手机发热？",
+      "a": "不会失控——任务调度会顾及电量与温度：插电、低温的设备承接更多；手机算力可随时在 App 内关闭。"
+    },
+    {
+      "q": "哪些国家和地区可用？",
+      "a": "可用范围以 App 内注册流程为准——你所在的地区能不能用，以它的判定为准。"
+    },
+    {
+      "q": "有哪些费用？",
+      "a": "开始是免费的。USDT 提现有一笔网络确认费，提现页会在确认前明示；持有 UVT 可销毁抵扣。"
+    },
+    {
+      "q": "AI 公司为什么会为普通设备上的算力付费？",
+      "a": "并非所有 AI 任务都需要旗舰级数据中心 GPU。图像、语言、语音推理在消费级硬件上就能高效运行——而顶级算力已被订满（NVIDIA 表示其算力在所服务的每一朵云上都已被完全用满），需求因此向每一层算力外溢。日常设备组成的分布式网络早有达到超算规模的先例：Folding@home 在 2020 年达到 2.4 exaFLOPS，超过当时全球 Top 500 超级计算机的总和。"
+    }
+  ],
+  "es": [
+    {
+      "q": "¿Qué es Uvel?",
+      "a": "Una red distribuida de computación de IA. Los teléfonos inactivos y los dispositivos dedicados ejecutan tareas de IA y sus propietarios cobran por el trabajo completado."
+    },
+    {
+      "q": "¿Cómo genero ingresos?",
+      "a": "Instala la app, conecta la capacidad inactiva de tu teléfono y las tareas se ejecutarán automáticamente. Más adelante puedes ampliar con dispositivos dedicados. La app muestra los ingresos en tiempo real."
+    },
+    {
+      "q": "¿Tengo que gastar dinero para empezar?",
+      "a": "No. La modalidad con teléfono es gratuita, sin equipos ni depósitos. Los dispositivos de pago son opcionales y añaden capacidad de cómputo."
+    },
+    {
+      "q": "¿Cómo sé que los ingresos son reales?",
+      "a": "Cada tarea completada genera un comprobante Proof-of-Compute registrado en el libro de la plataforma con certificación en cadena. La app muestra el historial completo de comprobantes de cada pago."
+    },
+    {
+      "q": "¿Qué significa alojamiento en un centro de datos?",
+      "a": "Los dispositivos dedicados funcionan en centros de datos profesionales, sin envíos ni instalación en casa. Se activan poco después de la compra y aparecen en la app."
+    },
+    {
+      "q": "¿Cómo funcionan las retiradas?",
+      "a": "Los ingresos se liquidan en USDT dentro de la app y puedes retirar USDT a tu propia cartera. La app te guía paso a paso."
+    },
+    {
+      "q": "¿Agotará la batería o calentará demasiado mi teléfono?",
+      "a": "El trabajo se programa teniendo en cuenta la batería y la temperatura; los dispositivos enchufados y frescos procesan más. Puedes desactivar el cómputo del teléfono cuando quieras en la app."
+    },
+    {
+      "q": "¿En qué países está disponible Uvel?",
+      "a": "El proceso de registro de la app determina la disponibilidad y es la comprobación oficial para tu región."
+    },
+    {
+      "q": "¿Hay comisiones?",
+      "a": "Empezar es gratis. Las retiradas en USDT tienen una comisión de confirmación de red, visible antes de confirmar; puedes quemar UVT para compensarla."
+    },
+    {
+      "q": "¿Por qué pagarían las empresas de IA por cómputo en dispositivos cotidianos?",
+      "a": "No todas las tareas de IA necesitan una GPU de centro de datos de gama alta. La inferencia de imagen, lenguaje y voz funciona bien en equipos de consumo, y el cómputo de mayor nivel está reservado (NVIDIA afirma que su capacidad se utiliza por completo en todas las nubes a las que da servicio), por lo que la demanda llega a todas las capas. Las redes distribuidas de dispositivos cotidianos ya han alcanzado escala de supercomputación: Folding@home llegó a 2,4 exaFLOPS en 2020, más que las 500 mayores supercomputadoras juntas en aquel momento."
+    }
+  ],
+  "pt": [
+    {
+      "q": "O que é a Uvel?",
+      "a": "Uma rede distribuída de computação de IA. Celulares ociosos e dispositivos dedicados executam tarefas de IA, e seus proprietários recebem pelo trabalho concluído."
+    },
+    {
+      "q": "Como posso ganhar?",
+      "a": "Instale o aplicativo, conecte a capacidade ociosa do celular e as tarefas serão executadas automaticamente. Depois, você pode expandir com dispositivos dedicados. Os ganhos em tempo real aparecem no aplicativo."
+    },
+    {
+      "q": "Preciso gastar para começar?",
+      "a": "Não. A modalidade com celular é gratuita, sem equipamentos nem depósitos. Os dispositivos pagos são opcionais e adicionam capacidade computacional."
+    },
+    {
+      "q": "Como saber se os ganhos são reais?",
+      "a": "Cada tarefa concluída gera um comprovante Proof-of-Compute registrado no livro da plataforma com atestação na blockchain. O aplicativo mostra o histórico completo de comprovantes de cada pagamento."
+    },
+    {
+      "q": "O que significa hospedagem em centro de dados?",
+      "a": "Dispositivos dedicados funcionam em centros de dados profissionais, sem entrega e sem instalação em casa. Seu dispositivo é ativado pouco depois da compra e aparece no aplicativo."
+    },
+    {
+      "q": "Como funcionam os saques?",
+      "a": "Os ganhos são liquidados em USDT no aplicativo, e você saca USDT para sua própria carteira. O aplicativo orienta cada etapa."
+    },
+    {
+      "q": "Vai esgotar a bateria ou superaquecer meu celular?",
+      "a": "O trabalho é programado considerando bateria e temperatura; dispositivos conectados à energia e frios processam mais. Você pode desativar a computação do celular a qualquer momento no aplicativo."
+    },
+    {
+      "q": "Em quais países a Uvel está disponível?",
+      "a": "O fluxo de cadastro do aplicativo determina a disponibilidade e é a verificação oficial para sua região."
+    },
+    {
+      "q": "Há taxas?",
+      "a": "Começar é grátis. Os saques em USDT têm uma taxa de confirmação de rede, mostrada antes da confirmação; você pode queimar UVT para compensá-la."
+    },
+    {
+      "q": "Por que empresas de IA pagariam por computação em dispositivos comuns?",
+      "a": "Nem toda tarefa de IA precisa de uma GPU de centro de dados de ponta. Inferências de imagem, linguagem e voz funcionam bem em equipamentos de consumo, e a capacidade de ponta está reservada (a NVIDIA afirma que sua computação é totalmente utilizada em todas as nuvens que atende), por isso a demanda chega a todas as camadas. Redes distribuídas de dispositivos comuns já atingiram escala de supercomputação: o Folding@home alcançou 2,4 exaFLOPS em 2020, mais que os 500 maiores supercomputadores juntos na época."
+    }
+  ],
+  "fr": [
+    {
+      "q": "Qu’est-ce que Uvel ?",
+      "a": "Un réseau distribué de calcul d’IA. Des téléphones inactifs et des appareils dédiés exécutent des tâches d’IA, et leurs propriétaires sont rémunérés pour le travail accompli."
+    },
+    {
+      "q": "Comment gagner des revenus ?",
+      "a": "Installez l’application, connectez la capacité inactive de votre téléphone et les tâches s’exécutent automatiquement. Vous pourrez ensuite évoluer avec des appareils dédiés. Les revenus en temps réel sont affichés dans l’application."
+    },
+    {
+      "q": "Faut-il dépenser pour commencer ?",
+      "a": "Non. L’offre téléphone est gratuite, sans matériel ni dépôt. Les appareils payants sont facultatifs et ajoutent de la capacité de calcul."
+    },
+    {
+      "q": "Comment vérifier que les revenus sont réels ?",
+      "a": "Chaque tâche terminée génère un reçu Proof-of-Compute inscrit au registre de la plateforme et attesté sur la blockchain. L’application affiche l’historique complet des reçus de chaque paiement."
+    },
+    {
+      "q": "Que signifie l’hébergement en centre de données ?",
+      "a": "Les appareils dédiés fonctionnent dans des centres de données professionnels, sans livraison ni installation à domicile. Votre appareil est activé peu après l’achat et apparaît dans l’application."
+    },
+    {
+      "q": "Comment fonctionnent les retraits ?",
+      "a": "Les revenus sont réglés en USDT dans l’application, puis vous retirez les USDT vers votre propre portefeuille. L’application vous guide à chaque étape."
+    },
+    {
+      "q": "Cela va-t-il vider la batterie ou faire surchauffer mon téléphone ?",
+      "a": "Le travail est planifié en tenant compte de la batterie et de la température : les appareils branchés et frais traitent davantage de tâches. Vous pouvez désactiver le calcul du téléphone à tout moment dans l’application."
+    },
+    {
+      "q": "Dans quels pays Uvel est-il disponible ?",
+      "a": "Le parcours d’inscription de l’application détermine la disponibilité et fait autorité pour votre région."
+    },
+    {
+      "q": "Y a-t-il des frais ?",
+      "a": "Commencer est gratuit. Les retraits en USDT entraînent des frais de confirmation réseau, affichés avant validation ; vous pouvez brûler du UVT pour les compenser."
+    },
+    {
+      "q": "Pourquoi les entreprises d’IA paieraient-elles pour du calcul sur des appareils courants ?",
+      "a": "Toutes les tâches d’IA ne nécessitent pas un GPU de centre de données haut de gamme. L’inférence d’image, de langage et de voix fonctionne bien sur du matériel grand public, tandis que le calcul haut de gamme est réservé (NVIDIA indique que sa puissance est entièrement utilisée dans tous les clouds qu’elle dessert) : la demande atteint donc tous les niveaux. Des réseaux distribués d’appareils courants ont déjà atteint l’échelle des supercalculateurs : Folding@home a atteint 2,4 exaFLOPS en 2020, davantage que les 500 plus grands supercalculateurs réunis à l’époque."
+    }
+  ],
+  "de": [
+    {
+      "q": "Was ist Uvel?",
+      "a": "Ein Netzwerk für verteilte KI-Rechenleistung. Ungenutzte Smartphones und dedizierte Geräte führen KI-Aufgaben aus; ihre Besitzer erhalten eine Vergütung für erledigte Arbeit."
+    },
+    {
+      "q": "Wie lässt sich damit verdienen?",
+      "a": "App installieren, freie Smartphone-Rechenleistung verbinden und Aufgaben automatisch ausführen lassen. Später lässt sich die Kapazität durch dedizierte Geräte erweitern. Die Vergütung erscheint in Echtzeit in der App."
+    },
+    {
+      "q": "Kostet der Einstieg Geld?",
+      "a": "Nein. Die Smartphone-Stufe ist kostenlos – keine Hardware, keine Einzahlung. Kostenpflichtige Geräte sind optional und ergänzen Rechenkapazität."
+    },
+    {
+      "q": "Wie lässt sich die Vergütung überprüfen?",
+      "a": "Jede abgeschlossene Aufgabe erzeugt einen Proof-of-Compute-Beleg, der im Plattformregister erfasst und auf der Blockchain bestätigt wird. Die App zeigt die vollständige Belegkette jeder Auszahlung."
+    },
+    {
+      "q": "Was bedeutet Hosting im Rechenzentrum?",
+      "a": "Dedizierte Geräte laufen in professionellen Rechenzentren – ohne Versand oder Einrichtung zu Hause. Das Gerät wird kurz nach dem Kauf aktiviert und erscheint in der App."
+    },
+    {
+      "q": "Wie funktionieren Auszahlungen?",
+      "a": "Die Vergütung wird in der App in USDT abgerechnet. USDT lässt sich an die eigene Wallet auszahlen. Die App führt Schritt für Schritt durch den Vorgang."
+    },
+    {
+      "q": "Wird der Akku leer oder das Smartphone zu heiß?",
+      "a": "Die Ausführung wird unter Berücksichtigung von Akku und Temperatur geplant. Kühle, angeschlossene Geräte leisten daher mehr. Smartphone-Rechenleistung lässt sich jederzeit in der App abschalten."
+    },
+    {
+      "q": "In welchen Ländern ist Uvel verfügbar?",
+      "a": "Der Registrierungsvorgang in der App entscheidet über die Verfügbarkeit und ist die verbindliche Prüfung für die jeweilige Region."
+    },
+    {
+      "q": "Fallen Gebühren an?",
+      "a": "Der Einstieg ist kostenlos. Bei USDT-Auszahlungen fällt eine Netzwerkbestätigungsgebühr an, die vor der Bestätigung angezeigt wird. Sie lässt sich durch Verbrennen von UVT ausgleichen."
+    },
+    {
+      "q": "Warum bezahlen KI-Unternehmen für Rechenleistung alltäglicher Geräte?",
+      "a": "Nicht jede KI-Aufgabe braucht eine Spitzen-GPU im Rechenzentrum. Bild-, Text- und Sprachinferenz laufen gut auf Verbraucherhardware. Spitzenkapazität ist ausgebucht: Laut NVIDIA ist ihre Rechenleistung in jeder bedienten Cloud vollständig ausgelastet. Die Nachfrage erreicht dadurch alle Ebenen. Verteilte Netze alltäglicher Geräte haben bereits Supercomputer-Niveau erreicht: Folding@home erzielte 2020 2.4 ExaFLOPS, mehr als die damals 500 schnellsten Supercomputer zusammen."
+    }
+  ],
+  "ja": [
+    {
+      "q": "Uvelとは何ですか？",
+      "a": "分散型のAIコンピューティングネットワークです。使っていないスマートフォンや専用デバイスがAIタスクを実行し、所有者は完了した処理に対する報酬を受け取ります。"
+    },
+    {
+      "q": "どうすれば報酬を得られますか？",
+      "a": "アプリをインストールしてスマートフォンの空き計算能力を接続すると、タスクが自動実行されます。後から専用デバイスで拡張できます。報酬はアプリ内でリアルタイムに表示されます。"
+    },
+    {
+      "q": "始めるには費用がかかりますか？",
+      "a": "いいえ。スマートフォン枠は無料で、機器の購入も入金も不要です。有料デバイスは任意で、計算能力を追加できます。"
+    },
+    {
+      "q": "報酬が実際のものだとどう確認できますか？",
+      "a": "タスクが完了するたびにProof-of-Computeレシートが生成され、プラットフォーム台帳に記録されてオンチェーンで証明されます。アプリには各支払いのレシート履歴がすべて表示されます。"
+    },
+    {
+      "q": "データセンターホスティングとは何ですか？",
+      "a": "専用デバイスを専門のデータセンターで運用することです。配送も自宅での設置も不要です。購入後ほどなくデバイスが有効になり、アプリに表示されます。"
+    },
+    {
+      "q": "出金はどのように行いますか？",
+      "a": "報酬はアプリ内でUSDTとして精算され、自分のウォレットへUSDTを出金できます。アプリが手順を順番に案内します。"
+    },
+    {
+      "q": "バッテリー消費やスマートフォンの発熱は大丈夫ですか？",
+      "a": "バッテリーと温度を考慮して処理が調整されるため、充電中で低温のデバイスほど多く処理します。スマートフォンの計算機能はアプリでいつでも停止できます。"
+    },
+    {
+      "q": "Uvelはどの国で利用できますか？",
+      "a": "アプリの登録手続きで利用可否が判定されます。地域ごとの利用可否は、その確認結果が基準です。"
+    },
+    {
+      "q": "手数料はありますか？",
+      "a": "開始は無料です。USDT出金にはネットワーク承認手数料がかかり、確定前に出金画面へ表示されます。UVTをバーンして相殺できます。"
+    },
+    {
+      "q": "AI企業はなぜ一般的なデバイスの計算能力に料金を払うのですか？",
+      "a": "すべてのAI処理にデータセンターの最上位GPUが必要なわけではありません。画像・言語・音声の推論は一般向け機器でも十分に動作します。最上位の計算能力は予約で埋まっており、NVIDIAも提供する全クラウドで計算能力が完全に利用されていると述べています。そのため需要はあらゆる層に広がります。一般的なデバイスの分散ネットワークは、すでにスーパーコンピューター規模に達したことがあります。Folding@homeは2020年に2.4エクサFLOPSを記録し、当時の上位500台のスーパーコンピューターの合計を上回りました。"
+    }
+  ],
+  "ko": [
+    {
+      "q": "Uvel란 무엇인가요?",
+      "a": "분산 AI 컴퓨팅 네트워크입니다. 유휴 스마트폰과 전용 기기가 AI 작업을 수행하고, 소유자는 완료된 작업에 대해 보상을 받습니다."
+    },
+    {
+      "q": "어떻게 보상을 받나요?",
+      "a": "앱을 설치하고 스마트폰의 유휴 연산 자원을 연결하면 작업이 자동으로 실행됩니다. 나중에 전용 기기로 확장할 수 있습니다. 실시간 보상은 앱 안에 표시됩니다."
+    },
+    {
+      "q": "시작하려면 돈을 써야 하나요?",
+      "a": "아닙니다. 스마트폰 단계는 무료이며 기기 구매나 입금이 필요 없습니다. 유료 기기는 선택 사항으로, 연산 용량을 추가합니다."
+    },
+    {
+      "q": "보상이 실제 작업에 따른 것인지 어떻게 확인하나요?",
+      "a": "완료된 작업마다 Proof-of-Compute 영수증이 생성되고 플랫폼 원장에 기록되며 온체인으로 증명됩니다. 앱에서 각 보상 지급의 전체 영수증 이력을 확인할 수 있습니다."
+    },
+    {
+      "q": "데이터센터 호스팅이란 무엇인가요?",
+      "a": "전용 기기가 전문 데이터센터에서 운영된다는 뜻입니다. 배송이나 집에서의 설치가 필요 없습니다. 구매 후 곧 활성화되며 앱에 표시됩니다."
+    },
+    {
+      "q": "출금은 어떻게 하나요?",
+      "a": "보상은 앱 내에서 USDT로 정산되며, 자신의 지갑으로 USDT를 출금합니다. 앱이 각 단계를 순서대로 안내합니다."
+    },
+    {
+      "q": "배터리가 빨리 닳거나 스마트폰이 과열되지 않나요?",
+      "a": "배터리와 온도를 고려해 작업이 조정되므로 전원에 연결되어 있고 시원한 기기가 더 많은 작업을 수행합니다. 스마트폰 연산 기능은 앱에서 언제든 끌 수 있습니다."
+    },
+    {
+      "q": "Uvel는 어느 국가에서 이용할 수 있나요?",
+      "a": "앱의 가입 절차에서 이용 가능 여부를 판단합니다. 해당 지역의 이용 가능 여부는 그 확인 결과를 기준으로 합니다."
+    },
+    {
+      "q": "수수료가 있나요?",
+      "a": "시작은 무료입니다. USDT 출금에는 네트워크 확인 수수료가 있으며, 확정하기 전에 출금 화면에 표시됩니다. UVT를 소각해 상쇄할 수 있습니다."
+    },
+    {
+      "q": "AI 기업은 왜 일반 기기의 연산 능력에 돈을 지불하나요?",
+      "a": "모든 AI 작업에 데이터센터 최상위 GPU가 필요한 것은 아닙니다. 이미지·언어·음성 추론은 소비자용 하드웨어에서도 잘 실행됩니다. 최상위 연산 능력은 예약이 꽉 차 있고, NVIDIA는 서비스하는 모든 클라우드에서 연산 능력이 완전히 활용되고 있다고 밝힙니다. 그래서 수요가 모든 계층으로 퍼집니다. 일반 기기의 분산 네트워크는 이미 슈퍼컴퓨터 규모에 도달한 적이 있습니다. Folding@home은 2020년에 2.4 엑사FLOPS를 기록해 당시 상위 500대 슈퍼컴퓨터를 합친 성능을 넘어섰습니다."
+    }
+  ]
+}
