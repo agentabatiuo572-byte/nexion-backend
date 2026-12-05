@@ -12,7 +12,7 @@ public interface CregisExceptionRefundMapper extends BaseMapper<Object> {
             + "gross_amount grossAmount,fee_amount feeAmount,net_amount netAmount,fee_policy_version feePolicyVersion,"
             + "ownership_receipt ownershipReceipt,ownership_reference ownershipReference,evidence_hash evidenceHash,source_evidence_hash sourceEvidenceHash,state,version,maker_id makerId,checker_id checkerId,"
             + "reason,provider_cid providerCid,business_key businessKey,dispatch_intent_at dispatchIntentAt,chain_txid chainTxid,"
-            + "last_error lastError,created_at createdAt";
+            + "last_error lastError,dispatch_hold_reasons dispatchHoldReasons,created_at createdAt";
     String APPROVED_SOURCE = " FROM nx_cregis_exception_refund r JOIN nx_cregis_exception_source s "
             + "ON s.project_id=r.project_id AND s.chain_id=r.chain_id AND s.txid=r.txid AND s.log_index=r.log_index "
             + "JOIN nx_cregis_ownership_challenge c ON c.challenge_id=r.ownership_receipt "
@@ -82,13 +82,23 @@ public interface CregisExceptionRefundMapper extends BaseMapper<Object> {
     List<Map<String,Object>> cases(@Param("project") long project,@Param("before") long before,@Param("limit") int limit);
     @Select("SELECT "+COLUMNS+" FROM nx_cregis_exception_refund WHERE project_id=#{project} AND state IN ('APPROVED','SUBMITTING','UNKNOWN','SENT') AND id>#{after} ORDER BY id LIMIT 50")
     List<Map<String,Object>> work(@Param("project") long project,@Param("after") long after);
-    @Update("UPDATE nx_cregis_exception_refund SET state=#{next},version=version+1,checker_id=COALESCE(#{checker},checker_id),last_error=#{error} WHERE id=#{id} AND state=#{previous} AND version=#{version}")
+    @Update("UPDATE nx_cregis_exception_refund SET state=#{next},version=version+1,checker_id=COALESCE(#{checker},checker_id),last_error=#{error},dispatch_hold_reasons=NULL WHERE id=#{id} AND state=#{previous} AND version=#{version}")
     int state(@Param("id") long id,@Param("version") long version,@Param("previous") String previous,
               @Param("next") String next,@Param("checker") Long checker,@Param("error") String error);
-    @Update("UPDATE nx_cregis_exception_refund SET state='SUBMITTING',version=version+1,dispatch_intent_at=NOW(),last_error=NULL WHERE id=#{id} AND state='APPROVED' AND version=#{version} AND dispatch_intent_at IS NULL")
+    @Update("UPDATE nx_cregis_exception_refund SET state='SUBMITTING',version=version+1,dispatch_intent_at=NOW(),last_error=NULL,dispatch_hold_reasons=NULL WHERE id=#{id} AND state='APPROVED' AND version=#{version} AND dispatch_intent_at IS NULL")
     int intent(@Param("id") long id,@Param("version") long version);
-    @Update("UPDATE nx_cregis_exception_refund SET last_error=#{reason},version=version+1 WHERE project_id=#{project} AND id=#{id} AND state='APPROVED' AND dispatch_intent_at IS NULL AND NOT(last_error<=>#{reason})")
+    @Update("""
+            UPDATE nx_cregis_exception_refund SET last_error=#{reason},dispatch_hold_reasons=NULL,version=version+1
+            WHERE project_id=#{project} AND id=#{id} AND state='APPROVED' AND dispatch_intent_at IS NULL
+              AND (NOT(last_error<=>#{reason}) OR dispatch_hold_reasons IS NOT NULL)
+            """)
     int dispatchBlocked(@Param("project") long project,@Param("id") long id,@Param("reason") String reason);
+    @Update("""
+            UPDATE nx_cregis_exception_refund SET last_error=#{reason},dispatch_hold_reasons=#{reasons},version=version+1
+            WHERE project_id=#{project} AND id=#{id} AND state='APPROVED' AND dispatch_intent_at IS NULL
+              AND NOT(last_error<=>#{reason} AND dispatch_hold_reasons<=>#{reasons})
+            """)
+    int dispatchRiskHold(@Param("project") long project,@Param("id") long id,@Param("reason") String reason,@Param("reasons") String reasons);
     @Update("UPDATE nx_cregis_exception_refund SET state='SENT',provider_cid=#{cid},version=version+1,last_error=NULL WHERE id=#{id} AND version=#{version} AND state IN ('SUBMITTING','UNKNOWN') AND (provider_cid IS NULL OR provider_cid=#{cid})")
     int bind(@Param("id") long id,@Param("version") long version,@Param("cid") long cid);
     @Update("UPDATE nx_cregis_exception_refund SET state='UNKNOWN',version=version+1,last_error=#{error} WHERE id=#{id} AND version=#{version} AND state IN ('SUBMITTING','SENT','UNKNOWN')")

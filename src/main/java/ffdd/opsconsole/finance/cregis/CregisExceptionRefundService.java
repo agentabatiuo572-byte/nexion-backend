@@ -183,10 +183,22 @@ public class CregisExceptionRefundService {
     }
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED,rollbackFor=Exception.class)
     public Map<String,Object> beginDispatch(long id,CregisExceptionOwnershipService.Evidence proof) {
-        lockGate(); var initial=required(id); sources.ensureReserved(source(initial),"REFUND",text(initial,"caseNo"));
+        var gate=deposits.lockProvisionGate();
+        var initial=required(id); sources.ensureReserved(source(initial),"REFUND",text(initial,"caseNo"));
         var row=db.lockCase(project(),id); if(!"APPROVED".equals(row.get("state")))return null;
         checkLocks(source(row),number(row,"claimantUserId"));
-        requireFresh(proof,row); requireDispatchSafe(row);
+        requireFresh(proof,row);
+        var reasons=dispatchHoldReasons(row,gate);
+        if(!reasons.isEmpty()) {
+            String code="CREGIS_REFUND_DISPATCH_RISK_HOLD";
+            if(db.dispatchRiskHold(project(),id,code,String.join(",",reasons))==1)
+                record("DISPATCH_BLOCKED",Long.toString(id),null,map("reason",code,"dispatchHoldReasons",reasons));
+            return null;
+        }
+        if(!CregisPayoutControl.on(gate.get("payoutEnabled"))) {
+            recordDispatchBlocked(id,"CREGIS_REFUND_PAYOUT_GATE_CLOSED");
+            return null;
+        }
         if(db.intent(id,number(row,"version"))!=1)return null;
         record("DISPATCH_INTENT",text(row,"caseNo"),null,map("businessKey",row.get("businessKey"),"netAmount",row.get("netAmount")));
         return db.byId(project(),id);
@@ -196,7 +208,10 @@ public class CregisExceptionRefundService {
         String code=failure instanceof BizException&&failure.getMessage()!=null
                 &&failure.getMessage().matches("(?:CREGIS_[A-Z0-9_]+|OBJECT_LOCKED_BY_A2)")
                 ?failure.getMessage():"CREGIS_REFUND_VERIFICATION_UNAVAILABLE";
-        lockGate();
+        deposits.lockProvisionGate();
+        recordDispatchBlocked(id,code);
+    }
+    private void recordDispatchBlocked(long id,String code) {
         if(db.dispatchBlocked(project(),id,code)==1)
             record("DISPATCH_BLOCKED",Long.toString(id),null,map("reason",code));
     }
@@ -304,20 +319,24 @@ public class CregisExceptionRefundService {
                 || "EVENT".equals(proof.ref().type()) && "REVIEW_HOLD".equals(proof.sourceStatus())
                 && CregisDepositService.isAccountOrAllocationHold(proof.holdReason());
     }
-    private void requireDispatchSafe(Map<String,Object> row) {
-        var gate=deposits.lockProvisionGate();String reason=gate==null?"":text(gate,"switchReason");
-        if(!transport.configured(network(row))||gate==null||"BUSY".equals(gate.get("state"))||reason.startsWith("EMERGENCY:")
-                ||db.otherCriticalAlerts(project(),number(row,"depositCid"))!=0||db.criticalDeposits(project())!=0
-                ||deposits.disputedDeliveryCountForProject(project())!=0||db.otherActiveRefunds(project(),number(row,"id"))!=0)
-            throw new BizException(409,"CREGIS_REFUND_DISPATCH_RISK_HOLD");
-        if(db.otherUnresolved(network(row).chainId(),project(),number(row,"depositCid"),text(row,"txid"),(int)number(row,"logIndex"),
-                text(row,"depositAddress"),decimal(row,"grossAmount"))!=0)
-            throw new BizException(409,"CREGIS_REFUND_DISPATCH_RISK_HOLD");
-        // BUG-559: 全局链上出款总闸(nx_cregis_provision_gate.payout_enabled)关闭时不派发。
-        // 抛明确的拒绝码，worker 的 dispatchBlocked 会保留 APPROVED 等待状态并把它写进 last_error，
-        // 总闸打开后由同一轮询按原有「单次派发 + 幂等」合同继续；上面的既有风险/配置判定优先级不变。
-        if(!CregisPayoutControl.on(gate.get("payoutEnabled")))
-            throw new BizException(409,"CREGIS_REFUND_PAYOUT_GATE_CLOSED");
+    private List<String> dispatchHoldReasons(Map<String,Object> row,Map<String,Object> gate) {
+        var reasons=new ArrayList<String>();
+        var network=network(row);
+        long project=project(), cid=number(row,"depositCid");
+        if(!transport.configured(network))reasons.add("TRANSPORT_NOT_CONFIGURED");
+        if(gate==null) {
+            reasons.add("GATE_MISSING");
+        } else {
+            if("BUSY".equals(gate.get("state")))reasons.add("GATE_BUSY");
+            if(text(gate,"switchReason").startsWith("EMERGENCY:"))reasons.add("GATE_EMERGENCY");
+        }
+        if(db.otherCriticalAlerts(project,cid)!=0)reasons.add("OTHER_CRITICAL_ALERT");
+        if(db.criticalDeposits(project)!=0)reasons.add("CRITICAL_DEPOSIT");
+        if(deposits.disputedDeliveryCountForProject(project)!=0)reasons.add("DISPUTED_DELIVERY");
+        if(db.otherActiveRefunds(project,number(row,"id"))!=0)reasons.add("OTHER_ACTIVE_REFUND");
+        if(db.otherUnresolved(network.chainId(),project,cid,text(row,"txid"),(int)number(row,"logIndex"),
+                text(row,"depositAddress"),decimal(row,"grossAmount"))!=0)reasons.add("OTHER_UNRESOLVED");
+        return reasons;
     }
     private void lockGate() { if(deposits.lockProvisionGate()==null)throw new BizException(503,"CREGIS_RISK_GATE_MISSING"); }
     private void checkLocks(CregisExceptionSourceService.Source source,Long user) {
@@ -363,6 +382,10 @@ public class CregisExceptionRefundService {
         if(row==null)throw conflict();var result=new LinkedHashMap<>(row);result.remove("ownershipReceipt");result.remove("ownershipReference");result.remove("sourceEvidenceHash");result.remove("businessKey");
         for(String field:List.of("id","projectId","sourceId","claimantUserId","depositCid","makerId","checkerId","providerCid"))
             if(result.get(field)!=null)result.put(field,result.get(field).toString());
+        if(result.containsKey("caseNo")) {
+            String reasons=text(row,"dispatchHoldReasons");
+            result.put("dispatchHoldReasons",reasons.isEmpty()?List.of():List.of(reasons.split(",")));
+        }
         result.replaceAll((k,v)->v instanceof BigDecimal amount?amount.toPlainString():v);
         return result;
     }

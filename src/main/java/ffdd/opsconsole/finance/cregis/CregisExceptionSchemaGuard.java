@@ -36,7 +36,7 @@ public class CregisExceptionSchemaGuard implements ApplicationRunner {
             Map.entry("nx_cregis_exception_claim", "id case_no project_id chain_id cid txid log_index target_user_id challenge_id evidence_hash state version maker_id checker_id"),
             Map.entry("nx_cregis_exception_refund_policy", "project_id mode fee_usdt version"),
             Map.entry("nx_cregis_exception_refund_policy_case", "id project_id expected_policy_version mode fee_usdt maker_id checker_id state version"),
-            Map.entry("nx_cregis_exception_refund", "id case_no project_id chain_id source_type source_id txid log_index gross_amount fee_amount net_amount fee_policy_version return_address evidence_hash state version business_key dispatch_intent_at provider_cid"),
+            Map.entry("nx_cregis_exception_refund", "id case_no project_id chain_id source_type source_id txid log_index gross_amount fee_amount net_amount fee_policy_version return_address evidence_hash state version business_key dispatch_intent_at provider_cid dispatch_hold_reasons"),
             Map.entry("nx_cregis_exception_refund_callback", "payload_hash case_no provider_cid provider_status txid"),
             Map.entry("nx_cregis_exception_refund_ledger", "id case_no event_type amount_usdt evidence_json"),
             Map.entry("nx_cregis_reorg_resolution", "incident_id event_id project_id cid user_id net_amount held_amount recovered_amount outstanding_debt status version"),
