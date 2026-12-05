@@ -56,7 +56,9 @@ public class SupportFundDeviceEvidence {
             wallet(stages.get(i),raw,"old",inc,revision-1);wallet(stages.get(i+1),raw,"new",inc,revision);
             Cash before=cash(raw,"old"),after=cash(raw,"new");String asset=assets.get(i);var amount=money(originals.receipt.get("USDT".equals(asset)?"rewardUsdt":"rewardNex"));require(before.pending().compareTo(after.pending())==0&&before.risk().compareTo(after.risk())==0);
             require(after.usdt().subtract(before.usdt()).compareTo(asset.equals("USDT")?amount:BigDecimal.ZERO)==0&&after.nex().subtract(before.nex()).compareTo(asset.equals("UVT")?amount:BigDecimal.ZERO)==0);
-            for(var ledger:originals.ledgers.stream().filter(l->asset.equals(l.get("asset"))).toList())require(money(ledger.get("balanceAfter")).compareTo(asset.equals("USDT")?after.usdt():after.nex())==0);
+            boolean usdt=asset.equals("USDT");
+            for(var ledger:originals.ledgers.stream().filter(l->asset.equals(l.get("asset"))).toList())
+                require(money(ledger.get("balanceAfter"),usdt?8:6).compareTo(usdt?after.usdt():after.nex())==0);
             points.add(new Point(inc,revision,customer,before,after,amount.signum()==0?List.of():List.of(key(no)+":"+("USDT".equals(asset)?"USDT":"NEX"))));
         }
         Integer precision=input.precisions().get("nx_compute_receipt.completed_at");require(precision!=null);return new Verified(new Stamp(no,time(originals.receipt.get("completedAt")),DateTimeFormatConfig.BUSINESS_ZONE.getId(),precision),points,no+":CREDIT");
@@ -174,14 +176,23 @@ public class SupportFundDeviceEvidence {
     }
     private void wallet(JsonNode w,Map<String,Object> raw,String side,String incarnation,long revision){keys(w,Set.of("id","customerId","incarnation","revision","version","usdtAvailable","nexAvailable","cregisRiskHeld","pendingWithdraw","sandbox","deleted","createdAt"));require(incarnation.equals(text(w.path("incarnation")))&&number(w.path("revision"))==revision);
         for(var pair:Map.of("id","Id","customerId","UserId","version","Version","usdtAvailable","UsdtAvailable","nexAvailable","NexAvailable","cregisRiskHeld","CregisRiskHeld","pendingWithdraw","PendingWithdraw","createdAt","CreatedAt").entrySet())require(equal(w.path(pair.getKey()),raw.get(side+pair.getValue())));require(zero(w.path("sandbox"))&&zero(w.path("deleted"))&&zero(raw.get(side+"Sandbox"))&&zero(raw.get(side+"IsDeleted")));}
-    private static Cash cash(Map<String,Object> r,String side){return new Cash(money(r.get(side+"UsdtAvailable")),money(r.get(side+"NexAvailable")),money(r.get(side+"PendingWithdraw")),money(r.get(side+"CregisRiskHeld")));}
+    private static Cash cash(Map<String,Object> r,String side){return new Cash(money(r.get(side+"UsdtAvailable"),8),money(r.get(side+"NexAvailable")),money(r.get(side+"PendingWithdraw")),money(r.get(side+"CregisRiskHeld"),8));}
     private static Map<String,Object> one(List<Map<String,Object>> rows,String field,String value){var matches=rows.stream().filter(r->value.equals(r.get(field))).toList();require(matches.size()==1);return matches.get(0);}
     private static boolean close(LocalDateTime a,LocalDateTime b){return Duration.between(a,b).abs().compareTo(Duration.ofSeconds(1))<0;}
     private static void stored(LocalDateTime actual,LocalDateTime original,String key,Inputs input){Integer p=input.precisions().get(key);require(p!=null&&p>=0&&p<=6);int unit=(int)Math.pow(10,9-p);require(actual.getNano()%unit==0);LocalDateTime floor=original.withNano(original.getNano()/unit*unit);require(actual.equals(floor)||!original.equals(floor)&&actual.equals(floor.plusNanos(unit)));}
-    private boolean equal(JsonNode a,Object b){return codec.canonical(a).equals(codec.canonical(b instanceof JsonNode n?n:json.valueToTree(normalize(b))));}
-    private static Object normalize(Object v){if(v instanceof LocalDateTime t)return t.toString();if(v instanceof Timestamp t)return t.toLocalDateTime().toString();if(v instanceof Map<?,?> m){var r=new LinkedHashMap<String,Object>();m.forEach((k,x)->r.put(k.toString(),normalize(x)));return r;}if(v instanceof Collection<?> c)return c.stream().map(SupportFundDeviceEvidence::normalize).toList();return v;}
+    private boolean equal(JsonNode a,Object b){
+        var actual=codec.canonical(a);
+        if(b instanceof JsonNode n)return actual.equals(codec.canonical(n));
+        return actual.equals(codec.canonical(json.valueToTree(normalize(b,true))))
+                || actual.equals(codec.canonical(json.valueToTree(normalize(b,false))));
+    }
+    private static Object normalize(Object v,boolean exactDecimals){
+        if(exactDecimals && v instanceof BigDecimal amount && amount.stripTrailingZeros().scale()>6)
+            return amount.stripTrailingZeros().toPlainString();
+        if(v instanceof LocalDateTime t)return t.toString();if(v instanceof Timestamp t)return t.toLocalDateTime().toString();if(v instanceof Map<?,?> m){var r=new LinkedHashMap<String,Object>();m.forEach((k,x)->r.put(k.toString(),normalize(x,exactDecimals)));return r;}if(v instanceof Collection<?> c)return c.stream().map(x->normalize(x,exactDecimals)).toList();return v;}
     private static String key(String no){try{return "DEVICE-EARNING:"+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(no.getBytes(StandardCharsets.UTF_8)));}catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}}
-    private static BigDecimal money(Object v){require(v instanceof Number);var n=new BigDecimal(v.toString());require(n.stripTrailingZeros().scale()<=6);return n;}
+    private static BigDecimal money(Object v){return money(v,6);}
+    private static BigDecimal money(Object v,int scale){require(v instanceof Number);var n=new BigDecimal(v.toString());require(n.stripTrailingZeros().scale()<=scale);return n;}
     private static long number(Object v){
         require(v instanceof Number);
         if(v instanceof Long || v instanceof Integer || v instanceof Short || v instanceof Byte)return ((Number)v).longValue();
