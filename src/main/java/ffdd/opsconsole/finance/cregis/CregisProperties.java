@@ -72,6 +72,9 @@ public class CregisProperties {
     /** For BEP20 low-amount reviews that cannot read the receipt from the primary node. */
     @ToString.Exclude
     private String bscReviewReceiptRpcUrl = "";
+    /** Read-only archive for historical BEP20 receipt and sender code checks in refunds. */
+    @ToString.Exclude
+    private String bscRefundArchiveRpcUrl = "";
     /** Independent read-only Ethereum mainnet endpoint. No BSC fallback is permitted. */
     @ToString.Exclude
     private String ethereumRpcUrl = "";

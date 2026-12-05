@@ -283,7 +283,7 @@ public class CregisExceptionRefundService {
                 ||result.amount()==null||decimal(row,"netAmount").compareTo(result.amount())!=0)throw new BizException(409,"CREGIS_REFUND_PROVIDER_CONFLICT");
     }
     public CregisExceptionOwnershipService.Evidence fresh(Map<String,Object> row) {
-        var proof=ownership.preflight(new CregisExceptionOwnershipService.SourceRef(text(row,"sourceType"),number(row,"sourceId")));
+        var proof=ownership.preflight(new CregisExceptionOwnershipService.SourceRef(text(row,"sourceType"),number(row,"sourceId"),true));
         requireFresh(proof,row);return proof;
     }
     private void requireFresh(CregisExceptionOwnershipService.Evidence proof,Map<String,Object> row) {

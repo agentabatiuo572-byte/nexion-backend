@@ -30,7 +30,11 @@ public class CregisExceptionOwnershipService {
     private final BscDepositProof chain;
     private final CregisExceptionAdminGuard admins;
 
-    public record SourceRef(String type,long id) {
+    public record SourceRef(String type,long id,boolean refund) {
+        public SourceRef(String type,long id) {
+            this(type,id,false);
+        }
+
         public SourceRef {
             if(!java.util.Set.of("EVENT","OBSERVATION").contains(String.valueOf(type)) || id<=0)
                 throw new BizException(422,"CREGIS_EXCEPTION_SOURCE_INVALID");
@@ -66,8 +70,13 @@ public class CregisExceptionOwnershipService {
         if(allocation==null || allocation.get("creationBlock")==null
                 || height<=((Number)allocation.get("creationBlock")).longValue()) throw fail("CREGIS_EXCEPTION_PROJECT_ADDRESS_UNVERIFIED");
         if(!router.provider().addressBelongs(network.chainId(),address)) throw fail("CREGIS_EXCEPTION_PROJECT_ADDRESS_UNVERIFIED");
-        var proof=chain.verifyExact(network,txid,index,address,amount,height);
+        String recordedSender=(String)row.get("transferFromAddress");
+        boolean refundArchive=ref.refund() && "EVENT".equals(ref.type()) && "DUST_HOLD".equals(state)
+                && network==CregisNetwork.BEP20 && network.validAddress(recordedSender);
+        var proof=refundArchive?chain.verifyRefundSource(network,txid,index,address,amount,height)
+                :chain.verifyExact(network,txid,index,address,amount,height);
         if(proof==null || proof.confirmations()<Math.max(15,config.getDepositConfirmations())) throw fail("CREGIS_EXCEPTION_CHAIN_NOT_FINAL");
+        if(refundArchive && !network.addressEquals(recordedSender,proof.fromAddress())) throw fail("CREGIS_EXCEPTION_CHAIN_CHANGED");
         if(!proof.senderEoa()) throw fail("CREGIS_EXCEPTION_EOA_OWNERSHIP_REQUIRED");
         if(row.get("blockHash")!=null && !proof.blockHash().equalsIgnoreCase((String)row.get("blockHash"))) throw fail("CREGIS_EXCEPTION_CHAIN_CHANGED");
         var matches=router.provider().depositsByTxid(network,txid).stream().filter(t->t.status()==1
@@ -102,7 +111,7 @@ public class CregisExceptionOwnershipService {
 
     public Challenge prepare(SourceRef ref,String action,Long targetUserId) {
         long actor=admins.require(true); requireAction(action,targetUserId);
-        Evidence proof=preflight(ref);
+        Evidence proof=preflight(new SourceRef(ref.type(),ref.id(),"REFUND_ORIGIN".equals(action)));
         if("CLAIM_CREDIT".equals(action) && !"OBSERVATION".equals(ref.type())) throw fail("CREGIS_EXCEPTION_SOURCE_ALREADY_ATTRIBUTED");
         String id=UUID.randomUUID().toString();
         Instant expires=Instant.now().plusSeconds(600).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
@@ -127,7 +136,8 @@ public class CregisExceptionOwnershipService {
         var challenge=db.challenge(challengeId);
         requireChallenge(challenge,action,targetUserId);
         if(challenge.get("consumed_ref")!=null)throw fail("CREGIS_EXCEPTION_CHALLENGE_USED");
-        Evidence evidence=preflight(new SourceRef((String)challenge.get("source_type"),((Number)challenge.get("source_id")).longValue()));
+        Evidence evidence=preflight(new SourceRef((String)challenge.get("source_type"),((Number)challenge.get("source_id")).longValue(),
+                "REFUND_ORIGIN".equals(action)));
         if(!evidence.evidenceHash().equals(challenge.get("evidence_hash"))) throw fail("CREGIS_EXCEPTION_EVIDENCE_CHANGED");
         requireMessage(challenge,evidence,action,targetUserId);
         String signer=recoverSigner((String)challenge.get("message"),signature,evidence.source().network());
