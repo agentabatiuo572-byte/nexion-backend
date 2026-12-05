@@ -11,6 +11,17 @@ import org.apache.ibatis.annotations.*;
 
 /** Statements are server-owned SQL; all request values use bound parameters. */
 public interface PurchasePaymentMapper extends BaseMapper<Object>, HardwareQuotaPurchaseMapper, PurchaseGateQuotaMapper {
+    String REFUND_OWNER_UNAVAILABLE = "PURCHASE_PAYMENT_REFUND_OWNER_UNAVAILABLE";
+    String REFUND_WALLET_UNAVAILABLE = "PURCHASE_PAYMENT_REFUND_WALLET_UNAVAILABLE";
+    String REFUND_OWNER_AVAILABLE = "u.status='ACTIVE' AND u.is_deleted=0 AND u.sandbox=0";
+    String ADMIN_RECORD_COLUMNS = """
+            SELECT p.*, CASE WHEN p.bank_provider='ALLPAY' THEN
+                CASE WHEN NOT EXISTS (SELECT 1 FROM nx_user u WHERE u.id=p.user_id AND
+            """ + REFUND_OWNER_AVAILABLE + ") THEN '" + REFUND_OWNER_UNAVAILABLE + "'" + """
+                     WHEN NOT EXISTS (SELECT 1 FROM nx_user_wallet w
+                                      WHERE w.user_id=p.user_id AND w.is_deleted=0)
+            """ + " THEN '" + REFUND_WALLET_UNAVAILABLE + "' END END AS refund_wallet_block_reason ";
+
     String RECORDS_FILTER = """
             FROM nx_purchase_payment_intent p
             WHERE (#{status} IS NULL OR p.status=#{status})
@@ -27,12 +38,19 @@ public interface PurchasePaymentMapper extends BaseMapper<Object>, HardwareQuota
                       @Param("userId") Long userId, @Param("keyword") String keyword, @Param("date") BusinessDateWindow date,
                       @Param("scope") ReadScope scope, @Param("advisorAdminId") Long advisorAdminId);
 
-    @Select("<script>SELECT p.* " + RECORDS_FILTER + " ORDER BY p.created_at DESC LIMIT #{limit} OFFSET #{offset}</script>")
+    @Select("<script>" + ADMIN_RECORD_COLUMNS + RECORDS_FILTER + " ORDER BY p.created_at DESC LIMIT #{limit} OFFSET #{offset}</script>")
     @ResultMap("purchaseRows")
     List<Map<String,Object>> records(@Param("status") String status, @Param("method") String method,
             @Param("userId") Long userId, @Param("keyword") String keyword, @Param("date") BusinessDateWindow date,
             @Param("scope") ReadScope scope, @Param("advisorAdminId") Long advisorAdminId,
             @Param("limit") int limit, @Param("offset") long offset);
+
+    @Select(ADMIN_RECORD_COLUMNS + "FROM nx_purchase_payment_intent p WHERE p.intent_no=#{intentNo}")
+    @ResultMap("purchaseRows")
+    Map<String,Object> adminRecord(@Param("intentNo") String intentNo);
+
+    @Select("SELECT u.id FROM nx_user u WHERE u.id=#{userId} AND " + REFUND_OWNER_AVAILABLE + " FOR UPDATE")
+    Long lockRefundWalletOwner(@Param("userId") long userId);
 
     @Select("""
             <script>

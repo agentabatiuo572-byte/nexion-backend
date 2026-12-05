@@ -1581,14 +1581,18 @@ public class PurchasePaymentService {
 
     @Transactional(readOnly = true)
     public Map<String,Object> detail(String no, ReadScope scope, SupportOwnershipService ownership) {
-        var row = requireIntent(no);
+        var row = requireIntent(no, true);
         if (scope != null && !ownership.canReadCustomerOrder(scope, ((Number) row.get("user_id")).longValue()))
             throw new BizException(404, "PURCHASE_PAYMENT_INTENT_NOT_FOUND");
         return view(row, true);
     }
 
     private Map<String,Object> requireIntent(String no) {
-        var row = db.one(SELECT, no);
+        return requireIntent(no, false);
+    }
+
+    private Map<String,Object> requireIntent(String no, boolean admin) {
+        var row = admin ? db.adminRecord(no) : db.one(SELECT, no);
         if (row == null) throw new BizException(404, "PURCHASE_PAYMENT_INTENT_NOT_FOUND");
         return row;
     }
@@ -1656,16 +1660,25 @@ public class PurchasePaymentService {
             long owner=number(row.get("user_id"));
             String orderNo="ORDER_PAY".equals(row.get("kind"))?text(parse(row.get("payload_json")).get("orderNo")):null;
             if(!delivered) {
-                if(orderNo!=null)orders.lockDirectPaymentOrderParticipants(orderNo);
+                if (orderNo != null) {
+                    try {
+                        orders.lockDirectPaymentOrderParticipants(orderNo);
+                    } catch (BizException unavailable) {
+                        if (walletRefund && "PROMOTION_RESOURCE_NOT_FOUND".equals(unavailable.getMessage())
+                                && db.lockRefundWalletOwner(owner) == null) {
+                            throw new BizException(409, PurchasePaymentMapper.REFUND_OWNER_UNAVAILABLE);
+                        }
+                        throw unavailable;
+                    }
+                }
                 if (walletRefund) {
-                    var customer = db.one("SELECT id FROM nx_user WHERE id=? AND is_deleted=0 AND sandbox=0 FOR UPDATE",owner);
-                    if (customer == null)
-                        throw new BizException(409,"PURCHASE_PAYMENT_REFUND_OWNER_UNAVAILABLE");
+                    if (db.lockRefundWalletOwner(owner) == null)
+                        throw new BizException(409, PurchasePaymentMapper.REFUND_OWNER_UNAVAILABLE);
                     if (objectLocks.countActiveByTarget("C","user",Long.toString(owner)) > 0
                             || orderNo != null && objectLocks.countActiveByTarget("E","device_order",orderNo) > 0)
                         throw new BizException(409,"OBJECT_LOCKED_BY_A2");
                     var wallet = fx.findUsdtWalletForUpdate(owner);
-                    if (wallet == null) throw new BizException(409,"PURCHASE_PAYMENT_REFUND_WALLET_UNAVAILABLE");
+                    if (wallet == null) throw new BizException(409, PurchasePaymentMapper.REFUND_WALLET_UNAVAILABLE);
                     before = refundFunds.begin(owner);
                     proof = creditWalletRefund(row, owner, orderNo, actor, number(wallet.get("version")));
                 } else {
@@ -1702,7 +1715,7 @@ public class PurchasePaymentService {
                     .actorType("ADMIN").actorId(Long.parseLong(actorId)).actorUsername(actor)
                     .riskLevel("HIGH").result("SUCCESS").detail(proof).build());
             if (walletRefund) refundFunds.record(before, auditNo, owner, proof);
-            return view(requireIntent(no), true);
+            return view(requireIntent(no, true), true);
         });
     }
 
@@ -1806,7 +1819,7 @@ public class PurchasePaymentService {
             var row=db.one(SELECT+" FOR UPDATE",no);if(row==null)throw new BizException(404,"PURCHASE_PAYMENT_INTENT_NOT_FOUND");
             if(row.get("refund_receipt_json")!=null)throw new BizException(409,"PURCHASE_PAYMENT_REFUND_ALREADY_CLOSED");
             if(number(row.get("version"))!=number(request.get("expectedVersion")))throw new BizException(409,"PURCHASE_PAYMENT_REVALIDATE_VERSION_CONFLICT");
-            refresh(row);deliver(no,true);var result=view(requireIntent(no),true);
+            refresh(row);deliver(no,true);var result=view(requireIntent(no, true),true);
             audit.recordRequired(AuditLogWriteRequest.builder().action("PURCHASE_PAYMENT_REVALIDATE").resourceType("PURCHASE_PAYMENT_INTENT").resourceId(no)
                     .actorType("ADMIN").actorUsername(actor).riskLevel("HIGH").result("SUCCESS").detail(values("reason",request.get("reason"),"result",result)).build());
             return result;
@@ -1887,8 +1900,10 @@ public class PurchasePaymentService {
         }
         if(admin) {
             String method = refundMethod(row);
-            result.put("refundCloseoutEligible",method != null);
-            result.put("refundMethod",method);
+            String blocked = "WALLET".equals(method) ? (String) row.get("refund_wallet_block_reason") : null;
+            result.put("refundCloseoutEligible", method != null && blocked == null);
+            result.put("refundMethod", blocked == null ? method : null);
+            result.put("refundCloseoutBlockedReason", blocked);
             result.put("arrivals",arrivals);
         }
         return result;
