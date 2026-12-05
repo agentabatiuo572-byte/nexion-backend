@@ -990,6 +990,7 @@ public class CregisDepositService {
                 .limit(50).toList());
         var heldDeliveries = db.heldDeliveries(config.getProjectId(), heldBeforeId);
         boolean heldHasMore = heldDeliveries.size() > 50;
+        heldDeliveries.forEach(row -> row.putIfAbsent("observationId", null));
         status.put("heldDeliveries", heldHasMore ? heldDeliveries.subList(0, 50) : heldDeliveries);
         status.put("heldDeliveriesHasMore", heldHasMore);
         status.put("heldDeliveriesNextBeforeId", heldHasMore ? String.valueOf(heldDeliveries.get(49).get("id")) : "0");

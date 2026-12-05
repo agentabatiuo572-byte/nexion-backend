@@ -701,7 +701,15 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """)
     List<Map<String, Object>> failedDeliveries(@Param("projectId") long projectId);
     @Select("""
-            SELECT id,chain_id AS chainId,cid,txid,address,gross_amount AS grossAmount,reason,created_at AS createdAt
+            SELECT id,chain_id AS chainId,cid,txid,address,gross_amount AS grossAmount,reason,created_at AS createdAt,
+                   CASE WHEN d.reason IN ('ADDRESS_UNATTRIBUTED','BEFORE_ALLOCATION') THEN (
+                       SELECT CASE WHEN COUNT(*)=1 THEN CAST(MIN(o.id) AS CHAR) END
+                         FROM nx_cregis_chain_observation o
+                        WHERE o.project_id=d.received_project_id AND o.chain_id=d.chain_id AND o.txid=d.txid
+                          AND CAST(o.address AS BINARY)=CAST(d.address AS BINARY)
+                          AND CAST(o.raw_amount AS DECIMAL(65,18))=d.gross_amount
+                          AND o.block_number=d.received_block_number AND o.status='UNATTRIBUTED_HOLD'
+                   ) END AS observationId
               FROM nx_cregis_deposit_delivery d
              WHERE accepted=1 AND processed_at IS NOT NULL AND reason IN
                    ('PROVIDER_FAILED_HOLD','PROVIDER_MISMATCH_HOLD','PROVIDER_CONFLICT_HOLD','CHAIN_MISMATCH_HOLD',

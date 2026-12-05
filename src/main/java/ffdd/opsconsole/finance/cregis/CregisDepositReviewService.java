@@ -19,6 +19,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class CregisDepositReviewService {
+    private static final String ALLOCATION_ANCHOR_MISMATCH = "CREGIS_ALLOCATION_ANCHOR_MISMATCH";
+
     private final CregisProperties config;
     private final CregisDepositMapper db;
     private final CregisDepositService deposits;
@@ -179,7 +181,8 @@ public class CregisDepositReviewService {
             if ("CREGIS_BSC_PROOF_INVALID".equals(reason))
                 throw new BizException(409, "CREGIS_REVIEW_CHAIN_MISMATCH");
             if (List.of("CREGIS_REVIEW_PROVIDER_MISMATCH", "CREGIS_REVIEW_CHAIN_MISMATCH",
-                    "CREGIS_REVIEW_OWNER_MISMATCH", "CREGIS_REVIEW_CHAIN_NOT_FINAL").contains(String.valueOf(reason)))
+                    "CREGIS_REVIEW_OWNER_MISMATCH", "CREGIS_REVIEW_CHAIN_NOT_FINAL",
+                    ALLOCATION_ANCHOR_MISMATCH).contains(String.valueOf(reason)))
                 throw new BizException(409, reason);
             throw new BizException(503, "CREGIS_REVIEW_PREFLIGHT_UNAVAILABLE");
         } catch (CregisGatewayException failure) {
@@ -257,8 +260,10 @@ public class CregisDepositReviewService {
             });
         } catch (IllegalStateException failure) {
             // A gate update inside the rolled-back review transaction cannot remain effective.
-            if ("CREGIS_ALLOCATION_ANCHOR_MISMATCH".equals(failure.getMessage()))
+            if (ALLOCATION_ANCHOR_MISMATCH.equals(failure.getMessage())) {
                 db.blockProvisionGateAny();
+                throw new BizException(409, ALLOCATION_ANCHOR_MISMATCH);
+            }
             throw failure;
         }
     }
@@ -292,8 +297,8 @@ public class CregisDepositReviewService {
             throw failure;
         } catch (RuntimeException failure) {
             String reason = failure.getMessage();
-            if (reason != null && reason.startsWith("CREGIS_REVIEW_")
-                    && (reason.endsWith("_MISMATCH") || reason.endsWith("_CHANGED")))
+            if (ALLOCATION_ANCHOR_MISMATCH.equals(reason) || (reason != null && reason.startsWith("CREGIS_REVIEW_")
+                    && (reason.endsWith("_MISMATCH") || reason.endsWith("_CHANGED"))))
                 throw new BizException(409, reason);
             throw new BizException(503, "CREGIS_REVIEW_PREFLIGHT_UNAVAILABLE");
         }
