@@ -16,6 +16,34 @@ public interface BusinessNotificationMapper {
     @Select("SELECT id FROM nx_business_notification_control WHERE id=1")
     Integer control();
 
+    String SUPPORT_FACTS = """
+          SELECT CONCAT('SUPPORT:',m.id) factKey,c.user_id userId,'SUPPORT_REPLY' category,'support' messageKey,
+            CONCAT('/pages/support/chat?cid=',c.conversation_no) route
+          FROM nx_support_human_message h JOIN nx_conversation_message m ON m.id=h.message_id
+            JOIN nx_conversation c ON c.id=m.conversation_id AND c.conversation_no=m.conversation_no
+            JOIN nx_business_notification_control b ON b.id=1
+          WHERE h.committed_at>=b.baseline_utc_at AND h.actor_type='ADMIN' AND m.sender_type='agent'
+            AND m.sender_id=h.actor_id AND h.customer_id=c.user_id
+            AND c.is_deleted=0 AND m.is_deleted=0 AND c.conversation_type IN ('support','advisor')
+        """;
+
+    @Select("""
+        SELECT f.*,TIMESTAMPADD(MINUTE,TIMESTAMPDIFF(MINUTE,UTC_TIMESTAMP(),NOW()),source.committed_at) occurredAt FROM (
+        """ + SUPPORT_FACTS + """
+          AND h.committed_at>=#{sinceUtc}
+        ) f JOIN nx_support_human_message source ON source.message_id=CAST(SUBSTRING(f.factKey,9) AS UNSIGNED)
+        JOIN nx_user u ON u.id=f.userId AND u.is_deleted=0 AND u.sandbox=0
+        LEFT JOIN nx_business_notification_fact r ON r.fact_key=f.factKey
+        WHERE r.fact_key IS NULL ORDER BY f.factKey LIMIT 100
+        """)
+    List<BusinessNotificationFact> newProductionSupportReplies(@Param("sinceUtc") java.time.LocalDateTime sinceUtc);
+
+    @Update("""
+        UPDATE nx_notification SET push_status='NATIVE_ONLY'
+        WHERE biz_no=#{bizNo} AND user_id=#{userId} AND type='SUPPORT_REPLY' AND push_status='QUEUED'
+        """)
+    int markProductionSupportNativeOnly(@Param("bizNo") String bizNo, @Param("userId") long userId);
+
     // ponytail: bounded anti-receipt scan retains late commits; partition by source if volume warrants it.
     @Select("""
         SELECT f.factKey,f.userId,f.category,f.messageKey,f.route,NULL occurredAt FROM (
@@ -80,14 +108,7 @@ public interface BusinessNotificationMapper {
                 AND (p.created_at<s.created_at OR (p.created_at=s.created_at AND p.id<s.id))) END
             AND NOT EXISTS(SELECT 1 FROM nx_user_session p WHERE p.session_chain_id=s.session_chain_id AND p.id<s.id)
           UNION ALL
-          SELECT CONCAT('SUPPORT:',m.id),c.user_id,'SUPPORT_REPLY','support',
-            CONCAT('/pages/support/chat?cid=',c.conversation_no)
-          FROM nx_support_human_message h JOIN nx_conversation_message m ON m.id=h.message_id
-            JOIN nx_conversation c ON c.id=m.conversation_id AND c.conversation_no=m.conversation_no
-            JOIN nx_business_notification_control b ON b.id=1
-          WHERE h.committed_at>=b.baseline_utc_at AND h.actor_type='ADMIN' AND m.sender_type='agent'
-            AND m.sender_id=h.actor_id AND h.customer_id=c.user_id
-            AND c.is_deleted=0 AND m.is_deleted=0 AND c.conversation_type IN ('support','advisor')
+        """ + SUPPORT_FACTS + """
         ) f JOIN nx_user u ON u.id=f.userId AND u.is_deleted=0
         LEFT JOIN nx_business_notification_fact r ON r.fact_key=f.factKey
         WHERE r.fact_key IS NULL ORDER BY f.factKey LIMIT 100

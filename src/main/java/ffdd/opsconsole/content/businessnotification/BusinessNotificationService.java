@@ -131,7 +131,7 @@ public class BusinessNotificationService {
 
     record Text(String zh, String en, String vi) { }
 
-    private record LocalizedCopy(String zh, String en, String vi, Text body) {
+    record LocalizedCopy(String zh, String en, String vi, Text body) {
         LocalizedCopy(Text title, Text body) {
             this(fallback(title.zh(), body.zh()), fallback(title.en(), body.en()), fallback(title.vi(), body.vi()), body);
         }
@@ -146,7 +146,7 @@ public class BusinessNotificationService {
         return copy(key).body();
     }
 
-    private static LocalizedCopy copy(String key) {
+    static LocalizedCopy copy(String key) {
         LocalizedCopy copy = COPY.get(key);
         if (copy == null) throw new IllegalArgumentException("UNKNOWN_BUSINESS_NOTIFICATION_MESSAGE");
         return copy;

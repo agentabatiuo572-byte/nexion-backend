@@ -13,6 +13,13 @@ import org.springframework.stereotype.Component;
 @Component
 @RequiredArgsConstructor
 public class CregisExceptionSchemaGuard implements ApplicationRunner {
+    private static final Set<String> WIDENED_AMOUNT_COLUMNS = Set.of(
+        "nx_cregis_deposit_event.gross_amount", "nx_cregis_deposit_event.net_amount",
+        "nx_cregis_exception_source.gross_amount",
+        "nx_cregis_reorg_resolution.net_amount", "nx_cregis_reorg_resolution.held_amount",
+        "nx_cregis_reorg_resolution.recovered_amount", "nx_cregis_reorg_resolution.outstanding_debt"
+    );
+
     private final CregisProperties properties;
     private final CregisExceptionSchemaMapper mapper;
 
@@ -41,8 +48,7 @@ public class CregisExceptionSchemaGuard implements ApplicationRunner {
             String table = String.valueOf(row.get("tableName")), column = String.valueOf(row.get("columnName"));
             available.add(table + "." + column);
             if (Set.of("gross_amount", "fee_amount", "net_amount", "fee_usdt", "amount_usdt", "held_amount", "recovered_amount", "outstanding_debt").contains(column)
-                && (!"decimal".equals(row.get("dataType")) || !(row.get("numericPrecision") instanceof Number precision)
-                    || precision.intValue() != 18 || !(row.get("numericScale") instanceof Number scale) || scale.intValue() != 6)) fail();
+                && !validAmountColumn(table, column, row)) fail();
         }
         required.forEach((table, names) -> {
             for (String name : names.split(" ")) if (!available.contains(table + "." + name)) fail();
@@ -68,5 +74,12 @@ public class CregisExceptionSchemaGuard implements ApplicationRunner {
             if (!unique.contains(key)) fail();
         }
     }
+    private static boolean validAmountColumn(String table, String column, Map<String,Object> row) {
+        if (!"decimal".equals(row.get("dataType")) || !(row.get("numericPrecision") instanceof Number precision)
+            || !(row.get("numericScale") instanceof Number scale)) return false;
+        return (precision.intValue() == 18 && scale.intValue() == 6)
+            || (precision.intValue() == 20 && scale.intValue() == 8 && WIDENED_AMOUNT_COLUMNS.contains(table + "." + column));
+    }
+
     private static void fail() { throw new IllegalStateException("CREGIS_EXCEPTION_SCHEMA_MIGRATION_REQUIRED"); }
 }

@@ -25,8 +25,9 @@ public class AppUpdateController {
     @GetMapping("/api/app/updates/current")
     public ApiResult<PublicView> current(@RequestParam String platform, @RequestParam int build,
             @RequestParam(required = false) Integer resourceBuild, @RequestParam(required = false) String appId,
-            @RequestParam(required = false) String hostPackage, @RequestParam(defaultValue = "false") boolean managedApk) {
-        return ApiResult.ok(updates.current(platform, build, resourceBuild, appId, hostPackage, managedApk));
+            @RequestParam(required = false) String hostPackage, @RequestParam(defaultValue = "false") boolean managedApk,
+            @RequestParam(defaultValue = "false") boolean signingInstaller) {
+        return ApiResult.ok(updates.current(platform, build, resourceBuild, appId, hostPackage, managedApk, signingInstaller));
     }
 
     @GetMapping("/api/admin/platform/app-updates")
@@ -43,6 +44,15 @@ public class AppUpdateController {
 
     @RequestMapping(value = AppUpdateApkService.DOWNLOAD_PATH + "{hash}.apk", method = {RequestMethod.GET, RequestMethod.HEAD})
     public ResponseEntity<StreamingResponseBody> apk(@PathVariable String hash, HttpServletRequest request) {
+        return downloadApk(hash, request);
+    }
+
+    @RequestMapping(value = AppUpdateApkService.PRODUCTION_DOWNLOAD_PATH + "{hash}.apk", method = {RequestMethod.GET, RequestMethod.HEAD})
+    public ResponseEntity<StreamingResponseBody> productionApk(@PathVariable String hash, HttpServletRequest request) {
+        return apks.production() ? downloadApk(hash, request) : ResponseEntity.notFound().build();
+    }
+
+    private ResponseEntity<StreamingResponseBody> downloadApk(String hash, HttpServletRequest request) {
         if (!apks.published(hash)) return ResponseEntity.notFound().build();
         var headers = ResponseEntity.ok().contentType(MediaType.parseMediaType(AppUpdateApkService.MIME))
                 .header("Cache-Control", "private, no-store").header("Content-Disposition", "attachment; filename=UVEL.apk");

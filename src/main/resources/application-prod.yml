@@ -15,6 +15,9 @@ spring:
 # Production is explicit and fail-closed. Provider credentials and endpoints
 # are injected by the deployment environment; no local simulator is enabled.
 nexion:
+  app-updates:
+    android-download-origin: ${NEXION_APPUPDATES_ANDROIDDOWNLOADORIGIN:https://api.uvel.ai}
+    android-signer-sha256: ${NEXION_APPUPDATES_ANDROIDSIGNERSHA256:38066bdb885ce8b52e29af497a32972c21ffcc421f122198fad02a21d02666e1}
   developer:
     webhooks:
       allow-loopback: false

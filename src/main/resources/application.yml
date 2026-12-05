@@ -42,6 +42,8 @@ spring:
       password: ${NEXION_REDIS_PASSWORD:}
 
 nexion:
+  app-updates:
+    android-signer-sha256: ${NEXION_APPUPDATES_ANDROIDSIGNERSHA256:30dd78c1168e4936cb8177dda82917637b2d19320fde0e792ad551ed4d67305a}
   hardware-daily-uvt:
     start-utc: ${NEXION_HARDWARE_DAILY_UVT_START_UTC:}
   compute-v2:

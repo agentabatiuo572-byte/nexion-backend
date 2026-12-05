@@ -86,6 +86,50 @@ public interface NativePushMapper {
     @Select("SELECT notification_id FROM nx_native_push_cursor WHERE id=1 FOR UPDATE")
     Long lockCursor();
 
+    String PRODUCTION_SUPPORT_SCOPE = """
+        n.type='SUPPORT_REPLY' AND n.is_deleted=0 AND i.provider='FCM' AND i.platform='android'
+        AND EXISTS (
+          SELECT 1 FROM nx_business_notification_fact f
+          JOIN nx_support_human_message h ON h.message_id=CAST(SUBSTRING(f.fact_key,9) AS UNSIGNED)
+          WHERE f.notification_biz_no=n.biz_no AND f.user_id=n.user_id AND LEFT(f.fact_key,8)='SUPPORT:'
+            AND h.customer_id=n.user_id AND h.actor_type='ADMIN' AND h.committed_at>=#{sinceUtc}
+        )
+        """;
+
+    String SUPPORT_DELIVERY = """
+        EXISTS (
+          SELECT 1 FROM nx_notification n JOIN nx_native_push_installation i ON i.installation_id=d.installation_id
+          WHERE n.id=d.notification_id AND n.user_id=d.user_id AND
+        """ + PRODUCTION_SUPPORT_SCOPE + ")";
+
+    @Insert("""
+        INSERT IGNORE INTO nx_native_push_delivery
+          (notification_id,installation_id,user_id,binding_epoch,status,attempts,next_attempt_at,created_at,updated_at)
+        SELECT n.id,i.installation_id,n.user_id,i.binding_epoch,'QUEUED',0,
+          NOW(6),NOW(6),NOW(6)
+        FROM nx_notification n JOIN nx_native_push_installation i ON i.user_id=n.user_id
+          AND i.active=1 AND i.permission='granted'
+        JOIN nx_user u ON u.id=n.user_id AND u.is_deleted=0 AND u.status='ACTIVE' AND u.sandbox=0
+        LEFT JOIN nx_user_preference p ON p.user_id=n.user_id AND p.is_deleted=0
+        WHERE n.created_at>=i.bound_at AND n.created_at>DATE_SUB(NOW(6),INTERVAL 24 HOUR)
+          AND COALESCE(p.notify_system,1)=1 AND
+        """ + PRODUCTION_SUPPORT_SCOPE)
+    int discoverProductionAndroidSupport(@Param("sinceUtc") java.time.LocalDateTime sinceUtc);
+
+    @Select("""
+        SELECT d.id,d.notification_id,d.installation_id,d.user_id,d.binding_epoch,d.attempts,d.lease_token,d.expires_at,d.thread_id
+        FROM nx_native_push_delivery d WHERE d.status IN ('QUEUED','RETRY','BLOCKED') AND d.next_attempt_at<=NOW(6)
+          AND
+        """ + SUPPORT_DELIVERY + " ORDER BY d.id LIMIT 1 FOR UPDATE SKIP LOCKED")
+    Delivery lockNextProductionAndroidSupport(@Param("sinceUtc") java.time.LocalDateTime sinceUtc);
+
+    @Update("""
+        UPDATE nx_native_push_delivery d SET status='UNKNOWN',last_error='WORKER_OUTCOME_UNKNOWN',
+          lease_token=NULL,lease_until=NULL,updated_at=NOW(6)
+        WHERE d.status='SENDING' AND d.lease_until<NOW(6) AND
+        """ + SUPPORT_DELIVERY)
+    int expireProductionAndroidSupportClaims(@Param("sinceUtc") java.time.LocalDateTime sinceUtc);
+
     @Insert("""
         INSERT IGNORE INTO nx_native_push_delivery
         (notification_id,installation_id,user_id,binding_epoch,status,attempts,next_attempt_at,created_at,updated_at)
@@ -98,11 +142,17 @@ public interface NativePushMapper {
           AND n.biz_no NOT LIKE 'STATION1:%'
           AND (n.biz_no LIKE 'NATIVE1:%' OR EXISTS(SELECT 1 FROM nx_business_notification_fact f WHERE f.notification_biz_no=n.biz_no AND f.user_id=n.user_id))
           AND n.type IN ('DEVICE_EXPIRY','DEVICE_ALERT','FUNDS_RESULT','ACCOUNT_SECURITY','SUPPORT_REPLY')
+          AND (NOT #{production} OR n.type<>'SUPPORT_REPLY')
           AND (n.created_at>=i.bound_at OR (n.type='ACCOUNT_SECURITY' AND LOWER(n.priority)='critical'))
           AND n.created_at>DATE_SUB(NOW(6),INTERVAL 24 HOUR)
           AND (LOWER(n.priority)='critical' OR COALESCE(p.notify_system,1)=1)
         """)
-    int discover(@Param("low") long low, @Param("high") long high, @Param("sandbox") int sandbox);
+    int discover(@Param("low") long low, @Param("high") long high, @Param("sandbox") int sandbox,
+                 @Param("production") boolean production);
+
+    default int discover(long low, long high, int sandbox) {
+        return discover(low, high, sandbox, false);
+    }
 
     String LIVE_NOVA_CHANNEL = """
         EXISTS (SELECT 1 FROM nx_nova_channel c JOIN nx_nova_template t ON t.channel_key=c.channel_key
@@ -135,7 +185,7 @@ public interface NativePushMapper {
         JOIN nx_app_session_state a ON a.user_id=i.user_id AND a.installation_id=i.installation_id AND a.session_chain_id=i.session_chain_id
         LEFT JOIN nx_user_preference p ON p.user_id=i.user_id AND p.is_deleted=0
         WHERE i.platform=#{platform}
-          AND ((i.platform='ios' AND i.provider='APNS' AND i.apns_topic=#{testTopic})
+          AND ((i.platform='ios' AND i.provider='APNS' AND i.apns_topic <=> #{testTopic,jdbcType=VARCHAR})
             OR (i.platform='android' AND i.provider='FCM' AND i.apns_topic IS NULL))
           AND i.active=1 AND i.permission='granted' AND i.app_build<#{build} AND COALESCE(p.notify_system,1)=1
           AND EXISTS(SELECT 1 FROM nx_user_session s WHERE s.user_id=i.user_id AND s.installation_id=i.installation_id
@@ -187,19 +237,33 @@ public interface NativePushMapper {
 
     @Select("""
         SELECT id,notification_id,installation_id,user_id,binding_epoch,attempts,lease_token,expires_at,thread_id
-        FROM nx_native_push_delivery WHERE
+        FROM nx_native_push_delivery d WHERE
           status IN ('QUEUED','RETRY','BLOCKED') AND next_attempt_at<=NOW(6)
+          AND (NOT #{production} OR NOT EXISTS (
+            SELECT 1 FROM nx_notification n WHERE n.id=d.notification_id AND n.type='SUPPORT_REPLY'))
+          AND (NOT #{updatesOnly} OR EXISTS (
+            SELECT 1 FROM nx_notification n WHERE n.id=d.notification_id AND n.type='APP_UPDATE'))
         ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
         """)
-    Delivery lockNext();
+    Delivery lockNext(@Param("production") boolean production, @Param("updatesOnly") boolean updatesOnly);
+
+    default Delivery lockNext() {
+        return lockNext(false, false);
+    }
 
     // Direct providers have no request-id deduplication contract. A lost worker may already have sent.
     @Update("""
-        UPDATE nx_native_push_delivery SET status='UNKNOWN',last_error='WORKER_OUTCOME_UNKNOWN',
+        UPDATE nx_native_push_delivery d SET status='UNKNOWN',last_error='WORKER_OUTCOME_UNKNOWN',
           lease_token=NULL,lease_until=NULL,updated_at=NOW(6)
         WHERE status='SENDING' AND lease_until<NOW(6)
+          AND (NOT #{updatesOnly} OR EXISTS (
+            SELECT 1 FROM nx_notification n WHERE n.id=d.notification_id AND n.type='APP_UPDATE'))
         """)
-    int expireAmbiguousClaims();
+    int expireAmbiguousClaims(@Param("updatesOnly") boolean updatesOnly);
+
+    default int expireAmbiguousClaims() {
+        return expireAmbiguousClaims(false);
+    }
 
     @Update("""
         UPDATE nx_native_push_delivery SET status='SENDING',attempts=attempts+1,lease_token=#{token},

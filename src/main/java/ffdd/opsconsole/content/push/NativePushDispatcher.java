@@ -2,12 +2,14 @@ package ffdd.opsconsole.content.push;
 
 import ffdd.opsconsole.content.push.mapper.NativePushMapper;
 import ffdd.opsconsole.content.push.mapper.NativePushMapper.Delivery;
+import ffdd.opsconsole.platform.application.PlatformExperienceConfigService;
 import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.security.UserAccountBlocklistVerifier;
 import ffdd.opsconsole.shared.security.UserAuthEnvironment;
 import ffdd.opsconsole.shared.security.mapper.AuthSessionMapper;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.UUID;
 import java.util.Map;
 import ffdd.opsconsole.emergency.application.OpsKillSwitchService;
@@ -33,6 +35,7 @@ public class NativePushDispatcher {
     private final TransactionTemplate discoveryTransaction;
     @Autowired private OpsKillSwitchService killSwitch;
     @Autowired private NativePushService pushService;
+    @Autowired private PlatformExperienceConfigService experienceConfig;
 
     public NativePushDispatcher(NativePushMapper mapper, AuthSessionMapper sessions, UserAccountBlocklistVerifier blocklist,
             PlatformConfigFacade config, DirectPushClient provider, Environment env, PlatformTransactionManager transactions) {
@@ -46,31 +49,56 @@ public class NativePushDispatcher {
         UserAuthEnvironment audience = UserAuthEnvironment.resolve(env).orElse(null);
         if (audience == null) return;
         int sandbox = audience == UserAuthEnvironment.SANDBOX ? 1 : 0;
+        boolean production = UserAuthEnvironment.hasSingleActiveProfile(env, "prod");
         discoveryTransaction.executeWithoutResult(tx -> {
             Long low = mapper.lockCursor();
             if (low == null) throw new IllegalStateException("Native push migration/cutover missing");
             // Keep the migration cutover fixed. An advancing MAX(id) cursor would skip lower IDs committed out of order.
             // The 24-hour window and unique notification/installation key bound recovery and prevent replay.
-            mapper.discover(low, Long.MAX_VALUE, sandbox);
+            mapper.discover(low, Long.MAX_VALUE, sandbox, production);
             if (testBusinessAlerts()) mapper.discoverNova(sandbox, NativePushService.TEST_APNS_TOPIC);
             mapper.expireAmbiguousClaims();
         });
+        dispatch(sandbox, null, production, false);
+    }
+
+    public void tickProductionAndroidSupport(LocalDateTime sinceUtc) {
+        if (killSwitch.notificationEmergencyStop()) return;
+        discoveryTransaction.executeWithoutResult(tx -> {
+            mapper.discoverProductionAndroidSupport(sinceUtc);
+            mapper.expireProductionAndroidSupportClaims(sinceUtc);
+        });
+        dispatch(0, sinceUtc, true, false);
+    }
+
+    public void tickProductionAppUpdates() {
+        if (!UserAuthEnvironment.hasSingleActiveProfile(env, "prod") || killSwitch.notificationEmergencyStop()) return;
+        discoveryTransaction.executeWithoutResult(tx -> mapper.expireAmbiguousClaims(true));
+        dispatch(0, null, true, true);
+    }
+
+    private void dispatch(int sandbox, LocalDateTime supportSinceUtc, boolean production, boolean updatesOnly) {
         for (int count = 0; count < 20; count++) {
             Delivery delivery = transaction.execute(tx -> {
-                Delivery next = mapper.lockNext();
+                Delivery next = supportSinceUtc == null
+                        ? mapper.lockNext(production, updatesOnly) : mapper.lockNextProductionAndroidSupport(supportSinceUtc);
                 if (next == null) return null;
                 String token = UUID.randomUUID().toString();
                 mapper.claim(next.id(), token);
                 return new Delivery(next.id(), next.notificationId(), next.installationId(), next.userId(), next.bindingEpoch(), next.attempts() + 1, token, next.expiresAt(), next.threadId());
             });
             if (delivery == null) return;
-            send(delivery, sandbox);
+            send(delivery, sandbox, supportSinceUtc != null);
         }
     }
 
     void send(Delivery delivery, int sandbox) {
+        send(delivery, sandbox, false);
+    }
+
+    private void send(Delivery delivery, int sandbox, boolean productionSupport) {
         try {
-            attemptSend(delivery, sandbox);
+            attemptSend(delivery, sandbox, productionSupport);
         } catch (EarningRouteReadFailure failure) {
             // The receipt read can mark the send transaction rollback-only.
             transaction.executeWithoutResult(tx -> {
@@ -84,7 +112,7 @@ public class NativePushDispatcher {
         }
     }
 
-    private void attemptSend(Delivery delivery, int sandbox) {
+    private void attemptSend(Delivery delivery, int sandbox, boolean productionSupport) {
         // ponytail: serialize one installation through the bounded HTTP call. Replace with a fenced gateway if throughput requires it.
         // Locks stay held through send so an accepted registration/removal cannot race with an old binding's send.
         transaction.executeWithoutResult(tx -> {
@@ -102,6 +130,12 @@ public class NativePushDispatcher {
             }
             var notification = mapper.ownedNotification(delivery.notificationId(), delivery.userId());
             if (notification == null) { finish(delivery, "CANCELLED", "NOTIFICATION_REMOVED", null, 0); return; }
+            if (productionSupport && (!"SUPPORT_REPLY".equals(notification.type())
+                    || !"FCM".equals(installation.provider()) || !"android".equals(installation.platform())
+                    || killSwitch.notificationEmergencyStop())) {
+                finish(delivery, "CANCELLED", "SUPPORT_PUSH_NOT_APPLICABLE", null, 0);
+                return;
+            }
             java.time.Instant effectiveExpiry = effectiveExpiry(delivery, installation);
             if (effectiveExpiry != null && !java.time.Instant.now().isBefore(effectiveExpiry)) {
                 finish(delivery, "CANCELLED", "PUSH_EXPIRED", null, 0); return;
@@ -124,11 +158,15 @@ public class NativePushDispatcher {
             boolean nova = notification.isNova();
             boolean enhanced = testBusinessAlerts();
             boolean appUpdate = "APP_UPDATE".equals(notification.type());
-            if (appUpdate && (!enhanced || !eligibleUpdatePlatform(installation)
+            boolean productionUpdate = appUpdate && UserAuthEnvironment.hasSingleActiveProfile(env, "prod");
+            String signingUrl = appUpdate && "ios".equals(installation.platform())
+                    ? (productionUpdate ? experienceConfig.officialIosInstaller()
+                    : env.getProperty("nexion.app-updates.test-ios-install-url", "")) : "";
+            if (appUpdate && ((!enhanced && !productionUpdate) || !eligibleUpdatePlatform(installation, productionUpdate)
                     || installation.appBuild() == null || notification.updateBuild() == null
                     || installation.appBuild() >= notification.updateBuild()
                     || mapper.activePackageUpdate(installation.platform(), notification.updateBuild(), notification.id(),
-                            env.getProperty("nexion.app-updates.test-ios-install-url", "")) == 0
+                            signingUrl) == 0
                     || killSwitch.notificationEmergencyStop())) {
                 finish(delivery, "CANCELLED", "APP_UPDATE_NOT_APPLICABLE", null, 0);
                 return;
@@ -142,9 +180,14 @@ public class NativePushDispatcher {
                     && NativePushService.TEST_APNS_TOPIC.equals(installation.apnsTopic())
                     && mapper.isNewSignInNotice(notification.id(), delivery.userId());
             DirectPushClient.Result result;
-            if (appUpdate && "android".equals(installation.platform())) {
-                result = provider.sendTestAndroidUpdate(delivery.id(), notification.id(), installation.clientId(),
-                        Map.of("title", notification.title(), "body", notification.body()));
+            if (productionSupport) {
+                String language = ffdd.opsconsole.shared.i18n.InterfaceLanguages.baseCode(notification.language());
+                result = provider.sendProductionAndroidSupport(delivery.id(), notification.id(), installation.clientId(),
+                        DirectPushClient.supportReply("zh".equals(language) ? "vi" : language));
+            } else if (appUpdate && "android".equals(installation.platform())) {
+                result = provider.sendAndroidUpdate(delivery.id(), notification.id(), installation.clientId(),
+                        Map.of("title", notification.title(), "body", notification.body()),
+                        productionUpdate ? NativePushService.PRODUCTION_ANDROID_PACKAGE : NativePushService.TEST_ANDROID_PACKAGE);
             } else if (nova || appUpdate || support || earning || installation.apnsTopic() != null) {
                 String summary = DirectPushClient.message(notification.language());
                 if (support) summary = DirectPushClient.supportReply(notification.language());
@@ -178,14 +221,14 @@ public class NativePushDispatcher {
         });
     }
 
-    private boolean eligibleUpdatePlatform(NativePushMapper.Installation installation) {
+    private boolean eligibleUpdatePlatform(NativePushMapper.Installation installation, boolean production) {
         if ("android".equals(installation.platform())) {
-            return (UserAuthEnvironment.hasSingleActiveProfile(env, "dev") || UserAuthEnvironment.hasSingleActiveProfile(env, "test"))
+            return (production || UserAuthEnvironment.hasSingleActiveProfile(env, "dev") || UserAuthEnvironment.hasSingleActiveProfile(env, "test"))
                     && "FCM".equals(installation.provider())
                     && installation.apnsTopic() == null;
         }
         return "ios".equals(installation.platform()) && "APNS".equals(installation.provider())
-                && NativePushService.TEST_APNS_TOPIC.equals(installation.apnsTopic());
+                && (production ? installation.apnsTopic() == null : NativePushService.TEST_APNS_TOPIC.equals(installation.apnsTopic()));
     }
 
     private void finish(Delivery d, String status, String error, String task, int delay) {

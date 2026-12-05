@@ -7,6 +7,7 @@ import ffdd.opsconsole.device.application.AppTaskAssignmentService;
 import ffdd.opsconsole.shared.config.StorageTime;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.security.CurrentAppSessionService;
+import ffdd.opsconsole.shared.security.UserAuthEnvironment;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -18,6 +19,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
@@ -26,12 +28,15 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class NativePushService {
     public static final String TEST_APNS_TOPIC = "ai.uvel.app.test";
+    public static final String PRODUCTION_ANDROID_PACKAGE = "ai.uvel.app";
+    public static final String PRODUCTION_IOS_BUNDLE = "ai.uvel.app";
     public static final String TEST_ANDROID_PACKAGE = "ai.uvel.app.test";
     private static final String EARNING_RECEIPT_ROUTE = "/pages/me/receipts?receiptNo=";
     private static final String EARNING_FINANCE_ROUTE = "/pages/me/notifications?section=notifications&filter=finance";
     private final NativePushMapper mapper;
     private final CurrentAppSessionService sessions;
     @Autowired private AppTaskAssignmentService taskAssignments;
+    @Autowired private Environment environment;
 
     public NativePushService(NativePushMapper mapper, CurrentAppSessionService sessions) {
         this.mapper = mapper;
@@ -60,7 +65,9 @@ public class NativePushService {
                 || !("android".equals(request.platform()) || "ios".equals(request.platform()))
                 || !("granted".equals(request.permission()) || "denied".equals(request.permission()) || "unknown".equals(request.permission()))
                 || request.appVersion() == null || request.appVersion().length() > 64
-                || (request.appBuild() != null && (request.appBuild() < 1 || (!"android".equals(request.platform()) && !TEST_APNS_TOPIC.equals(request.apnsTopic()))))
+                || (request.appBuild() != null && (request.appBuild() < 1
+                    || (!"android".equals(request.platform()) && !TEST_APNS_TOPIC.equals(request.apnsTopic())
+                        && !UserAuthEnvironment.hasSingleActiveProfile(environment, "prod"))))
                 || (request.apnsTopic() != null && !("APNS".equals(request.provider()) && TEST_APNS_TOPIC.equals(request.apnsTopic()))))
             throw new BizException(400, "INVALID_PUSH_REGISTRATION");
         String hash = hashToken(token);

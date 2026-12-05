@@ -151,6 +151,11 @@ public class PlatformExperienceConfigService {
         return ApiResult.ok(value);
     }
 
+    public String officialIosInstaller() {
+        var download = publicConfig(false).getData().appDownload();
+        return "official".equals(download.source()) && validUrl(download.iosUrl(), false) ? download.iosUrl() : "";
+    }
+
     @Transactional
     @SuppressWarnings({"rawtypes", "unchecked"})
     public ApiResult<PlatformExperienceConfigView> update(

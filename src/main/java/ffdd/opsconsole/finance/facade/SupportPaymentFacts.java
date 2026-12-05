@@ -39,7 +39,7 @@ public final class SupportPaymentFacts {
         final String invalid="SUPPORT_PAYMENT_FACT_INVALID";
         if(fact==null || fact.kind()==null || fact.source()==null || fact.customerId()<=0 || fact.ledgerId()<=0
             || !present(fact.factId()) || !present(fact.sourceBusinessId()) || !present(fact.currency())
-            || fact.amount()==null || fact.amount().signum()<=0 || fact.amount().stripTrailingZeros().scale()>6
+            || fact.amount()==null || fact.amount().signum()<=0 || fact.amount().stripTrailingZeros().scale()>canonicalAmountScale(fact)
             || fact.amount().precision()-fact.amount().scale()>12 || fact.succeededAt()==null
             || !present(fact.successTimeField()) || fact.fractionalSecondDigits()<0 || fact.fractionalSecondDigits()>6
             || !present(businessZone))return invalid;
@@ -63,6 +63,10 @@ public final class SupportPaymentFacts {
             || (fact.kind()==Kind.DEVICE_PURCHASE_REFUND
                 ? !Objects.equals(fact.originalFactId(),"PURCHASE:"+fact.orderNo()) : fact.originalFactId()!=null))return invalid;
         return null;
+    }
+    private static int canonicalAmountScale(Fact fact) {
+        return fact.source()==Source.DEPOSIT_ORDER && "USDT".equals(fact.currency())
+            && fact.sourceBusinessId().matches("CR-[1-9][0-9]*") ? 8 : 6;
     }
     public static boolean firstEligible(Kind kind) {return kind==Kind.DEPOSIT || kind==Kind.DEVICE_PURCHASE;}
     public static boolean genesis(Source source) {return source==Source.GENESIS_PRIMARY || source==Source.GENESIS_SECONDARY;}

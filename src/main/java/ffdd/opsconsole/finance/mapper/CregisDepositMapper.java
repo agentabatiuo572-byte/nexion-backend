@@ -685,7 +685,8 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                  WHERE project_id=#{projectId}
                    AND (status IN ('UNATTRIBUTED_HOLD','CHAIN_MISMATCH_HOLD')
                         OR (status='PROVIDER_MISSING' AND last_error IN
-                            ('CREGIS_CHAIN_ADDRESS_UNATTRIBUTED','CREGIS_CHAIN_BEFORE_ALLOCATION','CREGIS_TRADE_AMBIGUOUS')))
+                            ('CREGIS_CHAIN_ADDRESS_UNATTRIBUTED','CREGIS_CHAIN_BEFORE_ALLOCATION',
+                             'CREGIS_CHAIN_LOG_MISMATCH','CREGIS_TRADE_AMBIGUOUS')))
             )
             """)
     boolean hasConflictingDepositObservation(@Param("projectId") long projectId);
@@ -1052,7 +1053,8 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """)
     List<Map<String, Object>> unattributedObservations(@Param("projectId") long projectId);
     @Update("""
-            UPDATE nx_cregis_chain_observation SET checked_at=NOW(),last_error=#{reason},attempts=attempts+1,
+            UPDATE nx_cregis_chain_observation SET checked_at=NOW(),
+                   last_error=IF(last_error='CREGIS_CHAIN_LOG_MISMATCH',last_error,#{reason}),attempts=attempts+1,
                    last_attempt_at=NOW(3),first_failed_at=IF(#{reason}='AWAITING_CONFIRMATIONS',first_failed_at,
                                                          COALESCE(first_failed_at,NOW(3)))
              WHERE id=#{id} AND status='PROVIDER_MISSING'
