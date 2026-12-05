@@ -93,6 +93,27 @@ public interface SupportFundReadMapper {
     @Select("<script>SELECT id,user_id userId,biz_no bizNo,biz_type bizType,asset,direction,amount,balance_after balanceAfter,"
         +"status,created_at createdAt,is_deleted isDeleted FROM nx_wallet_ledger WHERE user_id IN "+IDS+" ORDER BY user_id,id</script>")
     @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE) List<Map<String,Object>> ledgers(@Param("ids") List<Long> ids);
+    @Select("""
+        <script>
+        SELECT i.user_id userId,i.intent_no intentNo,i.status,i.payment_method paymentMethod,i.bank_provider bankProvider,
+               i.confirmed_at confirmedAt,i.confirmed_bank_amount_vnd receivedVnd,i.provider_reference providerReference,
+               i.receipt_json deliveryReceipt,i.refund_receipt_json refundReceipt,
+               JSON_UNQUOTE(JSON_EXTRACT(i.quote_json,'$.totalUsdt')) quotedUsdt,
+               JSON_UNQUOTE(JSON_EXTRACT(i.quote_json,'$.amountVnd')) quotedVnd,
+               (SELECT COUNT(*) FROM nx_audit_log a WHERE a.action='PURCHASE_PAYMENT_REFUND_CLOSED'
+                 AND a.resource_type='PURCHASE_PAYMENT_INTENT' AND a.resource_id=i.intent_no AND a.biz_no=i.intent_no
+                 AND a.user_id=i.user_id AND a.actor_type='ADMIN' AND a.result='SUCCESS' AND a.is_deleted=0
+                 AND CAST(a.actor_id AS CHAR)=JSON_UNQUOTE(JSON_EXTRACT(i.refund_receipt_json,'$.adminId'))
+                 AND JSON_REMOVE(CAST(a.detail_json AS JSON),'$._adminCommand','$.schemaVersion')=i.refund_receipt_json) auditCount,
+               (SELECT COUNT(*) FROM nx_treasury_reserve_ledger r WHERE r.voucher_no=i.intent_no
+                 AND r.idempotency_key=CONCAT('D1-PURCHASE-REFUND:',i.intent_no)
+                 AND r.direction='IN' AND r.status='CONFIRMED' AND r.is_deleted=0
+                 AND r.amount_usd=CAST(JSON_UNQUOTE(JSON_EXTRACT(i.quote_json,'$.totalUsdt')) AS DECIMAL(20,8))) reserveCount
+        FROM nx_purchase_payment_intent i
+        WHERE JSON_UNQUOTE(JSON_EXTRACT(i.refund_receipt_json,'$.method'))='WALLET' AND i.user_id IN
+        """ + IDS + "</script>")
+    @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE)
+    List<Map<String,Object>> purchaseWalletRefunds(@Param("ids") List<Long> ids);
     @Select("<script>SELECT id,user_id userId,actor_id actorId,actor_type actorType,result,detail_json detailJson,created_at createdAt,"
         +"resource_id resourceId,biz_no bizNo,is_deleted isDeleted FROM nx_audit_log WHERE action='D2_WITHDRAWAL_SUBMITTED'"
         +" AND resource_type='WITHDRAWAL' AND user_id IN "+IDS+" ORDER BY user_id,id</script>") @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE)

@@ -46,6 +46,22 @@ public interface AppWalletBillsMapper extends BaseMapper<Object> {
     record DepositDetail(long ledgerId, String chainId, String txid, BigDecimal grossAmount,
                          BigDecimal feeAmount, BigDecimal netAmount) { }
 
+    @Select("""
+            <script>
+            SELECT i.intent_no intentNo, o.order_no orderNo
+              FROM nx_purchase_payment_intent i
+              JOIN nx_order o ON o.order_no=JSON_UNQUOTE(JSON_EXTRACT(i.payload_json,'$.orderNo'))
+                 AND o.user_id=i.user_id AND o.is_deleted=0
+             WHERE i.user_id=#{userId} AND i.kind='ORDER_PAY' AND i.bank_provider='ALLPAY'
+               AND i.status='REFUNDED' AND JSON_UNQUOTE(JSON_EXTRACT(i.refund_receipt_json,'$.method'))='WALLET'
+               AND i.intent_no IN
+             <foreach collection="intentNos" item="no" open="(" separator="," close=")">#{no}</foreach>
+            </script>
+            """)
+    List<PurchaseRefundOrder> purchaseRefundOrders(@Param("userId") long userId, @Param("intentNos") List<String> intentNos);
+
+    record PurchaseRefundOrder(String intentNo, String orderNo) { }
+
     // D4 embeds the commission event ID in its release and reversal business numbers.
     @Select("""
             <script>

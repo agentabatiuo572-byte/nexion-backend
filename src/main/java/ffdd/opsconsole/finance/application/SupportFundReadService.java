@@ -172,6 +172,7 @@ public class SupportFundReadService {
             var raw=mapper.raw(ids,walletIds.isEmpty()?List.of(-1L):walletIds);
             var birth=auth.read(ids);var paymentHistory=payments.readHistory(ids);
             var withdrawalRows=mapper.withdrawals(ids);var ledgers=mapper.ledgers(ids);
+            var purchaseRefunds=mapper.purchaseWalletRefunds(ids);
             var roundRefunds=withdrawalRoundRefunds(withdrawalRows);
             Integer withdrawalPrecision=withdrawalRows.isEmpty()?Integer.valueOf(0):mapper.withdrawalSuccessPrecision();
             var audits=mapper.withdrawalAudits(ids);var banks=mapper.bankReservations(ids);var attempts=mapper.withdrawalAttempts(ids);
@@ -239,6 +240,7 @@ public class SupportFundReadService {
                     var representedEarnings=new HashSet<String>();var earningsPhases=new HashSet<String>();var exchangePhases=new HashSet<String>();
                     var devicePhases=new HashSet<String>();var stakingPhases=new HashSet<String>();var linkedEarnings=new HashSet<String>();
                     var commissionPhases=new HashSet<String>();var directPhases=new HashSet<String>();
+                    var refundIntents=new HashSet<String>();
                     var computeV2Operations=new ArrayList<ComputeV2FundEvidence.Verified>();
                     for(var row:componentOps) {
                         long id=number(row,"id");var parties=parties(id,partyIndex);var opLegs=legs(id,legIndex);
@@ -255,6 +257,12 @@ public class SupportFundReadService {
                                 if(capture!=null)observeDepositCorrection(capture,stamp,source);
                             }
                             case "SUPPORT_PAYMENT" -> stamp=payment(row,source,proof,events,paymentHistory,paymentLedgers,paymentSources,paymentAudits,trials,earnings,representedEarnings,originFacts,represented,trialRefunds);
+                            case SupportPurchaseRefundFundSource.BUSINESS_TYPE -> {
+                                var refund=verifyPurchaseWalletRefund(row,source,proof,events,parties,opLegs,
+                                        componentRaw,purchaseRefunds,ledgers,refundIntents);
+                                stamp=refund.stamp();
+                                sourcePoints=List.of(refund.point());
+                            }
                             case "SUPPORT_WITHDRAWAL" -> stamp=withdrawal(row,source,proof,events,withdrawalRows,ledgers,audits,banks,attempts,withdrawalPhases,withdrawalPrecision,componentOps,capture,bankEvents,roundRefunds);
                             case "SUPPORT_WITHDRAWAL_ROUND" -> stamp=withdrawalRound(row,source,proof,events,withdrawalRows,ledgers,
                                     withdrawalPhases,withdrawalPrecision,componentOps,capture,roundRefunds);
@@ -359,6 +367,11 @@ public class SupportFundReadService {
                         require(represented.contains(factId),Gap.SOURCE_COVERAGE);
                     }
                     for(var issue:paymentHistory.issues())if(issue.customerId()==null || component.contains(issue.customerId()))throw bad(Gap.SOURCE_COVERAGE);
+                    require(purchaseRefunds.stream().filter(refund->component.contains(number(refund,"userId")))
+                            .allMatch(refund->refundIntents.contains(text(refund,"intentNo"))),Gap.SOURCE_COVERAGE);
+                    require(ledgers.stream().filter(ledger->component.contains(number(ledger,"userId"))
+                                    && SupportPurchaseRefundFundSource.BUSINESS_TYPE.equals(ledger.get("bizType")))
+                            .allMatch(ledger->refundIntents.contains(text(ledger,"bizNo"))),Gap.SOURCE_COVERAGE);
                     representedEarnings.forEach(no->require(earningsPhases.add(no+":CREDIT"),Gap.SOURCE_COVERAGE));
                     linkedEarnings.forEach(no->require(earningsPhases.contains(no+":CREDIT") &&!representedEarnings.contains(no),Gap.SOURCE_COVERAGE));
                     try {earningsEvidence.verifyCoverage(component,componentEarnings,earningsPhases);}
@@ -1057,6 +1070,62 @@ public class SupportFundReadService {
                 || vnd.decimalValue().signum()<=0 || vnd.decimalValue().compareTo(event.quotedVnd())!=0)return null;
         return new VerifiedBankSettlement(vnd.decimalValue(),event.eventId());
     }
+    private record PurchaseRefundEvidence(Stamp stamp, Point point) {}
+
+    private PurchaseRefundEvidence verifyPurchaseWalletRefund(Map<String,Object> operation,JsonNode source,JsonNode proof,
+            List<Event> events,List<Long> parties,List<Map<String,Object>> legs,List<Map<String,Object>> raw,
+            List<Map<String,Object>> refunds,List<Map<String,Object>> ledgers,Set<String> represented) {
+        String intentNo=text(operation,"sourceKey");
+        String key=SupportPurchaseRefundFundSource.key(intentNo);
+        require(key.equals(operation.get("operationKey")) && "CREDIT".equals(operation.get("phase"))
+                && "nx_purchase_payment_intent".equals(operation.get("sourceTable"))
+                && "PRODUCTION".equals(operation.get("sourceEnvironment")) && represented.add(intentNo),Gap.SOURCE);
+        var candidates=refunds.stream().filter(row->intentNo.equals(row.get("intentNo"))).toList();
+        require(candidates.size()==1 && legs.size()==1,Gap.SOURCE);
+        var refund=candidates.get(0);
+        long owner=number(refund,"userId");
+        BigDecimal amount=new BigDecimal(text(refund,"quotedUsdt"));
+        BigDecimal quotedVnd=new BigDecimal(text(refund,"quotedVnd"));
+        require(parties.equals(List.of(owner)) && "ALLPAY".equals(refund.get("bankProvider"))
+                && "HDPAY_BANK".equals(refund.get("paymentMethod")) && "REFUNDED".equals(refund.get("status"))
+                && refund.get("confirmedAt") != null && refund.get("deliveryReceipt") == null
+                && !text(refund,"providerReference").isBlank() && quotedVnd.signum()>0
+                && quotedVnd.compareTo(decimal(refund.get("receivedVnd")))==0
+                && number(refund,"auditCount")==1 && number(refund,"reserveCount")==1,Gap.SOURCE);
+        require(source.equals(codec.readCurrentProof(text(refund,"refundReceipt"))) && "WALLET".equals(source.path("method").asText())
+                && "WALLET".equals(source.path("channel").asText()) && "ALLPAY".equals(source.path("provider").asText())
+                && "USDT".equals(source.path("currency").asText())
+                && amount.compareTo(new BigDecimal(source.path("amount").asText()))==0
+                && intentNo.equals(source.path("walletLedgerNo").asText())
+                && events.equals(List.of(SupportPurchaseRefundFundSource.event(intentNo,owner,amount))),Gap.SOURCE);
+        keys(proof,Set.of("walletLedgerId"));
+        String ledgerId=source.path("walletLedgerId").asText();
+        var linked=ledgers.stream().filter(row->intentNo.equals(row.get("bizNo"))
+                && SupportPurchaseRefundFundSource.BUSINESS_TYPE.equals(row.get("bizType"))).toList();
+        require(ledgerId.equals(proof.path("walletLedgerId").asText()) && linked.size()==1,Gap.SOURCE);
+        var ledger=linked.get(0);
+        var leg=legs.get(0);
+        String incarnation=text(leg,"incarnation");
+        long revision=number(leg,"revision");
+        var journal=raw.stream().filter(row->incarnation.equals(row.get("incarnation")) && revision==number(row,"revision"))
+                .findFirst().orElseThrow(()->bad(Gap.CASH_TRACE));
+        Cash before=cash(SupportFundJournalBindingService.tuple(journal,"old"));
+        Cash after=cash(SupportFundJournalBindingService.tuple(journal,"new"));
+        long ledgerRowId=number(ledger,"id");
+        require(ledgerId.equals(Long.toString(ledgerRowId)) && number(ledger,"userId")==owner
+                && AppWalletBillsService.billNo(ledgerRowId).equals(source.path("billNo").asText())
+                && "USDT".equals(ledger.get("asset")) && "IN".equals(ledger.get("direction"))
+                && "SUCCESS".equals(ledger.get("status")) && flag(ledger.get("isDeleted"))==0
+                && amount.compareTo(decimal(ledger.get("amount")))==0
+                && after.usdt().compareTo(decimal(ledger.get("balanceAfter")))==0,Gap.SOURCE);
+        require(number(journal,"oldUserId")==owner && number(journal,"newUserId")==owner
+                && amount.compareTo(after.usdt().subtract(before.usdt()))==0
+                && before.nex().compareTo(after.nex())==0 && before.pending().compareTo(after.pending())==0
+                && before.risk().compareTo(after.risk())==0,Gap.CASH_TRACE);
+        var stamp=new Stamp("nx_wallet_ledger:"+ledgerId,time(ledger.get("createdAt")),DateTimeFormatConfig.BUSINESS_ZONE.getId(),6);
+        return new PurchaseRefundEvidence(stamp,new Point(incarnation,revision,owner,before,after,List.of(key)));
+    }
+
     private List<Point> points(List<Map<String,Object>> legs,JsonNode proof,List<Map<String,Object>> raw,List<Event> events) {
         var trace=proof.path("cashTrace");require(trace.isArray() &&trace.size()==legs.size(),Gap.CASH_TRACE);
         var result=new ArrayList<Point>();var seen=new HashSet<String>();Map<String,Object> first=null,last=null;

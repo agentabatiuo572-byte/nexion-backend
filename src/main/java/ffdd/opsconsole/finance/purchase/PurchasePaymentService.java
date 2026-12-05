@@ -14,12 +14,16 @@ import ffdd.opsconsole.device.dto.*;
 import ffdd.opsconsole.growth.application.AppTrialLifecycleService;
 import ffdd.opsconsole.growth.application.TrialPurchaseConflict;
 import ffdd.opsconsole.growth.application.TrialPurchaseOptions;
+import ffdd.opsconsole.finance.application.AppWalletBillsService;
 import ffdd.opsconsole.finance.application.VietnamPaymentPolicy;
+import ffdd.opsconsole.finance.application.SupportPurchaseRefundFundSource;
+import ffdd.opsconsole.finance.facade.SupportFundJournalFacade;
 import ffdd.opsconsole.finance.cregis.*;
 import ffdd.opsconsole.finance.application.BankChannelOperatorPolicy;
 import ffdd.opsconsole.finance.hdpay.*;
 import ffdd.opsconsole.finance.mapper.VietnamPaymentMapper;
 import ffdd.opsconsole.finance.mapper.PurchasePaymentMapper;
+import ffdd.opsconsole.platform.mapper.AuditObjectLockMapper;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.audit.*;
 import ffdd.opsconsole.shared.canonical.HardwareQuotaPurchaseGuard;
@@ -27,6 +31,8 @@ import java.time.temporal.ChronoUnit;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
+import ffdd.opsconsole.treasury.facade.TreasuryLedgerPostingFacade;
+import ffdd.opsconsole.treasury.domain.TreasuryLedgerRepository;
 import java.math.*;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -46,7 +52,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import static ffdd.opsconsole.promotion.domain.PromotionValues.*;
 import static ffdd.opsconsole.finance.purchase.PurchasePaymentPolicyService.money;
 
-/** Durable direct purchase intents. No wallet principal transaction belongs to this rail. */
+/** Durable direct purchase intents and their refund closeout. */
 @Service @RequiredArgsConstructor @Slf4j
 public class PurchasePaymentService {
     @org.springframework.beans.factory.annotation.Autowired
@@ -143,6 +149,14 @@ public class PurchasePaymentService {
     private final ObjectMapper jsonMapper;
     private final AuditLogService audit;
     private final AdminIdempotencyService commands;
+    @org.springframework.beans.factory.annotation.Autowired
+    private AuditObjectLockMapper objectLocks;
+    @org.springframework.beans.factory.annotation.Autowired
+    private TreasuryLedgerPostingFacade walletLedger;
+    @org.springframework.beans.factory.annotation.Autowired
+    private TreasuryLedgerRepository treasury;
+    @org.springframework.beans.factory.annotation.Autowired
+    private SupportPurchaseRefundFundSource refundFunds;
     @lombok.NonNull
     private final TestCloudActivationAdmission testCloudAdmission;
     private final Clock clock;
@@ -1570,10 +1584,7 @@ public class PurchasePaymentService {
         var row = requireIntent(no);
         if (scope != null && !ownership.canReadCustomerOrder(scope, ((Number) row.get("user_id")).longValue()))
             throw new BizException(404, "PURCHASE_PAYMENT_INTENT_NOT_FOUND");
-        var result = view(row, true);
-        result.put("refundCloseoutEligible", !allPayBankPayment(row) && row.get("refund_receipt_json") == null
-                && isRefundCloseoutCandidate(row));
-        return result;
+        return view(row, true);
     }
 
     private Map<String,Object> requireIntent(String no) {
@@ -1585,10 +1596,24 @@ public class PurchasePaymentService {
     private boolean isRefundCloseoutCandidate(Map<String,Object> row) {
         return row.get("confirmed_at") != null
                 && row.get("receipt_json") == null
+                && row.get("refund_receipt_json") == null
                 && Set.of("FUNDS_CONFIRMED", "MANUAL_REVIEW").contains(text(row.get("status")));
     }
 
-    /** Finance confirms an already completed external refund. The command commits no money movement. */
+    private String refundMethod(Map<String,Object> row) {
+        if (!isRefundCloseoutCandidate(row)) return null;
+        if (!allPayBankPayment(row)) return "EXTERNAL_PROOF";
+        // A signed amount-mismatch callback also sets confirmed_at, but does not prove the quoted funds.
+        if (!(row.get("confirmed_bank_amount_vnd") instanceof BigDecimal received) || received.signum() <= 0
+                || row.get("bank_callback_json")==null || text(row.get("provider_reference")).isBlank()) return null;
+        var quote = parse(row.get("quote_json"));
+        String total = text(quote.get("totalUsdt"));
+        String vnd = text(quote.get("amountVnd"));
+        return total.matches("[0-9]{1,12}(\\.[0-9]{1,6})?") && new BigDecimal(total).signum() > 0
+                && vnd.matches("[0-9]{1,18}") && received.compareTo(new BigDecimal(vnd)) == 0 ? "WALLET" : null;
+    }
+
+    /** Close a wallet refund or record proof of an already completed external refund. */
     public Map<String,Object> closeRefunded(String no, String key, Map<String,Object> request) {
         return recordRefund(no, key, request, false);
     }
@@ -1601,6 +1626,7 @@ public class PurchasePaymentService {
     @SuppressWarnings("unchecked")
     private Map<String,Object> recordRefund(String no, String key, Map<String,Object> request, boolean delivered) {
         PurchasePaymentPolicyService.reason(request);
+        String reason=text(request.get("reason")).trim();
         String actorId=AdminActorResolver.subjectId();
         if(actorId==null)throw new BizException(401,"ADMIN_AUTH_REQUIRED");
         Object version=request.get("expectedVersion");
@@ -1608,26 +1634,46 @@ public class PurchasePaymentService {
             throw new BizException(422,"PURCHASE_PAYMENT_REFUND_VERSION_REQUIRED");
         String actor=AdminActorResolver.resolve("admin:"+actorId);
         String commandScope = delivered ? "D1:PURCHASE_REFUND_EVIDENCE:" : "D1:PURCHASE_REFUND_CLOSEOUT:";
+        // The original rail is immutable. Ignore external proof and amount fields for its wallet refund.
+        var commandRequest = !delivered && allPayBankPayment(requireIntent(no))
+                ? values("expectedVersion",version,"reason",reason) : request;
         return commands.executeRetained(commandScope+actorId,key,
-                hash(values("intentNo",no,"request",request)),Map.class,()->{
+                hash(values("intentNo",no,"request",commandRequest)),Map.class,()->{
             var row=db.one(SELECT+" FOR UPDATE",no);
             if(row==null)throw new BizException(404,"PURCHASE_PAYMENT_INTENT_NOT_FOUND");
             if(row.get("refund_receipt_json")!=null)throw new BizException(409,"PURCHASE_PAYMENT_REFUND_ALREADY_CLOSED");
             if(number(row.get("version"))!=number(version))throw new BizException(409,"PURCHASE_PAYMENT_REFUND_VERSION_CONFLICT");
+            String method = refundMethod(row);
             boolean eligible = delivered
                     ? row.get("receipt_json") != null && row.get("paid_at") != null && row.get("confirmed_at") != null
-                    : isRefundCloseoutCandidate(row);
+                    : method != null;
             if(!eligible)
                 throw new BizException(409,"PURCHASE_PAYMENT_REFUND_NOT_ELIGIBLE");
-            var proof=refundProof(row,request,delivered);
+            boolean walletRefund = "WALLET".equals(method);
+            String auditNo = walletRefund ? text(row.get("intent_no")) : no;
+            var proof = walletRefund ? null : refundProof(row,request,delivered);
+            SupportFundJournalFacade.Before before = null;
             long owner=number(row.get("user_id"));
             String orderNo="ORDER_PAY".equals(row.get("kind"))?text(parse(row.get("payload_json")).get("orderNo")):null;
             if(!delivered) {
                 if(orderNo!=null)orders.lockDirectPaymentOrderParticipants(orderNo);
-                db.one("SELECT id FROM nx_user WHERE id=? FOR UPDATE",owner);
+                if (walletRefund) {
+                    var customer = db.one("SELECT id FROM nx_user WHERE id=? AND is_deleted=0 AND sandbox=0 FOR UPDATE",owner);
+                    if (customer == null)
+                        throw new BizException(409,"PURCHASE_PAYMENT_REFUND_OWNER_UNAVAILABLE");
+                    if (objectLocks.countActiveByTarget("C","user",Long.toString(owner)) > 0
+                            || orderNo != null && objectLocks.countActiveByTarget("E","device_order",orderNo) > 0)
+                        throw new BizException(409,"OBJECT_LOCKED_BY_A2");
+                    var wallet = fx.findUsdtWalletForUpdate(owner);
+                    if (wallet == null) throw new BizException(409,"PURCHASE_PAYMENT_REFUND_WALLET_UNAVAILABLE");
+                    before = refundFunds.begin(owner);
+                    proof = creditWalletRefund(row, owner, orderNo, actor, number(wallet.get("version")));
+                } else {
+                    db.one("SELECT id FROM nx_user WHERE id=? FOR UPDATE",owner);
+                }
             }
             String refundKey=proof.containsKey("txid")?proof.get("chainId")+":"+proof.get("txid")+":"+proof.get("logIndex"):null;
-            proof.putAll(values("closedAt",now().toString(),"reason",text(request.get("reason")).trim(),"adminId",actorId));
+            proof.putAll(values("closedAt",now().toString(),"reason",reason,"adminId",actorId));
             try {
                 int changed=delivered ? db.write("""
                         UPDATE nx_purchase_payment_intent SET refund_receipt_json=?,refund_transfer_key=?,
@@ -1652,11 +1698,34 @@ public class PurchasePaymentService {
             }
             audit.recordRequired(AuditLogWriteRequest.builder().action(delivered
                             ? "PURCHASE_PAYMENT_REFUND_EVIDENCE_RECORDED" : "PURCHASE_PAYMENT_REFUND_CLOSED")
-                    .resourceType("PURCHASE_PAYMENT_INTENT").resourceId(no).bizNo(no).userId(owner)
+                    .resourceType("PURCHASE_PAYMENT_INTENT").resourceId(auditNo).bizNo(auditNo).userId(owner)
                     .actorType("ADMIN").actorId(Long.parseLong(actorId)).actorUsername(actor)
                     .riskLevel("HIGH").result("SUCCESS").detail(proof).build());
+            if (walletRefund) refundFunds.record(before, auditNo, owner, proof);
             return view(requireIntent(no), true);
         });
+    }
+
+    private Map<String,Object> creditWalletRefund(Map<String,Object> row, long owner, String orderNo, String actor, long walletVersion) {
+        String no = text(row.get("intent_no"));
+        BigDecimal amount = new BigDecimal(text(parse(row.get("quote_json")).get("totalUsdt")));
+        if (db.write("""
+                UPDATE nx_user_wallet SET usdt_available=usdt_available+?,version=version+1,updated_at=NOW()
+                 WHERE user_id=? AND version=? AND is_deleted=0
+                """,amount,owner,walletVersion) != 1)
+            throw new BizException(409,"PURCHASE_PAYMENT_REFUND_WALLET_CONFLICT");
+        walletLedger.postLedgerEntryWithActualBalance(no,owner,SupportPurchaseRefundFundSource.BUSINESS_TYPE,"USDT","IN",
+                amount,"SUCCESS","AllPay purchase payment refunded to wallet");
+        treasury.recordPurchaseRefundReserve(no,amount,actor);
+        var ledger = db.one("""
+                SELECT id FROM nx_wallet_ledger WHERE user_id=? AND biz_no=? AND biz_type='PURCHASE_PAYMENT_REFUND'
+                  AND asset='USDT' AND direction='IN' AND status='SUCCESS' AND is_deleted=0
+                """,owner,no);
+        if (ledger == null) throw new IllegalStateException("PURCHASE_PAYMENT_REFUND_LEDGER_MISSING");
+        long ledgerId = number(ledger.get("id"));
+        return values("method","WALLET","channel","WALLET","provider",AllPayPayInGateway.PROVIDER,
+                "currency","USDT","amount",amount.toPlainString(),"billNo",AppWalletBillsService.billNo(ledgerId),
+                "walletLedgerId",Long.toString(ledgerId),"walletLedgerNo",no,"orderNo",orderNo);
     }
 
     private Map<String,Object> refundProof(Map<String,Object> row, Map<String,Object> request, boolean delivered) {
@@ -1764,9 +1833,7 @@ public class PurchasePaymentService {
         var arrivals = admin ? db.rows(
                 "SELECT txid,log_index,CAST(amount AS CHAR) amount,block_number,block_hash,confirmations,status FROM nx_purchase_payment_arrival WHERE intent_no=? ORDER BY id",
                 row.get("intent_no")) : List.<Map<String,Object>>of();
-        var result = view(row, admin, networkOpen, arrivals);
-        if (admin && allPayBankPayment(row)) result.put("refundCloseoutEligible", false);
-        return result;
+        return view(row, admin, networkOpen, arrivals);
     }
 
     private Map<String,Object> view(Map<String,Object> row, boolean admin, boolean networkOpen,
@@ -1818,7 +1885,12 @@ public class PurchasePaymentService {
             result.put("bankProvider", AllPayPayInGateway.PROVIDER);
             if (row.get("bank_callback_json") != null) result.put("bankCallback", parse(row.get("bank_callback_json")));
         }
-        if(admin)result.put("arrivals",arrivals);
+        if(admin) {
+            String method = refundMethod(row);
+            result.put("refundCloseoutEligible",method != null);
+            result.put("refundMethod",method);
+            result.put("arrivals",arrivals);
+        }
         return result;
     }
 }

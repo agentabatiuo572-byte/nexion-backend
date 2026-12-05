@@ -207,6 +207,10 @@ public interface TreasuryLedgerRepository {
         throw new UnsupportedOperationException("MANUAL_TOPUP_RESERVE_WRITER_NOT_IMPLEMENTED");
     }
 
+    default void recordPurchaseRefundReserve(String intentNo, BigDecimal amountUsd, String operator) {
+        throw new UnsupportedOperationException("PURCHASE_REFUND_RESERVE_WRITER_NOT_IMPLEMENTED");
+    }
+
     default void reverseTopupReserve(String paymentNo, BigDecimal amountUsd, String idempotencyKey) {
         throw new UnsupportedOperationException("TOPUP_RESERVE_REVERSAL_NOT_IMPLEMENTED");
     }

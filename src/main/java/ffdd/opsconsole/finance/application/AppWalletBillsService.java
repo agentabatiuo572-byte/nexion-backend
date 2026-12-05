@@ -231,9 +231,15 @@ public class AppWalletBillsService {
                 .map(AppWalletBillsMapper.LedgerRow::id).toList();
         var salaryLedgerIds = commissionLedgerIds.isEmpty() ? Set.<Long>of()
                 : Set.copyOf(mapper.salaryLedgerIds(userId, commissionLedgerIds));
+        var refundIntentNos = rows.stream().filter(row -> "PURCHASE_PAYMENT_REFUND".equals(row.bizType()))
+                .map(AppWalletBillsMapper.LedgerRow::bizNo).toList();
+        var refundOrders = refundIntentNos.isEmpty() ? Map.<String, String>of()
+                : mapper.purchaseRefundOrders(userId, refundIntentNos).stream().collect(Collectors.toMap(
+                        AppWalletBillsMapper.PurchaseRefundOrder::intentNo, AppWalletBillsMapper.PurchaseRefundOrder::orderNo));
         return rows.stream().map(row -> {
             var item = bill(row);
             if (salaryLedgerIds.contains(row.id())) item.put("presentationCode", "vrankSalary");
+            if (refundOrders.containsKey(row.bizNo())) item.put("publicReference", refundOrders.get(row.bizNo()));
             if (chainTopup(row)) {
                 var matches = deposits.getOrDefault(row.id(), List.of());
                 var deposit = matches.size() == 1 ? matches.get(0) : null;
@@ -256,7 +262,9 @@ public class AppWalletBillsService {
             throw new BizException(500, "WALLET_LEDGER_ROW_INVALID");
         }
         Map<String, Object> item = new LinkedHashMap<>();
-        item.put("id", "WL-" + row.id());
+        String billNo = billNo(row.id());
+        item.put("id", billNo);
+        if (SupportPurchaseRefundFundSource.BUSINESS_TYPE.equals(row.bizType())) item.put("billNo", billNo);
         String category = category(row.bizType(), row.direction());
         item.put("bizNo", row.bizNo()); // retained for an older App API client; new clients use publicReference.
         item.put("bizType", row.bizType());
@@ -281,7 +289,7 @@ public class AppWalletBillsService {
     private String category(String bizType, String direction) {
         String value = bizType == null ? "" : bizType.toUpperCase(Locale.ROOT);
         String normalizedDirection = direction == null ? "" : direction.toUpperCase(Locale.ROOT);
-        if ("ORDER_REFUND".equals(value.trim())) return "refund";
+        if ("ORDER_REFUND".equals(value.trim()) || "PURCHASE_PAYMENT_REFUND".equals(value.trim())) return "refund";
         if ("TRIAL_CHARGE".equals(value)) return "purchase";
         if ("TRIAL_BONUS".equals(value) || "DAILY_CHECK_IN".equals(value) || "REFERRAL_REWARD".equals(value)) return "bonus";
         if (value.matches(".*(DEPOSIT|TOPUP|RECHARGE).*$")) return "topup";
@@ -298,6 +306,10 @@ public class AppWalletBillsService {
         if (value.matches(".*(PURCHASE|ORDER|REPURCHASE|GENESIS|TRADE_IN).*$")) return "IN".equals(normalizedDirection) ? "earn" : "purchase";
         if (value.matches(".*(EARN|RELEASE|TASK|TRIAL).*$")) return "earn";
         return "other";
+    }
+
+    public static String billNo(long ledgerId) {
+        return "WL-" + ledgerId;
     }
 
     /**
@@ -323,7 +335,7 @@ public class AppWalletBillsService {
             // 课程奖励此前落进通用 bonus 码,三笔同日 +10 UVT 在奖励账本里完全同名
             // 且无来源,用户与客服无法逐笔追溯(zentao #219)。给这一族自己的码位。
             case "LEARNING_REWARD" -> "learningReward";
-            case "ORDER_REFUND" -> "orderRefund";
+            case "ORDER_REFUND", "PURCHASE_PAYMENT_REFUND" -> "orderRefund";
             case "WITHDRAW_NET_PRINCIPAL" -> "withdrawPrincipal";
             case "WITHDRAW_NETWORK_FEE" -> "withdrawNetworkFee";
             case "WITHDRAW_PENALTY_FEE" -> "withdrawPenaltyFee";

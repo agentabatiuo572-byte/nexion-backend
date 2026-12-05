@@ -15,7 +15,7 @@ public final class SupportFundAllocation {
     private static final BigDecimal ZERO = BigDecimal.ZERO.setScale(6);
 
     public enum Action { DEPOSIT, EARNINGS, PROTECTED_EARNINGS, CONSUME, FEE, REFUND, RESERVE, CONFIRM, RETURN, TRADE, MOVE, EXCHANGE, RELEASE, RECOVER, CLAWBACK,
-        REORG_DEBIT, REORG_REFUND, REVOKE_DEPOSIT, RESTORE_DEPOSIT }
+        REORG_DEBIT, REORG_REFUND, REVOKE_DEPOSIT, RESTORE_DEPOSIT, PURCHASE_REFUND_CREDIT }
     public record Account(long customerId, String currency, String slot) {
         public Account {
             require(customerId > 0 && ("USDT".equals(currency) || "UVT".equals(currency)), "Invalid account");
@@ -107,7 +107,7 @@ public final class SupportFundAllocation {
 
     private void execute(Event e, List<Change> changes) {
         switch (e.action()) {
-            case DEPOSIT, EARNINGS, PROTECTED_EARNINGS -> {
+            case DEPOSIT, EARNINGS, PROTECTED_EARNINGS, PURCHASE_REFUND_CREDIT -> {
                 boolean credited = e.action() == Action.DEPOSIT;
                 add(e.to(), List.of(new Lot(e.id(), receipts.size(), receipts.size(), e.action() != Action.PROTECTED_EARNINGS,
                         credited ? e.id() : null, e.to().currency(), e.amount(), credited ? e.amount() : ZERO)));
@@ -309,6 +309,8 @@ public final class SupportFundAllocation {
         require(e != null, "Missing operation event");
         switch (e.action()) {
             case DEPOSIT, EARNINGS, PROTECTED_EARNINGS -> require(e.from() == null && e.to() != null && e.reference() == null && e.amount() != null && e.targetAmount() == null, "Invalid credit");
+            case PURCHASE_REFUND_CREDIT -> require(e.from() == null && available(e.to()) && isUsdt(e.to())
+                    && e.reference() == null && e.amount() != null && e.targetAmount() == null, "Invalid purchase refund");
             case CONSUME, RESERVE -> require(available(e.from()) && e.to() == null && e.reference() == null && e.amount() != null && e.targetAmount() == null, "Invalid consumption or withdrawal reservation");
             case FEE -> require(exchangeSlot(e.from()) && e.to()==null &&e.reference()==null &&e.amount()!=null &&e.targetAmount()==null,"Invalid fee source");
             case REFUND -> require(e.from() == null && e.to() == null && reference(e) && e.amount() != null && e.targetAmount() == null, "Invalid refund");

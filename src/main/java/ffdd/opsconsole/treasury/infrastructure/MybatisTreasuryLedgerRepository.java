@@ -616,6 +616,16 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
         recordTopupReserve(paymentNo, amountUsd, eventId, "D1 ADMIN manual topup confirmed", trim(operator));
     }
 
+    @Override
+    public void recordPurchaseRefundReserve(String intentNo, BigDecimal amountUsd, String operator) {
+        String source = safeBiz(intentNo);
+        if (mapper.insertTopupReserveEntry(compactKey("RSV-D1-REFUND-", source, 64), source, "IN",
+                amountUsd.setScale(8, java.math.RoundingMode.UNNECESSARY),
+                "D1 AllPay purchase funds refunded to wallet", trim(operator), "D1-PURCHASE-REFUND:" + source) != 1) {
+            throw new IllegalStateException("PURCHASE_REFUND_RESERVE_WRITE_FAILED");
+        }
+    }
+
     private void recordTopupReserve(String paymentNo, BigDecimal amountUsd, String eventId,
                                    String reason, String operator) {
         String safePaymentNo = safeBiz(paymentNo);
