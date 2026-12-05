@@ -16,6 +16,7 @@ public record WithdrawalReviewView(
         @JsonInclude(JsonInclude.Include.ALWAYS) List<String> allowedActions,
         @JsonInclude(JsonInclude.Include.ALWAYS) String actionBlockedReason,
         @JsonInclude(JsonInclude.Include.ALWAYS) String retryPayoutBlockedReason,
+        @JsonInclude(JsonInclude.Include.ALWAYS) D2LateConflict lateConflict,
         @JsonInclude(JsonInclude.Include.ALWAYS) String supportAdvisorName,
         @JsonInclude(JsonInclude.Include.ALWAYS) String supportAdvisorAccount) {
 
@@ -24,12 +25,18 @@ public record WithdrawalReviewView(
                                 int payoutAttemptNo, List<String> allowedActions, String actionBlockedReason,
                                 String retryPayoutBlockedReason) {
         this(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned, payoutAttemptNo,
-                allowedActions, actionBlockedReason, retryPayoutBlockedReason, null, null);
+                allowedActions, actionBlockedReason, retryPayoutBlockedReason, null, null, null);
+    }
+
+    public WithdrawalReviewView withLateConflict(D2LateConflict conflict) {
+        return new WithdrawalReviewView(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned,
+                payoutAttemptNo, allowedActions, actionBlockedReason, retryPayoutBlockedReason, conflict,
+                supportAdvisorName, supportAdvisorAccount);
     }
 
     public WithdrawalReviewView withAdvisor(String name, String account) {
         return new WithdrawalReviewView(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned, payoutAttemptNo,
-                allowedActions, actionBlockedReason, retryPayoutBlockedReason, name, account);
+                allowedActions, actionBlockedReason, retryPayoutBlockedReason, lateConflict, name, account);
     }
 
     @JsonProperty

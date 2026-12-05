@@ -75,10 +75,11 @@ public class CregisPayoutRecoveryService {
         if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND");
         boolean closed = "REFUNDED".equals(row.status());
         if (closed) requireClosedOrderScope(row);
+        var queriedConflict = closedReceiptConflict(row);
         if (!java.util.Set.of("USDT-BEP20","USDT-ERC20","USDT-TRC20").contains(row.chain()) || !"provider".equals(row.payoutSource())
                 || row.providerIdempotencyKey() == null || row.providerIdempotencyKey().isBlank()
                 || (row.providerCid() != null && row.providerCid() != cid)
-                || !(closedReceiptConflict(row) != null || row.orphanedProviderPayout() || row.providerCid() != null
+                || !(queriedConflict != null || row.orphanedProviderPayout() || row.providerCid() != null
                     && java.util.Set.of("SENT", "CONFIRMED", "FAILED").contains(row.status())))
             throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_STATE_CONFLICT");
         CregisGateway.PayoutOrder observed;
@@ -103,7 +104,8 @@ public class CregisPayoutRecoveryService {
         String actor = AdminActorResolver.resolve(null);
         return idempotency.executeRetained(scope, key, hash, Result.class, () -> {
             if (closed) requireClosedOrderScope(row);
-            String state = finalizer.recoverProviderSubmission(row, observed, actor, reason.trim());
+            String state = finalizer.recoverProviderSubmission(row, observed, actor, reason.trim(),
+                    queriedConflict == null ? null : queriedConflict.eventNo());
             return "REFUNDED".equals(state)
                     ? new Result(withdrawalNo, Long.toString(cid), state, observed.status().providerCode(), observed.txid())
                     : new Result(withdrawalNo, Long.toString(cid), state);

@@ -73,15 +73,24 @@ public class MybatisWithdrawalOrderRepository implements WithdrawalOrderReposito
             BigDecimal maxAmount, Integer minRiskScore, String ipSegment, String sortBy, String sortDirection,
             int pageNum, int pageSize, LocalDateTime createdAtFrom, LocalDateTime createdAtToExclusive,
             ReadScope scope, Long advisorAdminId) {
+        return page(status, userId, keyword, minAmount, maxAmount, minRiskScore, ipSegment, sortBy, sortDirection,
+                pageNum, pageSize, createdAtFrom, createdAtToExclusive, scope, advisorAdminId, false, null);
+    }
+
+    @Override
+    public PageResult<WithdrawalOrderView> page(String status, Long userId, String keyword, BigDecimal minAmount,
+            BigDecimal maxAmount, Integer minRiskScore, String ipSegment, String sortBy, String sortDirection,
+            int pageNum, int pageSize, LocalDateTime createdAtFrom, LocalDateTime createdAtToExclusive,
+            ReadScope scope, Long advisorAdminId, boolean lateConflictNeedsReview, String chain) {
         String trimmedKeyword = keyword == null ? null : keyword.trim();
         String trimmedIpSegment = ipSegment == null ? null : ipSegment.trim();
         long total = mapper.countPage(
                 status, userId, trimmedKeyword, minAmount, maxAmount, minRiskScore,
-                trimmedIpSegment, createdAtFrom, createdAtToExclusive, scope, advisorAdminId);
+                trimmedIpSegment, createdAtFrom, createdAtToExclusive, scope, advisorAdminId, lateConflictNeedsReview, chain);
         List<WithdrawalOrderView> records = mapper.page(
                 status, userId, trimmedKeyword, minAmount, maxAmount, minRiskScore,
                 trimmedIpSegment, sortBy, sortDirection, pageSize, (pageNum - 1) * pageSize,
-                createdAtFrom, createdAtToExclusive, scope, advisorAdminId);
+                createdAtFrom, createdAtToExclusive, scope, advisorAdminId, lateConflictNeedsReview, chain);
         return new PageResult<>(total, pageNum, pageSize, records);
     }
 

@@ -43,8 +43,11 @@ public class BankPayoutRecoveryService {
             throw new BizException(409, "BANK_PAYOUT_RECOVERY_STALE");
         // Bounded read-only HTTP is outside the business transaction. Even repeats only query the original order.
         String provider = order.provider();
-        var result = AllPayPayoutGateway.SOURCE.equals(provider) ? allPay.query(orderNo).ledgerOrder() : gateway.query(orderNo);
+        boolean allPayOrder = AllPayPayoutGateway.SOURCE.equals(provider);
+        var queriedConflict = allPayOrder ? transactions.lateAllPayConflict(order, bank.quote(order.quoteNo())) : null;
+        var result = allPayOrder ? allPay.query(orderNo).ledgerOrder() : gateway.query(orderNo);
         return idempotency.executeRetained(scope, key, hash, String.class,
-                () -> transactions.recover(orderNo, provider, expectedVersion, result, actor, reason.trim()));
+                () -> transactions.recover(orderNo, provider, expectedVersion, result, actor, reason.trim(),
+                        queriedConflict == null ? null : queriedConflict.evidenceRef()));
     }
 }

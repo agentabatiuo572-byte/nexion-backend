@@ -15,6 +15,7 @@ import ffdd.opsconsole.finance.domain.DepositFlowView;
 import ffdd.opsconsole.finance.domain.WithdrawalOrderView;
 import ffdd.opsconsole.finance.dto.TopupCommandRequest;
 import ffdd.opsconsole.finance.dto.WithdrawalParamUpdateRequest;
+import ffdd.opsconsole.finance.dto.D2LateConflict;
 import ffdd.opsconsole.finance.dto.WithdrawalQueryRequest;
 import ffdd.opsconsole.finance.dto.WithdrawalReviewRequest;
 import ffdd.opsconsole.finance.dto.WithdrawalReviewView;
@@ -208,12 +209,14 @@ public class OpsFinanceController {
             @RequestParam(required = false) String sortDirection,
             @RequestParam(required = false) String createdFrom,
             @RequestParam(required = false) String createdTo,
-            @RequestParam(required = false) String supportAdminId) {
+            @RequestParam(required = false) String supportAdminId,
+            @RequestParam(defaultValue = "false") boolean lateConflictNeedsReview,
+            @RequestParam(required = false) String chain) {
         var scope = supportOwnership.currentCustomerOrderScope();
         var advisor = supportOwnership.customerOrderAdvisorFilter(scope, supportAdminId);
         var result = financeService.withdrawalsForReview(new WithdrawalQueryRequest(
                 status, userId, keyword, pageNum, pageSize, minAmount, maxAmount, minRiskScore,
-                ipSegment, sortBy, sortDirection, createdFrom, createdTo), scope, advisor);
+                ipSegment, sortBy, sortDirection, createdFrom, createdTo, lateConflictNeedsReview, chain), scope, advisor);
         return result.getCode() == 0 ? ApiResult.ok(d1Customers.withdrawals(result.getData())) : result;
     }
 
@@ -258,6 +261,16 @@ public class OpsFinanceController {
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody(required = false) WithdrawalConfirmationRequest request) {
         return financeService.confirmWithdrawal(withdrawalNo, idempotencyKey, request);
+    }
+
+    @PostMapping("/withdrawals/{withdrawalNo}/late-conflict-review")
+    @PreAuthorize("hasAuthority('finance_d2_withdrawal_refund')")
+    public ApiResult<D2LateConflict> reviewLateConflict(
+            @PathVariable String withdrawalNo,
+            @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
+            @RequestBody(required = false) D2LateConflict.ReviewRequest request) {
+        return financeService.reviewLateConflict(withdrawalNo, idempotencyKey, request,
+                supportOwnership.currentCustomerOrderScope(), supportOwnership);
     }
 
     @PostMapping("/withdrawals/batch")

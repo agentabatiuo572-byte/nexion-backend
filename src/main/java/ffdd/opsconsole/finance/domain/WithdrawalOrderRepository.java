@@ -65,6 +65,17 @@ public interface WithdrawalOrderRepository {
                 pageNum, pageSize, createdAtFrom, createdAtToExclusive);
     }
 
+    default PageResult<WithdrawalOrderView> page(String status, Long userId, String keyword, BigDecimal minAmount,
+            BigDecimal maxAmount, Integer minRiskScore, String ipSegment, String sortBy, String sortDirection,
+            int pageNum, int pageSize, LocalDateTime createdAtFrom, LocalDateTime createdAtToExclusive,
+            ReadScope scope, Long advisorAdminId, boolean lateConflictNeedsReview, String chain) {
+        if (lateConflictNeedsReview || chain != null) {
+            throw new UnsupportedOperationException("Withdrawal conflict and chain filters require repository support");
+        }
+        return page(status, userId, keyword, minAmount, maxAmount, minRiskScore, ipSegment, sortBy, sortDirection,
+                pageNum, pageSize, createdAtFrom, createdAtToExclusive, scope, advisorAdminId);
+    }
+
     Optional<WithdrawalOrderView> findByWithdrawalNo(String withdrawalNo);
 
     Optional<String> findUserCountryCode(Long userId);

@@ -265,7 +265,7 @@ public class WithdrawalPayoutFinalizer {
 
     @Transactional(rollbackFor = Exception.class)
     public String recoverProviderSubmission(WithdrawalPayoutMapper.PayoutRow expected, CregisGateway.PayoutOrder observed,
-                                             String actor, String reason) {
+                                             String actor, String reason, String queriedConflictRef) {
         lockCashCustomer(expected.userId());
         var current = currentProviderSnapshot(expected);
         if (current == null || !"provider".equals(current.payoutSource()) || !matchesProviderQuery(current, observed))
@@ -277,6 +277,7 @@ public class WithdrawalPayoutFinalizer {
             if (!"REFUNDED".equals(expected.status()) || conflict == null
                     || !mapper.provenClosedCregisPayout(current.withdrawalNo(), providerCid))
                 throw new BizException(409, "CREGIS_PAYOUT_RECOVERY_STATE_CONFLICT");
+            if (!conflict.eventNo().equals(queriedConflictRef)) throw new BizException(409, "LATE_CONFLICT_STALE");
             bindProviderCid(current, providerCid, true);
             audit.recordRequired(AuditLogWriteRequest.builder()
                     .action("D2_CREGIS_PAYOUT_CLOSED_RECEIPT_RECONCILED").resourceType("WITHDRAWAL")

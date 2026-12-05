@@ -15,7 +15,16 @@ public record WithdrawalQueryRequest(
         String sortBy,
         String sortDirection,
         String createdFrom,
-        String createdTo) {
+        String createdTo,
+        boolean lateConflictNeedsReview,
+        String chain) {
+    public WithdrawalQueryRequest(
+            String status, Long userId, String keyword, Integer pageNum, Integer pageSize,
+            BigDecimal minAmount, BigDecimal maxAmount, Integer minRiskScore,
+            String ipSegment, String sortBy, String sortDirection, String createdFrom, String createdTo) {
+        this(status, userId, keyword, pageNum, pageSize, minAmount, maxAmount, minRiskScore,
+                ipSegment, sortBy, sortDirection, createdFrom, createdTo, false, null);
+    }
     public WithdrawalQueryRequest(
             String status, Long userId, String keyword, Integer pageNum, Integer pageSize,
             BigDecimal minAmount, BigDecimal maxAmount, Integer minRiskScore,

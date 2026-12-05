@@ -27,6 +27,7 @@ import ffdd.opsconsole.finance.dto.WithdrawalReviewView;
 import ffdd.opsconsole.finance.dto.TopupCommandRequest;
 import ffdd.opsconsole.finance.dto.WithdrawalParamUpdateRequest;
 import ffdd.opsconsole.finance.dto.WithdrawalLimitsUpdateRequest;
+import ffdd.opsconsole.finance.dto.D2LateConflict;
 import ffdd.opsconsole.finance.dto.WithdrawalQueryRequest;
 import ffdd.opsconsole.finance.dto.WithdrawalReviewRequest;
 import ffdd.opsconsole.finance.dto.WithdrawalBatchReviewRequest;
@@ -151,6 +152,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
     private final ffdd.opsconsole.finance.cregis.CregisDepositPolicyService depositPolicies;
     private final WithdrawalNetworkPolicy networkPolicy;
     @Autowired private WithdrawalRetryFundingService retryFunding;
+    @Autowired private ffdd.opsconsole.finance.mapper.D2LateConflictMapper lateConflicts;
 
     public ApiResult<Map<String, Object>> topupOverview() {
         ensureD1FallbackSeedData();
@@ -748,9 +750,11 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                 ? "createdAt" : request.sortBy().trim();
         String sortDirection = "asc".equalsIgnoreCase(request == null ? null : request.sortDirection())
                 ? "asc" : "desc";
+        String chain = request == null ? null : trimToNull(request.chain());
         return ApiResult.ok(withdrawalRepository.page(
                 status, userId, keyword, minAmount, maxAmount, minRiskScore,
-                ipSegment, sortBy, sortDirection, pageNum, pageSize, createdAtFrom, createdAtToExclusive, scope, advisorAdminId));
+                ipSegment, sortBy, sortDirection, pageNum, pageSize, createdAtFrom, createdAtToExclusive, scope, advisorAdminId,
+                request != null && request.lateConflictNeedsReview(), chain == null ? null : chain.toUpperCase(Locale.ROOT)));
     }
 
     @Transactional(readOnly = true)
@@ -914,6 +918,12 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                     }
                 });
         var treasuryProofs = treasuryLedgerRepository.withdrawalRefundReserveProofs(treasuryAmounts, manualAmounts.keySet(), bankRejects);
+        var refundedNos = orders.stream().filter(order -> "REFUNDED".equals(order.status()))
+                .map(WithdrawalOrderView::withdrawalNo).toList();
+        var conflicts = lateConflicts == null || refundedNos.isEmpty() ? Map.<String,D2LateConflict>of()
+                : lateConflicts.conflicts(refundedNos).stream().collect(Collectors.toMap(
+                        ffdd.opsconsole.finance.mapper.D2LateConflictMapper.Facts::withdrawalNo,
+                        ffdd.opsconsole.finance.mapper.D2LateConflictMapper.Facts::view));
         return orders.stream().map(order -> {
             String no = order.withdrawalNo();
             int attemptNo = attemptNumbers.getOrDefault(no, 1);
@@ -931,7 +941,8 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
             var retry = previewRetryPayout(order, attemptNo, threshold);
             if (retry.candidate()) actions = actions.withRetryPayout();
             return new WithdrawalReviewView(order, threshold, verificationRequired, returned.contains(no),
-                    attemptNo, actions.allowedActions(), actions.blockedReason(), retry.blockedReason());
+                    attemptNo, actions.allowedActions(), actions.blockedReason(), retry.blockedReason())
+                    .withLateConflict(conflicts.get(no));
         }).toList();
     }
 
@@ -982,6 +993,53 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         }
         ensureD2FallbackSeedData();
         return executeD2Review(withdrawalNo.trim(), idempotencyKey.trim(), request, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public ApiResult<D2LateConflict> reviewLateConflict(String suppliedNo, String key, D2LateConflict.ReviewRequest request,
+            ReadScope scope, SupportOwnershipService ownership) {
+        if (!isD2RoleAllowed("CLOSE", false)) return ApiResult.fail(403, "WITHDRAWAL_ROLE_NOT_ALLOWED");
+        if (!StringUtils.hasText(key) || key.trim().length() > 128) {
+            return ApiResult.fail(400, OpsErrorCode.IDEMPOTENCY_KEY_REQUIRED.name());
+        }
+        if (request == null || !StringUtils.hasText(request.ref()) || request.ref().trim().length() > 128
+                || !Set.of("NO_DUPLICATE", "RECOVERED").contains(trimToEmpty(request.conclusion()))
+                || !validReason(request.reason())) {
+            return ApiResult.fail(422, "LATE_CONFLICT_REVIEW_INVALID");
+        }
+        var order = withdrawalRepository.findByWithdrawalNo(suppliedNo.trim()).orElse(null);
+        if (order == null || !ownership.canReadCustomerOrder(scope, order.userId())) {
+            return ApiResult.fail(404, "WITHDRAWAL_NOT_FOUND");
+        }
+        String no = order.withdrawalNo();
+        String ref = request.ref().trim(), conclusion = request.conclusion().trim(), reason = request.reason().trim();
+        String hash = sha256(String.join("|", "D2_LATE_CONFLICT_REVIEW", no, ref, conclusion, reason));
+        return (ApiResult<D2LateConflict>) (ApiResult) idempotencyService.executeBoundTargets(
+                "D2_LATE_CONFLICT_REVIEW_" + no, key.trim(), hash, ApiResult.class, "finance_d2_read",
+                List.of(withdrawalRecoveryTarget(no)), () -> {
+                    withdrawalPayoutFinalizer.lockCashCustomer(order.userId());
+                    if (isWithdrawalLockedByA2(no)) return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
+                    var facts = lateConflicts.conflicts(List.of(no)).stream().findFirst().orElse(null);
+                    if (facts == null || !ref.equals(facts.ref())) return ApiResult.fail(409, "LATE_CONFLICT_STALE");
+                    var conflict = facts.view();
+                    if (!conflict.needsReview()) return ApiResult.fail(409, "LATE_CONFLICT_NOT_PENDING");
+                    if (facts.recheckedAt() == null || facts.recheckAuditId() == null) {
+                        return ApiResult.fail(409, "LATE_CONFLICT_RECHECK_REQUIRED");
+                    }
+                    String operator = AdminActorResolver.resolve(null);
+                    LocalDateTime now = LocalDateTime.now(clock).withNano(0);
+                    lateConflicts.recordReview(no, ref, conclusion, reason, operator,
+                            facts.recheckedAt(), facts.recheckAuditId(), now);
+                    auditLogService.recordRequired(AuditLogWriteRequest.builder().action("D2_LATE_CONFLICT_REVIEW")
+                            .resourceType("WITHDRAWAL").resourceId(no).bizNo(no).userId(order.userId())
+                            .actorType("ADMIN").actorUsername(operator).riskLevel("CRITICAL").result("SUCCESS")
+                            .detail(Map.of("ref", ref, "conclusion", conclusion, "reason", reason,
+                                    "recheckAuditId", facts.recheckAuditId(), "recheckedAt", facts.recheckedAt().toString(),
+                                    "idempotencyKey", key.trim())).build());
+                    return ApiResult.ok(new D2LateConflict(ref, facts.channel(), facts.kind(), facts.receivedAt(),
+                            facts.recheckedAt(), false, new D2LateConflict.Review(conclusion, reason, operator, now)));
+                });
     }
 
     /**

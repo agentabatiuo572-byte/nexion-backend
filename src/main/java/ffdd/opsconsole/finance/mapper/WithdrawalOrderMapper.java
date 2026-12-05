@@ -106,8 +106,9 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                 ON k4m.state = 'active' AND k4m.is_deleted = 0
                AND k4.model_version = CONCAT('k4-v', k4m.model_version)
               LEFT JOIN nx_admin_risk_score_override k4o ON k4o.user_no = k4.user_no AND k4o.active = 1 AND k4o.is_deleted = 0
-            """ + D2_RISK_HIT_JOIN + """
+            """ + D2_RISK_HIT_JOIN + D2LateConflictMapper.FILTER_JOIN + """
              WHERE w.is_deleted = 0
+            """ + D2LateConflictMapper.PAGE_FILTER + """
              <if test='status != null and status != ""'>
                AND (CASE w.status
                  WHEN 'PENDING' THEN 'SUBMITTED'
@@ -147,7 +148,8 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                    @Param("ipSegment") String ipSegment,
                    @Param("createdAtFrom") LocalDateTime createdAtFrom,
                    @Param("createdAtToExclusive") LocalDateTime createdAtToExclusive,
-            @Param("scope") ReadScope scope, @Param("advisorAdminId") Long advisorAdminId);
+            @Param("scope") ReadScope scope, @Param("advisorAdminId") Long advisorAdminId,
+            @Param("lateConflictNeedsReview") boolean lateConflictNeedsReview, @Param("chain") String chain);
 
     default long countPage(String status, Long userId,
                    String keyword, BigDecimal minAmount,
@@ -156,7 +158,7 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                    String ipSegment,
                    LocalDateTime createdAtFrom,
                    LocalDateTime createdAtToExclusive) {
-        return countPage(status, userId, keyword, minAmount, maxAmount, minRiskScore, ipSegment, createdAtFrom, createdAtToExclusive, null, null);
+        return countPage(status, userId, keyword, minAmount, maxAmount, minRiskScore, ipSegment, createdAtFrom, createdAtToExclusive, null, null, false, null);
     }
 
     @Select("""
@@ -297,8 +299,9 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                 ON k4m.state = 'active' AND k4m.is_deleted = 0
                AND k4.model_version = CONCAT('k4-v', k4m.model_version)
               LEFT JOIN nx_admin_risk_score_override k4o ON k4o.user_no = k4.user_no AND k4o.active = 1 AND k4o.is_deleted = 0
-            """ + D2_RISK_HIT_JOIN + D2_AUDIT_TRAIL_JOIN + """
+            """ + D2_RISK_HIT_JOIN + D2_AUDIT_TRAIL_JOIN + D2LateConflictMapper.FILTER_JOIN + """
              WHERE w.is_deleted = 0
+            """ + D2LateConflictMapper.PAGE_FILTER + """
              <if test='status != null and status != ""'>
                AND (CASE w.status
                  WHEN 'PENDING' THEN 'SUBMITTED' WHEN 'REVIEWING' THEN 'REVIEW_PENDING'
@@ -347,7 +350,8 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                                    @Param("offset") int offset,
                                    @Param("createdAtFrom") LocalDateTime createdAtFrom,
                                    @Param("createdAtToExclusive") LocalDateTime createdAtToExclusive,
-            @Param("scope") ReadScope scope, @Param("advisorAdminId") Long advisorAdminId);
+            @Param("scope") ReadScope scope, @Param("advisorAdminId") Long advisorAdminId,
+            @Param("lateConflictNeedsReview") boolean lateConflictNeedsReview, @Param("chain") String chain);
 
     default List<WithdrawalOrderView> page(String status, Long userId,
                                    String keyword, BigDecimal minAmount,
@@ -360,7 +364,7 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                                    int offset,
                                    LocalDateTime createdAtFrom,
                                    LocalDateTime createdAtToExclusive) {
-        return page(status, userId, keyword, minAmount, maxAmount, minRiskScore, ipSegment, sortBy, sortDirection, pageSize, offset, createdAtFrom, createdAtToExclusive, null, null);
+        return page(status, userId, keyword, minAmount, maxAmount, minRiskScore, ipSegment, sortBy, sortDirection, pageSize, offset, createdAtFrom, createdAtToExclusive, null, null, false, null);
     }
 
     @Select("""

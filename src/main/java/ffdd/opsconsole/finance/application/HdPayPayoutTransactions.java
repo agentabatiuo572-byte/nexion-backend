@@ -101,7 +101,8 @@ public class HdPayPayoutTransactions {
 
     /** Called only by the privileged query-only recovery command, never by a generic refund action. */
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
-    public String recover(String orderNo, String provider, long expectedVersion, HdPayPayoutGateway.Order response, String actor, String reason) {
+    public String recover(String orderNo, String provider, long expectedVersion, HdPayPayoutGateway.Order response,
+                          String actor, String reason, String queriedConflictRef) {
         var read = bank.order(orderNo);
         if (read == null) throw new BizException(404, "BANK_WITHDRAWAL_NOT_FOUND");
         finalizer.lockCashCustomer(read.userId());
@@ -112,10 +113,16 @@ public class HdPayPayoutTransactions {
             throw new BizException(409, "BANK_PAYOUT_RECOVERY_STALE");
         reconcileLocked(order, response, true);
         String state = bank.order(orderNo).state();
+        var detail = BankWithdrawalService.map("reason", reason, "expectedVersion", expectedVersion,
+                "providerStatus", response.status(), "resultState", state);
+        if (AllPayPayoutGateway.SOURCE.equals(provider)) {
+            var conflict = lateAllPayConflict(order, bank.quote(order.quoteNo()));
+            detail.put("latePayoutEvidenceRef", conflict != null && conflict.evidenceRef().equals(queriedConflictRef)
+                    ? queriedConflictRef : "");
+        }
         audit.recordRequired(AuditLogWriteRequest.builder().action("BANK_PAYOUT_QUERY_RECOVERY").resourceType("WITHDRAWAL")
                 .resourceId(orderNo).bizNo(orderNo).userId(order.userId()).actorType("ADMIN").actorUsername(actor)
-                .riskLevel("CRITICAL").result("SUCCESS").detail(Map.of("reason", reason, "expectedVersion", expectedVersion,
-                        "providerStatus", response.status(), "resultState", state)).build());
+                .riskLevel("CRITICAL").result("SUCCESS").detail(detail).build());
         return state;
     }
 
@@ -308,8 +315,15 @@ public class HdPayPayoutTransactions {
             String hash = HdPayPayoutDigest.sha("allpay|" + order.withdrawalNo() + "|" + order.providerOrderId()
                     + "|CONFIRMED|" + quote.amountVnd().stripTrailingZeros().toPlainString());
             // Keep counter-evidence separate from the original, authoritative settlement record.
-            canonical.insertPayoutLedger("ALP-LATE-" + hash, order.withdrawalNo(), order.providerOrderId(),
-                    BankWithdrawalMapper.ALLPAY_LATE_TERMINAL_CONFLICT, "CONFIRMED", order.provider(), quote.netUsdt(), null, hash, now);
+            String ref = "ALP-LATE-" + hash;
+            if (canonical.insertPayoutLedger(ref, order.withdrawalNo(), order.providerOrderId(),
+                    BankWithdrawalMapper.ALLPAY_LATE_TERMINAL_CONFLICT, "CONFIRMED", order.provider(), quote.netUsdt(), null, hash, now) == 1) {
+                audit.recordRequired(AuditLogWriteRequest.builder().action("D5_BANK_PAYOUT_CLOSED_RECEIPT_CONFLICT")
+                        .resourceType("WITHDRAWAL").resourceId(order.withdrawalNo()).bizNo(order.withdrawalNo()).userId(order.userId())
+                        .actorType("PROVIDER").actorUsername(order.provider()).riskLevel("CRITICAL").result("FAILED")
+                        .detail(Map.of("eventNo", ref, "providerOrderId", order.providerOrderId(), "providerStatus", "PAID",
+                                "amountVnd", quote.amountVnd(), "receivedAt", now.toString())).build());
+            }
         }
         if ("MANUAL_REVIEW".equals(order.state())) {
             // Repair an existing child held by the old behavior using the original failed settlement facts.
