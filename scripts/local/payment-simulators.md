@@ -1,0 +1,95 @@
+# 本机 Cregis 和 AllPay 验收
+
+这两个脚本配合本机 Java 17 后端、隔离 MySQL 和 Redis 使用。需要 Python 3.10+、OpenSSL 1.1.1+ 和 JDK 的 `keytool`。资金、充值扫码和链上确认都是本机模拟，Java 仍走原有验签、查单、审批、回调及记账流程。模拟端从命令行单独启动，绑定 `127.0.0.1`，要求显式开启本地开关，拒绝识别到的公共 TEST、生产和 Jenkins 环境。用合成用户、隔离库和新生成的签名材料。各脚本的订单状态随进程退出清除，验证中保持模拟端运行。
+
+下文示例使用 Bash。Windows 用 PowerShell 的 `$env:变量名 = "值"` 设置相同环境变量，程序用 `python`、`openssl.exe` 和 `keytool.exe`。在仓库外建临时目录，设为 `PAY_SIM_DIR`。把 `JAVA_PORT` 设为隔离 Java 后端端口，例如 `8110`，Java 也只监听 `127.0.0.1`。脚本只往该端口的固定回调路径发送消息。
+
+把模拟进程和 Java 分开启动。模拟进程保持默认或本机开发环境。Java 的数据库、Redis、存储、网关和 RPC 均指向本机，保持公共 TEST 开关关闭。Cregis 新打款在隔离 Java 的 `prod` 应用配置下验收，以启动真实执行器。AllPay 新打款使用独立的 `dev` 隔离 Java。两个配置都给 Java 加 `--server.address=127.0.0.1`，使用本机临时凭据。
+
+## Cregis 打款及 BSC 确认
+
+```bash
+NEXION_LOCAL_PAYMENT_SIMULATOR=1 python3 scripts/local/cregis_payout_simulator.py \
+  --runtime-dir "$PAY_SIM_DIR" --port 18441 --java-port "$JAVA_PORT"
+```
+
+启动后打印 `baseUrl`、`callbackBaseUrl`、`rpcUrl`、`certificate` 和 `settings`。Windows 可通过 `--openssl <路径>` 指向 Git 自带的 OpenSSL。把 `certificate` 的值赋给 `CREGIS_CERT`，用本机临时密码 `PAY_SIM_TRUST_PASSWORD` 导入信任库。
+
+```bash
+keytool -importcert -noprompt -alias local-cregis -storetype PKCS12 \
+  -keystore "$PAY_SIM_DIR/local-trust.p12" -storepass "$PAY_SIM_TRUST_PASSWORD" \
+  -file "$CREGIS_CERT"
+```
+
+给隔离 Java 传 `-Djavax.net.ssl.trustStore` 和 `-Djavax.net.ssl.trustStorePassword`。以下变量也设在 Java 的启动进程中。
+
+| 变量 | 值 |
+| --- | --- |
+| `NEXION_CREGIS_MODE` | `PROVIDER` |
+| `NEXION_CREGIS_BASE_URL` | `baseUrl` |
+| `NEXION_CREGIS_CALLBACK_BASE_URL` | `callbackBaseUrl` |
+| `NEXION_CREGIS_PROJECT_ID`、`NEXION_CREGIS_API_KEY` | 临时 `settings` 中的 `projectId`、`apiKey` |
+| `NEXION_CREGIS_PAYOUT_ENABLED`、`NEXION_CREGIS_CALLBACK_SOURCE_IPS` | `true`、`127.0.0.1` |
+| `NEXION_CREGIS_BSC_RPC_URL`、`NEXION_CREGIS_BSC_REVIEW_RECEIPT_RPC_URL` | 都填 `rpcUrl` |
+
+在隔离库准备可走 BEP20 的提现，按现有 D5、Cregis 出款开关及 D2 审核流程放行。模拟端的 `GET /control/payouts` 返回当轮 `third_party_id`、CID 和 create、query 次数。控制 API 用 `settings` 中的 `controlToken` 作 Bearer 凭据。以下以 `CREGIS_BASE`、`CREGIS_CERT`、`CREGIS_CONTROL` 和 `PAYOUT_KEY` 保存对应值。
+
+```bash
+curl --cacert "$CREGIS_CERT" -H "Authorization: Bearer $CREGIS_CONTROL" \
+  "$CREGIS_BASE/control/payouts"
+curl --cacert "$CREGIS_CERT" -H "Authorization: Bearer $CREGIS_CONTROL" \
+  -H 'Content-Type: application/json' \
+  -d "{\"key\":\"$PAYOUT_KEY\",\"status\":2}" "$CREGIS_BASE/control/callback"
+```
+
+`POST /control/callback` 可传状态 2（签名拒绝）、4（审核拒绝）、6（成功）和 7（失败），同时更新独立查询结果并向 Java 发送签名回执。状态 6 带交易哈希，BSC RPC 提供模拟转账证据，默认 32 次确认，也可传 `confirmations`。传 `{"key":"打款键","replay":true}` 重发最近一次同状态回执。关单后可按同一打款键发送迟到回执。
+
+如果要验证创建响应丢失，在 D2 放行前向 `POST /control/payouts` 传 `{"key":"打款键","dropCreateResponse":true}`。首次 create 已生成 CID，再断开响应。用签名回执找回 CID，核对控制端只见一次 create。普通失败自动退回后，用 D2 「重新打款」再放行，找到新轮的 `third_party_id`，给新轮发送成功回执。
+
+## AllPay 收款和银行卡打款
+
+以仅用于本次模拟的两个九位商户号和临时签名密钥设置以下环境变量。模拟进程和隔离 Java 使用同一组值，控制令牌独立生成，至少 24 位 URL 安全字符。
+
+```text
+NEXION_LOCAL_PAYMENT_SIMULATOR=1
+NEXION_LOCAL_PAYMENT_CONTROL_TOKEN=<临时控制令牌>
+NEXION_ALLPAY_MERCHANT_ID=<本机收款商户号>
+NEXION_ALLPAY_PAY_IN_KEY=<本机收款签名密钥>
+NEXION_ALLPAY_PAYOUT_MERCHANT_ID=<本机打款商户号>
+NEXION_ALLPAY_PAYOUT_KEY=<本机打款签名密钥>
+```
+
+用只在隔离 Java 进程里信任的证书接管现有的 AllPay HTTPS 出站请求。证书需带 `DNS:payment.allapay.com` 的 SAN。下列命令把证书、私钥和信任库写在仓库外。信任库密码仅用于本次运行。
+
+```bash
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=payment.allapay.com' \
+  -addext 'subjectAltName=DNS:payment.allapay.com' \
+  -keyout "$PAY_SIM_DIR/allpay.key" -out "$PAY_SIM_DIR/allpay.pem"
+keytool -importcert -noprompt -alias local-allpay -storetype PKCS12 \
+  -keystore "$PAY_SIM_DIR/local-trust.p12" -storepass "$PAY_SIM_TRUST_PASSWORD" \
+  -file "$PAY_SIM_DIR/allpay.pem"
+python3 scripts/local/allpay_simulator.py --port 18376 --java-port "$JAVA_PORT" \
+  --cert "$PAY_SIM_DIR/allpay.pem" --key "$PAY_SIM_DIR/allpay.key"
+```
+
+同一信任库可以保存两张证书，Java 仍各用其隔离环境启动。仅为本次隔离 Java 启动增加下列 JVM 选项，放在 `-jar` 前。
+
+```text
+-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=18376
+-Djavax.net.ssl.trustStore=<临时目录>/local-trust.p12
+-Djavax.net.ssl.trustStorePassword=<临时密码>
+```
+
+Java 的 `NEXION_ALLPAY_PAY_IN_ENABLED`、`NEXION_ALLPAY_PAYOUT_ENABLED` 设为 `true`。把 `NEXION_ALLPAY_CALLBACK_URL` 设为 `https://127.0.0.1/openapi/v1/payments/allpay/pay-in/callback`，把 `NEXION_ALLPAY_PAYOUT_CALLBACK_URL` 设为 `https://127.0.0.1/openapi/v1/payments/allpay/payout/callback`。通知的实际发送目标由模拟端的 `--java-port` 决定。无需改系统 hosts、系统证书或全局代理。
+
+| 动作 | 本机控制接口 |
+| --- | --- |
+| 查模拟端看到的订单和渠道单号 | `GET http://127.0.0.1:18376/orders` |
+| 提现失败或成功 | `POST /orders/payout/<提现单号>/status`，传 `{"status":"failed","notify":true}` 或 `{"status":"paid","notify":true}` |
+| 仅改原单查询结果 | 同一 POST 把 `notify` 改为 `false` |
+| 银行卡付款到账 | `POST /orders/pay-in/<付款意图号>/status`，传 `{"status":"paid","notify":true}` |
+| 查看单笔模拟状态 | `GET /orders/payout/<提现单号>` 或 `GET /orders/pay-in/<付款意图号>` |
+
+每条请求都带 `Authorization: Bearer <临时控制令牌>`。D1 走正常下单和支付意图接口，到账由上述控制命令触发。模拟返回的付款链接只是占位。收到签名到账通知后在 D1 查回原单。D2 新提交的银行卡打款由 Java 原单查询核实，首轮查询通常在约三分钟后。已自动退款并关单的提现，再发送 `paid` 模拟迟到回执，从渠道详情读回冲突。对照主单、钱包和流水确认单次退回和后续状态。
+
+运行结束后关闭两个模拟进程及各自的隔离环境。保留必要验收结果，按本机规则清理临时凭据和信任库。

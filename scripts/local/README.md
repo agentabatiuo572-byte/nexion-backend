@@ -2,6 +2,10 @@
 
 Windows 用 `scripts/*.ps1`；本目录是等价的 bash 版本（问题 C-1 / C-2 / C-3）。
 
+## 本机支付模拟
+
+Cregis BEP20 提现和 AllPay 收付款的隔离验收，见[本机支付模拟](payment-simulators.md)。
+
 ## 前置
 
 - JDK 17、Maven、MySQL 8.4 客户端与服务、Redis（均监听 127.0.0.1）。
