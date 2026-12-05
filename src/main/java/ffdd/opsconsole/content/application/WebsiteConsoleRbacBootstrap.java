@@ -24,7 +24,7 @@ public class WebsiteConsoleRbacBootstrap implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         try {
             List<Long> existingI8 = jdbcTemplate.queryForList(
-                    "SELECT id FROM nx_admin_menu WHERE menu_code = 'I8' LIMIT 1",
+                    "SELECT id FROM nx_admin_menu WHERE menu_code = 'I8' AND route_path = '/content/website' LIMIT 1",
                     Long.class);
             if (!existingI8.isEmpty()) {
                 return;
@@ -37,8 +37,11 @@ public class WebsiteConsoleRbacBootstrap implements ApplicationRunner {
             }
             Long parentId = parentIds.get(0);
             jdbcTemplate.update(
-                    "INSERT IGNORE INTO nx_admin_menu (menu_code, menu_name, menu_name_zh, menu_name_en, parent_id, route_path, icon, sort_order, status, is_deleted) "
-                            + "VALUES ('I8', '官网管理', '官网管理', 'Website Console', ?, '/content/website', 'Globe', 7, 1, 0)",
+                    "INSERT INTO nx_admin_menu (menu_code, menu_name, menu_name_zh, menu_name_en, parent_id, route_path, icon, sort_order, status, is_deleted) "
+                            + "VALUES ('I8', '官网管理', '官网管理', 'Website Console', ?, '/content/website', 'Globe', 7, 1, 0) "
+                            + "ON DUPLICATE KEY UPDATE menu_name = VALUES(menu_name), menu_name_zh = VALUES(menu_name_zh), "
+                            + "menu_name_en = VALUES(menu_name_en), parent_id = VALUES(parent_id), route_path = VALUES(route_path), "
+                            + "icon = VALUES(icon), sort_order = VALUES(sort_order), status = 1, is_deleted = 0",
                     parentId);
 
             List<Long> menuIds = jdbcTemplate.queryForList(
