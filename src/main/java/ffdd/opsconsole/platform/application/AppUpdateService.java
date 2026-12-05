@@ -73,7 +73,7 @@ public class AppUpdateService {
                             boolean canRestore, boolean restoring, String requestReason, List<Artifact> artifacts,
                             List<String> allowedActions, List<Event> history, Policy livePackage, Policy liveResource,
                             Policy previousPackage, Policy previousResource, boolean autoPublishOnApproval, boolean apkUploadEnabled, boolean androidPublishPush, String iosSigningUrl,
-                            boolean iosSigningEntry) {}
+                            boolean iosSigningEntry, String iosSigningAddressRequiredMessage) {}
 
     // All mutable candidate fields belong to one platform row, locked throughout a command.
     public static class State {
@@ -298,13 +298,13 @@ public class AppUpdateService {
         return policy != null && policy.artifactId.startsWith(IOS_SIGNING_PREFIX);
     }
 
+    private String signingAddressRequiredMessage() {
+        return apkUploads.production() ? "请先配置官方 iOS 安装地址" : "请先配置测试 iOS 安装地址";
+    }
+
     private Artifact signingArtifact(String platform, SigningVersion input) {
         String url = signingUrl(platform);
-        if (url.isBlank()) {
-            throw new BizException(403, apkUploads.production()
-                    ? "请先配置官方 iOS 安装地址"
-                    : "请先配置测试 iOS 安装地址");
-        }
+        if (url.isBlank()) throw new BizException(403, signingAddressRequiredMessage());
         String version = input.versionName == null ? "" : input.versionName.strip();
         if (version.isBlank() || version.length() > 48 || version.chars().anyMatch(Character::isISOControl)
                 || input.latestBuild == null || !input.latestBuild.isIntegralNumber() || !input.latestBuild.canConvertToInt()
@@ -504,6 +504,9 @@ public class AppUpdateService {
     private AdminView view(String platform, Row row, Authentication admin) {
         State s = row.state;
         String iosSigningUrl = signingUrl(platform);
+        String addressRequiredMessage = "ios".equals(platform) && iosSigningUrl.isBlank()
+                ? signingAddressRequiredMessage()
+                : null;
         List<Event> history = jdbc.query("""
                 SELECT action,actor,reason,created_at,before_json,after_json FROM nx_app_update_history
                 WHERE platform=? ORDER BY revision DESC LIMIT 100
@@ -513,7 +516,7 @@ public class AppUpdateService {
                 s.requestReason,artifacts(platform),actions(platform,s,admin),history,s.livePackage,s.liveResource,
                 s.previousPackage,s.previousResource,autoPublish(platform,s),
                 "android".equals(platform) && apkUploads.enabled(), !s.restoring && androidPublishPush(platform, s.candidate),
-                iosSigningUrl.isBlank() ? null : iosSigningUrl, !iosSigningUrl.isBlank());
+                iosSigningUrl.isBlank() ? null : iosSigningUrl, !iosSigningUrl.isBlank(), addressRequiredMessage);
     }
 
     private String encode(Object object) {
