@@ -40,7 +40,6 @@ public class AppUpdateService {
     private final AdminOperatorRoleResolver adminRoles;
     private final PlatformExperienceConfigService experience;
     private final Environment environment;
-    private final PlatformExperienceConfigService experienceConfig;
     @Value("${nexion.app-updates.android-download-origin:}")
     private final String androidDownloadOrigin;
     @Value("${nexion.app-updates.resource-public-key:}")
@@ -171,7 +170,7 @@ public class AppUpdateService {
                     throw new BizException("构建号必须大于同类线上构建号");
                 if ("resource".equals(a.updateType) && draft.minBuild != 1) throw new BizException("日常更新只能设为推荐更新");
                 if (draft.minBuild < 1 || draft.minBuild > a.latestBuild) throw new BizException("最低支持构建号超出范围");
-                List<String> operatingLanguages = experienceConfig.operatingLanguages();
+                List<String> operatingLanguages = experience.operatingLanguages();
                 Text notes = texts(draft.notes, true, operatingLanguages);
                 Text reasons = draft.reasons;
                 if (baseline != null && draft.minBuild <= baseline.minBuild
@@ -301,7 +300,11 @@ public class AppUpdateService {
 
     private Artifact signingArtifact(String platform, SigningVersion input) {
         String url = signingUrl(platform);
-        if (url.isBlank()) throw new BizException(403, "请先配置官方 iOS 安装地址");
+        if (url.isBlank()) {
+            throw new BizException(403, apkUploads.production()
+                    ? "请先配置官方 iOS 安装地址"
+                    : "请先配置测试 iOS 安装地址");
+        }
         String version = input.versionName == null ? "" : input.versionName.strip();
         if (version.isBlank() || version.length() > 48 || version.chars().anyMatch(Character::isISOControl)
                 || input.latestBuild == null || !input.latestBuild.isIntegralNumber() || !input.latestBuild.canConvertToInt()
