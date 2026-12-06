@@ -2,6 +2,7 @@ package ffdd.opsconsole.content.application;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import ffdd.opsconsole.growth.application.GrowthPublicStatsService;
 import ffdd.opsconsole.media.application.OpsMediaUploadService;
 import ffdd.opsconsole.media.dto.UploadedAsset;
 import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
@@ -354,7 +355,7 @@ public class OpsWebsiteConsoleService {
 
     private Map<String, Object> readH9Stats() {
         Map<String, Object> h9 = new LinkedHashMap<>();
-        String raw = firstConfig("growth.public_stats", "home.public_stats", "h9.public_stats");
+        String raw = firstConfig(GrowthPublicStatsService.VALUES_KEY, "growth.public_stats", "home.public_stats", "h9.public_stats");
         if (!raw.isBlank()) {
             try {
                 Map<String, Object> parsed = objectMapper.readValue(raw, new TypeReference<>() { });
