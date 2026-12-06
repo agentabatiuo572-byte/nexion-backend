@@ -279,6 +279,30 @@ public interface GrowthQuestEventMapper extends BaseMapper<Object>, StandardTria
                                @Param("serverOnly") boolean serverOnly,
                                @Param("sortOrder") int sortOrder);
 
+    // Multiply the daily rate by the bounded time in seconds before dividing to preserve small accruals.
+    String TRIAL_SHADOW_SQL = """
+            CONCAT(
+              CASE
+                WHEN UPPER(status) IN ('CANCELLED','FAILED','REDEEMED')
+                  THEN COALESCE(shadow_accrued_usdt, 0)
+                ELSE CAST(daily_usdt AS DECIMAL(36,18)) * LEAST(
+                  GREATEST(duration_days, 0) * 86400,
+                  GREATEST(TIMESTAMPDIFF(SECOND, claimed_at, LEAST(NOW(), expires_at)), 0)
+                ) / 86400
+              END,
+              ' + ',
+              CASE
+                WHEN UPPER(status) IN ('CANCELLED','FAILED','REDEEMED')
+                  THEN COALESCE(shadow_accrued_nex, 0)
+                ELSE CAST(daily_nex AS DECIMAL(36,18)) * LEAST(
+                  GREATEST(duration_days, 0) * 86400,
+                  GREATEST(TIMESTAMPDIFF(SECOND, claimed_at, LEAST(NOW(), expires_at)), 0)
+                ) / 86400
+              END,
+              ' UVT'
+            )
+            """;
+
     @Select("""
             SELECT CONCAT('trial-', claim_no) AS sid,
                    user_id AS userId,
@@ -287,33 +311,8 @@ public interface GrowthQuestEventMapper extends BaseMapper<Object>, StandardTria
                      WHEN UPPER(status) IN ('CLAIMED','ACTIVE') AND expires_at <= NOW() THEN 'grace'
                      ELSE LOWER(status)
                    END AS state,
-                   CONCAT(
-                     '$',
-                     ROUND(
-                       CASE
-                         WHEN UPPER(status) IN ('CANCELLED','FAILED','REDEEMED')
-                           THEN COALESCE(shadow_accrued_usdt, 0)
-                         ELSE daily_usdt * LEAST(
-                           GREATEST(duration_days, 0),
-                           GREATEST(TIMESTAMPDIFF(SECOND, claimed_at, LEAST(NOW(), expires_at)), 0) / 86400.0
-                         )
-                       END,
-                       2
-                     ),
-                     ' + ',
-                     ROUND(
-                       CASE
-                         WHEN UPPER(status) IN ('CANCELLED','FAILED','REDEEMED')
-                           THEN COALESCE(shadow_accrued_nex, 0)
-                         ELSE daily_nex * LEAST(
-                           GREATEST(duration_days, 0),
-                           GREATEST(TIMESTAMPDIFF(SECOND, claimed_at, LEAST(NOW(), expires_at)), 0) / 86400.0
-                         )
-                       END,
-                       2
-                     ),
-                     ' UVT'
-                   ) AS shadow,
+                   CONCAT('$', (""" + TRIAL_SHADOW_SQL + """
+                   )) AS shadow,
                    claim_no AS cardTok,
                    claimed_at AS claimedAt,
                    expires_at AS expiresAt,
@@ -336,31 +335,7 @@ public interface GrowthQuestEventMapper extends BaseMapper<Object>, StandardTria
                      WHEN UPPER(status) IN ('CLAIMED','ACTIVE') AND expires_at <= NOW() THEN 'grace'
                      ELSE LOWER(status)
                    END AS state,
-                   CONCAT(
-                     ROUND(
-                       CASE
-                         WHEN UPPER(status) IN ('CANCELLED','FAILED','REDEEMED')
-                           THEN COALESCE(shadow_accrued_usdt, 0)
-                         ELSE daily_usdt * LEAST(
-                           GREATEST(duration_days, 0),
-                           GREATEST(TIMESTAMPDIFF(SECOND, claimed_at, LEAST(NOW(), expires_at)), 0) / 86400.0
-                         )
-                       END,
-                       2
-                     ),
-                     ' + ',
-                     ROUND(
-                       CASE
-                         WHEN UPPER(status) IN ('CANCELLED','FAILED','REDEEMED')
-                           THEN COALESCE(shadow_accrued_nex, 0)
-                         ELSE daily_nex * LEAST(
-                           GREATEST(duration_days, 0),
-                           GREATEST(TIMESTAMPDIFF(SECOND, claimed_at, LEAST(NOW(), expires_at)), 0) / 86400.0
-                         )
-                       END,
-                       2
-                     ),
-                     ' UVT'
+                   (""" + TRIAL_SHADOW_SQL + """
                    ) AS shadow,
                    claim_no AS cardTok,
                    CASE WHEN quota_snapshot LIKE '%productCode=%' THEN
