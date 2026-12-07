@@ -501,7 +501,7 @@ public class SupportPerformanceReadService {
                 "currency", SupportPerformance.CURRENCY, "businessZone", month.businessZone(), "asOf", snapshot.asOf().toString(),
                 "publishedAt", snapshot.publishedAt().toString(), "state", complete ? "COMPLETE" : "PROVISIONAL",
                 "candidateCoverage", candidatesComplete ? "COMPLETE" : observed.isEmpty() ? "UNKNOWN" : "PARTIAL",
-                "stale", cache.stale(snapshot), "refreshFailed", cache.refreshFailed(),
+                "stale", cache.staleForLeaderboardOrExport(snapshot), "refreshFailed", cache.refreshFailed(),
                 "selectableMonths", snapshot.months().stream().map(Month::month).toList(),
                 "currencies", List.of(SupportPerformance.CURRENCY), "scopeOptions", scopeOptions,
                 "exportReadiness", exportReadiness(snapshot));
@@ -806,7 +806,7 @@ public class SupportPerformanceReadService {
     }
 
     private Map<String, Object> exportReadiness(SupportPerformance.Snapshot snapshot) {
-        String reason = cache.refreshFailed() ? "EXPORT_REFRESH_FAILED" : cache.stale(snapshot)
+        String reason = cache.refreshFailed() ? "EXPORT_REFRESH_FAILED" : cache.staleForLeaderboardOrExport(snapshot)
                 ? "EXPORT_DATA_STALE" : null;
         return fields("state", reason == null ? "ELIGIBLE" : "BLOCKED", "reasonCodes", reason == null ? List.of() : List.of(reason));
     }

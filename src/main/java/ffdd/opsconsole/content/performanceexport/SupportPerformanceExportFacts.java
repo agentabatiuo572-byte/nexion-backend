@@ -158,7 +158,7 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
         if (cache.refreshFailed()) return "EXPORT_REFRESH_FAILED";
         if (window == null) return null;
         if (snapshot == null) return "EXPORT_SOURCE_UNAVAILABLE";
-        if (cache.stale(snapshot)) return "EXPORT_DATA_STALE";
+        if (cache.staleForLeaderboardOrExport(snapshot)) return "EXPORT_DATA_STALE";
         return null;
     }
 

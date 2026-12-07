@@ -13,6 +13,7 @@ import ffdd.opsconsole.content.mapper.SupportPerformanceHistoryMapper.Point;
 import ffdd.opsconsole.content.mapper.SupportPerformanceHistoryMapper.Witness;
 import ffdd.opsconsole.shared.config.BusinessCalendar;
 import ffdd.opsconsole.shared.exception.BizException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -73,13 +74,17 @@ public class SupportPerformanceCache {
         return 1
         """, Long.class);
     private final StringRedisTemplate redis;
+    private final Clock clock;
     private final ObjectMapper json = new ObjectMapper().registerModule(new JavaTimeModule())
             .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,
                     DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final AtomicReference<Decoded> decoded = new AtomicReference<>();
     private record Decoded(String payload, DaySnapshot publication) { }
 
-    public SupportPerformanceCache(StringRedisTemplate redis) { this.redis = redis; }
+    public SupportPerformanceCache(StringRedisTemplate redis, Clock clock) {
+        this.redis = redis;
+        this.clock = clock;
+    }
 
     record RankEvidence(List<SupportLeaderboardMapper.Account> accounts,
                         List<SupportLeaderboardMapper.QualificationInterval> qualifications,
@@ -262,8 +267,8 @@ public class SupportPerformanceCache {
         catch (DataAccessException failure) { throw unavailable(); }
     }
 
-    public boolean stale(SupportPerformance.Snapshot snapshot) {
-        return !Instant.now().isBefore(snapshot.asOf().plus(Duration.ofMinutes(2)));
+    public boolean staleForLeaderboardOrExport(SupportPerformance.Snapshot snapshot) {
+        return clock.instant().isAfter(snapshot.asOf().plus(Duration.ofMinutes(20)));
     }
 
     void markRefreshFailed(Instant asOf) {
