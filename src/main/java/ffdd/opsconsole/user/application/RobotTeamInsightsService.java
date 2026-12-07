@@ -115,6 +115,10 @@ public class RobotTeamInsightsService {
             FROM events e WHERE ((e.kind<>'binary' AND e.snapshot_at<=?)
                 OR ((e.kind='binary' OR e.snapshot_at IS NULL) AND e.event_day<=?))
             """;
+    // Temporary F3 membership rule until nx_robot_pool_period has a settled_at column.
+    private static final String COMMISSION_MEMBERS = AS_OF + """
+             AND (e.kind<>'binary' OR e.event_day<? OR e.snapshot_at<=?)
+            """;
     private static final String WITHIN_PERIOD = """
              AND (? IS NULL OR e.event_day BETWEEN ? AND ?)
             """;
@@ -132,8 +136,11 @@ public class RobotTeamInsightsService {
         ReadTime time = readTime(rawSnapshot, 60);
         String events = events(ALL_REWARDS);
         requireSnapshotTime(events, userId, time, null, false);
-        List<Map<String, Object>> rows = db.query(events + "SELECT e.* " + AS_OF + PAGE,
-                (rs, i) -> reward(rs).view(), userId, time.boundary(), time.day(), size, offset(page, size));
+        long totalRows = db.queryForObject(events + "SELECT COUNT(*) " + COMMISSION_MEMBERS, Long.class,
+                userId, time.boundary(), time.day(), time.day(), time.boundary());
+        List<Map<String, Object>> rows = db.query(events + "SELECT e.* " + COMMISSION_MEMBERS + PAGE,
+                (rs, i) -> reward(rs).view(), userId, time.boundary(), time.day(), time.day(), time.boundary(),
+                size, offset(page, size));
         var kinds = new LinkedHashMap<String, Map<String, Object>>();
         KINDS.forEach(kind -> kinds.put(kind, Map.of("usdt", ZERO, "nex", ZERO, "count", 0L)));
         var aggregate = new LinkedHashMap<String, Object>();
@@ -178,7 +185,7 @@ public class RobotTeamInsightsService {
         }
         aggregate.putIfAbsent("nextUnlockAt", null);
         aggregate.put("byKind", kinds);
-        var response = page(time, page, size, (Number) aggregate.get("eventCount"), rows);
+        var response = page(time, page, size, totalRows, rows);
         response.put("aggregate", aggregate);
         return ApiResult.ok(response);
     }
@@ -275,15 +282,12 @@ public class RobotTeamInsightsService {
 
     private void requireSnapshotTime(String source, long userId, ReadTime time, LocalDate first, boolean verifiedPolicyOnly) {
         if (!time.continuation()) return;
-        // F3 stores the settlement date. On that date, a wallet credit proves the award already existed
-        // at the cutoff only if the credit had posted by then. A later credit does not move the award to a new page.
         String scope = """
-                FROM events e WHERE ((e.kind<>'binary' AND e.snapshot_at IS NULL)
-                    OR (e.kind='binary' AND e.event_day=? AND (e.snapshot_at IS NULL OR e.snapshot_at>?)))
+                FROM events e WHERE e.kind<>'binary' AND e.snapshot_at IS NULL
                 """ + WITHIN_PERIOD;
         if (verifiedPolicyOnly) scope += " AND e.policy_version>0";
         boolean missing = Boolean.TRUE.equals(db.queryForObject(source + "SELECT EXISTS(SELECT 1 " + scope + ")",
-                Boolean.class, userId, time.day(), time.boundary(), first, first, time.day()));
+                Boolean.class, userId, first, first, time.day()));
         if (missing) throw new BizException(409, "TEAM_REWARD_SNAPSHOT_STALE");
     }
 
