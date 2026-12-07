@@ -1,5 +1,6 @@
 package ffdd.opsconsole.team.application;
 
+import ffdd.opsconsole.user.application.RobotAccountService;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -24,7 +25,8 @@ public class RobotCommissionReads {
                 WHERE u.status<>'NO_AWARD'
                 UNION ALL
                 SELECT 8100000000000+2*e.id+(asset.currency='UVT'),e.beneficiary_id,'direct_device_earning',asset.currency,
-                    IF(asset.currency='USDT',e.usdt,e.uvt),IF(e.released_at IS NULL,'cooling','unlocked'),
+                    IF(asset.currency='USDT',e.usdt,e.uvt),
+                    CASE WHEN e.released_at IS NOT NULL THEN 'unlocked' WHEN %s THEN 'rejected' ELSE 'cooling' END,
                     e.release_at,CONCAT('RD-',e.device_id),e.layer_no,e.business_day,
                     CONCAT('RDE-',e.id),e.policy_version,d.usdt+d.uvt*e.price_usdt,e.price_usdt,e.usdt,e.uvt
                 FROM nx_robot_earning_referral e
@@ -32,7 +34,8 @@ public class RobotCommissionReads {
                 CROSS JOIN (SELECT 'USDT' currency UNION ALL SELECT 'UVT') asset
                 UNION ALL
                 SELECT 8200000000000+a.read_id,a.user_id,LOWER(a.kind),'USDT',a.payout_usdt,
-                    IF(a.credited,'unlocked','cooling'),a.unlock_at,DATE_FORMAT(a.end_day,'%Y-%m-%d'),NULL,p.settled_on,
+                    CASE WHEN a.credited THEN 'unlocked' WHEN %s THEN 'rejected' ELSE 'cooling' END,
+                    a.unlock_at,DATE_FORMAT(a.end_day,'%%Y-%%m-%%d'),NULL,p.settled_on,
                     NULL,NULL,NULL,NULL,NULL,NULL
                 FROM nx_robot_pool_award a JOIN nx_robot_pool_period p ON p.kind=a.kind AND p.end_day=a.end_day
                 UNION ALL
@@ -40,7 +43,8 @@ public class RobotCommissionReads {
                     s.claimed_at,s.claim_no,NULL,s.claimed_at,NULL,NULL,NULL,NULL,NULL,NULL
                 FROM nx_robot_salary_claim s
             )
-            """;
+            """.formatted(RobotAccountService.forfeitedRewardSql("e.beneficiary_id", "e.release_at"),
+            RobotAccountService.forfeitedRewardSql("a.user_id", "a.unlock_at"));
     private static final String FILTER = """
             FROM isolated e JOIN nx_robot_account r ON r.id=e.user_id
             WHERE e.amount>0 AND (? IS NULL OR e.kind=?) AND (? IS NULL OR e.currency=?)

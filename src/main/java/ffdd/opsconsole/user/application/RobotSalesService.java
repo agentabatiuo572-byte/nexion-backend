@@ -1,6 +1,5 @@
 package ffdd.opsconsole.user.application;
 
-import ffdd.opsconsole.shared.config.BusinessCalendar;
 import ffdd.opsconsole.shared.config.VietnamBusinessPeriod;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.team.application.DirectReferralPolicyService;
@@ -29,7 +28,7 @@ public class RobotSalesService {
     private final UnilevelCommissionService commissions;
     private final DirectReferralPolicyService referral;
 
-    void record(long buyer, String order, BigDecimal amount, LocalDate businessDay) {
+    void record(long buyer, String order, BigDecimal amount, LocalDate businessDay, LocalDateTime sourceTime) {
         var chain = db.query("""
                 WITH RECURSIVE ancestors AS (
                     SELECT s.id,s.sponsor_id,child.f3_leg AS leg,s.f3_leg AS parent_leg,s.rank_code,s.enabled,1 AS depth
@@ -60,7 +59,6 @@ public class RobotSalesService {
                 ),o.quantity*p.compute_points)
                 FROM nx_robot_order o JOIN nx_product p ON p.product_no=o.sku_id AND p.is_deleted=0 WHERE o.order_no=?
                 """, amount, openDay("BINARY", businessDay), openDay("LEADERSHIP", businessDay), order);
-        LocalDateTime sourceTime = BusinessCalendar.growthTeam().storageStart(businessDay);
         LocalDateTime unlock = sourceTime.plusDays(commissions.robotCoolingDays());
         var split = firstSeven.isEmpty() || !referral.sevenLayerActive(sourceTime) ? null : referral.atForShare(sourceTime);
         for (var ancestor : chain) {
@@ -99,18 +97,18 @@ public class RobotSalesService {
     }
 
     private void releaseDue(String order) {
+        LocalDateTime now = LocalDateTime.now(clock);
         db.update("""
                 UPDATE nx_robot_sale_upline u SET u.status='NO_AWARD'
-                WHERE u.status='COOLING' AND u.unlock_at<=?
-                  AND COALESCE((SELECT h.enabled FROM nx_robot_status_history h
-                    WHERE h.user_id=u.beneficiary_id AND h.changed_at<=u.unlock_at ORDER BY h.changed_at DESC,h.id DESC LIMIT 1),1)=0
-                """, LocalDateTime.now(clock));
+                WHERE u.status='COOLING' AND u.unlock_at<=? AND (? IS NULL OR u.order_no=?)
+                  AND NOT (%s)
+                """.formatted(RobotAccountService.enabledAtSql("u.beneficiary_id", "u.unlock_at")), now, order, order);
         for (var award : db.query("""
                 SELECT u.order_no,u.layer_no,u.beneficiary_id,u.usdt,u.uvt FROM nx_robot_sale_upline u
                 JOIN nx_robot_account r ON r.id=u.beneficiary_id AND r.enabled=1
                 WHERE u.status='COOLING' AND u.unlock_at<=? AND (? IS NULL OR u.order_no=?)
                 ORDER BY u.unlock_at,u.order_no,u.layer_no LIMIT 500
-                """, RobotSalesService::award, LocalDateTime.now(clock), order, order)) {
+                """, RobotSalesService::award, now, order, order)) {
             accounts.credit(award.beneficiary(), award.usdt(), award.uvt(), "commission", award.reference());
             db.update("UPDATE nx_robot_sale_upline SET status='PAID' WHERE order_no=? AND layer_no=?",
                     award.order(), award.layer());

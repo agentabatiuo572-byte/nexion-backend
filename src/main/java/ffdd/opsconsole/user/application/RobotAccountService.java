@@ -870,6 +870,18 @@ public class RobotAccountService {
         db.queryForObject("SELECT id FROM nx_robot_control WHERE id=1 FOR UPDATE", Long.class);
     }
 
+    static String enabledAtSql(String userId, String at) {
+        return """
+                COALESCE((SELECT h.enabled FROM nx_robot_status_history h
+                  WHERE h.user_id=%s AND h.changed_at<=%s ORDER BY h.changed_at DESC,h.id DESC LIMIT 1),1)=1
+                """.formatted(userId, at).strip();
+    }
+
+    // The recorded maturity and status history also identify unpaid rewards forfeited during suspension.
+    public static String forfeitedRewardSql(String userId, String dueAt) {
+        return "(" + dueAt + "<=CURRENT_TIMESTAMP(6) AND NOT (" + enabledAtSql(userId, dueAt) + "))";
+    }
+
     private Map<String, Object> lockedWallet(long userId) {
         var rows = db.query("SELECT usdt,uvt FROM nx_robot_wallet WHERE user_id=? FOR UPDATE", (rs, i) -> {
             Map<String, Object> wallet = new LinkedHashMap<>();

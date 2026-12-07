@@ -15,11 +15,13 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -33,6 +35,7 @@ import static ffdd.opsconsole.finance.application.BankWithdrawalService.map;
 @RequiredArgsConstructor
 public class RobotDeviceService {
     static final int ACTIVE_SLOTS = 6;
+    private static final int MAX_BACKFILL_DAYS = 90;
     private static final String PRODUCT = """
             SELECT product_no,name,product_type,price_usdt,estimated_daily_usdt,daily_nex
             FROM nx_product WHERE is_deleted=0 AND status IN ('ACTIVE','ON_SALE')
@@ -194,7 +197,8 @@ public class RobotDeviceService {
                 product.price().multiply(BigDecimal.valueOf(request.quantity())), bought);
         List<String> devices = deliver(userId, order, product, request.quantity());
         if (!Boolean.FALSE.equals(request.settleUpline())) {
-            sales.record(userId, order, product.price().multiply(BigDecimal.valueOf(request.quantity())), bought);
+            sales.record(userId, order, product.price().multiply(BigDecimal.valueOf(request.quantity())), bought,
+                    VietnamBusinessPeriod.storageBoundary(bought));
         }
         var result = Map.<String, Object>of("orderNo", order, "deviceIds", devices);
         accounts.record(userId, "DEVICES_GRANT", null, result, note, key);
@@ -288,56 +292,78 @@ public class RobotDeviceService {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public Map<String, Object> backfill(long userId, Backfill request, String key) {
+        accounts.lockTopology();
         accounts.lockAccount(userId);
         String note = RobotAccountService.optional(request.operationNote(), 200);
-        if (request.days() < 1 || request.days() > 90) throw new BizException(422, "ROBOT_BACKFILL_DAYS_INVALID");
-        LocalDate to = today();
-        LocalDate from = to.minusDays(request.days());
-        var devices = db.query("""
-                SELECT d.id,d.daily_usdt,d.daily_uvt,o.purchase_day
+        if (request.days() < 1 || request.days() > MAX_BACKFILL_DAYS) {
+            throw new BizException(422, "ROBOT_BACKFILL_DAYS_INVALID");
+        }
+        var result = creditEarnings(userId, request.days(), false);
+        accounts.record(userId, "EARNINGS_BACKFILL", null, result, note, key);
+        return result;
+    }
+
+    @Transactional
+    public void creditDailyEarnings(long userId) {
+        accounts.lockTopology();
+        accounts.lockAccount(userId);
+        if (accountEnabled(userId)) creditEarnings(userId, MAX_BACKFILL_DAYS, true);
+    }
+
+    private Map<String, Object> creditEarnings(long userId, int historyDays, boolean includeToday) {
+        var instant = clock.instant();
+        LocalDate today = VietnamBusinessPeriod.dateAt(instant);
+        LocalDate from = today.minusDays(historyDays);
+        LocalDate through = includeToday ? today : today.minusDays(1);
+        LocalDateTime now = LocalDateTime.ofInstant(instant, clock.getZone());
+        var missingByDay = db.query("""
+                WITH RECURSIVE earning_days(business_day) AS (
+                    SELECT CAST(? AS DATE)
+                    UNION ALL
+                    SELECT DATE_ADD(business_day, INTERVAL 1 DAY) FROM earning_days WHERE business_day<?
+                )
+                SELECT d.id,d.daily_usdt,d.daily_uvt,a.business_day
                 FROM nx_robot_device d JOIN nx_robot_order o ON o.order_no=d.order_no
-                WHERE d.user_id=? AND d.slot_state='ACTIVE' AND (d.phone_device=0 OR ?)
-                ORDER BY d.id
+                JOIN earning_days a ON a.business_day>=o.purchase_day
+                WHERE d.user_id=? AND d.slot_state='ACTIVE' AND o.status='PAID' AND (d.phone_device=0 OR ?)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM nx_robot_device_earning e WHERE e.device_id=d.id AND e.business_day=a.business_day
+                  )
+                ORDER BY a.business_day,d.id
                 """, (rs, row) -> new EarningDevice(rs.getLong(1), rs.getBigDecimal(2), rs.getBigDecimal(3),
-                rs.getDate(4).toLocalDate()), userId, slotUsage(userId).phoneAllowed());
+                rs.getObject(4, LocalDate.class)), from, through, userId, slotUsage(userId).phoneAllowed()).stream()
+                .collect(Collectors.groupingBy(EarningDevice::day, LinkedHashMap::new, Collectors.toList()));
         BigDecimal usdt = BigDecimal.ZERO;
         BigDecimal uvt = BigDecimal.ZERO;
         BigDecimal referralUsdt = BigDecimal.ZERO;
         BigDecimal referralUvt = BigDecimal.ZERO;
         int credited = 0;
-        int skipped = 0;
-        for (LocalDate day = from; day.isBefore(to); day = day.plusDays(1)) {
-            boolean earned = false;
-            if (earningEnabled(userId, day)) {
-                for (EarningDevice device : devices) {
-                    if (day.isBefore(device.bought())) continue;
-                    if (db.queryForObject("""
-                            SELECT EXISTS(SELECT 1 FROM nx_robot_device_earning WHERE device_id=? AND business_day=?)
-                            """, Boolean.class, device.id(), day)) continue;
-                    db.update("INSERT INTO nx_robot_device_earning(device_id,business_day,usdt,uvt) VALUES (?,?,?,?)",
-                            device.id(), day, device.usdt(), device.uvt());
-                    accounts.credit(userId, device.usdt(), device.uvt(), "earnings", "RE:" + device.id() + ":" + day);
-                    usdt = usdt.add(device.usdt());
-                    uvt = uvt.add(device.uvt());
-                    Amounts referral = referral(userId, device, day);
-                    referralUsdt = referralUsdt.add(referral.usdt());
-                    referralUvt = referralUvt.add(referral.uvt());
-                    earned = true;
-                }
+        for (var entry : missingByDay.entrySet()) {
+            LocalDate day = entry.getKey();
+            boolean currentDay = day.equals(today);
+            if (!currentDay && !earningEnabled(userId, day)) continue;
+            // A historical day has no completion timestamp. Use the same business-day boundary as C7.
+            LocalDateTime sourceTime = currentDay ? now : VietnamBusinessPeriod.storageBoundary(day);
+            for (EarningDevice device : entry.getValue()) {
+                db.update("INSERT INTO nx_robot_device_earning(device_id,business_day,usdt,uvt) VALUES (?,?,?,?)",
+                        device.id(), day, device.usdt(), device.uvt());
+                accounts.credit(userId, device.usdt(), device.uvt(), "earnings", "RE:" + device.id() + ":" + day);
+                usdt = usdt.add(device.usdt());
+                uvt = uvt.add(device.uvt());
+                Amounts referral = referral(userId, device, sourceTime, now, currentDay);
+                referralUsdt = referralUsdt.add(referral.usdt());
+                referralUvt = referralUvt.add(referral.uvt());
             }
-            if (earned) credited++;
-            else skipped++;
+            credited++;
         }
-        var result = Map.<String, Object>of("creditedDays", credited, "skippedDays", skipped, "usdt", money(usdt),
+        long skipped = ChronoUnit.DAYS.between(from, through) + 1 - credited;
+        return Map.of("creditedDays", credited, "skippedDays", skipped, "usdt", money(usdt),
                 "uvt", money(uvt), "referralUsdt", money(referralUsdt), "referralUvt", money(referralUvt));
-        accounts.record(userId, "EARNINGS_BACKFILL", null, result, note, key);
-        return result;
     }
 
-    private Amounts referral(long userId, EarningDevice device, LocalDate day) {
+    private Amounts referral(long userId, EarningDevice device, LocalDateTime time, LocalDateTime now, boolean currentDay) {
         Long sponsor = sponsor(userId);
         if (sponsor == null || device.usdt().signum() == 0 && device.uvt().signum() == 0) return Amounts.ZERO;
-        LocalDateTime time = VietnamBusinessPeriod.storageBoundary(day);
         DirectReferralPolicy policy = referralPolicy.atForShare(time);
         if (!policy.deviceEarning().enabled() || policy.policyVersion() > 0 && !referralPolicy.sevenLayerActive(time)) {
             return Amounts.ZERO;
@@ -346,45 +372,77 @@ public class RobotDeviceService {
         if (price == null) throw new BizException(503, "DIRECT_REFERRAL_PRICE_UNAVAILABLE");
         BigDecimal basis = device.usdt().add(device.uvt().multiply(price));
         var rule = policy.deviceEarning();
-        Amounts first = settleReferral(sponsor, device, day, time, 1, policy.policyVersion(), rule, basis, price);
+        Amounts first = settleReferral(sponsor, device, time, now, currentDay, 1, policy.policyVersion(), rule, basis, price);
         Long second = sponsor(sponsor);
         if (second == null || rule.level2RatePct().signum() <= 0) return first;
-        Amounts next = settleReferral(second, device, day, time, 2, policy.policyVersion(),
+        Amounts next = settleReferral(second, device, time, now, currentDay, 2, policy.policyVersion(),
                 new DirectReferralPolicy.Rule(true, rule.level2RatePct(), rule.usdtSharePct(), rule.coolingDays()), basis, price);
         return new Amounts(first.usdt().add(next.usdt()), first.uvt().add(next.uvt()));
     }
 
-    private Amounts settleReferral(long beneficiary, EarningDevice device, LocalDate day, LocalDateTime time, int layer,
-                                   long version, DirectReferralPolicy.Rule rule, BigDecimal basis, BigDecimal price) {
+    private Amounts settleReferral(long beneficiary, EarningDevice device, LocalDateTime time, LocalDateTime now,
+                                   boolean currentDay, int layer, long version, DirectReferralPolicy.Rule rule,
+                                   BigDecimal basis, BigDecimal price) {
         var amounts = rule.calculate(basis, price);
-        if (!amounts.payable() || !earningEnabled(beneficiary, day)) return Amounts.ZERO;
+        if (!amounts.payable() || !(currentDay ? accountEnabled(beneficiary) : earningEnabled(beneficiary, device.day()))) {
+            return Amounts.ZERO;
+        }
         LocalDateTime releaseAt = time.plusDays(rule.coolingDays());
-        LocalDateTime now = LocalDateTime.now(clock);
-        boolean payableNow = !releaseAt.isAfter(now) && earningEnabled(beneficiary, today());
+        boolean payableNow = !releaseAt.isAfter(now) && accountEnabled(beneficiary)
+                && Boolean.TRUE.equals(db.queryForObject("SELECT " + RobotAccountService.enabledAtSql("?", "?"),
+                Boolean.class, beneficiary, releaseAt));
         db.update("""
                 INSERT INTO nx_robot_earning_referral
                    (device_id,business_day,layer_no,beneficiary_id,policy_version,price_usdt,usdt,uvt,release_at,released_at)
                    VALUES (?,?,?,?,?,?,?,?,?,?)
-                """, device.id(), day, layer, beneficiary, version, price, amounts.usdt(), amounts.nex(),
+                """, device.id(), device.day(), layer, beneficiary, version, price, amounts.usdt(), amounts.nex(),
                 Timestamp.valueOf(releaseAt), payableNow ? Timestamp.valueOf(now) : null);
         if (payableNow) accounts.credit(beneficiary, amounts.usdt(), amounts.nex(), "commission",
-                "RR:" + device.id() + ":" + day + ":" + layer);
+                referralReference(device.id(), device.day(), layer));
         return new Amounts(amounts.usdt(), amounts.nex());
+    }
+
+    @Transactional
+    public void releaseDueReferrals() {
+        accounts.lockTopology();
+        LocalDateTime now = LocalDateTime.now(clock);
+        var due = db.query("""
+                SELECT e.id,e.device_id,e.business_day,e.layer_no,e.beneficiary_id,e.usdt,e.uvt
+                FROM nx_robot_earning_referral e JOIN nx_robot_account r ON r.id=e.beneficiary_id AND r.enabled=1
+                WHERE e.released_at IS NULL AND e.release_at<=? AND %s
+                ORDER BY e.release_at,e.id LIMIT 500
+                """.formatted(RobotAccountService.enabledAtSql("e.beneficiary_id", "e.release_at")),
+                (rs, row) -> new ReferralCredit(rs.getLong(1), rs.getLong(2), rs.getObject(3, LocalDate.class),
+                        rs.getInt(4), rs.getLong(5), rs.getBigDecimal(6), rs.getBigDecimal(7)), now);
+        for (var reward : due) {
+            if (db.update("UPDATE nx_robot_earning_referral SET released_at=? WHERE id=? AND released_at IS NULL",
+                    now, reward.id()) == 1) {
+                accounts.credit(reward.beneficiary(), reward.usdt(), reward.uvt(), "commission",
+                        referralReference(reward.device(), reward.day(), reward.layer()));
+            }
+        }
+    }
+
+    private static String referralReference(long device, LocalDate day, int layer) {
+        return "RR:" + device + ":" + day + ":" + layer;
     }
 
     private Long sponsor(long userId) {
         return db.queryForObject("SELECT sponsor_id FROM nx_robot_account WHERE id=?", Long.class, userId);
     }
 
+    private boolean accountEnabled(long userId) {
+        return Boolean.TRUE.equals(db.queryForObject("SELECT enabled FROM nx_robot_account WHERE id=?", Boolean.class, userId));
+    }
+
     private boolean earningEnabled(long userId, LocalDate day) {
         LocalDateTime start = VietnamBusinessPeriod.storageBoundary(day);
         LocalDateTime end = VietnamBusinessPeriod.storageBoundary(day.plusDays(1));
         return db.queryForObject("""
-                SELECT COALESCE((SELECT enabled FROM nx_robot_status_history
-                  WHERE user_id=? AND changed_at<=? ORDER BY changed_at DESC,id DESC LIMIT 1),1)=1
+                SELECT %s
                   AND NOT EXISTS(SELECT 1 FROM nx_robot_status_history
                   WHERE user_id=? AND changed_at>? AND changed_at<? AND enabled=0)
-                """, Boolean.class, userId, start, userId, start, end);
+                """.formatted(RobotAccountService.enabledAtSql("?", "?")), Boolean.class, userId, start, userId, start, end);
     }
 
     private LocalDate today() {
@@ -448,7 +506,9 @@ public class RobotDeviceService {
         return RobotAccountService.decimal(amount);
     }
 
-    private record EarningDevice(long id, BigDecimal usdt, BigDecimal uvt, LocalDate bought) {}
+    private record EarningDevice(long id, BigDecimal usdt, BigDecimal uvt, LocalDate day) {}
+    private record ReferralCredit(long id, long device, LocalDate day, int layer, long beneficiary, BigDecimal usdt,
+                                  BigDecimal uvt) {}
     private record Amounts(BigDecimal usdt, BigDecimal uvt) {
         static final Amounts ZERO = new Amounts(BigDecimal.ZERO, BigDecimal.ZERO);
     }

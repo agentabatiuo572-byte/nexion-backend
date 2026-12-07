@@ -64,7 +64,8 @@ public class RobotTeamInsightsService {
             """;
     private static final String DEVICE_REWARDS = """
             SELECT CONCAT('RDE-',e.id) id,'direct_device_earning' kind,
-                   IF(e.released_at IS NULL,'cooling','unlocked') status,e.layer_no,d.user_id contributor,b.nickname source_name,
+                   CASE WHEN e.released_at IS NOT NULL THEN 'unlocked' WHEN %s THEN 'rejected' ELSE 'cooling' END status,
+                   e.layer_no,d.user_id contributor,b.nickname source_name,
                    CONCAT('RE:',e.device_id,':',e.business_day) source_ref,NULL order_no,NULL order_amount,
                    e.business_day event_day,w.created_at occurred_at,e.release_at unlock_at,e.usdt,e.uvt,
                    e.device_id,e.policy_version,e.price_usdt,f.usdt+f.uvt*e.price_usdt basis_usdt,e.released_at,
@@ -75,15 +76,16 @@ public class RobotTeamInsightsService {
             LEFT JOIN nx_robot_wallet_entry w ON w.user_id=d.user_id AND w.category='earnings'
                 AND w.bill_no=CONCAT('RE:',e.device_id,':',e.business_day,IF(f.usdt>0,':USDT',':UVT'))
             WHERE e.usdt>0 OR e.uvt>0
-            """;
+            """.formatted(RobotAccountService.forfeitedRewardSql("e.beneficiary_id", "e.release_at"));
     private static final String POOLS = """
-            SELECT CONCAT('RPOOL-',a.read_id),LOWER(a.kind),IF(a.credited,'unlocked','cooling'),NULL,NULL,'System',
+            SELECT CONCAT('RPOOL-',a.read_id),LOWER(a.kind),
+                   CASE WHEN a.credited THEN 'unlocked' WHEN %s THEN 'rejected' ELSE 'cooling' END,NULL,NULL,'System',
                    CAST(a.end_day AS CHAR),NULL,NULL,p.settled_on,IF(a.kind='LEADERSHIP',a.unlock_at,NULL),
                    a.unlock_at,a.payout_usdt,0,
                    NULL,NULL,NULL,NULL,NULL,NULL,NULL,0,0
             FROM requested r JOIN nx_robot_pool_award a ON a.user_id=r.user_id
             JOIN nx_robot_pool_period p ON p.kind=a.kind AND p.end_day=a.end_day WHERE a.payout_usdt>0
-            """;
+            """.formatted(RobotAccountService.forfeitedRewardSql("a.user_id", "a.unlock_at"));
     private static final String SALARIES = """
             SELECT CONCAT('RSAL-',s.read_id),'vrank_salary','unlocked',NULL,NULL,'System',s.claim_no,NULL,NULL,
                    DATE(%s),s.claimed_at,s.claimed_at,s.amount_usdt,0,
@@ -422,6 +424,10 @@ public class RobotTeamInsightsService {
 
         Map<String, Object> directReferral() {
             var result = view();
+            if ("rejected".equals(status)) {
+                result.put("amountUSDT", ZERO);
+                result.put("amountNEX", ZERO);
+            }
             result.put("settlementNo", id);
             result.put("policyVersion", policy);
             result.put("nexUsdtPrice", price);

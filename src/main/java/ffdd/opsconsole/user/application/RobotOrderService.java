@@ -259,13 +259,16 @@ public class RobotOrderService {
                         ((Number) line.get("quantity")).intValue())));
             }
             if (amount.signum() > 0) accounts.debitPurchase(userId, no, amount);
-            db.update("UPDATE nx_robot_order SET status='PAID',purchase_day=? WHERE order_no=?", day(), no);
-            db.update("UPDATE nx_robot_purchase SET paid_at=? WHERE order_no=?", LocalDateTime.now(clock), no);
+            var paid = clock.instant();
+            LocalDate purchaseDay = VietnamBusinessPeriod.dateAt(paid);
+            LocalDateTime paidAt = LocalDateTime.ofInstant(paid, clock.getZone());
+            db.update("UPDATE nx_robot_order SET status='PAID',purchase_day=? WHERE order_no=?", purchaseDay, no);
+            db.update("UPDATE nx_robot_purchase SET paid_at=? WHERE order_no=?", paidAt, no);
             for (var item : selections) {
                 devices.deliverPurchase(userId, no, item.productNo(), item.quantity(), !bundle.isEmpty());
             }
             promotions.issue(no, selections);
-            sales.record(userId, no, amount, day());
+            sales.record(userId, no, amount, purchaseDay, paidAt);
             return ApiResult.ok(receipt(userId, no, order, false));
         });
     }
@@ -297,16 +300,18 @@ public class RobotOrderService {
         var product = product(null, quote.productNo(), true);
         checkAvailable(userId, product, 1, true);
         String no = "TRC-" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
-        LocalDateTime now = LocalDateTime.now(clock);
+        var paid = clock.instant();
+        LocalDate purchaseDay = VietnamBusinessPeriod.dateAt(paid);
+        LocalDateTime now = LocalDateTime.ofInstant(paid, clock.getZone());
         db.update("""
                 INSERT INTO nx_robot_order(order_no,user_id,sku_id,product_name,quantity,amount_usdt,source,purchase_day,status)
                 VALUES (?,?,?,?,1,?,'PURCHASE',?,'PAID')
-                """, no, userId, product.sku(), product.name(), quote.amount(), day());
+                """, no, userId, product.sku(), product.name(), quote.amount(), purchaseDay);
         db.update("INSERT INTO nx_robot_purchase(order_no,product_id,create_key,placed_at,expires_at,paid_at) VALUES (?,?,?,?,?,?)",
                 no, product.id(), "T:" + HdPayPayoutDigest.sha(key), now, now, now);
         if (quote.amount().signum() > 0) accounts.debitPurchase(userId, no, quote.amount(), "TRIAL_WALLET_INSUFFICIENT");
         devices.deliverPurchase(userId, no, product.sku(), 1);
-        sales.record(userId, no, quote.amount(), day());
+        sales.record(userId, no, quote.amount(), purchaseDay, now);
         var response = receipt(userId, no, owned(userId, no), false);
         response.put("productNo", product.sku());
         return response;
