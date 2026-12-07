@@ -30,13 +30,13 @@ public interface SupportPaymentSourceMapper {
         """)
     List<BookedDepositRow> bookedDeposits(@Param("ids") List<Long> ids);
 
-    record BookedPurchaseRow(String intentNo, long customerId, String orderNo, String purchaseKind,
+    record BookedPurchaseRow(long orderId, String intentNo, long customerId, String orderNo, String purchaseKind,
                              String paymentMethod, String providerReference, LocalDateTime paidAt,
                              java.math.BigDecimal amount, java.math.BigDecimal paidVnd) { }
 
     @Select("""
         <script>
-        SELECT i.intent_no intentNo,i.user_id customerId,o.order_no orderNo,i.kind purchaseKind,
+        SELECT o.id orderId,i.intent_no intentNo,i.user_id customerId,o.order_no orderNo,i.kind purchaseKind,
                i.payment_method paymentMethod,i.provider_reference providerReference,
                COALESCE(i.paid_at,o.paid_at,p.paid_at) paidAt,p.amount_usdt amount,i.confirmed_bank_amount_vnd paidVnd
           FROM nx_purchase_payment_intent i

@@ -150,9 +150,31 @@ public class SupportPerformanceSampler {
                     null, SupportPaymentFacts.Status.UNKNOWN));
         }
         var bookedFacts = List.copyOf(settled.values());
+        var directOrders = booked.purchases().stream().collect(java.util.stream.Collectors.toMap(
+                purchase -> "nx_order:" + purchase.orderId(), purchase -> purchase.payment().customerId(), (first, second) -> first));
+        var accountedOrders = new java.util.HashSet<Long>();
+        var missingLedgers = new java.util.HashSet<Long>();
+        for (var issue : payments.issues()) {
+            if (!"MISSING_SETTLEMENT_LEDGER".equals(issue.reason())) continue;
+            boolean walletOrder = issue.source() == SupportPaymentFacts.Source.WALLET_ORDER
+                    || issue.source() == SupportPaymentFacts.Source.TRADE_IN
+                    || issue.source() == SupportPaymentFacts.Source.CAPACITY_KEEP;
+            if (walletOrder && issue.customerId() != null && issue.customerId().equals(directOrders.get(issue.sourceId()))) {
+                accountedOrders.add(issue.customerId());
+            } else {
+                missingLedgers.add(issue.customerId());
+            }
+        }
+        var firstHistory = payments.firstHistory().stream().map(customer -> {
+            if (!accountedOrders.contains(customer.customerId()) || missingLedgers.contains(customer.customerId())
+                    || missingLedgers.contains(null)) return customer;
+            // The bound external payment record establishes that this order has no wallet debit.
+            var reasons = customer.reasons().stream().filter(reason -> !"MISSING_SETTLEMENT_LEDGER".equals(reason)).toList();
+            return new SupportPaymentFacts.FirstHistory(customer.customerId(),
+                    reasons.isEmpty() ? SupportPaymentFacts.Status.READY : SupportPaymentFacts.Status.UNKNOWN, reasons);
+        }).toList();
         var observedPayments = new SupportPaymentFacts.Snapshot(bookedFacts, payments.issues(), payments.coverage(),
-                payments.businessZone(), payments.evaluatedAt(), payments.firstHistory(), payments.customerCoverage(),
-                payments.excludedRows());
+                payments.businessZone(), payments.evaluatedAt(), firstHistory, payments.customerCoverage(), payments.excludedRows());
         var deposits = bookedFacts.stream().filter(fact -> fact.kind() == SupportPaymentFacts.Kind.DEPOSIT
                         && SupportPerformance.CURRENCY.equals(fact.currency())
                         && SupportPerformanceAggregation.depositChannel(fact.source(), fact.sourceBusinessId()) != null
@@ -173,7 +195,8 @@ public class SupportPerformanceSampler {
                 .toList());
         var purchases = new java.util.LinkedHashMap<String, SupportDirectPurchaseFactsFacade.Fact>();
         var purchaseGaps = new ArrayList<SupportDirectPurchaseFactsFacade.Issue>();
-        for (var purchase : booked.purchases()) {
+        for (var order : booked.purchases()) {
+            var purchase = order.payment();
             if (purchase.paidAt() == null) {
                 purchaseGaps.add(new SupportDirectPurchaseFactsFacade.Issue(purchase.intentNo(), purchase.customerId(),
                         "MISSING_PAYMENT_TIME", purchase.paymentMethod(), null));

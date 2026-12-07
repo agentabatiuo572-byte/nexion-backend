@@ -53,7 +53,7 @@ public class SupportPaymentSourceService implements FinanceSupportPaymentFactsFa
         var first = LocalDateTime.ofInstant(from, zone);
         var last = LocalDateTime.ofInstant(to, zone);
         var deposits = new ArrayList<BookedDeposit>();
-        var purchases = new ArrayList<ffdd.opsconsole.finance.facade.SupportDirectPurchaseFactsFacade.Fact>();
+        var purchases = new ArrayList<BookedPurchase>();
         var corrections = new ArrayList<ffdd.opsconsole.finance.facade.SupportFundsReadFacade.ConfirmedDepositCorrection>();
         for (int offset = 0; offset < ids.size(); offset += HISTORY_LEDGER_BATCH_SIZE) {
             var batch = ids.subList(offset, Math.min(offset + HISTORY_LEDGER_BATCH_SIZE, ids.size()));
@@ -62,10 +62,10 @@ public class SupportPaymentSourceService implements FinanceSupportPaymentFactsFa
                         Source.valueOf(row.source()), row.amount(), row.at().atZone(zone).toInstant()));
             }
             for (var row : mapper.bookedPurchases(batch)) {
-                purchases.add(new ffdd.opsconsole.finance.facade.SupportDirectPurchaseFactsFacade.Fact(
+                purchases.add(new BookedPurchase(row.orderId(), new ffdd.opsconsole.finance.facade.SupportDirectPurchaseFactsFacade.Fact(
                         row.intentNo(), row.customerId(), row.orderNo(), row.purchaseKind(), row.paymentMethod(),
                         row.providerReference(), row.paidAt() == null ? null : row.paidAt().atZone(zone).toInstant(),
-                        row.amount(), null, null, null, null, null, row.paidVnd()));
+                        row.amount(), null, null, null, null, null, row.paidVnd())));
             }
             for (var row : mapper.bookedCorrections(batch, first, last)) {
                 corrections.add(new ffdd.opsconsole.finance.facade.SupportFundsReadFacade.ConfirmedDepositCorrection(
