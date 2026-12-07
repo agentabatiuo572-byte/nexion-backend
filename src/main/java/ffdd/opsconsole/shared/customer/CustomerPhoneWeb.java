@@ -2,6 +2,7 @@ package ffdd.opsconsole.shared.customer;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.customer.mapper.CustomerPhoneMapper;
@@ -13,7 +14,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import lombok.RequiredArgsConstructor;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -30,10 +30,14 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice;
 
 @RestControllerAdvice
-@RequiredArgsConstructor
 public class CustomerPhoneWeb implements WebMvcConfigurer, HandlerInterceptor, ResponseBodyAdvice<ApiResult<?>> {
-    private final ObjectMapper json;
+    private final ObjectMapper treeJson;
     private final CustomerPhoneMapper mapper;
+
+    public CustomerPhoneWeb(ObjectMapper json, CustomerPhoneMapper mapper) {
+        this.treeJson = json.copy().configure(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES, false);
+        this.mapper = mapper;
+    }
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
@@ -63,7 +67,7 @@ public class CustomerPhoneWeb implements WebMvcConfigurer, HandlerInterceptor, R
             Class<? extends HttpMessageConverter<?>> converter, ServerHttpRequest request, ServerHttpResponse response) {
         if (body == null || body.getCode() != 0 || body.getData() == null) return body;
         var view = type.getMethodAnnotation(CustomerPhoneView.class);
-        JsonNode data = json.valueToTree(body.getData());
+        JsonNode data = treeJson.valueToTree(body.getData());
         List<Target> rows = new ArrayList<>();
         for (String projection : view.value()) {
             String[] parts = projection.split(":", 2);
