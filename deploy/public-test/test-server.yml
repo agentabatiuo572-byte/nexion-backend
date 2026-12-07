@@ -22,6 +22,9 @@ server:
 nexion:
   deployment:
     public-test: true
+  robot:
+    enabled: true
+    app-enabled: true
   auth:
     user-otp:
       local-fixed-code-enabled: true

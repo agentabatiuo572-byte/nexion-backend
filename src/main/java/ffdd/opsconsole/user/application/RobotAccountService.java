@@ -344,7 +344,7 @@ public class RobotAccountService {
         db.update("UPDATE nx_robot_account SET phone=?,previous_phone_masked=NULL,phone_changed_at=NULL WHERE id=?", phone, userId);
         clearPhoneChallenges(userId);
         record(userId, "PHONE_REASSIGN", maskedPhone(previous), maskedPhone(phone), note, key);
-        return Map.of("phoneFull", "+84 " + phone);
+        return Map.of("phoneFull", phone);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -446,9 +446,11 @@ public class RobotAccountService {
             return row;
         }, userId);
         Map<String, Object> result = new LinkedHashMap<>();
+        List<TeamNode> team = descendants(userId, 0);
         result.put("sponsor", current.get("sponsor"));
         result.put("directs", directs);
-        result.put("descendantCount", descendants(userId, 0).size() - 1L);
+        result.put("descendantCount", team.size() - 1L);
+        result.put("disabledDescendantCount", team.stream().filter(node -> node.level() > 0 && !node.enabled()).count());
         return result;
     }
 
@@ -811,7 +813,7 @@ public class RobotAccountService {
         long id = rs.getLong("id");
         Map<String, Object> row = reference(id, rs.getString("nickname"));
         String phone = rs.getString("phone");
-        row.put("phoneFull", phone == null ? null : "+84 " + phone);
+        row.put("phoneFull", phone);
         Timestamp changed = rs.getTimestamp("phone_changed_at");
         row.put("phoneNotice", changed == null ? null : Map.of("kind", phone == null ? "NO_NUMBER" : "AUTO_CHANGED",
                 "oldPhoneMasked", rs.getString("previous_phone_masked"), "changedAt", at(changed)));
