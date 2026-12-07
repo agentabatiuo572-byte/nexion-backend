@@ -116,7 +116,7 @@ public class RobotAppSessionService {
                 "/api/app/purchase-payment-policy", "/api/withdrawals", "/api/withdrawals/policy",
                 "/api/app/wallet/bills", "/api/app/wallet/bills/summary",
                 "/api/app/security/payment-password", "/api/orders", "/api/orders/commands", "/api/store/purchase-eligibility",
-                "/api/app/team/insights/leadership-pool", "/api/team/rank", "/api/devices/earnings", "/api/vouchers",
+                "/api/app/team/insights/leadership-pool", "/api/team/rank", "/api/team/binary", "/api/devices/earnings", "/api/vouchers",
                 "/api/withdrawals/bank/config", "/api/withdrawals/bank/recovery",
                 "/api/store/catalog", "/api/store/bundle-discount", "/api/promotions", "/api/promotion-rewards",
                 "/api/app/support/advisor", "/api/app/support/conversation-categories", "/api/app/support/conversations",

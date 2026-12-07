@@ -33,6 +33,13 @@ import static ffdd.opsconsole.finance.application.BankWithdrawalService.map;
 @ConditionalOnProperty(prefix = "nexion.robot", name = "enabled", havingValue = "true")
 public class RobotTeamSettlementService {
     private static final BigDecimal ZERO = BigDecimal.ZERO.setScale(6);
+    private static final String BINARY_BRANCHES = """
+            WITH RECURSIVE branches AS (
+                SELECT id,f3_leg FROM nx_robot_account WHERE sponsor_id=? AND f3_leg IN ('A','B')
+                UNION ALL
+                SELECT r.id,b.f3_leg FROM nx_robot_account r JOIN branches b ON r.sponsor_id=b.id
+            )
+            """;
     private final JdbcTemplate db;
     private final Clock clock;
     private final RobotAccountService accounts;
@@ -81,29 +88,9 @@ public class RobotTeamSettlementService {
         var entries = new java.util.ArrayList<BinaryShare>();
         for (long id : candidates) {
             String residual = policy.residualPolicy();
-            LocalDate reset = "每月清零".equals(residual) ? end.withDayOfMonth(1) : LocalDate.of(1900, 1, 1);
-            if ("每次对碰清零".equals(residual)) {
-                LocalDate previous = db.queryForObject("""
-                        SELECT MAX(end_day) FROM nx_robot_pool_award WHERE kind='BINARY' AND user_id=?
-                        """, LocalDate.class, id);
-                if (previous != null) reset = previous.plusDays(1);
-            }
-            var legs = db.queryForMap("""
-                    WITH RECURSIVE branches AS (
-                        SELECT id,f3_leg FROM nx_robot_account WHERE sponsor_id=? AND f3_leg IN ('A','B')
-                        UNION ALL
-                        SELECT r.id,b.f3_leg FROM nx_robot_account r JOIN branches b ON r.sponsor_id=b.id
-                    )
-                    SELECT COALESCE(SUM(CASE WHEN b.f3_leg='A' THEN v.amount_usdt END),0) a,
-                           COALESCE(SUM(CASE WHEN b.f3_leg='B' THEN v.amount_usdt END),0) b
-                    FROM branches b JOIN nx_robot_order o ON o.user_id=b.id JOIN nx_robot_sale_volume v ON v.order_no=o.order_no
-                    WHERE v.binary_day>=? AND v.binary_day<=?
-                    """, id, reset, end);
-            BigDecimal consumed = "每次对碰清零".equals(residual) ? ZERO : db.queryForObject("""
-                    SELECT COALESCE(SUM(basis),0) FROM nx_robot_pool_award WHERE kind='BINARY' AND user_id=? AND end_day>=?
-                    """, BigDecimal.class, id, reset);
-            BigDecimal weaker = ((BigDecimal) legs.get("a")).min((BigDecimal) legs.get("b"));
-            BigDecimal available = weaker.subtract(consumed).max(ZERO);
+            BinaryVolume volume = binaryVolume(id, end, residual);
+            BigDecimal weaker = volume.grossA().min(volume.grossB());
+            BigDecimal available = weaker.subtract(volume.consumed()).max(ZERO);
             BigDecimal thresholdVolume = "转结".equals(residual) ? available : weaker;
             if (thresholdVolume.compareTo(policy.threshold()) < 0) continue;
             BigDecimal matched = available.min(dailyLimit.divide(policy.matchRate(), 6, RoundingMode.DOWN));
@@ -126,6 +113,56 @@ public class RobotTeamSettlementService {
         }
         releaseBinary();
     }
+
+    private BinaryVolume binaryVolume(long userId, LocalDate through, String residual) {
+        LocalDate reset = "每月清零".equals(residual) ? through.withDayOfMonth(1) : LocalDate.of(1900, 1, 1);
+        if ("每次对碰清零".equals(residual)) {
+            LocalDate previous = db.queryForObject("""
+                    SELECT MAX(end_day) FROM nx_robot_pool_award WHERE kind='BINARY' AND user_id=?
+                    """, LocalDate.class, userId);
+            if (previous != null) reset = previous.plusDays(1);
+        }
+        var legs = db.queryForMap(BINARY_BRANCHES + """
+                SELECT COALESCE(SUM(CASE WHEN b.f3_leg='A' THEN v.amount_usdt END),0) a,
+                       COALESCE(SUM(CASE WHEN b.f3_leg='B' THEN v.amount_usdt END),0) b
+                FROM branches b JOIN nx_robot_order o ON o.user_id=b.id JOIN nx_robot_sale_volume v ON v.order_no=o.order_no
+                WHERE v.binary_day>=? AND v.binary_day<=?
+                """, userId, reset, through);
+        BigDecimal consumed = "每次对碰清零".equals(residual) ? ZERO : db.queryForObject("""
+                SELECT COALESCE(SUM(basis),0) FROM nx_robot_pool_award WHERE kind='BINARY' AND user_id=? AND end_day>=?
+                """, BigDecimal.class, userId, reset);
+        return new BinaryVolume((BigDecimal) legs.get("a"), (BigDecimal) legs.get("b"), consumed);
+    }
+
+    @Transactional(readOnly = true)
+    public BinarySnapshot binarySnapshot(long userId, LocalDate today, String residual) {
+        BinaryVolume volume = binaryVolume(userId, today, residual);
+        var members = db.queryForObject(BINARY_BRANCHES + """
+                SELECT COUNT(CASE WHEN b.f3_leg='A' AND r.sponsor_id=? THEN 1 END),
+                       COUNT(CASE WHEN b.f3_leg='B' AND r.sponsor_id=? THEN 1 END),
+                       COUNT(CASE WHEN b.f3_leg='A' THEN 1 END),
+                       COUNT(CASE WHEN b.f3_leg='B' THEN 1 END)
+                FROM branches b JOIN nx_robot_account r ON r.id=b.id
+                """, (rs, i) -> new BinaryMembers(rs.getInt(1), rs.getInt(2), rs.getLong(3), rs.getLong(4)), userId, userId, userId);
+        int directMembers = db.queryForObject("SELECT COUNT(*) FROM nx_robot_account WHERE sponsor_id=?", Integer.class, userId);
+        var matches = db.query("""
+                SELECT a.read_id,a.payout_usdt,a.credited,p.settled_on,a.unlock_at
+                FROM nx_robot_pool_award a
+                JOIN nx_robot_pool_period p ON p.kind=a.kind AND p.end_day=a.end_day
+                WHERE a.kind='BINARY' AND a.user_id=?
+                ORDER BY a.end_day DESC LIMIT 20
+                """, (rs, i) -> map("id", rs.getLong(1), "amountUsdt", rs.getBigDecimal(2),
+                "status", rs.getBoolean(3) ? "UNLOCKED" : "COOLING",
+                "createdAt", VietnamBusinessPeriod.storageBoundary(rs.getObject(4, LocalDate.class))
+                        .atZone(clock.getZone()).toOffsetDateTime().toString(),
+                "unlockAt", accounts.at(rs.getTimestamp(5))), userId);
+        return new BinarySnapshot(volume, members, directMembers, matches);
+    }
+
+    public record BinaryVolume(BigDecimal grossA, BigDecimal grossB, BigDecimal consumed) {}
+    public record BinaryMembers(int directA, int directB, long totalA, long totalB) {}
+    public record BinarySnapshot(BinaryVolume volume, BinaryMembers members, int directMembers,
+                                 List<Map<String, Object>> recentMatches) {}
 
     private void releaseBinary() {
         for (var award : db.query("""

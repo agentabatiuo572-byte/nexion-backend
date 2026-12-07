@@ -11,6 +11,7 @@ import ffdd.opsconsole.team.mapper.BinaryCommissionSettlementMapper.AppBinaryCom
 import ffdd.opsconsole.team.mapper.BinaryCommissionSettlementMapper.PaidOrderVolumeCandidate;
 import ffdd.opsconsole.treasury.facade.TreasuryCoverageFacade;
 import ffdd.opsconsole.treasury.facade.TreasuryCoverageSnapshot;
+import ffdd.opsconsole.user.application.RobotTeamSettlementService;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.DayOfWeek;
@@ -56,66 +57,50 @@ public class AppBinaryProjectionService {
 
     public Map<String, Object> snapshot(Long userId) {
         if (userId == null || userId <= 0) throw new IllegalArgumentException("F3_APP_USER_REQUIRED");
-        Scope scope = scope(userId);
+        return snapshot(userId, scope(userId), null);
+    }
+
+    public Map<String, Object> robotSnapshot(long userId, RobotTeamSettlementService robots) {
+        return snapshot(userId, new Scope(UserAuthEnvironment.PRODUCTION.name(), null), robots);
+    }
+
+    private Map<String, Object> snapshot(long userId, Scope scope, RobotTeamSettlementService robots) {
         LocalDate today = VietnamBusinessPeriod.dateAt(clock.instant());
-        LocalDateTime monthStart = storageMidnight(today.withDayOfMonth(1));
-        LocalDateTime windowEnd = storageMidnight(today.plusDays(1));
 
         BigDecimal threshold = positiveMoney(config("team.ui.F.binary.threshold"));
         BigDecimal matchRate = rate(config("team.ui.F.binary.matchRate"));
         boolean paused = bool(config("team.ui.F.binary.paused"));
-        boolean spilloverEnabled = enabled(config("team.ui.F.binary.spillover"));
+        boolean robot = robots != null;
+        boolean spilloverEnabled = !robot && enabled(config("team.ui.F.binary.spillover"));
         String settlePeriod = period(config("team.ui.F.binary.settlePeriod"));
         String residualPolicy = residual(config("team.ui.F.binary.residualPolicy"));
         String gvReset = config("team.ui.F.binary.gvResetCron");
 
-        BigDecimal trackA = ZERO;
-        BigDecimal trackB = ZERO;
-        LocalDateTime volumeStart = "转结".equals(residualPolicy)
-                ? LocalDate.of(1970, 1, 1).atStartOfDay()
-                : monthStart;
-        List<PaidOrderVolumeCandidate> candidates = mapper.listPaidOrderCandidates(userId, volumeStart, windowEnd);
-        if (candidates == null) throw new IllegalStateException("F3_APP_VOLUME_SOURCE_UNAVAILABLE");
-        Set<String> pairResetConsumed = "每次对碰清零".equals(residualPolicy)
-                ? new HashSet<>(safeList(mapper.listPairResetConsumedOrderNos(userId)))
-                : Set.of();
-        for (PaidOrderVolumeCandidate candidate : candidates) {
-            if (candidate == null || candidate.mappedRootCount() != 1
-                    || candidate.amountUsdt() == null || candidate.amountUsdt().signum() <= 0) {
-                throw new IllegalStateException("F3_APP_VOLUME_SOURCE_AMBIGUOUS");
-            }
-            if (pairResetConsumed.contains(candidate.orderNo())) continue;
-            if ("A".equals(candidate.leg())) trackA = trackA.add(candidate.amountUsdt());
-            else if ("B".equals(candidate.leg())) trackB = trackB.add(candidate.amountUsdt());
-            else throw new IllegalStateException("F3_APP_VOLUME_SOURCE_AMBIGUOUS");
-        }
-        trackA = money(trackA);
-        trackB = money(trackB);
-        BigDecimal monthlyGrossA = trackA;
-        BigDecimal monthlyGrossB = trackB;
-        if ("转结".equals(residualPolicy) || "每月清零".equals(residualPolicy)) {
-            BigDecimal consumed = money("转结".equals(residualPolicy)
-                    ? mapper.consumedMatchedBefore(userId, today.plusDays(1))
-                    : mapper.consumedMatchedInMonth(userId, today.withDayOfMonth(1)));
-            trackA = trackA.subtract(consumed).max(BigDecimal.ZERO).setScale(6, RoundingMode.DOWN);
-            trackB = trackB.subtract(consumed).max(BigDecimal.ZERO).setScale(6, RoundingMode.DOWN);
-        }
+        var robotData = robot ? robots.binarySnapshot(userId, today, residualPolicy) : null;
+        Volume volume = robot
+                ? new Volume(robotData.volume().grossA(), robotData.volume().grossB(), robotData.volume().consumed())
+                : realVolume(userId, today, residualPolicy);
+        BigDecimal grossA = money(volume.grossA());
+        BigDecimal grossB = money(volume.grossB());
+        BigDecimal consumed = money(volume.consumed());
+        BigDecimal trackA = money(grossA.subtract(consumed).max(BigDecimal.ZERO));
+        BigDecimal trackB = money(grossB.subtract(consumed).max(BigDecimal.ZERO));
         GrowthRhythmSnapshot rhythm = GrowthRhythmSnapshot.from(configFacade, readTimeSeedPolicy);
         if (!rhythm.reliable() || rhythm.binaryDailyCap() == null
                 || rhythm.binaryDailyCap().signum() <= 0) {
             throw new IllegalStateException("F3_APP_H1_UNAVAILABLE");
         }
 
-        int directMembers = mapper.countDirectMembers(userId);
-        int trackAMembers = mapper.countAssignmentsByLeg(userId, "A");
-        int trackBMembers = mapper.countAssignmentsByLeg(userId, "B");
-        TreasuryCoverageSnapshot coverage = coverageFacade.snapshot();
+        int directMembers = robot ? robotData.directMembers() : mapper.countDirectMembers(userId);
+        int trackAMembers = robot ? robotData.members().directA() : mapper.countAssignmentsByLeg(userId, "A");
+        int trackBMembers = robot ? robotData.members().directB() : mapper.countAssignmentsByLeg(userId, "B");
+        TreasuryCoverageSnapshot coverage = robot ? null : coverageFacade.snapshot();
         String blockedReason = blockedReason(
                 today, paused, settlePeriod, threshold,
-                "每月清零".equals(residualPolicy) ? monthlyGrossA : trackA,
-                "每月清零".equals(residualPolicy) ? monthlyGrossB : trackB,
+                "每月清零".equals(residualPolicy) ? grossA : trackA,
+                "每月清零".equals(residualPolicy) ? grossB : trackB,
                 directMembers, trackAMembers, trackBMembers,
-                mapper.countReversalRequiredVolumes(userId), coverage);
+                robot ? 0 : mapper.countReversalRequiredVolumes(userId), coverage, robot);
         if (blockedReason.isBlank() && trackA.min(trackB).signum() <= 0) {
             blockedReason = "BINARY_NO_AVAILABLE_MATCHED_VOLUME";
         }
@@ -133,10 +118,11 @@ public class AppBinaryProjectionService {
         result.put("trackB", trackB);
         result.put("trackAMembers", trackAMembers);
         result.put("trackBMembers", trackBMembers);
-        var totals = mapper.countWholeLegMembers(userId);
+        var totals = robot ? new BinaryCommissionSettlementMapper.BinaryLegMemberTotals(
+                robotData.members().totalA(), robotData.members().totalB()) : mapper.countWholeLegMembers(userId);
         result.put("trackATotalMembers", totals.trackATotalMembers());
         result.put("trackBTotalMembers", totals.trackBTotalMembers());
-        result.put("autoPlacedMembers", mapper.countAutoPlacedMembers(userId));
+        result.put("autoPlacedMembers", robot ? 0 : mapper.countAutoPlacedMembers(userId));
         result.put("matchRate", matchRate);
         result.put("threshold", threshold);
         result.put("dailyCap", money(rhythm.binaryDailyCap()));
@@ -148,9 +134,40 @@ public class AppBinaryProjectionService {
         result.put("gvReset", gvReset);
         result.put("paused", paused);
         result.put("blockedReason", blockedReason);
-        result.put("recentMatches", recentMatches(userId));
+        result.put("recentMatches", robot ? robotData.recentMatches() : recentMatches(userId));
         return result;
     }
+
+    private Volume realVolume(long userId, LocalDate today, String residualPolicy) {
+        LocalDateTime volumeStart = "转结".equals(residualPolicy)
+                ? LocalDate.of(1970, 1, 1).atStartOfDay()
+                : storageMidnight(today.withDayOfMonth(1));
+        List<PaidOrderVolumeCandidate> candidates = mapper.listPaidOrderCandidates(userId, volumeStart, storageMidnight(today.plusDays(1)));
+        if (candidates == null) throw new IllegalStateException("F3_APP_VOLUME_SOURCE_UNAVAILABLE");
+        Set<String> pairResetConsumed = "每次对碰清零".equals(residualPolicy)
+                ? new HashSet<>(safeList(mapper.listPairResetConsumedOrderNos(userId)))
+                : Set.of();
+        BigDecimal trackA = ZERO;
+        BigDecimal trackB = ZERO;
+        for (PaidOrderVolumeCandidate candidate : candidates) {
+            if (candidate == null || candidate.mappedRootCount() != 1
+                    || candidate.amountUsdt() == null || candidate.amountUsdt().signum() <= 0) {
+                throw new IllegalStateException("F3_APP_VOLUME_SOURCE_AMBIGUOUS");
+            }
+            if (pairResetConsumed.contains(candidate.orderNo())) continue;
+            if ("A".equals(candidate.leg())) trackA = trackA.add(candidate.amountUsdt());
+            else if ("B".equals(candidate.leg())) trackB = trackB.add(candidate.amountUsdt());
+            else throw new IllegalStateException("F3_APP_VOLUME_SOURCE_AMBIGUOUS");
+        }
+        BigDecimal consumed = switch (residualPolicy) {
+            case "转结" -> mapper.consumedMatchedBefore(userId, today.plusDays(1));
+            case "每月清零" -> mapper.consumedMatchedInMonth(userId, today.withDayOfMonth(1));
+            default -> ZERO;
+        };
+        return new Volume(trackA, trackB, consumed);
+    }
+
+    private record Volume(BigDecimal grossA, BigDecimal grossB, BigDecimal consumed) {}
 
     private List<Map<String, Object>> recentMatches(Long userId) {
         List<Map<String, Object>> result = new ArrayList<>();
@@ -177,18 +194,21 @@ public class AppBinaryProjectionService {
             int trackAMembers,
             int trackBMembers,
             int reversalRequired,
-            TreasuryCoverageSnapshot coverage) {
+            TreasuryCoverageSnapshot coverage,
+            boolean robot) {
         if (paused) return "F3_BINARY_PAUSED";
         if (reversalRequired > 0) return "BINARY_REFUND_REVERSAL_REQUIRED";
-        if (coverage == null || !coverage.reliable()
-                || coverage.coverageRatio() == null || coverage.redlinePct() == null) {
-            return "B1_COVERAGE_UNRELIABLE";
-        }
-        if (coverage.coverageRatio().compareTo(coverage.redlinePct()) < 0) {
-            return "COVERAGE_BELOW_REDLINE";
+        if (!robot) {
+            if (coverage == null || !coverage.reliable()
+                    || coverage.coverageRatio() == null || coverage.redlinePct() == null) {
+                return "B1_COVERAGE_UNRELIABLE";
+            }
+            if (coverage.coverageRatio().compareTo(coverage.redlinePct()) < 0) {
+                return "COVERAGE_BELOW_REDLINE";
+            }
         }
         int assignedMembers = trackAMembers + trackBMembers;
-        if (assignedMembers < directMembers) {
+        if (assignedMembers < directMembers && (!robot || trackAMembers < 1 || trackBMembers < 1)) {
             return "BINARY_LEG_ASSIGNMENT_INCOMPLETE";
         }
         if (directMembers < 2 || assignedMembers > directMembers || trackAMembers < 1 || trackBMembers < 1
