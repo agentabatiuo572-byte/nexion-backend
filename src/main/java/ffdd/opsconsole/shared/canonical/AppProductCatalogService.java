@@ -78,6 +78,10 @@ public class AppProductCatalogService {
         return catalog(userId, requestedLanguage, true);
     }
 
+    public ApiResult<Map<String, Object>> publishedRobotCatalog(String requestedLanguage) {
+        return catalog(null, requestedLanguage, true);
+    }
+
     private ApiResult<Map<String, Object>> catalog(Long userId, String requestedLanguage, boolean robot) {
         String locale = catalogLocale(robot ? null : userId, requestedLanguage);
         boolean developmentRuntime = false;

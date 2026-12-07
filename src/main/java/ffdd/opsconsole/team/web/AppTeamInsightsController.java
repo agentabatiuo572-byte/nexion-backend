@@ -1,6 +1,8 @@
 package ffdd.opsconsole.team.web;
 
 import ffdd.opsconsole.auth.application.RobotAppSessionService;
+import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.user.application.RobotTeamInsightsService;
 import ffdd.opsconsole.user.application.RobotTeamSettlementService;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -19,17 +21,46 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class AppTeamInsightsController {
     private final AppTeamInsightsService service;
-    @GetMapping("/leaderboard") public ApiResult<Map<String,Object>> leaderboard(@RequestParam(defaultValue="week") String period,
-            @RequestParam(defaultValue="1") long page, @RequestParam(defaultValue="100") long pageSize,
-            @RequestParam(required=false) String snapshotAt, @RequestParam(required=false) String snapshotVersion,
-            Authentication auth){Long id=userId(auth);return id==null?ApiResult.fail(403,"USER_AUTH_REQUIRED"):service.leaderboard(id,period,page,pageSize,snapshotAt,snapshotVersion);}
-    @GetMapping("/commissions") public ApiResult<Map<String,Object>> commissions(
-            @RequestParam(defaultValue="1") long page, @RequestParam(defaultValue="20") long pageSize,
-            @RequestParam(required=false) String snapshotAt, Authentication auth){Long id=userId(auth);return id==null?ApiResult.fail(403,"USER_AUTH_REQUIRED"):service.commissions(id,page,pageSize,snapshotAt);}
-    @GetMapping("/unilevel") public ApiResult<Map<String,Object>> unilevel(@RequestParam(defaultValue="week") String period,
-            @RequestParam(defaultValue="1") long page, @RequestParam(defaultValue="20") long pageSize,
-            @RequestParam(required=false) String snapshotAt, @RequestParam(defaultValue="all") String filter,
-            @RequestParam(defaultValue="1") int schemaVersion, Authentication auth){Long id=userId(auth);return id==null?ApiResult.fail(403,"USER_AUTH_REQUIRED"):service.unilevel(id,period,page,pageSize,snapshotAt,filter,schemaVersion);}
+    @Autowired(required = false)
+    private RobotTeamInsightsService robotInsights;
+
+    @GetMapping("/leaderboard")
+    public ApiResult<Map<String, Object>> leaderboard(@RequestParam(defaultValue = "week") String period,
+            @RequestParam(defaultValue = "1") long page, @RequestParam(defaultValue = "100") long pageSize,
+            @RequestParam(required = false) String snapshotAt, @RequestParam(required = false) String snapshotVersion,
+            Authentication auth) {
+        if (RobotAppSessionService.isRobot(auth)) {
+            return service.publicLeaderboard(period, page, pageSize, snapshotAt, snapshotVersion);
+        }
+        Long id = userId(auth);
+        return id == null ? ApiResult.fail(403, "USER_AUTH_REQUIRED") : service.leaderboard(id, period, page, pageSize, snapshotAt, snapshotVersion);
+    }
+
+    @GetMapping("/commissions")
+    public ApiResult<Map<String, Object>> commissions(@RequestParam(defaultValue = "1") long page,
+            @RequestParam(defaultValue = "20") long pageSize, @RequestParam(required = false) String snapshotAt,
+            Authentication auth) {
+        if (RobotAppSessionService.isRobot(auth)) {
+            if (robotInsights == null) throw new BizException(403, "USER_AUTH_REQUIRED");
+            return robotInsights.commissions(Long.parseLong(auth.getName()), page, pageSize, snapshotAt);
+        }
+        Long id = userId(auth);
+        return id == null ? ApiResult.fail(403, "USER_AUTH_REQUIRED") : service.commissions(id, page, pageSize, snapshotAt);
+    }
+
+    @GetMapping("/unilevel")
+    public ApiResult<Map<String, Object>> unilevel(@RequestParam(defaultValue = "week") String period,
+            @RequestParam(defaultValue = "1") long page, @RequestParam(defaultValue = "20") long pageSize,
+            @RequestParam(required = false) String snapshotAt, @RequestParam(defaultValue = "all") String filter,
+            @RequestParam(defaultValue = "1") int schemaVersion, Authentication auth) {
+        if (RobotAppSessionService.isRobot(auth)) {
+            if (robotInsights == null) throw new BizException(403, "USER_AUTH_REQUIRED");
+            return robotInsights.unilevel(Long.parseLong(auth.getName()), period, page, pageSize, snapshotAt, filter, schemaVersion);
+        }
+        Long id = userId(auth);
+        return id == null ? ApiResult.fail(403, "USER_AUTH_REQUIRED") : service.unilevel(id, period, page, pageSize, snapshotAt, filter, schemaVersion);
+    }
+
     private RobotTeamSettlementService robotPools;
 
     @Autowired(required = false)

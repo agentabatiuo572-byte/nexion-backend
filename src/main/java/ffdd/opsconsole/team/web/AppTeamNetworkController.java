@@ -1,14 +1,18 @@
 package ffdd.opsconsole.team.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
 import ffdd.opsconsole.shared.api.ApiResult;
+import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.team.application.AppTeamNetworkService;
+import ffdd.opsconsole.user.application.RobotTeamReadService;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/app/team")
@@ -21,8 +25,15 @@ public class AppTeamNetworkController {
         return network(authentication, 0L);
     }
 
+    @Autowired(required = false)
+    private RobotTeamReadService robotTeam;
+
     @GetMapping("/network")
     public ApiResult<Map<String, Object>> network(Authentication authentication, @RequestParam(defaultValue = "0") long afterId) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            if (robotTeam == null) throw new BizException(403, "USER_SUBJECT_REQUIRED");
+            return robotTeam.network(Long.parseLong(authentication.getName()), afterId);
+        }
         Long userId = authenticatedUserId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_AUTH_REQUIRED") : service.snapshot(userId, afterId);
     }

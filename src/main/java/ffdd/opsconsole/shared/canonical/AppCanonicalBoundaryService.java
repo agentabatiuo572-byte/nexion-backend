@@ -164,15 +164,24 @@ public class AppCanonicalBoundaryService {
     }
 
     public ApiResult<Map<String, Object>> productPhase(Long userId, String clientPinned, boolean devMode) {
+        return publishedProductPhase(clientPinned, devMode, () -> reject(userId, "product_phase_override",
+                "客户端阶段锁定或开发模式参数与服务器当前阶段不一致，服务器拒绝覆盖阶段",
+                "/api/product/phase", "PRODUCT_PHASE_OVERRIDE_REJECTED"));
+    }
+
+    public ApiResult<Map<String, Object>> robotProductPhase(String clientPinned, boolean devMode) {
+        return publishedProductPhase(clientPinned, devMode, () -> ApiResult.fail(409, "PRODUCT_PHASE_OVERRIDE_REJECTED"));
+    }
+
+    private ApiResult<Map<String, Object>> publishedProductPhase(String clientPinned, boolean devMode,
+            java.util.function.Supplier<ApiResult<Map<String, Object>>> rejectOverride) {
         GrowthRhythmSnapshot rhythm = growthRhythmFacade.snapshot();
         if (!completeRhythm(rhythm)) {
             return ApiResult.fail(503, "H1_RHYTHM_UNAVAILABLE");
         }
         String phase = rhythm.currentPhase().trim().toUpperCase(Locale.ROOT);
         if (devMode || (StringUtils.hasText(clientPinned) && !phase.equals(normalizeState(clientPinned, "")))) {
-            return reject(userId, "product_phase_override",
-                    "客户端阶段锁定或开发模式参数与服务器当前阶段不一致，服务器拒绝覆盖阶段",
-                    "/api/product/phase", "PRODUCT_PHASE_OVERRIDE_REJECTED");
+            return rejectOverride.get();
         }
         return ApiResult.ok(linked(
                 "phase", phase,

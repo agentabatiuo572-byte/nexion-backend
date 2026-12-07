@@ -109,8 +109,11 @@ public class AppCanonicalBoundaryController {
             @RequestParam(required = false) String clientPinned,
             @RequestParam(name = "dev", defaultValue = "false") String dev,
             Authentication authentication) {
-        Long userId = userId(authentication);
         boolean devMode = "1".equals(dev) || "true".equalsIgnoreCase(dev);
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return service.robotProductPhase(clientPinned, devMode);
+        }
+        Long userId = userId(authentication);
         return userId == null ? forbidden() : service.productPhase(userId, clientPinned, devMode);
     }
 

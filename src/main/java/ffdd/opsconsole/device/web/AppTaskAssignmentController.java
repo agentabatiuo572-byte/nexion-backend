@@ -1,5 +1,6 @@
 package ffdd.opsconsole.device.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
 import ffdd.opsconsole.device.application.AppTaskAssignmentService;
 import ffdd.opsconsole.device.dto.AppComputeReceiptPage;
 import ffdd.opsconsole.device.dto.AppComputeReceiptView;
@@ -10,6 +11,8 @@ import ffdd.opsconsole.device.dto.AppTaskCompleteRequest;
 import ffdd.opsconsole.device.dto.AppPhoneRuntimeRequest;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.exception.BizException;
+import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
@@ -33,6 +36,10 @@ public class AppTaskAssignmentController {
 
     @GetMapping("/api/tasks/assignments")
     public ApiResult<?> assignments(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(new AppTaskAssignmentsResponse(LocalDateTime.now(clock), List.of(),
+                    "server", "PRODUCTION", "", true));
+        }
         Long userId = userId(authentication);
         if(userId==null)return ApiResult.fail(403,"USER_SUBJECT_REQUIRED");
         return simulated.enabled()?ApiResult.ok(simulatedRead.assignments(userId)):service.assignments(userId);
@@ -98,6 +105,9 @@ public class AppTaskAssignmentController {
     public ApiResult<AppComputeReceiptView> receipt(
             @PathVariable String receiptNo,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            throw new BizException(404, "TASK_RECEIPT_NOT_FOUND");
+        }
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED")
                 : service.receipt(userId, receiptNo);
@@ -109,6 +119,16 @@ public class AppTaskAssignmentController {
             @RequestParam(required = false, defaultValue = "20") String limit,
             @RequestParam(required = false) String cursor,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            int pageSize = pageValue(limit);
+            if (pageValue(offset) > 1_000_000 || pageSize < 1 || pageSize > 50) {
+                throw new BizException(422, "TASK_RECEIPT_PAGE_INVALID");
+            }
+            if (cursor != null && !cursor.isBlank()) {
+                throw new BizException(422, "TASK_RECEIPT_CURSOR_INVALID");
+            }
+            return ApiResult.ok(new AppComputeReceiptPage(List.of(), null, null, "server", "PRODUCTION", "", true));
+        }
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED")
                 : service.receipts(userId, pageValue(offset), pageValue(limit), cursor);

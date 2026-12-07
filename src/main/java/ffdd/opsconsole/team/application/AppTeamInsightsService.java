@@ -73,12 +73,25 @@ public class AppTeamInsightsService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ApiResult<Map<String, Object>> leaderboard(Long userId, String requestedPeriod, long requestedPage, long requestedPageSize,
                                                         String requestedSnapshotAt, String requestedSnapshotVersion) {
+        return leaderboard(userId, requestedPeriod, requestedPage, requestedPageSize, requestedSnapshotAt,
+                requestedSnapshotVersion, () -> scope(userId));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public ApiResult<Map<String, Object>> publicLeaderboard(String requestedPeriod, long requestedPage, long requestedPageSize,
+                                                           String requestedSnapshotAt, String requestedSnapshotVersion) {
+        return leaderboard(null, requestedPeriod, requestedPage, requestedPageSize, requestedSnapshotAt,
+                requestedSnapshotVersion, () -> new Scope(0, null, "PRODUCTION", ""));
+    }
+
+    private ApiResult<Map<String, Object>> leaderboard(Long userId, String requestedPeriod, long requestedPage, long requestedPageSize,
+            String requestedSnapshotAt, String requestedSnapshotVersion, java.util.function.Supplier<Scope> accountScope) {
         String period = requestedPeriod == null ? "week" : requestedPeriod.trim().toLowerCase();
         if (!PERIODS.contains(period)) return ApiResult.fail(422, "TEAM_LEADERBOARD_PERIOD_INVALID");
         if (requestedPage < 1 || requestedPageSize < 1 || requestedPageSize > 100) {
             return ApiResult.fail(422, "TEAM_LEADERBOARD_PAGE_INVALID");
         }
-        Scope scope = scope(userId);
+        Scope scope = accountScope.get();
         Instant snapshotAt = snapshotAt(requestedSnapshotAt);
         if ("SANDBOX".equals(scope.sourceEnvironment())) {
             return ApiResult.ok(TeamSandboxFactGenerator.leaderboard(scope.runId(), userId, period,

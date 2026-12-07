@@ -119,6 +119,7 @@ public class RobotDeviceService {
                             "capacitySubsidyRemainingDays", 0, "capacitySubsidyEndsAt", null,
                             "actualPaidUsdt", rs.getBigDecimal(9), "cumulativeOutputUsdt", rs.getBigDecimal("cumulative"));
                 }, today(), today(), userId, profile.app());
+        SlotUsage slots = slotUsage(userId);
         var active = devices.stream().filter(device -> "ACTIVE".equals(device.get("status"))).toList();
         // The App installs the device lifecycle from this schedule, so robots get the same E3 config as real users.
         var schedule = new LinkedHashMap<String, String>();
@@ -128,7 +129,8 @@ public class RobotDeviceService {
                 "realizedTodayUsdt", sum(devices, "todayEarningsUsdt"), "realizedTodayNex", sum(devices, "todayEarningsNex"),
                 "walletUsdt", profile.usdt(), "walletNex", profile.uvt(), "serverNow", clock.millis(),
                 "userJoinedAt", profile.joined().atZone(clock.getZone()).toInstant().toEpochMilli(), "timezone", clock.getZone().getId(),
-                "slotCap", ACTIVE_SLOTS, "slotsUsed", active.size(), "reservedSlotCount", 0, "trialSlotCount", 0, "capacitySchedule", schedule,
+                "slotCap", ACTIVE_SLOTS, "slotsUsed", slots.used(), "reservedSlotCount", slots.reservedOrders(),
+                "trialSlotCount", slots.trials(), "capacitySchedule", schedule,
                 "source", "nx_user_device + nx_compute_receipt + nx_compute_e3_config", "sourceEnvironment", "PRODUCTION",
                 "runId", "", "serverCanonical", true,
                 // Robots see their devices but cannot operate them in the App (PRD 第 5 节「设备操作」).
@@ -185,14 +187,15 @@ public class RobotDeviceService {
         if (products.isEmpty()) throw new BizException(422, "ROBOT_PRODUCT_INVALID");
         Product product = products.get(0);
         String order = "RO-" + UUID.randomUUID().toString().toUpperCase(java.util.Locale.ROOT);
+        BigDecimal amount = product.price().multiply(BigDecimal.valueOf(request.quantity()));
         db.update("""
                 INSERT INTO nx_robot_order(order_no,user_id,sku_id,product_name,quantity,amount_usdt,source,purchase_day,status)
                 VALUES (?,?,?,?,?,?,'GRANT',?,'PAID')
-                """, order, userId, product.sku(), product.name(), request.quantity(),
-                product.price().multiply(BigDecimal.valueOf(request.quantity())), bought);
+                """, order, userId, product.sku(), product.name(), request.quantity(), amount, bought);
         List<String> devices = deliver(userId, order, product, request.quantity());
-        if (!Boolean.FALSE.equals(request.settleUpline())) {
-            sales.record(userId, order, product.price().multiply(BigDecimal.valueOf(request.quantity())), bought);
+        if (!Boolean.FALSE.equals(request.settleUpline())
+                && db.queryForObject("SELECT sponsor_id FROM nx_robot_account WHERE id=?", Long.class, userId) != null) {
+            sales.record(userId, order, amount, bought);
         }
         var result = Map.<String, Object>of("orderNo", order, "deviceIds", devices);
         accounts.record(userId, "DEVICES_GRANT", null, result, note, key);
@@ -243,11 +246,12 @@ public class RobotDeviceService {
     }
 
     private List<String> deliver(long userId, String order, Product product, int quantity, String purchaseSku) {
-        long slots = usedSlots(userId);
+        SlotUsage slots = slotUsage(userId);
+        boolean canActivate = !product.phone() || slots.phoneAllowed();
         List<String> devices = new ArrayList<>();
         for (int i = 0; i < quantity; i++) {
             var holder = new org.springframework.jdbc.support.GeneratedKeyHolder();
-            String state = slots + i < ACTIVE_SLOTS ? "ACTIVE" : "INVENTORY";
+            String state = canActivate && slots.used() + i < ACTIVE_SLOTS ? "ACTIVE" : "INVENTORY";
             db.update(connection -> {
                 var st = connection.prepareStatement("""
                         INSERT INTO nx_robot_device(user_id,order_no,phone_device,slot_state,daily_usdt,daily_uvt,purchase_sku)
@@ -293,10 +297,10 @@ public class RobotDeviceService {
         var devices = db.query("""
                 SELECT d.id,d.daily_usdt,d.daily_uvt,o.purchase_day
                 FROM nx_robot_device d JOIN nx_robot_order o ON o.order_no=d.order_no
-                WHERE d.user_id=? AND d.slot_state='ACTIVE'
+                WHERE d.user_id=? AND d.slot_state='ACTIVE' AND (d.phone_device=0 OR ?)
                 ORDER BY d.id
                 """, (rs, row) -> new EarningDevice(rs.getLong(1), rs.getBigDecimal(2), rs.getBigDecimal(3),
-                rs.getDate(4).toLocalDate()), userId);
+                rs.getDate(4).toLocalDate()), userId, slotUsage(userId).phoneAllowed());
         BigDecimal usdt = BigDecimal.ZERO;
         BigDecimal uvt = BigDecimal.ZERO;
         BigDecimal referralUsdt = BigDecimal.ZERO;
@@ -389,10 +393,28 @@ public class RobotDeviceService {
     }
 
     long usedSlots(long userId) {
+        return slotUsage(userId).used();
+    }
+
+    SlotUsage slotUsage(long userId) {
+        var now = LocalDateTime.now(clock);
         return db.queryForObject("""
-                SELECT (SELECT COUNT(*) FROM nx_robot_device WHERE user_id=? AND slot_state='ACTIVE')
-                    + (SELECT COUNT(*) FROM nx_robot_trial WHERE user_id=? AND status='ACTIVE' AND expires_at>?)
-                """, Long.class, userId, userId, LocalDateTime.now(clock));
+                SELECT (SELECT COUNT(*) FROM nx_robot_device d WHERE d.user_id=? AND d.slot_state='ACTIVE'
+                        AND (d.phone_device=0 OR phone.allowed)),
+                       EXISTS(SELECT 1 FROM nx_robot_trial WHERE user_id=? AND status='ACTIVE'
+                              AND TIMESTAMPADD(DAY,grace_days,expires_at)>?),
+                       phone.allowed
+                FROM (SELECT NOT EXISTS(
+                    SELECT 1 FROM nx_robot_session WHERE user_id=? AND surface<>'APP' AND revoked=0 AND expires_at>?
+                ) allowed) phone
+                """, (rs, i) -> new SlotUsage(rs.getLong(1), rs.getInt(2), rs.getBoolean(3)),
+                userId, userId, now, userId, now);
+    }
+
+    record SlotUsage(long active, int trials, boolean phoneAllowed) {
+        // A robot order reserves nothing before payment. Balance payment delivers in the same transaction.
+        int reservedOrders() { return 0; }
+        long used() { return active + trials; }
     }
 
     private void requireAccount(long userId) {

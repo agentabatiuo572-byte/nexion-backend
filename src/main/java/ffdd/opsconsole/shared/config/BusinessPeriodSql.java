@@ -31,6 +31,11 @@ public final class BusinessPeriodSql {
         return "DATE_ADD(" + storageExpr + ",INTERVAL " + DELTA_HEAD + track + AT_MID + storageExpr + AT_TAIL + " MINUTE)";
     }
 
+    /** Start of a business DATE expressed as a DATETIME on the configured storage clock. */
+    public static String storageStart(String track, String dateExpr) {
+        return "DATE_SUB(TIMESTAMP(" + dateExpr + "),INTERVAL " + DELTA_HEAD + track + ON_MID + dateExpr + ON_TAIL + " MINUTE)";
+    }
+
     /** The installation's default business calendar until a GLOBAL version takes effect. */
     public static final class Legacy {
         static final String T = BusinessCalendar.LEGACY;

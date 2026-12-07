@@ -91,6 +91,9 @@ public class RobotAppSessionService {
                 """, this::session, user, digest(raw), Timestamp.valueOf(now()));
         if (sessions.isEmpty()) return ApiResult.fail(401, "USER_REFRESH_TOKEN_INVALID");
         Session session = sessions.get(0);
+        if (session.surface() != AppSessionSurface.APP) {
+            releasePhoneSlots(user);
+        }
         String next = refreshSecret();
         db.update("UPDATE nx_robot_session SET refresh_hash=?,expires_at=?,last_active_at=? WHERE session_id=?",
                 digest(next), Timestamp.valueOf(now().plusDays(config.sessionLifetimes().refreshDays())),
@@ -124,7 +127,14 @@ public class RobotAppSessionService {
                 "/api/trial/state", "/api/trial/purchase-options", "/api/trial/eligibility",
                 "/api/app/team/ambassador-applications", "/api/app/team/ambassador-applications/policy",
                 "/api/app/team/ambassador-applications/latest",
+                "/api/app/home/overview", "/api/product/phase", "/api/earnings/release-status",
+                "/api/tasks/assignments", "/api/tasks/v2/assignments", "/api/tasks/receipts",
+                "/api/tasks/v2/settlements", "/api/app/network/device-rank", "/api/app/team/network",
+                "/api/app/team/insights/commissions", "/api/app/team/insights/unilevel",
+                "/api/app/team/insights/leaderboard", "/api/app/team/insights/direct-referral",
+                "/api/app/team/quota", "/api/app/proof",
                 "/api/payout-addresses").contains(path))
+                || ("GET".equals(method) && path.matches("/api/tasks/(?:receipts|v2/settlements)/[^/]+"))
                 || ("GET".equals(method) && path.matches("/api/promotions/[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:/banner/[1-9][0-9]*)?"))
                 || ("GET".equals(method) && path.matches("/api/promotion-rewards/[A-Za-z0-9][A-Za-z0-9._-]{0,63}"))
                 || ("GET".equals(method) && path.matches("/api/app/profile/avatar/image/[1-9][0-9]{0,18}/[a-f0-9]{64}"))
@@ -186,6 +196,7 @@ public class RobotAppSessionService {
             db.update("UPDATE nx_robot_session SET revoked=1 WHERE user_id=? AND revoked=0", account.id());
         } else {
             db.update("UPDATE nx_robot_session SET revoked=1 WHERE user_id=? AND revoked=0 AND surface='APP'", account.id());
+            releasePhoneSlots(account.id());
         }
         String refresh = refreshSecret();
         db.update("""
@@ -196,6 +207,22 @@ public class RobotAppSessionService {
                 session.execution(), session.device(), digest(refresh),
                 Timestamp.valueOf(now().plusDays(config.sessionLifetimes().refreshDays())), Timestamp.valueOf(now()));
         return response(account, session, refresh);
+    }
+
+    private void releasePhoneSlots(long userId) {
+        // Login and refresh already hold the robot account lock. Record exactly the slots being released.
+        db.update("""
+                INSERT INTO nx_robot_operation(user_id,actor,action,before_value,after_value)
+                SELECT user_id,'SYSTEM','PHONE_AUTO_DEACTIVATED',
+                       JSON_OBJECT('slotState','ACTIVE','deviceIds',JSON_ARRAYAGG(id)),
+                       JSON_OBJECT('slotState','INVENTORY','deviceIds',JSON_ARRAYAGG(id))
+                FROM nx_robot_device WHERE user_id=? AND phone_device=1 AND slot_state='ACTIVE'
+                GROUP BY user_id
+                """, userId);
+        db.update("""
+                UPDATE nx_robot_device SET slot_state='INVENTORY'
+                WHERE user_id=? AND phone_device=1 AND slot_state='ACTIVE'
+                """, userId);
     }
 
     private ApiResult<UserLoginResponse> response(Account account, Session session, String refresh) {

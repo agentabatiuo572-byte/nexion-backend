@@ -15,6 +15,8 @@ import ffdd.opsconsole.shared.canonical.StorefrontPurchaseGatePolicy;
 import ffdd.opsconsole.shared.canonical.StorefrontProductReleasePolicy;
 import ffdd.opsconsole.shared.canonical.mapper.CanonicalStateMapper;
 import ffdd.opsconsole.shared.canonical.mapper.HardwareQuotaPurchaseMapper;
+import ffdd.opsconsole.shared.config.BusinessCalendar;
+import ffdd.opsconsole.shared.config.BusinessPeriodSql;
 import ffdd.opsconsole.shared.config.HardwareQuotaPeriod;
 import ffdd.opsconsole.shared.config.StorageTime;
 import ffdd.opsconsole.shared.config.VietnamBusinessPeriod;
@@ -419,23 +421,34 @@ public class RobotOrderService {
         }
     }
 
-    private EligibilityFacts eligibilityFacts(long userId) {
+    EligibilityFacts eligibilityFacts(long userId) {
         var utc = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
         var month = HardwareQuotaPeriod.atUtc(utc);
         int directs = db.queryForObject("SELECT COUNT(*) FROM nx_robot_account WHERE sponsor_id=? AND enabled=1",
                 Integer.class, userId);
         int rank = db.queryForObject("SELECT CAST(SUBSTRING(rank_code,2) AS UNSIGNED) FROM nx_robot_account WHERE id=?",
                 Integer.class, userId);
-        var points = db.queryForMap("""
-                SELECT COALESCE(SUM(v.compute_points),0) AS total_points,
-                    COALESCE(SUM(CASE WHEN o.purchase_day>=DATE(?) AND o.purchase_day<DATE(?) THEN v.compute_points END),0) AS month_points
+        var allPoints = db.queryForObject("""
+                SELECT COALESCE(SUM(v.compute_points),0)
                 FROM nx_robot_sale_volume v
                 JOIN nx_robot_sale_upline u ON u.order_no=v.order_no AND u.layer_no<=7
                 JOIN nx_robot_order o ON o.order_no=v.order_no AND o.status='PAID'
                 WHERE u.beneficiary_id=?
-                """, month.fromOrderStorage(), month.untilOrderStorage(), userId);
-        return new EligibilityFacts(rank, directs, new BigDecimal(points.get("total_points").toString()),
-                new BigDecimal(points.get("month_points").toString()), utc);
+                """, BigDecimal.class, userId);
+        // The original L1 row proves a grant settled with an upline, even if the reward amount was zero.
+        String performanceAt = "COALESCE(p.paid_at," + BusinessPeriodSql.storageStart(BusinessCalendar.GROWTH_TEAM, "o.purchase_day") + ")";
+        var monthlyPoints = db.queryForObject(RobotTeamReadService.ACTIVE_TREE + """
+                SELECT COALESCE(SUM(v.compute_points),0)
+                FROM members m JOIN nx_robot_order o ON o.user_id=m.id AND o.status='PAID'
+                LEFT JOIN nx_robot_purchase p ON p.order_no=o.order_no
+                JOIN nx_robot_sale_volume v ON v.order_no=o.order_no
+                WHERE p.refunded_at IS NULL
+                  AND CASE WHEN o.source='GRANT' THEN EXISTS (
+                      SELECT 1 FROM nx_robot_sale_upline u WHERE u.order_no=o.order_no AND u.layer_no=1
+                  ) ELSE p.paid_at IS NOT NULL END
+                  AND %1$s>=? AND %1$s<?
+                """.formatted(performanceAt), BigDecimal.class, userId, month.fromOrderStorage(), month.untilOrderStorage());
+        return new EligibilityFacts(rank, directs, allPoints, monthlyPoints, utc);
     }
 
     private Product product(Long id, String sku, boolean lock) {
@@ -653,5 +666,5 @@ public class RobotOrderService {
     }
 
     private record Product(long id, String sku, String name, BigDecimal price, String inventory, int stock) {}
-    private record EligibilityFacts(int rank, int directs, BigDecimal allPoints, BigDecimal monthlyPoints, LocalDateTime utc) {}
+    record EligibilityFacts(int rank, int directs, BigDecimal allPoints, BigDecimal monthlyPoints, LocalDateTime utc) {}
 }

@@ -16,6 +16,8 @@ record RobotOperationLog(String action, Object before, Object after) {
             case "PASSWORDS" -> new RobotOperationLog("PASSWORDS_RESET", null,
                     fields(after, "loginPasswordReset", "paymentPinReset"));
             case "PHONE_REASSIGN", "PHONE_AUTO_CHANGED" -> new RobotOperationLog(action, phone(before), phone(after));
+            case "PHONE_AUTO_DEACTIVATED" -> new RobotOperationLog(action,
+                    fields(before, "slotState", "deviceIds"), fields(after, "slotState", "deviceIds"));
             case "STATUS" -> new RobotOperationLog("ENABLED".equals(after.path("status").asText()) ? "ENABLE" : "DISABLE",
                     fields(before, "status"), fields(after, "status"));
             case "BALANCE" -> balance(before, after);
