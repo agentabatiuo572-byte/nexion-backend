@@ -46,6 +46,10 @@ public class BinarySettlementPolicyProvider {
         return lockPolicy(false);
     }
 
+    public BinarySettlementPolicy lockRobotPolicy() {
+        return lockPolicy(false);
+    }
+
     private BinarySettlementPolicy lockPolicy(boolean checkCurrentCoverage) {
         BigDecimal threshold;
         try {
@@ -95,7 +99,7 @@ public class BinarySettlementPolicyProvider {
                 coverage == null ? null : coverage.redlinePct());
     }
 
-    BigDecimal platformCapPctForUpdate() {
+    public BigDecimal platformCapPctForUpdate() {
         BigDecimal cap = parsePlatformCapPct(configFacade.activeValueForUpdate(PLATFORM_CAP_PCT_KEY)
                 .orElse(DEFAULT_PLATFORM_CAP_PCT));
         if (cap == null) throw new PolicyBlocked("F3_PLATFORM_CAP_PCT_INVALID");

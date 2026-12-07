@@ -1,5 +1,11 @@
 package ffdd.opsconsole.shared.canonical;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+import ffdd.opsconsole.user.application.RobotOrderService;
+import ffdd.opsconsole.user.application.RobotDeviceService;
+import ffdd.opsconsole.user.application.RobotTrialService;
+import org.springframework.beans.factory.annotation.Autowired;
+
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
@@ -29,14 +35,35 @@ import org.springframework.security.access.prepost.PreAuthorize;
 public class AppCanonicalBoundaryController {
     private final AppCanonicalBoundaryService service;
     private final AppTrialLifecycleService trialLifecycleService;
+    private RobotTrialService robotTrials;
     private final H3WeeklyParticipationObservationService h3WeeklyParticipationObservationService;
     private final AppBundleOrderService bundleOrderService;
     private final CommerceSandboxTrialService sandboxTrialService;
     private final FundsSandboxProfileGuard profileGuard;
+    private RobotOrderService robotOrders;
+    private RobotDeviceService robotDevices;
+
+    @Autowired(required = false)
+    void setRobotTrials(RobotTrialService robotTrials) {
+        this.robotTrials = robotTrials;
+    }
+
+    @Autowired(required = false)
+    void setRobotOrders(RobotOrderService robotOrders) {
+        this.robotOrders = robotOrders;
+    }
+
+    @Autowired(required = false)
+    void setRobotDevices(RobotDeviceService robotDevices) {
+        this.robotDevices = robotDevices;
+    }
 
     @GetMapping("/api/store/purchase-eligibility")
     public ApiResult<Map<String, Object>> purchaseEligibility(
             @RequestParam String productNo, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(robotOrders.eligibility(Long.parseLong(authentication.getName()), productNo));
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.purchaseEligibility(userId, productNo);
     }
@@ -51,6 +78,9 @@ public class AppCanonicalBoundaryController {
     @GetMapping("/api/trial/eligibility")
     public ApiResult<Map<String, Object>> trialEligibility(
             @RequestParam(required = false) String clientStatus, Authentication authentication) {
+        if (ffdd.opsconsole.auth.application.RobotAppSessionService.isRobot(authentication)) {
+            return robotTrials.state(Long.parseLong(authentication.getName()));
+        }
         Long userId = userId(authentication);
         if (userId == null) return forbidden();
         ApiResult<Map<String, Object>> result = trialLifecycleService.state(userId);
@@ -142,6 +172,11 @@ public class AppCanonicalBoundaryController {
             @RequestParam(name = "_devFastForwardAll", defaultValue = "false") boolean fastForwardAll,
             @RequestParam(name = "_devBumpEarningsTotal", required = false) BigDecimal bumpedEarningsTotal,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            if (seedLegacyDevice || fastForwardAll || bumpedEarningsTotal != null) return ApiResult.fail(403, "DEV_SEED_STATE_REJECTED");
+            String session = (String) ((Map<?, ?>) authentication.getDetails()).get("sessionId");
+            return ApiResult.ok(robotDevices.appFleet(Long.parseLong(authentication.getName()), session));
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden()
                 : service.deviceEarnings(userId, seedLegacyDevice, fastForwardAll, bumpedEarningsTotal);
@@ -172,6 +207,9 @@ public class AppCanonicalBoundaryController {
             @RequestBody OrderCreateRequest request,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return robotOrders.create(Long.parseLong(authentication.getName()), request, idempotencyKey);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden()
                 : service.createOrder(userId, request.orderNo(), request.productId(), request.productNo(),
@@ -184,6 +222,9 @@ public class AppCanonicalBoundaryController {
     public ApiResult<Map<String, Object>> orderCreateCommand(
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return robotOrders.readCreate(Long.parseLong(authentication.getName()), idempotencyKey);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.orderCreateCommand(userId, idempotencyKey);
     }
@@ -194,6 +235,9 @@ public class AppCanonicalBoundaryController {
             @RequestBody BundleOrderCreateRequest request,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return robotOrders.createBundle(Long.parseLong(authentication.getName()), request, idempotencyKey);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : bundleOrderService.create(
                 userId,
@@ -215,6 +259,9 @@ public class AppCanonicalBoundaryController {
             @RequestParam(required = false) String beforeOrderNo,
             @RequestParam(required = false) Integer pageSize,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(robotOrders.list(Long.parseLong(authentication.getName()), beforeOrderNo, pageSize));
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.orders(userId, beforeOrderNo, pageSize);
     }

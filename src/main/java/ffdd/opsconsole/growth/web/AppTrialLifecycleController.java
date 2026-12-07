@@ -1,6 +1,9 @@
 package ffdd.opsconsole.growth.web;
 
 import ffdd.opsconsole.growth.application.AppTrialLifecycleService;
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+import ffdd.opsconsole.user.application.RobotTrialService;
+import org.springframework.beans.factory.annotation.Autowired;
 import ffdd.opsconsole.shared.api.ApiResult;
 import java.math.BigDecimal;
 import java.util.Map;
@@ -20,10 +23,17 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class AppTrialLifecycleController {
     private final AppTrialLifecycleService service;
+    private RobotTrialService robots;
+
+    @Autowired(required = false)
+    void setRobotTrials(RobotTrialService robotTrials) {
+        this.robots = robotTrials;
+    }
 
     @GetMapping("/state")
     public ApiResult<Map<String, Object>> state(Authentication authentication) {
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication)) return robots.state(Long.parseLong(authentication.getName()));
         return userId == null ? forbidden() : service.state(userId);
     }
 
@@ -32,12 +42,16 @@ public class AppTrialLifecycleController {
                                                    @RequestParam(name = "commandKey", required = false) String commandKey,
                                                    Authentication authentication) {
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return robots.command(Long.parseLong(authentication.getName()), kind, commandKey);
+        }
         return userId == null ? forbidden() : service.command(userId, kind, commandKey);
     }
 
     @GetMapping("/purchase-options")
     public ApiResult<Map<String, Object>> purchaseOptions(Authentication authentication) {
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication)) return robots.options(Long.parseLong(authentication.getName()));
         return userId == null ? forbidden() : service.purchaseOptions(userId);
     }
 
@@ -48,6 +62,10 @@ public class AppTrialLifecycleController {
             Authentication authentication) {
         Long userId = userId(authentication);
         StartRequest body = request == null ? new StartRequest(null, null, null, null) : request;
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return robots.start(Long.parseLong(authentication.getName()), body.trialProductId(),
+                    body.deviceName(), body.trialTermsVersion(), idempotencyKey);
+        }
         return userId == null ? forbidden()
                 : service.withProductImage(service.start(userId, body.paymentMethodId(), body.deviceName(),
                         body.trialProductId(), body.trialTermsVersion(), idempotencyKey));
@@ -60,6 +78,9 @@ public class AppTrialLifecycleController {
             Authentication authentication) {
         Long userId = userId(authentication);
         CancelRequest body = request == null ? new CancelRequest(null, null) : request;
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return robots.cancel(Long.parseLong(authentication.getName()), body.claimNo(), body.reason(), idempotencyKey);
+        }
         return userId == null ? forbidden()
                 : service.withProductImage(service.cancel(userId, body.reason(), body.claimNo(), idempotencyKey));
     }
@@ -86,6 +107,12 @@ public class AppTrialLifecycleController {
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication) && request != null) {
+            return robots.convert(Long.parseLong(authentication.getName()), request.productNo(),
+                    request.expectedAmountUsdt(), request.quoteVersion(), idempotencyKey,
+                    new ffdd.opsconsole.auth.facade.PaymentAuthorizationFacade.Authorization(
+                            request.paymentPassword(), request.credentialVersion(), request.attemptNo()));
+        }
         return userId == null ? forbidden()
                 : service.convert(userId,
                         request == null ? null : request.productNo(),

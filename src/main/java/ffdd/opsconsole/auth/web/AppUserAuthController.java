@@ -9,6 +9,7 @@ import ffdd.opsconsole.auth.application.AppUserRegistrationService;
 import ffdd.opsconsole.auth.application.AppUserRefreshCookieService;
 import ffdd.opsconsole.auth.application.AppUserPasswordResetService;
 import ffdd.opsconsole.auth.application.AppUserOAuthService;
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
 import ffdd.opsconsole.auth.dto.UserLoginRequest;
 import ffdd.opsconsole.auth.dto.UserLoginResponse;
 import ffdd.opsconsole.auth.dto.UserOAuthExchangeRequest;
@@ -33,6 +34,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.security.core.Authentication;
+import org.springframework.beans.factory.annotation.Autowired;
 
 @RestController
 @RequestMapping("/auth/users")
@@ -43,6 +45,12 @@ public class AppUserAuthController {
     private final AppUserPasswordResetService passwordResetService;
     private final AppUserOAuthService oauthService;
     private final AppUserRefreshCookieService refreshCookieService;
+    private RobotAppSessionService robotSessions;
+
+    @Autowired(required = false)
+    void setRobotSessions(RobotAppSessionService robotSessions) {
+        this.robotSessions = robotSessions;
+    }
 
     @PostMapping("/register/otp/send")
     public ApiResult<UserRegistrationOtpResponse> sendRegistrationOtp(
@@ -73,6 +81,10 @@ public class AppUserAuthController {
             @RequestBody(required = false) UserLoginRequest request,
             HttpServletRequest servletRequest,
             HttpServletResponse servletResponse) {
+        if (robotSessions != null && request != null && robotSessions.handlesPhone(request.countryCode(), request.phone())) {
+            var login = context(servletRequest, "PASSWORD", request.countryCode() + ":" + request.phone(), request.deviceName());
+            return refreshCookieService.issue(robotSessions.passwordLogin(request, login), servletRequest, servletResponse);
+        }
         return refreshCookieService.issue(authService.login(request, servletRequest.getRemoteAddr(), context(servletRequest, "PASSWORD", request == null ? null : request.countryCode() + ":" + request.phone(), request == null ? null : request.deviceName())),
                 servletRequest, servletResponse);
     }
@@ -92,6 +104,9 @@ public class AppUserAuthController {
     public ApiResult<UserOtpLoginChallengeResponse> beginOtpLogin(
             @RequestBody(required = false) UserOtpLoginRequest request,
             HttpServletRequest servletRequest) {
+        if (robotSessions != null && request != null && robotSessions.handlesPhone(request.countryCode(), request.phone())) {
+            return ApiResult.fail(503, "USER_OTP_DELIVERY_FAILED");
+        }
         return authService.beginOtpLogin(request, servletRequest.getRemoteAddr());
     }
 
@@ -100,6 +115,7 @@ public class AppUserAuthController {
             @RequestBody(required = false) UserOtpLoginVerifyRequest request,
             HttpServletRequest servletRequest,
             HttpServletResponse servletResponse) {
+        if (request != null) rejectRobotPhone(request.countryCode(), request.phone());
         return refreshCookieService.issue(
                 authService.completeOtpLogin(request, servletRequest.getRemoteAddr(), context(servletRequest, "OTP", request == null ? null : request.challengeNo(), request == null ? null : request.deviceName())),
                 servletRequest, servletResponse);
@@ -109,6 +125,7 @@ public class AppUserAuthController {
     public ApiResult<UserOtpLoginChallengeResponse> sendPasswordResetOtp(
             @RequestBody(required = false) UserOtpLoginRequest request,
             HttpServletRequest servletRequest) {
+        if (request != null) rejectRobotPhone(request.countryCode(), request.phone());
         return passwordResetService.send(request, servletRequest.getRemoteAddr());
     }
 
@@ -116,12 +133,14 @@ public class AppUserAuthController {
     public ApiResult<Map<String, Object>> completePasswordResetOtp(
             @RequestBody(required = false) UserPasswordResetOtpCompleteRequest request,
             HttpServletRequest servletRequest) {
+        if (request != null) rejectRobotPhone(request.countryCode(), request.phone());
         return passwordResetService.complete(request, servletRequest.getRemoteAddr());
     }
 
     @PostMapping("/password-reset/otp/verify")
     public ApiResult<Map<String, Object>> verifyPasswordResetOtp(
             @RequestBody(required = false) UserOtpLoginVerifyRequest request) {
+        if (request != null) rejectRobotPhone(request.countryCode(), request.phone());
         return passwordResetService.verify(request);
     }
 
@@ -141,10 +160,11 @@ public class AppUserAuthController {
             HttpServletRequest servletRequest,
             HttpServletResponse servletResponse) {
         try {
-            ApiResult<UserLoginResponse> result = authService.refresh(
-                    refreshCookieService.resolve(request, servletRequest),
-                    servletRequest.getHeader(AppUserRefreshCookieService.ROTATION_KEY_HEADER),
-                    refreshCookieService.cookieMode(servletRequest));
+            UserRefreshRequest refresh = refreshCookieService.resolve(request, servletRequest);
+            ApiResult<UserLoginResponse> result = robotSessions != null && robotSessions.handlesRefresh(refresh)
+                    ? robotSessions.refresh(refresh)
+                    : authService.refresh(refresh, servletRequest.getHeader(AppUserRefreshCookieService.ROTATION_KEY_HEADER),
+                            refreshCookieService.cookieMode(servletRequest));
             if (result.getCode() != 0 && refreshCookieService.cookieMode(servletRequest)) {
                 if ("USER_REFRESH_ROTATION_SUPERSEDED".equals(result.getMessage())) {
                     return result;
@@ -167,7 +187,9 @@ public class AppUserAuthController {
             HttpServletRequest servletRequest,
             HttpServletResponse servletResponse) {
         try {
-            return authService.logout(refreshCookieService.resolve(request, servletRequest));
+            UserRefreshRequest refresh = refreshCookieService.resolve(request, servletRequest);
+            return robotSessions != null && robotSessions.handlesRefresh(refresh)
+                    ? robotSessions.logout(refresh) : authService.logout(refresh);
         } finally {
             refreshCookieService.clear(servletResponse);
         }
@@ -211,5 +233,11 @@ public class AppUserAuthController {
     private AppSessionSurface surface(HttpServletRequest request) {
         return AppSessionSurface.from(refreshCookieService.cookieMode(request),
                 request.getHeader(AppSessionSurface.APP_HEADER));
+    }
+
+    private void rejectRobotPhone(String country, String phone) {
+        if (robotSessions != null && robotSessions.handlesPhone(country, phone)) {
+            throw new BizException(503, "USER_OTP_DELIVERY_FAILED");
+        }
     }
 }

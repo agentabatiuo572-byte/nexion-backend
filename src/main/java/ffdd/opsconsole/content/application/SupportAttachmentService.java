@@ -128,7 +128,7 @@ public class SupportAttachmentService {
         var auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth == null || !auth.isAuthenticated()) throw new BizException(401, "LOGIN_REQUIRED");
         if (!(auth.getDetails() instanceof Map<?, ?> details) || !type.equals(details.get("subjectType"))
-                || !("ADMIN".equals(type) || "USER".equals(type)))
+                || !Set.of("ADMIN", "USER", "ROBOT").contains(type))
             throw new BizException(403, "SUPPORT_SUBJECT_REQUIRED");
         Long id = ownership.actorId();
         positiveId(id);

@@ -352,6 +352,19 @@ public class UnilevelCommissionService {
      * callers pass a synthetic rank per layer and a neutral influence score.
      */
     public PreviewBudget previewBudget(BigDecimal subtotal, List<Integer> memberRanks, boolean splitFirstLayer) {
+        return previewBudget(subtotal, memberRanks, splitFirstLayer, null);
+    }
+
+    public PreviewBudget previewRobotBudget(BigDecimal subtotal, List<Integer> ranks, List<BigDecimal> robotVolume) {
+        return previewBudget(subtotal, ranks, false, robotVolume);
+    }
+
+    public int robotCoolingDays() {
+        return resolveCoolingDays(false);
+    }
+
+    private PreviewBudget previewBudget(BigDecimal subtotal, List<Integer> memberRanks, boolean splitFirstLayer,
+                                        List<BigDecimal> volumeByLayer) {
         if (subtotal == null || subtotal.signum() < 0 || subtotal.stripTrailingZeros().scale() > 6
                 || subtotal.precision() - subtotal.scale() > 12) {
             return new PreviewBudget(false, "UNILEVEL_ORDER_AMOUNT_INVALID", List.of());
@@ -386,7 +399,12 @@ public class UnilevelCommissionService {
                         ? (memberRank == null ? ZERO : purchaseRankPct(rankRates, "V" + memberRank, layer))
                         : rates.get("L" + layer);
                 BigDecimal coefficient = nexRates.get("L" + layer);
-                BigDecimal original = subtotal.multiply(pct).divide(HUNDRED, 6, RoundingMode.HALF_UP)
+                BigDecimal original = subtotal.multiply(pct).divide(HUNDRED, 6, RoundingMode.HALF_UP);
+                if (volumeByLayer != null && layer > 1 && layer <= volumeByLayer.size() && memberRank != null) {
+                    original = original.multiply(influenceScore(volumeByLayer.get(layer - 1), false))
+                            .setScale(6, RoundingMode.HALF_UP);
+                }
+                original = original
                         .multiply(promo).setScale(6, RoundingMode.HALF_UP);
                 BigDecimal budget = reason.isEmpty()
                         ? original.min(cap.subtract(allocated).max(ZERO)).setScale(6, RoundingMode.DOWN)
@@ -491,7 +509,10 @@ public class UnilevelCommissionService {
         return resolveInfluenceScore(userId,false);
     }
     private BigDecimal resolveInfluenceScore(Long userId,boolean currentRead) {
-        BigDecimal volume = teamCommissionMapper.monthlyNetworkVolume(userId);
+        return influenceScore(teamCommissionMapper.monthlyNetworkVolume(userId), currentRead);
+    }
+
+    private BigDecimal influenceScore(BigDecimal volume, boolean currentRead) {
         double clampMin = parseInfluenceClamp(CONFIG_KEY_INFLUENCE_CLAMP_MIN, DEFAULT_INFLUENCE_CLAMP_MIN,currentRead);
         double clampMax = parseInfluenceClamp(CONFIG_KEY_INFLUENCE_CLAMP_MAX, DEFAULT_INFLUENCE_CLAMP_MAX,currentRead);
         if (volume == null || volume.signum() <= 0) {

@@ -45,14 +45,28 @@ public final class HardwareQuotaPurchaseGuard {
                 HardwareQuotaPeriod.atUtc(occurredAtUtc), quantity, mapper::findHardwarePurchaseUsage);
     }
 
+    public static void checkRobot(HardwareQuotaPurchaseMapper mapper, String productNo, long quantity,
+                                  LocalDateTime occurredAtUtc, HardwareQuotaPurchaseMapper.Facts facts, boolean lock) {
+        validate(lock ? mapper.lockHardwarePurchaseTiers(productNo) : mapper.findHardwarePurchaseTiers(productNo),
+                HardwareQuotaPeriod.atUtc(occurredAtUtc), quantity,
+                lock ? mapper::lockHardwarePurchaseUsage : mapper::findHardwarePurchaseUsage, () -> facts);
+    }
+
     private static void validate(HardwareQuotaPurchaseMapper mapper, Long userId,
                                  List<HardwareQuotaPurchaseMapper.Tier> tiers, HardwareQuotaPeriod month,
                                  long quantity, UsageReader readUsage) {
+        validate(tiers, month, quantity, readUsage,
+                () -> mapper.hardwarePurchaseFacts(userId, month.fromOrderStorage(), month.untilOrderStorage()));
+    }
+
+    private static void validate(List<HardwareQuotaPurchaseMapper.Tier> tiers, HardwareQuotaPeriod month,
+                                 long quantity, UsageReader readUsage,
+                                 java.util.function.Supplier<HardwareQuotaPurchaseMapper.Facts> readFacts) {
         if (tiers == null || quantity <= 0) throw new BizException(503, "ORDER_MONTHLY_QUOTA_UNAVAILABLE");
         boolean needsFacts = tiers.stream().anyMatch(tier -> tier != null
                 && ((tier.directRefs() != null && tier.directRefs() > 0)
                 || (tier.monthComputePoints() != null && tier.monthComputePoints().signum() > 0)));
-        var facts = needsFacts ? mapper.hardwarePurchaseFacts(userId, month.fromOrderStorage(), month.untilOrderStorage()) : null;
+        var facts = needsFacts ? readFacts.get() : null;
         if (needsFacts && facts == null) throw new BizException(503, "ORDER_MONTHLY_QUOTA_UNAVAILABLE");
         for (var tier : tiers) {
             if (tier == null || tier.id() == null || tier.monthlyQuota() == null || tier.monthlyQuota() < 0) {

@@ -20,6 +20,7 @@ public class SupportPerformanceQueriesController {
     private final SupportPerformanceReadService performance;
     private final SupportLeaderboardService leaderboard;
     private final SupportWorkbenchService workbench;
+    private final org.springframework.beans.factory.ObjectProvider<ffdd.opsconsole.content.application.RobotSupportService> robotSupport;
 
     @GetMapping(value = "/analytics", params = "metricVersion")
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
@@ -41,6 +42,10 @@ public class SupportPerformanceQueriesController {
     public ApiResult<Map<String, Object>> customer(@PathVariable long customerId,
             @RequestParam MultiValueMap<String, String> parameters) {
         guard.requireOpsWriteAllowed();
+        var robots = robotSupport.getIfAvailable();
+        if (robots != null && customerId >= ffdd.opsconsole.user.application.UserIds.FIRST_ROBOT_ID) {
+            return ApiResult.ok(robots.customerDetail(customerId));
+        }
         return ApiResult.ok(performance.customer(customerId, parameters, () -> workbench.detail(customerId)));
     }
 }

@@ -1,5 +1,8 @@
 package ffdd.opsconsole.growth.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+import ffdd.opsconsole.user.application.RobotVoucherService;
+
 import ffdd.opsconsole.growth.application.AppGrowthEngagementService;
 import ffdd.opsconsole.growth.application.AppGrowthWheelService;
 import ffdd.opsconsole.growth.application.AppReferralRewardService;
@@ -68,6 +71,7 @@ public class AppGrowthEngagementController {
 
     @GetMapping("/api/vouchers")
     public ApiResult<Map<String, Object>> voucherState(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) return robotVouchers.state(Long.parseLong(authentication.getName()));
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.voucherState(userId);
     }
@@ -76,6 +80,7 @@ public class AppGrowthEngagementController {
     public ApiResult<Map<String, Object>> voucherPopupSeen(
             @PathVariable String voucherId,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) return robotVouchers.popupSeen(Long.parseLong(authentication.getName()), voucherId);
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.markVoucherPopupSeen(userId, voucherId);
     }
@@ -191,8 +196,18 @@ public class AppGrowthEngagementController {
             Authentication authentication) {
         Long userId = userId(authentication);
         String surface = request == null ? null : request.surface();
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return robotVouchers.claim(Long.parseLong(authentication.getName()), voucherId, surface, idempotencyKey);
+        }
         return userId == null ? forbidden()
                 : service.claimVoucher(userId, voucherId, surface, idempotencyKey);
+    }
+
+    private RobotVoucherService robotVouchers;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setRobotVouchers(RobotVoucherService robotVouchers) {
+        this.robotVouchers = robotVouchers;
     }
 
     private Long userId(Authentication authentication) {

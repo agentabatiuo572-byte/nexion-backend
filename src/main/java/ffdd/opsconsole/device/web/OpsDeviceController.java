@@ -74,6 +74,8 @@ public class OpsDeviceController {
     private final OpsDeviceService deviceService;
     @Autowired
     private PendingApprovalProjection pendingApprovals;
+    @Autowired(required = false)
+    private ffdd.opsconsole.user.application.RobotOpsReadService robotReads;
 
     @GetMapping("/overview")
     @PreAuthorize("hasAuthority('device_e5_read')")
@@ -84,6 +86,21 @@ public class OpsDeviceController {
     @GetMapping
     @PreAuthorize("hasAuthority('device_e5_read')")
     @CustomerPhoneView(value = "records.*:userId", search = CustomerPhoneView.Search.CUSTOMER)
+    public ApiResult<PageResult<Object>> devices(DeviceOpsQueryRequest request,
+            @RequestParam(defaultValue = "false") boolean includeRobots) {
+        var result = devices(request);
+        if (result.getCode() != 0) return ApiResult.fail(result.getCode(), result.getMessage());
+        var real = result.getData();
+        var projected = new PageResult<>(real.getTotal(), real.getPageNum(), real.getPageSize(),
+                real.getRecords().stream().<Object>map(DeviceWithRobotFlag::new).toList());
+        return ApiResult.ok(includeRobots && robotReads != null ? robotReads.devices(projected, request) : projected);
+    }
+
+    public record DeviceWithRobotFlag(@JsonUnwrapped StoreDeviceView device) {
+        @com.fasterxml.jackson.annotation.JsonProperty("robot")
+        public boolean robot() { return false; }
+    }
+
     public ApiResult<PageResult<StoreDeviceView>> devices(DeviceOpsQueryRequest request) {
         return deviceService.devices(request);
     }
@@ -304,13 +321,21 @@ public class OpsDeviceController {
     @GetMapping("/orders")
     @PreAuthorize("hasAuthority('device_e4_read')")
     @CustomerPhoneView(value = "records.*:userNo", search = CustomerPhoneView.Search.CUSTOMER)
-    public ApiResult<PageResult<PendingOrderView>> orders(DeviceOrderQueryRequest request,
+    public ApiResult<PageResult<Object>> orders(DeviceOrderQueryRequest request,
             @RequestParam(required = false) Long userId,
             @RequestParam(required = false) String createdFrom,
             @RequestParam(required = false) String createdTo,
-            @RequestParam(required = false) String supportAdminId) {
-        return withPendingOrderApprovals(deviceService.ordersWithCustomers(
+            @RequestParam(required = false) String supportAdminId,
+            @RequestParam(defaultValue = "false") boolean includeRobots) {
+        var result = withPendingOrderApprovals(deviceService.ordersWithCustomers(
                 request, userId, createdFrom, createdTo, supportAdminId));
+        if (result.getCode() != 0) return ApiResult.fail(result.getCode(), result.getMessage());
+        var real = result.getData();
+        var projected = new PageResult<>(real.getTotal(), real.getPageNum(), real.getPageSize(),
+                real.getRecords().stream().<Object>map(row -> row).toList());
+        return ApiResult.ok(includeRobots && robotReads != null
+                ? robotReads.orders(projected, request, userId, createdFrom, createdTo, supportAdminId)
+                : projected);
     }
 
     ApiResult<PageResult<PendingOrderView>> orders(DeviceOrderQueryRequest request) {
@@ -331,8 +356,12 @@ public class OpsDeviceController {
     @GetMapping("/orders/{orderNo}")
     @PreAuthorize("hasAuthority('device_e4_read')")
     @CustomerPhoneView({":userId", "order:userNo"})
-    public ApiResult<PendingOrderDetailView> order(@PathVariable String orderNo) {
+    public ApiResult<?> order(@PathVariable String orderNo) {
         var result = deviceService.orderWithCustomer(orderNo);
+        if (result.getCode() == 404 && robotReads != null) {
+            var robot = robotReads.order(orderNo);
+            if (robot != null) return ApiResult.ok(robot);
+        }
         if (result.getCode() != 0) return ApiResult.fail(result.getCode(), result.getMessage());
         var detail = result.getData();
         String targetId = detail.order().orderNo();
@@ -340,9 +369,15 @@ public class OpsDeviceController {
         return ApiResult.ok(new PendingOrderDetailView(detail, approval));
     }
 
-    public record PendingOrderView(@JsonUnwrapped DeviceOrderView order, PendingApproval pendingApproval) {}
+    public record PendingOrderView(@JsonUnwrapped DeviceOrderView order, PendingApproval pendingApproval) {
+        @com.fasterxml.jackson.annotation.JsonProperty("robot")
+        public boolean robot() { return false; }
+    }
 
-    public record PendingOrderDetailView(@JsonUnwrapped DeviceOrderDetailView detail, PendingApproval pendingApproval) {}
+    public record PendingOrderDetailView(@JsonUnwrapped DeviceOrderDetailView detail, PendingApproval pendingApproval) {
+        @com.fasterxml.jackson.annotation.JsonProperty("robot")
+        public boolean robot() { return false; }
+    }
 
     @PatchMapping("/orders/{orderNo}/refund")
     @PreAuthorize("hasAuthority('device_e4_order_refund')")

@@ -26,6 +26,8 @@ public class OpsSupportCommandController {
     private final SupportBulkService bulk;
     private final ffdd.opsconsole.content.mapper.ConversationTimeoutPolicyMapper timeoutPolicy;
     @org.springframework.beans.factory.annotation.Autowired private ffdd.opsconsole.content.application.SupportInviteCodeService invites;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ffdd.opsconsole.content.application.RobotSupportService robotSupport;
     private static final List<String> SCOPES=List.of("SUPPORT_TRANSFER","SUPPORT_LEGACY_TRANSFER","SUPPORT_LEGACY_SINGLE","SUPPORT_RULES","SUPPORT_RANDOM",
             "SUPPORT_WELCOME","M3_SESSION_END","M3_MAINTENANCE","M3_CONVERSATION_INITIATE","M3_CONVERSATION_REPLY","M3_CONVERSATION_STATUS","M3_CONVERSATION_ARCHIVE",
             "M3_CONVERSATION_ARCHIVE_BATCH","M3_CONVERSATION_TO_TICKET","M3_CUSTOMER_TAG_ADD","M3_CUSTOMER_TAG_REMOVE",
@@ -50,6 +52,10 @@ public class OpsSupportCommandController {
             scopes.add("M3_CONVERSATION_TIMEOUT_POLICY");
         var found=records.selectSupportCommand(scopes,key.trim());
         if(found.isEmpty()) {
+            if (robotSupport != null && key.trim().length() >= 8 && SupportOwnershipService.hasAuthority("service_m3_read")) {
+                var result = robotSupport.command(actor, key.trim(), true);
+                if (result != null) return ApiResult.ok(result);
+            }
             if(!supportRead || key.trim().length()<8) throw new BizException(404,"SUPPORT_COMMAND_NOT_FOUND");
             var restored=bulk.recover(key);
             if("SUCCEEDED".equals(restored.get("status"))) return ApiResult.ok(restored);

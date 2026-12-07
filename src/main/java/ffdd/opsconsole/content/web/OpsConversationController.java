@@ -60,6 +60,7 @@ public class OpsConversationController {
     static final String CHANGE_REJECTION_TYPE = "M3_CONVERSATION_CHANGE_REJECTED";
 
     private final OpsConversationService conversationService;
+    private final org.springframework.beans.factory.ObjectProvider<ffdd.opsconsole.content.application.RobotSupportService> robotSupport;
     private final ffdd.opsconsole.content.application.SupportSessionService sessions;
     private final ffdd.opsconsole.content.application.SupportOwnershipService ownership;
     private final ProductionSupportPathGuard productionPathGuard;
@@ -287,12 +288,18 @@ public class OpsConversationController {
             @RequestParam(required=false) Long pageNum,@RequestParam(required=false) Long pageSize,@RequestParam(required=false) Boolean archived,
             @RequestParam(required=false) ffdd.opsconsole.content.domain.SupportGroupFacts.ReadMode readMode,@RequestParam(required=false) Long groupId) {
         var page=conversations(new ConversationQueryRequest(status,type,ownerAgentId,userId,keyword,unreadOnly,pageNum,pageSize,archived,readMode,groupId)).getData();
-        var holders=sessions.holders(page.getRecords().stream().map(ContentConversationView::userId).filter(java.util.Objects::nonNull).distinct().toList());
+        var holders=sessions.holders(page.getRecords().stream().filter(row -> !row.robot()).map(ContentConversationView::userId).filter(java.util.Objects::nonNull).distinct().toList());
         return ApiResult.ok(new PageResult<>(page.getTotal(),page.getPageNum(),page.getPageSize(),page.getRecords().stream()
                 .map(row->new InboxRow(row,holders.get(row.userId()))).toList()));
     }
     public ApiResult<PageResult<ContentConversationView>> conversations(ConversationQueryRequest request) {
-        return conversationService.conversations(request);
+        var result = conversationService.conversations(request);
+        var robots = robotSupport.getIfAvailable();
+        if (robots == null || result.getData() == null || request == null) return result;
+        return ApiResult.ok(robots.inbox(request, result.getData(), p -> conversationService.conversations(
+                new ConversationQueryRequest(request.status(), request.type(), request.ownerAgentId(), request.userId(),
+                request.keyword(), request.unreadOnly(), p, result.getData().getPageSize(), request.archived(),
+                request.readMode(), request.groupId())).getData()));
     }
 
     // 主动发起会话 — M3 即时会话台 写
@@ -323,6 +330,9 @@ public class OpsConversationController {
     @GetMapping("/{conversationNo}")
     public ApiResult<ContentConversationDetail> detail(@PathVariable String conversationNo,
             @RequestParam(defaultValue="true") boolean includeCustomerProfile) {
+        if (ffdd.opsconsole.content.application.RobotSupportService.robotConversation(conversationNo)) {
+            return ApiResult.ok(requireRobotSupport().adminDetail(conversationNo, includeCustomerProfile));
+        }
         return conversationService.detail(conversationNo,includeCustomerProfile);
     }
 
@@ -364,6 +374,10 @@ public class OpsConversationController {
             @PathVariable String conversationNo,
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody ConversationReplyRequest request,jakarta.servlet.http.HttpServletResponse response) {
+        if (ffdd.opsconsole.content.application.RobotSupportService.robotConversation(conversationNo)) {
+            var reply = requireRobotSupport().reply(conversationNo, idempotencyKey, request);
+            return ApiResult.ok(new SendResult(reply.result().getData(), reply.sentMessage()));
+        }
         return sendCommand(ownership.conversationCustomer(conversationNo),"M3_CONVERSATION_REPLY", idempotencyKey, requestHash(conversationNo, String.valueOf(request)),
                 request==null?null:request.clientMessageId(),response, () -> {
             OpsConversationService.MessageCommandResult command = conversationService.replyWithMessageId(conversationNo, idempotencyKey, request);
@@ -453,6 +467,9 @@ public class OpsConversationController {
             @PathVariable String conversationNo,
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody CustomerTagRequest request) {
+        if (ffdd.opsconsole.content.application.RobotSupportService.robotConversation(conversationNo)) {
+            return ApiResult.ok(requireRobotSupport().tag(conversationNo, request == null ? null : request.tag(), true));
+        }
         return executeConversationChange("M3_CUSTOMER_TAG_ADD", conversationNo, idempotencyKey, requestHash(conversationNo, String.valueOf(request)), () -> conversationService.addCustomTag(conversationNo, idempotencyKey, request));
     }
 
@@ -463,6 +480,9 @@ public class OpsConversationController {
             @PathVariable String conversationNo,
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody CustomerTagRequest request) {
+        if (ffdd.opsconsole.content.application.RobotSupportService.robotConversation(conversationNo)) {
+            return ApiResult.ok(requireRobotSupport().tag(conversationNo, request == null ? null : request.tag(), false));
+        }
         return executeConversationChange("M3_CUSTOMER_TAG_REMOVE", conversationNo, idempotencyKey, requestHash(conversationNo, String.valueOf(request)), () -> conversationService.removeCustomTag(conversationNo, idempotencyKey, request));
     }
 
@@ -473,6 +493,9 @@ public class OpsConversationController {
             @PathVariable String conversationNo,
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody CustomerNoteRequest request) {
+        if (ffdd.opsconsole.content.application.RobotSupportService.robotConversation(conversationNo)) {
+            return ApiResult.ok(requireRobotSupport().addNote(conversationNo, request == null ? null : request.text(), idempotencyKey));
+        }
         return executeConversationChange("M3_CUSTOMER_NOTE_ADD", conversationNo, idempotencyKey, requestHash(conversationNo, String.valueOf(request)), () -> conversationService.addNote(conversationNo, idempotencyKey, request));
     }
 
@@ -484,7 +507,17 @@ public class OpsConversationController {
             @PathVariable Long noteId,
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody CustomerNoteRemoveRequest request) {
+        if (ffdd.opsconsole.content.application.RobotSupportService.robotConversation(conversationNo)) {
+            requireRobotSupport().removeNote(conversationNo, noteId);
+            return ApiResult.ok(null);
+        }
         return executeConversationChange("M3_CUSTOMER_NOTE_REMOVE", conversationNo, idempotencyKey, requestHash(conversationNo, String.valueOf(noteId), String.valueOf(request)), () -> conversationService.removeNote(conversationNo, noteId, idempotencyKey, request));
+    }
+
+    private ffdd.opsconsole.content.application.RobotSupportService requireRobotSupport() {
+        var robots = robotSupport.getIfAvailable();
+        if (robots == null) throw new ffdd.opsconsole.shared.exception.BizException(404, "CONVERSATION_NOT_FOUND");
+        return robots;
     }
 
     /* ============ ConversationMessageEvent 发布辅助 ============ */

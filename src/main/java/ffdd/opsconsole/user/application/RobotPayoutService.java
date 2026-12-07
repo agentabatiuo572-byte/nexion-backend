@@ -1,0 +1,482 @@
+package ffdd.opsconsole.user.application;
+
+import ffdd.opsconsole.finance.application.FinanceSensitiveDataCipher;
+import ffdd.opsconsole.finance.application.AppWithdrawalService;
+import ffdd.opsconsole.finance.application.AppPayoutAddressService;
+import ffdd.opsconsole.finance.application.AppWithdrawalService.ConfirmedQuote;
+import ffdd.opsconsole.finance.hdpay.HttpHdPayPayoutGateway;
+import ffdd.opsconsole.finance.hdpay.HdPayGatewayException;
+import ffdd.opsconsole.shared.api.PageResult;
+import ffdd.opsconsole.shared.api.HistorySnapshotId;
+import ffdd.opsconsole.shared.config.VietnamBusinessPeriod;
+import ffdd.opsconsole.shared.exception.BizException;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+/** C7 simulated payouts have no write dependency on a real settlement, wallet, or provider. */
+@Service
+@ConditionalOnProperty(prefix = "nexion.robot", name = "enabled", havingValue = "true")
+@RequiredArgsConstructor
+public class RobotPayoutService {
+    private static final String BANK = "BANK";
+    private static final Set<String> ADDRESS_NETWORKS = Set.of("USDT-BEP20", "USDT-ERC20");
+
+    private final JdbcTemplate db;
+    private final Clock clock;
+    private final RobotAccountService accounts;
+    private final FinanceSensitiveDataCipher secrets;
+    private final AppWithdrawalService withdrawalPolicy;
+    private final AppPayoutAddressService addressPolicy;
+
+    public Map<String, Object> destinations(long userId) {
+        requireAccount(userId);
+        List<Destination> entries = db.query("""
+                SELECT d.network,d.account_ciphertext,d.name_ciphertext,d.effective_at,
+                    EXISTS(SELECT 1 FROM nx_robot_withdrawal w
+                           WHERE w.user_id=d.user_id AND w.network=d.network AND w.status='REVIEWING') AS in_use
+                FROM nx_robot_payout_destination d WHERE d.user_id=? ORDER BY d.network
+                """, (row, index) -> new Destination(row.getString(1), row.getString(2), row.getString(3),
+                row.getTimestamp(4), row.getBoolean(5)), userId);
+        List<Map<String, Object>> addresses = new ArrayList<>();
+        Map<String, Object> bank = null;
+        for (Destination entry : entries) {
+            String associatedData = destinationKey(userId, entry.network());
+            String account = secrets.decrypt(entry.account(), associatedData);
+            if (BANK.equals(entry.network())) {
+                bank = Map.of("accountName", secrets.decrypt(entry.name(), associatedData + ":name"),
+                        "accountNo", account, "effectiveAt", accounts.at(entry.at()), "inUse", entry.inUse());
+            } else {
+                addresses.add(Map.of("network", entry.network(), "address", account,
+                        "effectiveAt", accounts.at(entry.at()), "inUse", entry.inUse()));
+            }
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("addresses", addresses);
+        result.put("bankCard", bank);
+        return result;
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, Object> prebindAddress(long userId, String network, String rawAddress, String note, String key) {
+        note = RobotAccountService.optional(note, 200);
+        String address = rawAddress == null ? "" : rawAddress.trim();
+        if (network == null || !ADDRESS_NETWORKS.contains(network) || !address.matches("0x[0-9a-fA-F]{40}")) {
+            throw invalidDestination();
+        }
+        accounts.lockAccount(userId);
+        requireUnused(userId, network);
+        save(userId, network, address, null);
+        accounts.record(userId, "PAYOUT_ADDRESS", null, Map.of("network", network), note, key);
+        return destinations(userId);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, Object> prebindBank(long userId, String rawName, String rawNumber, String note, String key) {
+        note = RobotAccountService.optional(note, 200);
+        bindBank(userId, rawName, rawNumber);
+        accounts.record(userId, "PAYOUT_BANK_CARD", null, Map.of("network", BANK), note, key);
+        return destinations(userId);
+    }
+
+    void bindBank(long userId, String rawName, String rawNumber) {
+        String accountName = rawName == null ? "" : rawName.trim();
+        String accountNo = rawNumber == null ? "" : rawNumber.trim();
+        try {
+            HttpHdPayPayoutGateway.account(accountNo);
+            HttpHdPayPayoutGateway.holder(accountName);
+        } catch (HdPayGatewayException invalid) {
+            throw invalidDestination();
+        }
+        accounts.lockAccount(userId);
+        requireUnused(userId, BANK);
+        save(userId, BANK, accountNo, accountName);
+    }
+
+    public Map<String, Object> appPolicy() {
+        return withdrawalPolicy.robotPolicy();
+    }
+
+    public Map<String, Object> appAddresses(long userId) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        var addresses = db.query("""
+                SELECT network,account_ciphertext,effective_at FROM nx_robot_payout_destination
+                WHERE user_id=? AND network<>'BANK' ORDER BY network
+                """, (rs, index) -> {
+            String network = rs.getString(1);
+            String at = accounts.at(rs.getTimestamp(3));
+            Map<String, Object> address = new LinkedHashMap<>();
+            address.put("network", network);
+            address.put("address", secrets.decrypt(rs.getString(2), destinationKey(userId, network)));
+            address.put("status", "ACTIVE");
+            address.put("effectiveAt", at);
+            address.put("createdAt", at);
+            address.put("nextChangeAllowedAt", at);
+            address.put("changePending", false);
+            address.put("source", "server");
+            address.put("sourceEnvironment", "PRODUCTION");
+            address.put("runId", "");
+            address.put("serverCanonical", true);
+            return address;
+        }, userId);
+        view.put("addresses", addresses);
+        view.put("serverCanonical", true);
+        view.put("serverNowEpochMs", clock.millis());
+        view.putAll(addressPolicy.addressPolicy());
+        view.put("inFlightWithdrawalBlocked", true);
+        view.put("source", "server");
+        view.put("sourceEnvironment", "PRODUCTION");
+        view.put("runId", "");
+        return view;
+    }
+
+    public Map<String, Object> appEligibility(long userId, BigDecimal amount, String chain, String address,
+                                              String policyVersion, Boolean feeOffset) {
+        Quote quote = quote(userId, amount, chain, address, policyVersion, Boolean.TRUE.equals(feeOffset));
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("canSubmit", quote.allowed());
+        view.put("maxWithdrawableUsdt", quote.max());
+        view.put("route", "manual");
+        view.put("riskReasons", quote.allowed() ? List.of() : List.of(quote.blocker()));
+        view.put("fastLaneApplied", false);
+        view.put("waivedGates", List.of());
+        view.put("dailyLimitReached", false);
+        view.put("dailyCountResetAt", VietnamBusinessPeriod.storageBoundary(
+                VietnamBusinessPeriod.dateAt(clock.instant()).plusDays(1)).atZone(clock.getZone()).toInstant().toEpochMilli());
+        view.put("complianceReviewRequired", false);
+        view.put("complianceHoldApplies", false);
+        view.put("complianceHoldDays", 0);
+        view.put("configVersion", quote.version());
+        if (feeOffset != null) view.put("quote", quote.fees().quote().amounts());
+        return view;
+    }
+
+    @Transactional
+    public Map<String, Object> appSubmit(long userId, BigDecimal amount, String chain, String address,
+                                          String version, boolean feeOffset, String key, ConfirmedQuote confirmation) {
+        accounts.lockActiveAccount(userId);
+        key = requireKey(key);
+        if (abandoned(userId, key)) throw new BizException(409, "WITHDRAWAL_ATTEMPT_ABANDONED");
+        String fingerprint = fingerprint(amount, chain, address, version, feeOffset, confirmation);
+        var existing = db.query("SELECT withdrawal_no,request_hash FROM nx_robot_withdrawal WHERE user_id=? AND request_key=?",
+                (rs, i) -> Map.of("no", rs.getString(1), "hash", rs.getString(2)), userId, key);
+        if (!existing.isEmpty()) {
+            var row = existing.get(0);
+            if (!fingerprint.equals(row.get("hash"))) throw new BizException(409, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
+            return appWithdrawal(userId, row.get("no"));
+        }
+        Quote quote = quote(userId, amount, chain, address, version, feeOffset);
+        if (!quote.allowed()) throw new BizException(422, quote.blocker());
+        ConfirmedQuote current = quote.fees().quote();
+        if (confirmation == null || !equalQuote(confirmation, current)) {
+            throw new BizException(409, "WITHDRAWAL_QUOTE_CHANGED") {
+                @Override public Object errorData() {
+                    return Map.of("policyVersion", quote.version(), "quote", current.amounts());
+                }
+            };
+        }
+        String no = "RW-" + UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+        accounts.reserveWithdrawal(userId, no, amount, current.nexBurned());
+        db.update("""
+                INSERT INTO nx_robot_withdrawal(withdrawal_no,user_id,network,account_ciphertext,amount_usdt,
+                  fee_usdt,fee_uvt,network_fee,net_receive,use_nex_fee_offset,policy_version,request_key,request_hash)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """, no, userId, quote.network(), quote.ciphertext(), amount, quote.fees().actualFee(),
+                current.nexBurned(), current.networkFee(), current.netReceive(), feeOffset, quote.version(), key, fingerprint);
+        return appWithdrawal(userId, no);
+    }
+
+    public Map<String, Object> appDetail(long userId, String no) {
+        return Map.of("withdrawal", appWithdrawal(userId, no), "source", "nx_withdrawal_order",
+                "sourceEnvironment", "PRODUCTION");
+    }
+
+    private Map<String, Object> appWithdrawal(long userId, String no) {
+        var rows = db.query("""
+                SELECT * FROM nx_robot_withdrawal WHERE user_id=? AND withdrawal_no=?
+                """, this::appView, userId, no);
+        if (rows.isEmpty()) throw new BizException(404, "WITHDRAWAL_NOT_FOUND");
+        return rows.get(0);
+    }
+
+    public Map<String, Object> appOrders(long userId, int pageNum, int pageSize, String snapshot) {
+        RobotAccountService.checkPage(pageNum, pageSize);
+        long boundary = HistorySnapshotId.resolve(snapshot, () -> db.queryForObject(
+                "SELECT COALESCE(MAX(id),0) FROM nx_robot_withdrawal WHERE user_id=?", Long.class, userId));
+        long total = db.queryForObject("SELECT COUNT(*) FROM nx_robot_withdrawal WHERE user_id=? AND id<=?",
+                Long.class, userId, boundary);
+        var rows = db.query("""
+                SELECT * FROM nx_robot_withdrawal WHERE user_id=? AND id<=? ORDER BY id DESC LIMIT ? OFFSET ?
+                """, this::appView, userId, boundary, pageSize, (pageNum - 1L) * pageSize);
+        return Map.of("withdrawals", rows, "page", Map.of("total", total, "pageNum", pageNum, "pageSize", pageSize,
+                "snapshotId", Long.toString(boundary)), "source", "nx_withdrawal_order", "sourceEnvironment", "PRODUCTION");
+    }
+
+    public Map<String, Object> appAttempt(long userId, String key) {
+        key = requireKey(key);
+        var rows = db.query("SELECT withdrawal_no FROM nx_robot_withdrawal WHERE user_id=? AND request_key=?",
+                (rs, index) -> rs.getString(1), userId, key);
+        if (rows.isEmpty()) return abandoned(userId, key)
+                ? Map.of("state", "REJECTED", "reasonCode", 409, "reason", "WITHDRAWAL_ATTEMPT_ABANDONED", "canRetrySameKey", false)
+                : Map.of("state", "NOT_SEEN", "canRetrySameKey", true);
+        String no = rows.get(0);
+        return Map.of("state", "COMMITTED", "withdrawalNo", no,
+                "withdrawal", appWithdrawal(userId, no), "canRetrySameKey", false);
+    }
+
+    @Transactional
+    public Map<String, Object> appAbandon(long userId, String key) {
+        accounts.lockAccount(userId);
+        key = requireKey(key);
+        var attempt = appAttempt(userId, key);
+        if ("COMMITTED".equals(attempt.get("state"))) return attempt;
+        db.update("INSERT IGNORE INTO nx_robot_withdrawal_abandoned(user_id,request_key) VALUES (?,?)", userId, key);
+        return Map.of("state", "ABANDONED", "canRetrySameKey", false);
+    }
+
+    private boolean abandoned(long userId, String key) {
+        return db.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM nx_robot_withdrawal_abandoned WHERE user_id=? AND request_key=?)
+                """, Boolean.class, userId, key);
+    }
+
+    private Quote quote(long userId, BigDecimal requested, String rawNetwork, String address, String version, boolean useFees) {
+        String network = rawNetwork == null ? "" : rawNetwork.trim().toUpperCase(Locale.ROOT);
+        if (!ADDRESS_NETWORKS.contains(network)) throw new BizException(422, "WITHDRAWAL_CHAIN_INVALID");
+        if (requested == null || requested.signum() <= 0 || requested.precision() - requested.scale() > 12
+                || requested.stripTrailingZeros().scale() > 6) throw new BizException(422, "WITHDRAWAL_AMOUNT_INVALID");
+        Map<String, Object> policy = appPolicy();
+        String currentVersion = (String) policy.get("policyVersion");
+        if (!currentVersion.equals(version)) throw new BizException(409, "WITHDRAWAL_POLICY_VERSION_MISMATCH");
+        var balances = db.queryForMap("SELECT usdt,uvt FROM nx_robot_wallet WHERE user_id=?", userId);
+        BigDecimal available = (BigDecimal) balances.get("usdt");
+        BigDecimal maximum = available.multiply((BigDecimal) policy.get("balanceMaxRatio")).setScale(6, RoundingMode.DOWN);
+        var configs = (Map<?, ?>) policy.get("networkConfirmFeeUsd");
+        var fees = AppWithdrawalService.feeBreakdown(requested,
+                (BigDecimal) configs.get(network.substring(5).toLowerCase(Locale.ROOT)),
+                (BigDecimal) policy.get("nexFeeOffsetRate"), (BigDecimal) balances.get("uvt"), useFees);
+        var addresses = db.query("""
+                SELECT account_ciphertext FROM nx_robot_payout_destination
+                WHERE user_id=? AND network=? AND effective_at<=?
+                """, (rs, i) -> rs.getString(1), userId, network, Timestamp.valueOf(LocalDateTime.now(clock)));
+        String ciphertext = addresses.isEmpty() ? null : addresses.get(0);
+        String blocker = null;
+        if (!Boolean.TRUE.equals(policy.get("withdrawalEnabled")) || !((List<?>) policy.get("enabledNetworks")).contains(network)) {
+            blocker = "WITHDRAWAL_NETWORK_UNAVAILABLE";
+        } else if (ciphertext == null) {
+            blocker = "PAYOUT_ADDRESS_REQUIRED";
+        } else if (address == null || !address.trim().equalsIgnoreCase(secrets.decrypt(ciphertext, destinationKey(userId, network)))) {
+            blocker = "PAYOUT_ADDRESS_MISMATCH";
+        } else if (requested.compareTo((BigDecimal) policy.get("minAmount")) < 0 || requested.compareTo(maximum) > 0
+                || fees.quote().netReceive().signum() <= 0) {
+            blocker = "WITHDRAWAL_AMOUNT_INVALID";
+        }
+        return new Quote(network, currentVersion, ciphertext, maximum, fees, blocker);
+    }
+
+    private Map<String, Object> appView(ResultSet rs, int index) throws SQLException {
+        long user = rs.getLong("user_id");
+        String network = rs.getString("network");
+        String status = rs.getString("status");
+        boolean bank = BANK.equals(network);
+        String recipient = secrets.decrypt(rs.getString("account_ciphertext"), destinationKey(user, network));
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("withdrawalNo", rs.getString("withdrawal_no"));
+        view.put("chain", bank ? "BANK-VND" : network);
+        view.put("targetAddress", bank ? "****" + recipient.substring(recipient.length() - 4) : recipient);
+        view.put("amount", rs.getBigDecimal("amount_usdt"));
+        view.put("fee", rs.getBigDecimal("fee_usdt"));
+        view.put("actualFee", rs.getBigDecimal("fee_usdt"));
+        view.put("netReceive", rs.getBigDecimal("net_receive"));
+        BigDecimal fee = bank ? rs.getBigDecimal("fee_usdt") : rs.getBigDecimal("network_fee");
+        view.put("networkFee", fee);
+        view.put("networkConfirmUsd", fee);
+        view.put("grossFee", fee);
+        view.put("penaltyFee", BigDecimal.ZERO);
+        view.put("feeWaived", fee == null ? null : fee.subtract(rs.getBigDecimal("fee_usdt")));
+        view.put("useNexFeeOffset", rs.getBoolean("use_nex_fee_offset"));
+        view.put("nexBurned", rs.getBigDecimal("fee_uvt"));
+        view.put("status", switch (status) {
+            case "ARRIVED" -> "CONFIRMED";
+            case "RETURNED" -> "REFUNDED";
+            default -> "REVIEW_PENDING";
+        });
+        view.put("riskRoute", "manual");
+        view.put("policyVersion", rs.getString("policy_version"));
+        view.put("idSource", "server");
+        view.put("payoutAttemptNo", 1);
+        view.put("createdAt", accounts.at(rs.getTimestamp("submitted_at")));
+        Timestamp finished = rs.getTimestamp("finished_at");
+        view.put("confirmedAt", "ARRIVED".equals(status) && finished != null ? accounts.at(finished) : null);
+        if ("RETURNED".equals(status) && finished != null) {
+            view.put("usdtRefunded", rs.getBigDecimal("amount_usdt"));
+            view.put("nexRefunded", rs.getBigDecimal("fee_uvt"));
+            view.put("nexRefundedAt", accounts.at(finished));
+            view.put("payoutRefundHistory", List.of(Map.of("payoutAttemptNo", 1, "usdtRefunded", rs.getBigDecimal("amount_usdt"),
+                    "nexRefunded", rs.getBigDecimal("fee_uvt"), "refundedAt", accounts.at(finished))));
+        }
+        return view;
+    }
+
+    private static boolean equalQuote(ConfirmedQuote submitted, ConfirmedQuote expected) {
+        return equalMoney(submitted.networkFee(), expected.networkFee())
+                && equalMoney(submitted.nexBurned(), expected.nexBurned())
+                && equalMoney(submitted.netReceive(), expected.netReceive());
+    }
+
+    private static boolean equalMoney(BigDecimal a, BigDecimal b) {
+        return a != null && a.compareTo(b) == 0;
+    }
+
+    private static String requireKey(String key) {
+        if (key == null || key.isBlank() || key.trim().length() > 128) throw new BizException(400, "IDEMPOTENCY_KEY_REQUIRED");
+        return key.trim();
+    }
+
+    private static String fingerprint(Object... values) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(java.util.Arrays.deepToString(values).getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException failure) {
+            throw new IllegalStateException("SHA-256 unavailable", failure);
+        }
+    }
+
+    private record Quote(String network, String version, String ciphertext, BigDecimal max,
+                         AppWithdrawalService.FeeBreakdown fees, String blocker) {
+        boolean allowed() { return blocker == null; }
+    }
+
+    public PageResult<Map<String, Object>> withdrawals(Long userId, int pageNum, int pageSize) {
+        RobotAccountService.checkPage(pageNum, pageSize);
+        if (userId != null) requireAccount(userId);
+        String condition = userId == null ? " WHERE w.status='REVIEWING'" : " WHERE w.user_id=?";
+        Object[] target = userId == null ? new Object[0] : new Object[]{userId};
+        long total = db.queryForObject("SELECT COUNT(*) FROM nx_robot_withdrawal w" + condition, Long.class, target);
+        List<Object> params = new ArrayList<>();
+        if (userId != null) params.add(userId);
+        params.add(pageSize);
+        params.add((pageNum - 1L) * pageSize);
+        List<Map<String, Object>> result = db.query("""
+                SELECT w.*,r.nickname FROM nx_robot_withdrawal w JOIN nx_robot_account r ON r.id=w.user_id
+                """ + condition + " ORDER BY w.id DESC LIMIT ? OFFSET ?", this::withdrawal, params.toArray());
+        return new PageResult<>(total, pageNum, pageSize, result);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, Object> decide(String withdrawalNo, boolean arrive, String note, String key) {
+        note = RobotAccountService.optional(note, 200);
+        if (withdrawalNo == null || !withdrawalNo.matches("[A-Za-z0-9_-]{1,80}")) {
+            throw new BizException(404, "ROBOT_NOT_FOUND");
+        }
+        List<Long> ids = db.query("SELECT user_id FROM nx_robot_withdrawal WHERE withdrawal_no=?",
+                (row, index) -> row.getLong(1), withdrawalNo);
+        if (ids.isEmpty()) throw new BizException(404, "ROBOT_NOT_FOUND");
+        long userId = ids.get(0);
+        accounts.lockAccount(userId);
+        var row = db.queryForMap("""
+                SELECT status,amount_usdt,fee_uvt FROM nx_robot_withdrawal
+                WHERE withdrawal_no=? AND user_id=? FOR UPDATE
+                """, withdrawalNo, userId);
+        if (!"REVIEWING".equals(row.get("status"))) throw new BizException(409, "ROBOT_PENDING_ALREADY_DECIDED");
+        if (!arrive) {
+            accounts.returnWithdrawal(userId, withdrawalNo, (java.math.BigDecimal) row.get("amount_usdt"),
+                    (java.math.BigDecimal) row.get("fee_uvt"));
+        }
+        String next = arrive ? "ARRIVED" : "RETURNED";
+        db.update("UPDATE nx_robot_withdrawal SET status=?,finished_at=? WHERE withdrawal_no=? AND user_id=?",
+                next, Timestamp.valueOf(LocalDateTime.now(clock)), withdrawalNo, userId);
+        accounts.record(userId, arrive ? "WITHDRAWAL_ARRIVE" : "WITHDRAWAL_RETURN", Map.of("status", "REVIEWING"),
+                Map.of("status", next, "withdrawalNo", withdrawalNo), note, key);
+        return db.queryForObject("""
+                SELECT w.*,r.nickname FROM nx_robot_withdrawal w JOIN nx_robot_account r ON r.id=w.user_id
+                WHERE w.withdrawal_no=? AND w.user_id=?
+                """, this::withdrawal, withdrawalNo, userId);
+    }
+
+    private Map<String, Object> withdrawal(ResultSet row, int index) throws SQLException {
+        long userId = row.getLong("user_id");
+        String network = row.getString("network");
+        boolean bank = BANK.equals(network);
+        String associatedData = destinationKey(userId, network);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("withdrawalNo", row.getString("withdrawal_no"));
+        result.put("userId", Long.toString(userId));
+        result.put("userNo", "U" + userId);
+        result.put("nickname", row.getString("nickname"));
+        result.put("rail", bank ? BANK : "USDT");
+        if (bank) {
+            result.put("accountName", secrets.decrypt(row.getString("name_ciphertext"), associatedData + ":name"));
+            result.put("accountNo", secrets.decrypt(row.getString("account_ciphertext"), associatedData));
+        } else {
+            result.put("network", network);
+            result.put("address", secrets.decrypt(row.getString("account_ciphertext"), associatedData));
+        }
+        result.put("amountUsdt", RobotAccountService.decimal(row.getBigDecimal("amount_usdt")));
+        result.put("feeUsdt", RobotAccountService.decimal(row.getBigDecimal("fee_usdt")));
+        result.put("feeUvt", RobotAccountService.decimal(row.getBigDecimal("fee_uvt")));
+        result.put("status", row.getString("status"));
+        result.put("submittedAt", accounts.at(row.getTimestamp("submitted_at")));
+        Timestamp finished = row.getTimestamp("finished_at");
+        result.put("finishedAt", finished == null ? null : accounts.at(finished));
+        return result;
+    }
+
+    private void requireAccount(long userId) {
+        if (!db.queryForObject("SELECT EXISTS(SELECT 1 FROM nx_robot_account WHERE id=?)", Boolean.class, userId)) {
+            throw new BizException(404, "ROBOT_NOT_FOUND");
+        }
+    }
+
+    private void requireUnused(long userId, String network) {
+        if (db.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM nx_robot_withdrawal
+                              WHERE user_id=? AND network=? AND status='REVIEWING')
+                """, Boolean.class, userId, network)) {
+            throw new BizException(409, "ROBOT_PAYOUT_ACCOUNT_IN_USE");
+        }
+    }
+
+    private void save(long userId, String network, String value, String name) {
+        String associatedData = destinationKey(userId, network);
+        db.update("""
+                INSERT INTO nx_robot_payout_destination(user_id,network,account_ciphertext,name_ciphertext,effective_at)
+                VALUES (?,?,?,?,?)
+                ON DUPLICATE KEY UPDATE account_ciphertext=VALUES(account_ciphertext),
+                  name_ciphertext=VALUES(name_ciphertext), effective_at=VALUES(effective_at)
+                """, userId, network, secrets.encrypt(value, associatedData),
+                name == null ? null : secrets.encrypt(name, associatedData + ":name"),
+                Timestamp.valueOf(LocalDateTime.now(clock)));
+    }
+
+    static String destinationKey(long userId, String network) {
+        return "robot-payout:" + userId + ":" + network;
+    }
+
+    private static BizException invalidDestination() {
+        return new BizException(422, "ROBOT_PAYOUT_ACCOUNT_INVALID");
+    }
+
+    private record Destination(String network, String account, String name, Timestamp at, boolean inUse) {}
+}

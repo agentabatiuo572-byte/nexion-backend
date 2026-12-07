@@ -168,7 +168,7 @@ public class VRankPromotionEngine {
         return toCode;
     }
 
-    static int reachableRankIndex(VRankEvaluationSnapshot snapshot, List<VRankConfigRow> ranks) {
+    public static int reachableRankIndex(VRankEvaluationSnapshot snapshot, List<VRankConfigRow> ranks) {
         int reachable = 0;
         while (reachable < VRANK_CODES.size() - 1 && meetsAllConditions(snapshot, rankByIndex(ranks, reachable + 1))) {
             reachable++;

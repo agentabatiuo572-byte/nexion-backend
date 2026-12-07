@@ -695,7 +695,7 @@ public class AppOrderCommandService {
         return phase.matches("P[1-6]") ? phase : "P1";
     }
 
-    private boolean commercePaymentEmergencyStopped() {
+    public boolean commercePaymentEmergencyStopped() {
         return KillSwitchState.enabled(
                 Optional.ofNullable(mapper.emergencyValue(MAINTENANCE_KILLSWITCH_KEY)),
                 Optional.ofNullable(mapper.emergencyValue(MAINTENANCE_LEGACY_KILLSWITCH_KEY)));

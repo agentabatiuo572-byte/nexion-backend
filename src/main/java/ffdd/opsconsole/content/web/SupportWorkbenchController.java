@@ -18,6 +18,8 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping(OpsAdminApi.ADMIN_PREFIX + "/content/support-workbench")
 public class SupportWorkbenchController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<ffdd.opsconsole.content.application.RobotSupportService> robotSupport;
     private final SupportWorkbenchService workbench;
     private final SupportMaintenanceService maintenance;
     private final ProductionSupportPathGuard productionPathGuard;
@@ -58,9 +60,12 @@ public class SupportWorkbenchController {
             @RequestParam(required=false) String from,@RequestParam(required=false) String to,
             @RequestParam(required=false) ReadMode mode,@RequestParam(required=false) Long groupId,
             @RequestParam(defaultValue="false") boolean includeFunds) {
-        if (!includeFunds) return snapshot(agentId, filter, keyword, pageNum, pageSize, from, to, mode, groupId);
         productionPathGuard.requireOpsWriteAllowed();
-        return ApiResult.ok(workbench.snapshot(mode,groupId,agentId,filter,keyword,pageNum,pageSize,from,to,true));
+        var result = workbench.snapshot(mode,groupId,agentId,filter,keyword,pageNum,pageSize,from,to,includeFunds);
+        var robots = robotSupport.getIfAvailable();
+        if (robots != null) robots.includeCustomers(result, agentId, filter, keyword, mode, groupId,
+                p -> workbench.snapshot(mode,groupId,agentId,filter,keyword,p,pageSize,from,to,includeFunds));
+        return ApiResult.ok(result);
     }
 
     @GetMapping("/overview")
@@ -94,6 +99,7 @@ public class SupportWorkbenchController {
     @CustomerPhoneView("profile.identity.data:customerId")
     public ApiResult<Map<String,Object>> detail(@PathVariable Long customerId) {
         productionPathGuard.requireOpsWriteAllowed();
+        if (isRobotCustomer(customerId)) return ApiResult.ok(robotSupport.getObject().customerDetail(customerId));
         return ApiResult.ok(workbench.detail(customerId));
     }
     @GetMapping("/customers/{customerId}/full-profile")
@@ -102,6 +108,7 @@ public class SupportWorkbenchController {
     public ApiResult<Map<String,Object>> fullProfile(@PathVariable Long customerId) {
         productionPathGuard.requireOpsWriteAllowed();
         SupportWorkbenchService.requireSafeId(customerId);
+        if (isRobotCustomer(customerId)) return ApiResult.ok(robotSupport.getObject().fullProfile(customerId));
         ownership.requireRead(customerId);
         return user360.detail(customerId, true);
     }
@@ -151,5 +158,9 @@ public class SupportWorkbenchController {
         SupportWorkbenchService.requireSafeId(customerId);
         if(request==null || request.enabled()==null) throw new BizException(422,"SUPPORT_MAINTENANCE_REQUEST_REQUIRED");
         return maintenance.change(customerId,request.enabled(),request.reason(),request.expectedAssignmentId(),request.expectedVersion(),key);
+    }
+    private boolean isRobotCustomer(Long customerId) {
+        return customerId != null && customerId >= ffdd.opsconsole.user.application.UserIds.FIRST_ROBOT_ID
+                && robotSupport.getIfAvailable() != null;
     }
 }

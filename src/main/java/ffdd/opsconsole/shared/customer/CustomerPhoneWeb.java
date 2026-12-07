@@ -105,6 +105,10 @@ public class CustomerPhoneWeb implements WebMvcConfigurer, HandlerInterceptor, R
     }
 
     private static void enrich(Target row, CustomerPhoneMapper.Customer customer, boolean full, boolean identity) {
+        if (row.node().path("robot").asBoolean(false)) {
+            row.node().putNull("phoneFull");
+            return;
+        }
         String masked = null;
         String complete = null;
         if (customer != null && !customer.sandbox() && customer.phone() != null

@@ -18,6 +18,15 @@ public class PromotionPublicService {
     private final PromotionRewardService rewards;
     private final PromotionBannerService banners;
     public Map<String,Object> page(Long user,String cursor,int limit,String activity,String placement){
+        return page(user,cursor,limit,activity,placement,null);
+    }
+
+    @FunctionalInterface
+    public interface AccountFacts {
+        PromotionRules.Account read(long user, Map<String,Object> audience, Map<String,Object> policies);
+    }
+
+    public Map<String,Object> page(Long user,String cursor,int limit,String activity,String placement,AccountFacts accountFacts){
         require(text(placement).isEmpty()||"home.purchase-promotion".equals(placement),"PROMOTION_PLACEMENT_INVALID");
         int size=Math.min(100,Math.max(1,limit));
         boolean home="home.purchase-promotion".equals(placement);
@@ -33,7 +42,7 @@ public class PromotionPublicService {
                 ORDER BY p.activity_id LIMIT ?
                 """,after,text(activity),text(activity),text(placement),text(placement),size+1);
             for(var row:rows){
-                var item=view(row,user,true,home);
+                var item=view(row,user,true,home,accountFacts);
                 if(item!=null)items.add(item);
                 if(items.size()>size)break;
             }
@@ -45,14 +54,18 @@ public class PromotionPublicService {
         return values("items",items,"nextCursor",more?items.get(size-1).get("activityId"):null,"hasMore",more);
     }
     public Map<String,Object> get(Long user,String activity){
+        return get(user,activity,null);
+    }
+
+    public Map<String,Object> get(Long user,String activity,AccountFacts accountFacts){
         Map<String,Object> row=db.requiredRow("""
             SELECT p.*,v.contract_json,v.resolved_policies_json,v.content_hash AS published_content_hash FROM nx_promotion p
             JOIN nx_promotion_version v ON v.activity_id=p.activity_id AND v.version=p.active_version
             WHERE p.deleted_at IS NULL AND p.activity_id=? AND v.status='PUBLISHED' AND p.status<>'ARCHIVED'
             """,activity);
-        return view(row,user,false,false);
+        return view(row,user,false,false,accountFacts);
     }
-    private Map<String,Object> view(Map<String,Object> row,Long user,boolean listing,boolean home){
+    private Map<String,Object> view(Map<String,Object> row,Long user,boolean listing,boolean home,AccountFacts accountFacts){
         Map<String,Object> contract=parse(row.get("contract_json"));
         require(hash(contract).equals(row.get("published_content_hash")),"PROMOTION_VERSION_INVALID");
         Instant now=Instant.now();
@@ -67,7 +80,8 @@ public class PromotionPublicService {
         Map<String,Object> interval=repurchase?map(audience.get("lastValidPurchaseAge")):null;
         String lastValidPurchaseAt=null;
         if(user!=null){
-            var account=evaluator.account(user,audience,policies,null);
+            var account=accountFacts == null ? evaluator.account(user,audience,policies,null)
+                    : accountFacts.read(user,audience,policies);
             boolean restores=first!=null&&Boolean.TRUE.equals(first.get("restoreAfterRefund"));
             boolean matches=PromotionRules.eligible(audience,account,now,restores);
             if(Set.of("FIRST_PURCHASE","DIRECT_REFERRAL").contains(text(contract.get("template"))))
@@ -81,7 +95,7 @@ public class PromotionPublicService {
             if(matches)capacityBuyer=account;
         }
         var availableRules=publishedRules;
-        boolean checksCapacity="ACTIVE".equals(state)&&"RULE_STOP".equals(contract.get("shortagePolicy"));
+        boolean checksCapacity=accountFacts == null && "ACTIVE".equals(state)&&"RULE_STOP".equals(contract.get("shortagePolicy"));
         boolean all="ALL".equals(contract.get("combinationMatch"));
         if(checksCapacity)availableRules=availableRules(row,contract,publishedRules,policies,capacityBuyer,now,all);
         boolean exhausted=checksCapacity&&availableRules.isEmpty();

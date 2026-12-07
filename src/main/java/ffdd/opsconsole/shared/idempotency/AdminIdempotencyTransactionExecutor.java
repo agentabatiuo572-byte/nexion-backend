@@ -348,6 +348,9 @@ public class AdminIdempotencyTransactionExecutor {
             LocalDateTime expiresAt,
             Class<T> responseType,
             AdminCommandOrigin origin) {
+        if (AdminCommandOrigin.robotScope(record.getScope())) {
+            return Claim.replayed(replay(record, requestHash, responseType, origin));
+        }
         replaySupportBulkCreateRejection(record, requestHash);
         if (AdminCommandOrigin.g2ParameterKey(record.getScope()) != null && record.getOriginAdminId() != null) {
             if (origin == null || !Long.valueOf(origin.actorId()).equals(record.getOriginAdminId())) {
@@ -436,6 +439,10 @@ public class AdminIdempotencyTransactionExecutor {
 
     private <T> T replay(AdminIdempotencyRecordEntity record, String requestHash, Class<T> responseType,
                          AdminCommandOrigin origin) {
+        boolean robot = AdminCommandOrigin.robotScope(record.getScope());
+        if (robot && (origin == null || !Long.valueOf(origin.actorId()).equals(record.getOriginAdminId()))) {
+            throw conflict("IDEMPOTENCY_RESULT_UNKNOWN");
+        }
         if (!requestHash.equals(record.getRequestHash())) {
             throw conflict("IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
         }
@@ -444,6 +451,9 @@ public class AdminIdempotencyTransactionExecutor {
             return readJson(record.getResponseJson(), responseType);
         }
         if (STATUS_FAILED.equals(record.getStatus())) {
+            if (robot && StringUtils.hasText(record.getResponseJson())) {
+                return readJson(record.getResponseJson(), responseType);
+            }
             replaySupportBulkCreateRejection(record, requestHash);
             if (retainedD3ReserveRejection(record)) {
                 if (origin == null || origin.actorId() != record.getOriginAdminId()) {

@@ -2,6 +2,7 @@ package ffdd.opsconsole.auth.web;
 
 import ffdd.opsconsole.promotion.web.PromotionItemImages;
 import ffdd.opsconsole.auth.application.AppPaymentPasswordService;
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
 import ffdd.opsconsole.auth.facade.ExternalPurchaseCommandQuery;
 import ffdd.opsconsole.auth.application.AppPaymentPasswordService.Change;
 import ffdd.opsconsole.auth.application.AppPaymentPasswordService.ChangeVerification;
@@ -20,9 +21,14 @@ import org.springframework.web.bind.annotation.*;
 public class AppPaymentPasswordController {
     private final AppPaymentPasswordService service;
     private final ObjectProvider<ExternalPurchaseCommandQuery> externalCommands;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ObjectProvider<ffdd.opsconsole.user.application.RobotOrderService> robotOrders;
     public AppPaymentPasswordController(AppPaymentPasswordService service) {this(service,null);}
     @GetMapping("/api/app/security/payment-password")
     public ApiResult<AppPaymentPasswordService.State> state(Authentication auth) {
+        if (RobotAppSessionService.isRobot(auth)) {
+            return ApiResult.ok(new AppPaymentPasswordService.State(true, 1, null, 5, java.time.Instant.now()));
+        }
         return ApiResult.ok(service.state(user(auth).id()));
     }
     @PostMapping("/api/app/security/payment-password/setup")
@@ -48,6 +54,9 @@ public class AppPaymentPasswordController {
     @GetMapping("/api/app/payment-commands/{kind}/{commandKey}")
     @PromotionItemImages("receipt")
     public ApiResult<Map<String,Object>> purchase(Authentication auth,@PathVariable String kind,@PathVariable String commandKey) {
+        if (RobotAppSessionService.isRobot(auth)) {
+            return ApiResult.ok(robotOrders.getObject().paymentCommand(Long.parseLong(auth.getName()), kind, commandKey));
+        }
         long user=user(auth).id();
         ExternalPurchaseCommandQuery external=externalCommands==null?null:externalCommands.getIfAvailable();
         Map<String,Object> receipt=external==null?null:external.find(user,kind,commandKey);

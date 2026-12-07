@@ -24,6 +24,9 @@ public class AppProductCatalogController {
     public ApiResult<Map<String, Object>> catalog(
             Authentication authentication,
             @RequestParam(value = "locale", required = false) String locale) {
+        if (ffdd.opsconsole.auth.application.RobotAppSessionService.isRobot(authentication)) {
+            return service.robotCatalog(Long.parseLong(authentication.getName()), locale);
+        }
         Long userId = authenticatedUserId(authentication);
         if (userId == null) return ApiResult.fail(403, "USER_SUBJECT_REQUIRED");
         return service.catalog(userId, locale);

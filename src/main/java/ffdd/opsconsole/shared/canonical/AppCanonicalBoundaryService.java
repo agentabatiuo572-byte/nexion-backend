@@ -1578,6 +1578,17 @@ public class AppCanonicalBoundaryService {
         return new PurchaseEligibilityDecision(e1.productNo(), eligible, code, List.copyOf(policies));
     }
 
+    public PurchaseEligibilityDecision robotPurchaseDecision(String productNo, CanonicalStateMapper.PurchaseFacts facts,
+                                                               int activeDirect, BigDecimal monthlyVolume) {
+        var gate = mapper.findGateQuota(productNo);
+        String raw = gate == null ? null : gate.gateJson();
+        long held = gate == null ? 0 : gate.held();
+        var e1 = purchaseGateDecision(productNo, raw, new StorefrontPurchaseGatePolicy.Facts(
+                facts.rank(), facts.activeDirect(), facts.teamComputePoints()), held);
+        return combinePurchasePolicies(e1, e1Policy(raw, facts, e1, held),
+                hardwareQuotaPolicies(mapper.purchaseHardwareQuotas(productNo), activeDirect, monthlyVolume));
+    }
+
     private PurchaseEligibilityDecision purchaseGateDecision(
             String productNo, String purchaseGateJson, StorefrontPurchaseGatePolicy.Facts facts, long held) {
         StorefrontPurchaseGatePolicy.Decision decision;

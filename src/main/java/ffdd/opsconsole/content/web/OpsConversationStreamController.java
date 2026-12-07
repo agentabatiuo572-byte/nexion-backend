@@ -68,6 +68,26 @@ public class OpsConversationStreamController {
         });
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<ffdd.opsconsole.content.application.RobotSupportService> robotSupport;
+
+    @org.springframework.transaction.event.TransactionalEventListener
+    public void robotMessage(ffdd.opsconsole.content.application.RobotSupportService.RobotMessage event) {
+        var msg = event.message();
+        String actor = msg.getOwnerAgentId();
+        var bindings = registry.getOrDefault(actor, List.of());
+        if (bindings.isEmpty() || !robotSupport.getObject().canReadEvent(event.customer(), Long.parseLong(actor))) return;
+        var data = ffdd.opsconsole.finance.application.BankWithdrawalService.map("robot", true, "conversationNo", msg.getConversationNo(),
+                "messageId", msg.getMessageId(), "eventType", msg.getEventType(), "senderType", msg.getSenderType(),
+                "senderName", msg.getSenderName(), "body", msg.getBody(), "ts", msg.getTs(),
+                "ownerAgentId", actor, "ownerAgentName", msg.getOwnerAgentName());
+        for (EmitterBinding binding : bindings) {
+            try {
+                if (active(binding)) binding.emitter.send(SseEmitter.event().name("message").data(data));
+            } catch (IOException | IllegalStateException ex) { unregister(actor, binding); }
+        }
+    }
+
     /** SSE 连接超时：30 分钟（对齐长连接诉求；到期后客户端自动重连）。 */
     private static final long SSE_TIMEOUT_MS = 30L * 60L * 1000L;
     /** 心跳间隔：25 秒（小于常见反向代理 60s 空闲断链阈值）。 */

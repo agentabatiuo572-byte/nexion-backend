@@ -152,11 +152,12 @@ public class AppPhoneNumberChangeService {
             mapper.recordFailedAttempt(userId, changeNo);
             throw new AppUserSecurityService.PreWriteRejection(401, "USER_PHONE_CHANGE_CODE_INVALID");
         }
-        String country = String.valueOf(row.get("newCountryCode"));
+        String country = normalizeCountry((String) row.get("newCountryCode"));
         String phone = String.valueOf(row.get("newPhone"));
         if (mapper.targetOwners(userId, country, phone, alternate(country, phone)) > 0) {
             throw new BizException(409, "USER_PHONE_ALREADY_IN_USE");
         }
+        if (Integer.valueOf(0).equals(user.getSandbox())) securityService.yieldRobotPhoneToVerifiedOwner(country, phone);
         try {
             if (mapper.changeUserPhone(userId, user.getCountryCode(), user.getPhone(), country, phone) != 1) {
                 throw new BizException(409, "USER_PHONE_CHANGE_ACCOUNT_CHANGED");
@@ -195,7 +196,7 @@ public class AppPhoneNumberChangeService {
     }
 
     private String normalizeCountry(String value) {
-        String normalized = value == null ? "" : value.trim().replace("+", "");
+        String normalized = value == null ? "" : value.trim().replace("+", "").replace(" ", "");
         return normalized;
     }
 

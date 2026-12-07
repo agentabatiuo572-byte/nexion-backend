@@ -1,5 +1,9 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+import ffdd.opsconsole.user.application.RobotPayoutService;
+import org.springframework.beans.factory.annotation.Autowired;
+
 import ffdd.opsconsole.finance.application.AppWithdrawalService;
 import ffdd.opsconsole.finance.application.AppWithdrawalService.ConfirmedQuote;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -21,6 +25,12 @@ import org.springframework.web.bind.annotation.RequestParam;
 @RequiredArgsConstructor
 public class AppWithdrawalController {
     private final AppWithdrawalService service;
+    private RobotPayoutService robotPayouts;
+
+    @Autowired(required = false)
+    void setRobotPayouts(RobotPayoutService robotPayouts) {
+        this.robotPayouts = robotPayouts;
+    }
 
     @GetMapping
     public ApiResult<Map<String, Object>> list(
@@ -28,12 +38,16 @@ public class AppWithdrawalController {
             @RequestParam(defaultValue = "50") int pageSize,
             @RequestParam(required = false) String snapshotId,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(robotPayouts.appOrders(Long.parseLong(authentication.getName()), pageNum, pageSize, snapshotId));
+        }
         Long userId = userId(authentication);
         return userId == null ? unauthorized() : service.listSnapshot(userId, pageNum, pageSize, snapshotId);
     }
 
     @GetMapping("/policy")
     public ApiResult<Map<String, Object>> policy(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) return ApiResult.ok(robotPayouts.appPolicy());
         Long userId = userId(authentication);
         return userId == null ? unauthorized() : service.policy(userId);
     }
@@ -41,6 +55,10 @@ public class AppWithdrawalController {
     @PostMapping("/eligibility")
     public ApiResult<Map<String, Object>> eligibility(
             @RequestBody EligibilityRequest request, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(robotPayouts.appEligibility(Long.parseLong(authentication.getName()),
+                    request.amount(), request.chain(), request.address(), request.policyVersion(), request.useNexFeeOffset()));
+        }
         Long userId = userId(authentication);
         return userId == null ? unauthorized()
                 : service.eligibility(userId, request.amount(), request.chain(), request.address(), request.policyVersion(),
@@ -57,6 +75,9 @@ public class AppWithdrawalController {
     @GetMapping("/{withdrawalNo}")
     public ApiResult<Map<String, Object>> get(
             @PathVariable String withdrawalNo, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(robotPayouts.appDetail(Long.parseLong(authentication.getName()), withdrawalNo));
+        }
         Long userId = userId(authentication);
         return userId == null ? unauthorized() : service.get(userId, withdrawalNo);
     }
@@ -66,6 +87,11 @@ public class AppWithdrawalController {
             @RequestBody WithdrawalRequest request,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(robotPayouts.appSubmit(Long.parseLong(authentication.getName()), request.amount(),
+                    request.chain(), request.address(), request.policyVersion(), Boolean.TRUE.equals(request.useNexFeeOffset()),
+                    idempotencyKey, request.confirmedQuote()));
+        }
         Long userId = userId(authentication);
         return userId == null ? unauthorized()
                 : service.submit(userId, request.amount(), request.chain(), request.address(), request.policyVersion(),
@@ -75,6 +101,11 @@ public class AppWithdrawalController {
     @GetMapping("/attempts/{idempotencyKey}")
     public ApiResult<Map<String, Object>> readAttempt(
             @PathVariable String idempotencyKey, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            var attempt = robotPayouts.appAttempt(Long.parseLong(authentication.getName()), idempotencyKey);
+            return "NOT_SEEN".equals(attempt.get("state"))
+                    ? ApiResult.fail(404, "WITHDRAWAL_ATTEMPT_NOT_FOUND", attempt) : ApiResult.ok(attempt);
+        }
         Long userId = userId(authentication);
         return userId == null ? unauthorized() : service.readAttempt(userId, idempotencyKey);
     }
@@ -84,6 +115,9 @@ public class AppWithdrawalController {
             @PathVariable String idempotencyKey,
             @RequestBody WithdrawalRequest request,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(robotPayouts.appAbandon(Long.parseLong(authentication.getName()), idempotencyKey));
+        }
         Long userId = userId(authentication);
         return userId == null ? unauthorized()
                 : service.abandonAttempt(userId, idempotencyKey, request.amount(), request.chain(), request.address(),

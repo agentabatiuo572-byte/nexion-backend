@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonAnyGetter;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import java.math.BigDecimal;
@@ -66,6 +67,9 @@ public record UserProfileListView(
         boolean canFinance = canReadFunds(role);
         boolean canSeeRiskBand = full || "SUPPORT".equals(role);
         boolean canSeeDevices = full || "SUPPORT".equals(role);
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("robot", false);
+        if (full) fields.put("lastLoginIp", trustedIp ? value.lastLoginIp() : null);
         return new UserProfileListView(
                 value.userNo(), value.nickname(), value.phoneMasked(), value.countryCode(),
                 value.status(), value.userLevel(), value.vRank(),
@@ -77,6 +81,6 @@ public record UserProfileListView(
                 canSeeDevices ? value.deviceCount() : null,
                 canSeeDevices ? value.activeDeviceCount() : null,
                 value.registeredAt(), value.lastLoginAt(), inviter, supportAdvisor, canFinance ? funds : null,
-                full ? Collections.singletonMap("lastLoginIp", trustedIp ? value.lastLoginIp() : null) : Map.of());
+                Collections.unmodifiableMap(fields));
     }
 }

@@ -29,6 +29,8 @@ public class OpsSupportWorkbenchController {
     private final OpsSupportAgentService supportAgentService;
     private final ffdd.opsconsole.content.application.SupportOwnershipService ownership;
     private final ffdd.opsconsole.content.mapper.SupportBindingMapper bindings;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ffdd.opsconsole.content.application.RobotSupportService robotSupport;
 
     // 设备 SKU 列表 — M1 客服总览 读
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
@@ -52,7 +54,25 @@ public class OpsSupportWorkbenchController {
                 : page.getRecords().stream()
                         .map(record -> UserProfileListView.from(record, "SUPPORT"))
                         .toList();
-        return ApiResult.ok(new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), records));
+        var robots = robotSupport;
+        var assignedRobots = robots == null ? List.<UserProfileListView>of() : robots.users(request);
+        if (assignedRobots.isEmpty()) return ApiResult.ok(new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), records));
+        long size = page.getPageSize();
+        long offset = (page.getPageNum() - 1) * size;
+        var all = new java.util.ArrayList<>(assignedRobots.stream().skip(offset).limit(size).toList());
+        long unscopedOffset = Math.max(0, offset - assignedRobots.size());
+        for (int i = 0; i < 2 && all.size() < size && unscopedOffset + i * size < page.getTotal(); i++) {
+            long realPage = unscopedOffset / size + 1 + i;
+            var real = realPage == page.getPageNum() ? records : userService.supportWorkbenchProfilePage(
+                    new UserQueryRequest(request.keyword(), request.status(), request.riskMin(), Math.toIntExact(realPage),
+                        Math.toIntExact(size), request.limit(), request.userId(), request.phoneHash(), request.phoneMasked(),
+                        request.tier(), request.vRank(), request.referralCode(), request.depositMin(), request.depositMax(),
+                        request.walletUsdtMin(), request.walletUsdtMax(), request.walletNexMin(), request.walletNexMax(),
+                        request.riskBand(), request.joinedFrom(), request.joinedTo())).getData().getRecords().stream()
+                        .map(row -> UserProfileListView.from(row, "SUPPORT")).toList();
+            all.addAll(real.stream().skip(i == 0 ? unscopedOffset % size : 0).limit(size - all.size()).toList());
+        }
+        return ApiResult.ok(new PageResult<>(page.getTotal() + assignedRobots.size(), page.getPageNum(), size, all));
     }
 
     @PreAuthorize("hasAuthority('service_m1_write')")

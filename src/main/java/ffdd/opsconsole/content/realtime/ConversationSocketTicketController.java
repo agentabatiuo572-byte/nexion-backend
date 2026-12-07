@@ -14,6 +14,11 @@ public class ConversationSocketTicketController {
     private final ConversationSocketTickets tickets;
     @PostMapping("/api/app/support/realtime-ticket")
     public ResponseEntity<ApiResult<Map<String, String>>> app(@RequestHeader("Authorization") String bearer) {
+        if (ffdd.opsconsole.auth.application.RobotAppSessionService.isRobot(
+                org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication())) {
+            return ResponseEntity.status(503).cacheControl(CacheControl.noStore())
+                    .body(ApiResult.fail(503, "SUPPORT_REALTIME_UNAVAILABLE"));
+        }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResult.ok(Map.of("ticket", tickets.issue(bearer, "USER"), "path", "/ws/conversations")));
     }
     @PostMapping("/api/admin/content/conversations/realtime-ticket")

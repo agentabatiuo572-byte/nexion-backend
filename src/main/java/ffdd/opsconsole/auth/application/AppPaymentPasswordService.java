@@ -660,7 +660,7 @@ public class AppPaymentPasswordService implements PaymentAuthorizationFacade {
     private void requireKey(String key) {
         if (key==null || !key.matches("[A-Za-z0-9:_-]{8,128}")) throw new BizException(422,"PAYMENT_COMMAND_KEY_INVALID");
     }
-    static void requireNew(String password,String confirmation) {
+    public static void requireNew(String password,String confirmation) {
         if (password==null || !password.matches("[0-9]{6}")) throw new BizException(422,"PAYMENT_PASSWORD_INVALID");
         if (!password.equals(confirmation)) throw new BizException(422,"PAYMENT_PASSWORD_CONFIRM_MISMATCH");
         boolean identical=true,ascending=true,descending=true;

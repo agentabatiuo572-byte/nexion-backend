@@ -71,7 +71,15 @@ public class AppProductCatalogService {
     }
 
     public ApiResult<Map<String, Object>> catalog(Long userId, String requestedLanguage) {
-        String locale = catalogLocale(userId, requestedLanguage);
+        return catalog(userId, requestedLanguage, false);
+    }
+
+    public ApiResult<Map<String, Object>> robotCatalog(long userId, String requestedLanguage) {
+        return catalog(userId, requestedLanguage, true);
+    }
+
+    private ApiResult<Map<String, Object>> catalog(Long userId, String requestedLanguage, boolean robot) {
+        String locale = catalogLocale(robot ? null : userId, requestedLanguage);
         boolean developmentRuntime = false;
         if (!developmentRuntime && fundsSandboxProfileGuard.isLocalSandboxEnabled()) {
             if (userId == null || !commerceAcceptanceSandboxMapper.isSandboxUser(userId)) {
@@ -82,7 +90,7 @@ public class AppProductCatalogService {
         if (!developmentRuntime && !fundsSandboxProfileGuard.isStrictProductionRuntime()) {
             return ApiResult.fail(503, "COMMERCE_SANDBOX_UNAVAILABLE");
         }
-        ApiResult<Map<String, Object>> audienceFailure = canonicalAudienceFailure(userId, developmentRuntime);
+        ApiResult<Map<String, Object>> audienceFailure = robot ? null : canonicalAudienceFailure(userId, developmentRuntime);
         if (audienceFailure != null) return audienceFailure;
         try {
             List<AppTradeinMapper.CatalogTargetProduct> targets = tradeinMapper.listPurchasableCatalogTargets();
@@ -118,7 +126,8 @@ public class AppProductCatalogService {
             response.put("products", products);
             var bindings = catalogSeries.assignments();
             if (userId != null && !bindings.isEmpty())
-                response.put("ownedLadderSeries", catalogSeries.ownedAssignments(userId));
+                response.put("ownedLadderSeries", robot ? catalogSeries.robotOwnedAssignments(userId)
+                        : catalogSeries.ownedAssignments(userId));
             for (var product : products) {
                 String assigned = bindings.get(product.get("id"));
                 if (assigned != null) product.put("catalogSeriesCode", assigned);

@@ -7,9 +7,15 @@ public record AppSecurityStateResponse(
         boolean twoFactorEnabled,
         LocalDateTime passwordChangedAt,
         List<Session> sessions,
-        String nextCursor) {
+        String nextCursor,
+        List<String> restrictedFeatures) {
     public AppSecurityStateResponse(boolean twoFactorEnabled, LocalDateTime passwordChangedAt, List<Session> sessions) {
-        this(twoFactorEnabled, passwordChangedAt, sessions, null);
+        this(twoFactorEnabled, passwordChangedAt, sessions, null, List.of());
+    }
+
+    public AppSecurityStateResponse(boolean twoFactorEnabled, LocalDateTime passwordChangedAt, List<Session> sessions,
+                                    String nextCursor) {
+        this(twoFactorEnabled, passwordChangedAt, sessions, nextCursor, List.of());
     }
 
     public record Session(

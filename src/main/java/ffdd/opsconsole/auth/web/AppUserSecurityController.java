@@ -1,5 +1,8 @@
 package ffdd.opsconsole.auth.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+import org.springframework.beans.factory.annotation.Autowired;
+
 import ffdd.opsconsole.auth.application.AppUserSecurityService;
 import ffdd.opsconsole.auth.dto.AppPhoneBindingRequest;
 import ffdd.opsconsole.auth.dto.UserRegistrationOtpRequest;
@@ -38,6 +41,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class AppUserSecurityController {
     private final AppUserSecurityService securityService;
     private final AppPhoneNumberChangeService phoneNumberChangeService;
+    private RobotAppSessionService robotSessions;
+
+    @Autowired(required = false)
+    void setRobotSessions(RobotAppSessionService robotSessions) {
+        this.robotSessions = robotSessions;
+    }
 
     public ApiResult<AppSecurityStateResponse> overview(Authentication authentication) {
         UserContext context = requireUser(authentication);
@@ -47,6 +56,9 @@ public class AppUserSecurityController {
     @GetMapping
     public ApiResult<AppSecurityStateResponse> overview(Authentication authentication,
             @RequestParam(required = false) String cursor) {
+        if (robotSessions != null && RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(robotSessions.security(authentication));
+        }
         UserContext context = requireUser(authentication);
         return ApiResult.ok(securityService.overview(context.userId(), context.sessionId(), cursor));
     }

@@ -24,6 +24,7 @@ import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.outbox.EventOutboxService;
 import ffdd.opsconsole.shared.security.UserAuthEnvironment;
 import ffdd.opsconsole.user.application.UserNicknames;
+import ffdd.opsconsole.user.application.RobotAccountService;
 import ffdd.opsconsole.user.infrastructure.UserEntity;
 import ffdd.opsconsole.user.mapper.UserOpsMapper;
 import jakarta.annotation.PostConstruct;
@@ -92,6 +93,12 @@ public class AppUserRegistrationService {
     private final ffdd.opsconsole.content.facade.SupportRegistrationFacade supportBindingService;
     private final AuthNewAccountCreator accountCreator;
     private final PlatformExperienceConfigService experienceConfigService;
+    private RobotAccountService robots;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setRobotRegistration(RobotAccountService robots) {
+        this.robots = robots;
+    }
 
     @Transactional(propagation = Propagation.MANDATORY)
     public ApiResult<UserLoginResponse> registerProvider(String provider, String subject, String displayName,
@@ -146,6 +153,10 @@ public class AppUserRegistrationService {
         ApiResult<UserLoginResponse> session = authService.issueProviderSession(userId, clientAddress, context, null, null, null);
         if (session.getCode() != 0 || session.getData() == null) throw new BizException(session.getCode(), session.getMessage());
         return ApiResult.ok(session.getData().withRegistrationReceipt(receipt));
+    }
+
+    void yieldRobotPhoneToVerifiedOwner(String countryCode, String phone) {
+        if (robots != null) robots.yieldPhoneToVerifiedOwner(countryCode, phone);
     }
 
     @PostConstruct
@@ -405,6 +416,7 @@ public class AppUserRegistrationService {
         user.setIsDeleted(0);
         AuthNewAccountCreator.BirthHandle birth;
         try {
+            if (sandbox == 0) yieldRobotPhoneToVerifiedOwner(countryCode, phone);
             birth = accountCreator.insertNew(new ffdd.opsconsole.user.facade.UserRegistrationWriteFacade.NewAccountCommand(
                     user.getCountryCode(), user.getPhone(), user.getClientIp(), user.getPasswordHash(),
                     user.getNickname(), user.getReferralCode(), user.getSponsorUserId(), user.getSponsorCode(),
@@ -605,7 +617,7 @@ public class AppUserRegistrationService {
         return value == null ? "" : value.trim().replace("-", "").toUpperCase(Locale.ROOT);
     }
 
-    private boolean validPassword(String password, String phone) {
+    public static boolean validPassword(String password, String phone) {
         if (!StringUtils.hasText(password) || password.length() < 8 || password.length() > 64) return false;
         if (!password.matches(".*[A-Za-z].*") || !password.matches(".*\\d.*")) return false;
         if (password.matches(".*(.)\\1{5,}.*")) return false;

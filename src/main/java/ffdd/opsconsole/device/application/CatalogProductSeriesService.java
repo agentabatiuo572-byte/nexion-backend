@@ -81,6 +81,19 @@ public class CatalogProductSeriesService {
                 }, userId);
     }
 
+    public Map<String, String> robotOwnedAssignments(long userId) {
+        return db.query("""
+                SELECT DISTINCT p.product_no,p.catalog_series_code
+                  FROM nx_robot_device d JOIN nx_robot_order o ON o.order_no=d.order_no
+                  JOIN nx_product p ON p.product_no=COALESCE(d.purchase_sku,o.sku_id) AND p.is_deleted=0
+                 WHERE d.user_id=? AND d.slot_state<>'STOPPED' AND p.catalog_series_code IS NOT NULL
+                """, rs -> {
+                    Map<String, String> rows = new LinkedHashMap<>();
+                    while (rs.next()) rows.put(rs.getString(1), rs.getString(2));
+                    return rows;
+                }, userId);
+    }
+
     public String selectedCode(String skuId, String ruleFamily) {
         if (skuId == null) return ruleFamily;
         String assignment = db.query("SELECT catalog_series_code FROM nx_product WHERE product_no=? AND is_deleted=0",

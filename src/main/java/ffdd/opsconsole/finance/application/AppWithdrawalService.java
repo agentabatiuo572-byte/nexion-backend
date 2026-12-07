@@ -55,13 +55,13 @@ public class AppWithdrawalService {
     private static final String WITHDRAW_LEGACY_KILLSWITCH_KEY = "emergency.killswitch.withdraw";
 
     public record ConfirmedQuote(BigDecimal networkFee, BigDecimal nexBurned, BigDecimal netReceive) {
-        private Map<String, String> amounts() {
+        public Map<String, String> amounts() {
             return Map.of("networkFee", networkFee.toPlainString(), "nexBurned", nexBurned.toPlainString(),
                     "netReceive", netReceive.toPlainString());
         }
     }
 
-    private record FeeBreakdown(ConfirmedQuote quote, BigDecimal feeWaived, BigDecimal actualFee) { }
+    public record FeeBreakdown(ConfirmedQuote quote, BigDecimal feeWaived, BigDecimal actualFee) { }
 
     private final AppWithdrawalMapper mapper;
     private final PlatformConfigFacade config;
@@ -132,8 +132,18 @@ public class AppWithdrawalService {
     public ApiResult<Map<String, Object>> policy(Long userId) {
         requireProductionWithdrawalSubject(userId);
         if (userId == null || mapper.findActiveUser(userId) == null) throw new BizException(404, "USER_NOT_FOUND");
-        Map<String, Object> providerCapability = providerPayout.readPolicyCapability();
-        List<Map<String, Object>> networkCapabilities = providerPayout.networkCapabilities(providerCapability);
+        return ApiResult.ok(readPolicy(false));
+    }
+
+    public Map<String, Object> robotPolicy() {
+        return readPolicy(true);
+    }
+
+    private Map<String, Object> readPolicy(boolean simulated) {
+        Map<String, Object> providerCapability = simulated ? Map.of("configured", false, "enabled", false)
+                : providerPayout.readPolicyCapability();
+        List<Map<String, Object>> networkCapabilities = simulated ? List.of()
+                : providerPayout.networkCapabilities(providerCapability);
         Map<String, String> policyValues;
         try {
             policyValues = config.activeValuesByKeys(List.of(
@@ -148,7 +158,8 @@ public class AppWithdrawalService {
             throw new BizException(503, "D5_POLICY_VERSION_UNAVAILABLE");
         }
         var gate = networkPolicy.withdrawalGateStatus();
-        var networkStatus = networkPolicy.clientStatuses(policyValues, networkCapabilities, gate);
+        var networkStatus = simulated ? networkPolicy.simulatedClientStatuses(policyValues, gate)
+                : networkPolicy.clientStatuses(policyValues, networkCapabilities, gate);
         PolicySnapshot policy = currentPolicy(policyValues, () -> networkStatus.stream()
                 .filter(row -> Boolean.TRUE.equals(row.get("enabled")))
                 .map(row -> (String) row.get("network")).toList());
@@ -160,7 +171,7 @@ public class AppWithdrawalService {
         BigDecimal minUsdt = policy.requireMinUsdt();
         // Installed clients require a positive minimum. Zero has no business floor beyond valid amount precision.
         BigDecimal clientMinAmount = minUsdt.signum() == 0 ? BigDecimal.ONE.movePointLeft(6) : minUsdt;
-        return ApiResult.ok(linked(
+        return linked(
                 "minAmount", clientMinAmount, "dailyLimitCount", dailyLimit,
                 "balanceMaxRatio", balanceMaxRatio,
                 "networkConfirmFeeUsd", policy.networkConfirmFeeUsd(),
@@ -180,7 +191,7 @@ public class AppWithdrawalService {
                     case ENABLED -> null;
                     case DISABLED -> "WITHDRAWAL_KILL_SWITCH_DISABLED";
                     case UNKNOWN -> "WITHDRAWAL_KILL_SWITCH_UNAVAILABLE";
-                }, "gateSource", "J1", "source", "D5+H1"));
+                }, "gateSource", "J1", "source", "D5+H1");
     }
 
     /** Parameter preview only: no risk decision, address approval, reservation or payout. */
@@ -542,7 +553,7 @@ public class AppWithdrawalService {
         return value.setScale(6, RoundingMode.UNNECESSARY);
     }
 
-    private FeeBreakdown feeBreakdown(BigDecimal amount, BigDecimal networkFee, BigDecimal nexOffsetRate,
+    public static FeeBreakdown feeBreakdown(BigDecimal amount, BigDecimal networkFee, BigDecimal nexOffsetRate,
                                       BigDecimal nexAvailable, boolean useNexFeeOffset) {
         BigDecimal fee = networkFee.setScale(6, RoundingMode.UNNECESSARY);
         BigDecimal nexBurned = BigDecimal.ZERO.setScale(6);
@@ -1189,7 +1200,7 @@ public class AppWithdrawalService {
         return result.matches("P[1-6]") ? result : "P1";
     }
 
-    private BigDecimal safe(BigDecimal value) { return value == null ? BigDecimal.ZERO : value; }
+    private static BigDecimal safe(BigDecimal value) { return value == null ? BigDecimal.ZERO : value; }
 
     private String hash(String value) {
         try {

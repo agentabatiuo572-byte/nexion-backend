@@ -1,0 +1,1022 @@
+package ffdd.opsconsole.user.application;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import ffdd.opsconsole.auth.application.AppPaymentPasswordService;
+import ffdd.opsconsole.auth.application.AppUserRegistrationService;
+import ffdd.opsconsole.content.mapper.SupportBindingMapper;
+import ffdd.opsconsole.finance.application.FinanceSensitiveDataCipher;
+import ffdd.opsconsole.shared.api.PageResult;
+import ffdd.opsconsole.shared.audit.AuditLogService;
+import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
+import ffdd.opsconsole.shared.config.VietnamBusinessPeriod;
+import ffdd.opsconsole.shared.config.BusinessCalendar;
+import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.shared.i18n.InterfaceLanguages;
+import ffdd.opsconsole.shared.security.AdminActorResolver;
+import ffdd.opsconsole.shared.security.SupportedUserPhonePolicy;
+import java.math.BigDecimal;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.security.SecureRandom;
+import lombok.RequiredArgsConstructor;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+@ConditionalOnProperty(prefix = "nexion.robot", name = "enabled", havingValue = "true")
+@RequiredArgsConstructor
+public class RobotAccountService {
+    private static final Set<String> TAGS = Set.of("DEMO", "TRAINING", "TEST");
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final String ACCOUNTS = """
+            FROM nx_robot_account r
+            JOIN nx_robot_wallet w ON w.user_id=r.id
+            LEFT JOIN nx_robot_account s ON s.id=r.sponsor_id
+            JOIN nx_admin a ON a.id=r.support_agent_id
+            """;
+    private static final String COLUMNS = """
+            SELECT r.id,r.phone,r.previous_phone_masked,r.phone_changed_at,r.nickname,r.language,r.invite_code,r.avatar_url,
+                   r.remark,r.tags,r.rank_code,r.rank_source,r.enabled,r.registered_at,r.f3_leg,
+                   w.usdt,w.uvt,a.id AS advisor_id,a.nickname AS advisor_name,
+                   s.id AS sponsor_id,s.nickname AS sponsor_name,
+                   (SELECT c.conversation_no FROM nx_robot_conversation c WHERE c.user_id=r.id) AS conversation_no,
+                   (SELECT COUNT(*) FROM nx_robot_account d WHERE d.sponsor_id=r.id) AS direct_count,
+                   (SELECT COUNT(*) FROM nx_robot_device d WHERE d.user_id=r.id AND d.slot_state<>'STOPPED') AS device_count,
+                   (SELECT COUNT(*) FROM nx_robot_device d WHERE d.user_id=r.id AND d.slot_state='ACTIVE') AS active_slots,
+                   (SELECT MIN(o.purchase_day) FROM nx_robot_order o WHERE o.user_id=r.id) AS earliest_purchase,
+                   (SELECT COUNT(*) FROM nx_robot_withdrawal z WHERE z.user_id=r.id AND z.status='REVIEWING') AS pending_payouts
+            """;
+
+    private final JdbcTemplate db;
+    private final Clock clock;
+    private final PasswordEncoder passwords;
+    private final FinanceSensitiveDataCipher secrets;
+    private final ObjectMapper json;
+    private final SupportBindingMapper support;
+    private final AuditLogService audit;
+
+    public record CreateAccount(String nickname, String language, String loginPassword, String paymentPin,
+                                Long supportAgentId, Long sponsorUserId, List<String> tags,
+                                String remark, OffsetDateTime registeredAt, String operationNote) {
+        @Override public String toString() { return "CreateAccount[credentials redacted]"; }
+    }
+
+    public record ChangeProfile(String nickname, String language, List<String> tags, String remark,
+                                OffsetDateTime registeredAt, String operationNote) {}
+
+    public record ChangePasswords(String loginPassword, String paymentPin, String operationNote) {
+        @Override public String toString() { return "ChangePasswords[credentials redacted]"; }
+    }
+
+    public record ChangeBalance(String asset, String direction, String amount, String operationNote) {}
+
+    public record TeamStatus(String action, List<Long> userIds, Long rootUserId, String scope, String operationNote) {}
+
+    public PageResult<Map<String, Object>> list(String keyword, String tag, String status, String rank,
+                                                  Long supportAgentId, boolean phoneNotice, int pageNum, int pageSize) {
+        checkPage(pageNum, pageSize);
+        StringBuilder where = new StringBuilder(" WHERE 1=1");
+        List<Object> params = new ArrayList<>();
+        if (keyword != null && !keyword.isBlank()) {
+            String text = required(keyword, 64);
+            String literal = text.replace("!", "!!").replace("%", "!%").replace("_", "!_");
+            where.append("""
+                     AND (r.nickname LIKE ? ESCAPE '!' OR CAST(r.id AS CHAR)=? OR r.phone=? OR r.invite_code=?)
+                    """);
+            params.add("%" + literal + "%");
+            params.add(text.replaceFirst("^[uU]", ""));
+            params.add(text.replaceFirst("^\\+84\\s*", "").replace(" ", "").replace("-", ""));
+            params.add(text);
+        }
+        if (tag != null) {
+            checkTags(List.of(tag));
+            where.append(" AND JSON_CONTAINS(r.tags, JSON_QUOTE(?))");
+            params.add(tag);
+        }
+        if (status != null) {
+            where.append(" AND r.enabled=?");
+            params.add(enabled(status, "ROBOT_STATUS_TARGET_INVALID"));
+        }
+        if (rank != null) {
+            if (!rank.matches("V[0-8]")) throw new BizException(422, "VALIDATION_FAILED");
+            where.append(" AND r.rank_code=?");
+            params.add(rank);
+        }
+        if (supportAgentId != null) {
+            where.append(" AND r.support_agent_id=?");
+            params.add(supportAgentId);
+        }
+        if (phoneNotice) where.append(" AND r.phone_changed_at IS NOT NULL");
+        long total = db.queryForObject("SELECT COUNT(*) " + ACCOUNTS + where, Long.class, params.toArray());
+        params.add(pageSize);
+        params.add((pageNum - 1L) * pageSize);
+        List<Map<String, Object>> records = db.query(COLUMNS + ACCOUNTS + where + " ORDER BY r.id DESC LIMIT ? OFFSET ?",
+                (row, index) -> profile(row, false), params.toArray());
+        return new PageResult<>(total, pageNum, pageSize, records);
+    }
+
+    public long phoneNoticeCount() {
+        return db.queryForObject("SELECT COUNT(*) FROM nx_robot_account WHERE phone_changed_at IS NOT NULL", Long.class);
+    }
+
+    public Map<String, Object> detail(long userId, boolean includeOtp) {
+        Map<String, Object> result = requireRow(userId);
+        if (includeOtp) {
+            result.put("fixedOtp", fixedOtp(userId));
+        }
+        result.put("descendantCount", descendants(userId, 0).size() - 1L);
+        return result;
+    }
+
+    public String fixedOtp(long userId) {
+        List<String> rows = db.query("SELECT CONCAT(invite_code,':',otp_ciphertext) FROM nx_robot_account WHERE id=?",
+                (rs, index) -> rs.getString(1), userId);
+        if (rows.isEmpty()) throw unknown();
+        String sealed = rows.get(0);
+        int separator = sealed.indexOf(':');
+        return secrets.decrypt(sealed.substring(separator + 1), "robot-otp:" + sealed.substring(0, separator));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, Object> create(CreateAccount request, String key) {
+        String nickname = required(request.nickname(), 64);
+        String language = language(request.language());
+        checkLoginPassword(request.loginPassword(), null);
+        AppPaymentPasswordService.requireNew(request.paymentPin(), request.paymentPin());
+        requireAdvisor(request.supportAgentId());
+        LocalDateTime at = registrationTime(request.registeredAt());
+        List<String> tags = checkTags(request.tags());
+        String remark = optional(request.remark(), 200);
+        String note = optional(request.operationNote(), 200);
+        lockTopology();
+        requireSponsor(request.sponsorUserId());
+        String phone = nextPhone(lockPhoneAllocation());
+        String invite = "NR" + UUID.randomUUID().toString().replace("-", "").substring(0, 18).toUpperCase(Locale.ROOT);
+        String otp = String.format(Locale.ROOT, "%06d", RANDOM.nextInt(1_000_000));
+        String ciphertext = secrets.encrypt(otp, "robot-otp:" + invite);
+        var holder = new org.springframework.jdbc.support.GeneratedKeyHolder();
+        db.update(connection -> {
+            var statement = connection.prepareStatement("""
+                    INSERT INTO nx_robot_account
+                      (phone,nickname,language,login_password_hash,payment_pin_hash,otp_ciphertext,invite_code,
+                       support_agent_id,sponsor_id,tags,remark,registered_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                    """, java.sql.Statement.RETURN_GENERATED_KEYS);
+            statement.setString(1, phone);
+            statement.setString(2, nickname);
+            statement.setString(3, language);
+            statement.setString(4, passwords.encode(request.loginPassword()));
+            statement.setString(5, passwords.encode(request.paymentPin()));
+            statement.setString(6, ciphertext);
+            statement.setString(7, invite);
+            statement.setLong(8, request.supportAgentId());
+            statement.setObject(9, request.sponsorUserId());
+            statement.setString(10, encode(tags));
+            statement.setString(11, remark);
+            statement.setTimestamp(12, Timestamp.valueOf(at));
+            return statement;
+        }, holder);
+        long userId = holder.getKey().longValue();
+        if (db.queryForObject("SELECT EXISTS(SELECT 1 FROM nx_user WHERE id=?)", Boolean.class, userId)) {
+            throw new IllegalStateException("Robot number overlaps a real account");
+        }
+        db.update("INSERT INTO nx_robot_wallet(user_id) VALUES (?)", userId);
+        db.update("INSERT INTO nx_robot_status_history(user_id,enabled,changed_at) VALUES (?,1,?)", userId,
+                Timestamp.valueOf(at));
+        record(userId, "CREATE", null, Map.of("nickname", nickname, "language", language), note, key);
+        return detail(userId, false);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, Object> changeProfile(long userId, ChangeProfile request, String key) {
+        String note = optional(request.operationNote(), 200);
+        lockAccount(userId);
+        Map<String, Object> before = requireRow(userId);
+        String nickname = request.nickname() == null ? (String) before.get("nickname") : required(request.nickname(), 64);
+        String language = request.language() == null ? (String) before.get("language") : language(request.language());
+        Object tags = request.tags() == null ? before.get("tags") : checkTags(request.tags());
+        String remark = request.remark() == null ? (String) before.get("remark") : optional(request.remark(), 200);
+        LocalDateTime at = request.registeredAt() == null
+                ? LocalDateTime.ofInstant(OffsetDateTime.parse((String) before.get("registeredAt")).toInstant(), clock.getZone())
+                : registrationTime(request.registeredAt());
+        if (request.registeredAt() != null) {
+            java.time.LocalDate firstPurchase = db.queryForObject(
+                    "SELECT MIN(purchase_day) FROM nx_robot_order WHERE user_id=?", java.time.LocalDate.class, userId);
+            if (firstPurchase != null && firstPurchase.isBefore(VietnamBusinessPeriod.dateAt(at.atZone(clock.getZone()).toInstant()))) {
+                throw new BizException(422, "ROBOT_REGISTERED_AFTER_PURCHASE");
+            }
+        }
+
+        db.update("UPDATE nx_robot_account SET nickname=?,language=?,tags=?,remark=?,registered_at=? WHERE id=?",
+                nickname, language, encode(tags), remark, Timestamp.valueOf(at), userId);
+        Map<String, Object> after = detail(userId, false);
+        record(userId, "PROFILE", profileAudit(before), profileAudit(after), note, key);
+        return after;
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, Boolean> changePasswords(long userId, ChangePasswords request, String key) {
+        String note = optional(request.operationNote(), 200);
+        lockAccount(userId);
+        if (request.loginPassword() == null && request.paymentPin() == null) throw new BizException(422, "VALIDATION_FAILED");
+        if (request.loginPassword() != null) {
+            String phone = db.queryForObject("SELECT phone FROM nx_robot_account WHERE id=?", String.class, userId);
+            checkLoginPassword(request.loginPassword(), phone);
+            db.update("UPDATE nx_robot_account SET login_password_hash=? WHERE id=?",
+                    passwords.encode(request.loginPassword()), userId);
+            revokeActiveSessions(userId);
+        }
+        if (request.paymentPin() != null) {
+            AppPaymentPasswordService.requireNew(request.paymentPin(), request.paymentPin());
+            db.update("UPDATE nx_robot_account SET payment_pin_hash=? WHERE id=?",
+                    passwords.encode(request.paymentPin()), userId);
+        }
+        var outcome = Map.of("loginPasswordReset", request.loginPassword() != null,
+                "paymentPinReset", request.paymentPin() != null);
+        record(userId, "PASSWORDS", null, outcome, note, key);
+        return outcome;
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, String> reassignPhone(long userId, String note, String key) {
+        note = optional(note, 200);
+        int last = lockPhoneAllocation();
+        lockAccount(userId);
+        String phone = nextPhone(last);
+        db.update("UPDATE nx_robot_account SET phone=?,previous_phone_masked=NULL,phone_changed_at=NULL WHERE id=?", phone, userId);
+        clearPhoneChallenges(userId);
+        record(userId, "PHONE_REASSIGN", null, Map.of("phoneChanged", true), note, key);
+        return Map.of("phoneFull", "+84 " + phone);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void yieldPhoneToVerifiedOwner(String country, String rawPhone) {
+        String number = SupportedUserPhonePolicy.displayNumber(country, rawPhone);
+        if (number == null || !number.startsWith("+84 ")) return;
+        String old = number.substring(4);
+        int last = lockPhoneAllocation();
+        var matching = db.query("SELECT id FROM nx_robot_account WHERE phone=? FOR UPDATE", (rs, index) -> rs.getLong(1), old);
+        if (matching.isEmpty()) return;
+        long userId = matching.get(0);
+        String next = allocatePhone(last);
+        String masked = old.substring(0, 3) + "****" + old.substring(old.length() - 4);
+        db.update("UPDATE nx_robot_account SET phone=?,previous_phone_masked=?,phone_changed_at=? WHERE id=?",
+                next, masked, LocalDateTime.now(clock), userId);
+        clearPhoneChallenges(userId);
+        String nextMasked = next == null ? null : next.substring(0, 3) + "****" + next.substring(next.length() - 4);
+        recordAs("SYSTEM", "SYSTEM", userId, "PHONE_AUTO_CHANGED", masked, nextMasked, null, null);
+    }
+
+    @Transactional
+    public Map<String, Object> acknowledgePhoneNotice(long userId, boolean includeOtp) {
+        lockAccount(userId);
+        if (db.update("""
+                UPDATE nx_robot_account SET previous_phone_masked=NULL,phone_changed_at=NULL
+                WHERE id=? AND phone_changed_at IS NOT NULL
+                """, userId) == 1) record(userId, "PHONE_NOTICE_ACK", null, null, null, null);
+        return detail(userId, includeOtp);
+    }
+
+    private void clearPhoneChallenges(long userId) {
+        db.update("DELETE FROM nx_robot_otp_challenge WHERE user_id=?", userId);
+        db.update("DELETE FROM nx_robot_auth_guard WHERE user_id=?", userId);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, Object> changeAdvisor(long userId, Long agentId, String note, String key) {
+        note = optional(note, 200);
+        requireAdvisor(agentId);
+        lockAccount(userId);
+        Object before = requireRow(userId).get("supportAgent");
+        db.update("""
+                UPDATE nx_robot_account SET support_assignment_version=support_assignment_version+(support_agent_id<>?),
+                    support_agent_id=? WHERE id=?
+                """, agentId, agentId, userId);
+        Map<String, Object> result = detail(userId, false);
+        record(userId, "SUPPORT_AGENT", before, result.get("supportAgent"), note, key);
+        return result;
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, Object> changeSponsor(long userId, Long sponsorId, String note, String key) {
+        note = optional(note, 200);
+        lockTopology();
+        lockAccount(userId);
+        requireSponsor(sponsorId);
+        if (sponsorId != null && descendants(userId, 0).stream().anyMatch(row -> row.userId() == sponsorId)) {
+            throw new BizException(422, "ROBOT_SPONSOR_CYCLE");
+        }
+        Object before = requireRow(userId).get("sponsor");
+        Long existing = db.queryForObject("SELECT sponsor_id FROM nx_robot_account WHERE id=?", Long.class, userId);
+        if (!java.util.Objects.equals(existing, sponsorId)) {
+            db.update("UPDATE nx_robot_account SET sponsor_id=?,f3_leg=NULL WHERE id=?", sponsorId, userId);
+        }
+        Map<String, Object> result = detail(userId, false);
+        record(userId, "SPONSOR", before, result.get("sponsor"), note, key);
+        return result;
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, Object> assignLeg(long ownerId, long memberId, String leg, String note, String key) {
+        note = optional(note, 200);
+        if (!"A".equals(leg) && !"B".equals(leg)) throw new BizException(422, "VALIDATION_FAILED");
+        lockTopology();
+        lockAccount(ownerId);
+        lockAccount(memberId);
+        List<String> rows = db.query("SELECT f3_leg FROM nx_robot_account WHERE id=? AND sponsor_id=?",
+                (rs, index) -> rs.getString(1), memberId, ownerId);
+        if (rows.isEmpty()) throw new BizException(422, "BINARY_MEMBER_NOT_OWNER_L1");
+        if (rows.get(0) != null) throw new BizException(409, "ROBOT_F3_LEG_ASSIGNED");
+        db.update("UPDATE nx_robot_account SET f3_leg=? WHERE id=?", leg, memberId);
+        var result = Map.<String, Object>of("memberUserId", Long.toString(memberId), "leg", leg);
+        record(ownerId, "F3_LEG", null, result, note, key);
+        return result;
+    }
+
+    public Map<String, Object> team(long userId) {
+        Map<String, Object> current = requireRow(userId);
+        List<Map<String, Object>> directs = db.query("""
+                SELECT id,nickname,rank_code,f3_leg,enabled FROM nx_robot_account WHERE sponsor_id=? ORDER BY id
+                """, (rs, index) -> {
+            Map<String, Object> row = reference(rs.getLong(1), rs.getString(2));
+            row.put("rank", rs.getString(3));
+            row.put("f3Leg", rs.getString(4));
+            row.put("status", status(rs.getBoolean(5)));
+            return row;
+        }, userId);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("sponsor", current.get("sponsor"));
+        result.put("directs", directs);
+        result.put("descendantCount", descendants(userId, 0).size() - 1L);
+        return result;
+    }
+
+    public Map<String, Object> teamTree(long userId, int depth) {
+        if (depth < 1 || depth > 7) throw new BizException(422, "VALIDATION_FAILED");
+        requireRow(userId);
+        return Map.of("nodes", descendants(userId, depth).stream().map(node -> {
+            Map<String, Object> result = reference(node.userId(), node.nickname());
+            result.put("rank", node.rank());
+            result.put("level", node.level());
+            result.put("parentUserId", node.parent() == null ? null : Long.toString(node.parent()));
+            result.put("status", status(node.enabled()));
+            return result;
+        }).toList());
+    }
+
+    public Map<String, Object> statusPreview(TeamStatus request) {
+        boolean next = statusAction(request.action());
+        List<TeamNode> nodes = selected(request);
+        return Map.of("targets", nodes.stream().filter(node -> node.enabled() != next).map(TeamNode::ref).toList(),
+                "alreadyInState", nodes.stream().filter(node -> node.enabled() == next).map(TeamNode::ref).toList());
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, Object> changeStatus(TeamStatus request, String key) {
+        String note = optional(request.operationNote(), 200);
+        boolean next = statusAction(request.action());
+        lockTopology();
+        List<TeamNode> nodes = selected(request);
+        List<Map<String, Object>> succeeded = new ArrayList<>();
+        List<Map<String, Object>> skipped = new ArrayList<>();
+        for (TeamNode node : nodes) {
+            var ref = node.ref();
+            if (node.enabled() == next) {
+                ref.put("reason", "ALREADY_IN_STATE");
+                skipped.add(ref);
+                continue;
+            }
+            db.update("UPDATE nx_robot_account SET enabled=? WHERE id=?", next, node.userId());
+            if (!next) revokeActiveSessions(node.userId());
+            db.update("INSERT INTO nx_robot_status_history(user_id,enabled,changed_at) VALUES (?,?,?)",
+                    node.userId(), next, Timestamp.valueOf(LocalDateTime.now(clock)));
+            record(node.userId(), "STATUS", Map.of("status", status(node.enabled())),
+                    Map.of("status", status(next)), note, key);
+            succeeded.add(ref);
+        }
+        return Map.of("succeeded", succeeded, "skipped", skipped, "failed", List.of());
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, Integer> revokeSessions(long userId, String note, String key) {
+        note = optional(note, 200);
+        lockAccount(userId);
+        int count = revokeActiveSessions(userId);
+        var result = Map.of("revokedSessions", count);
+        record(userId, "SESSIONS_REVOKE", null, result, note, key);
+        return result;
+    }
+
+    private int revokeActiveSessions(long userId) {
+        return db.update("UPDATE nx_robot_session SET revoked=1 WHERE user_id=? AND revoked=0", userId);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, String> changeBalance(long userId, ChangeBalance request, String key) {
+        String note = optional(request.operationNote(), 200);
+        String asset = asset(request.asset());
+        BigDecimal amount = amount(request.amount());
+        lockAccount(userId);
+        Map<String, Object> wallet = lockedWallet(userId);
+        BigDecimal before = (BigDecimal) wallet.get(asset);
+        BigDecimal after = switch (request.direction() == null ? "" : request.direction()) {
+            case "INCREASE" -> before.add(positive(amount));
+            case "DECREASE" -> before.subtract(positive(amount));
+            case "SET" -> amount;
+            default -> throw new BizException(422, "ROBOT_AMOUNT_INVALID");
+        };
+        if (after.signum() < 0) throw new BizException(409, "ROBOT_BALANCE_INSUFFICIENT");
+        BigDecimal delta = after.subtract(before);
+        if (delta.signum() != 0) {
+            writeBalance(userId, asset, delta, after, "other", "RB-" + UUID.randomUUID());
+        }
+        wallet.put(asset, after);
+        record(userId, "BALANCE", Map.of("asset", asset, "amount", decimal(before)),
+                Map.of("asset", asset, "amount", decimal(after)), note, key);
+        return Map.of("usdt", decimal((BigDecimal) wallet.get("USDT")), "uvt", decimal((BigDecimal) wallet.get("UVT")));
+    }
+
+    void returnWithdrawal(long userId, String withdrawalNo, BigDecimal usdt, BigDecimal uvt) {
+        credit(userId, usdt, uvt, "withdrawal", withdrawalNo + ":R");
+    }
+
+    void credit(long userId, BigDecimal usdt, BigDecimal uvt, String category, String reference) {
+        Map<String, Object> wallet = lockedWallet(userId);
+        if (usdt.signum() > 0) {
+            creditAsset(userId, "USDT", usdt, (BigDecimal) wallet.get("USDT"), category, reference);
+        }
+        if (uvt.signum() > 0) {
+            creditAsset(userId, "UVT", uvt, (BigDecimal) wallet.get("UVT"), category, reference);
+        }
+    }
+
+    private void creditAsset(long userId, String asset, BigDecimal amount, BigDecimal balance,
+                             String category, String reference) {
+        BigDecimal after = balance.add(amount);
+        writeBalance(userId, asset, amount, after, category, reference + ":" + asset);
+        if (!Set.of("earnings", "commission", "rank", "binary", "leadership").contains(category)) return;
+        var owed = db.queryForObject("""
+                SELECT COALESCE(MAX(amount),0) FROM nx_robot_clawback_due WHERE user_id=? AND asset=?
+                """, BigDecimal.class, userId, asset);
+        BigDecimal recovered = owed.min(amount);
+        if (recovered.signum() == 0) return;
+        var balances = db.query("""
+                SELECT id,remaining FROM nx_robot_clawback_item WHERE user_id=? AND asset=? AND remaining>0 ORDER BY id
+                """, (rs, index) -> Map.entry(rs.getLong(1), rs.getBigDecimal(2)), userId, asset);
+        BigDecimal tracked = balances.stream().map(Map.Entry::getValue).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal toApply = recovered.subtract(owed.subtract(tracked).max(BigDecimal.ZERO));
+        for (var debt : balances) {
+            if (toApply.signum() <= 0) break;
+            BigDecimal applied = debt.getValue().min(toApply);
+            db.update("UPDATE nx_robot_clawback_item SET remaining=remaining-? WHERE id=?", applied, debt.getKey());
+            toApply = toApply.subtract(applied);
+        }
+        db.update("UPDATE nx_robot_clawback_due SET amount=amount-? WHERE user_id=? AND asset=?", recovered, userId, asset);
+        writeBalance(userId, asset, recovered.negate(), after.subtract(recovered), "clawback", reference + ":RECOVERY:" + asset);
+    }
+
+    void reserveWithdrawal(long userId, String no, BigDecimal usdt, BigDecimal uvt) {
+        Map<String, Object> wallet = lockedWallet(userId);
+        BigDecimal usdAfter = ((BigDecimal) wallet.get("USDT")).subtract(usdt);
+        BigDecimal uvtAfter = ((BigDecimal) wallet.get("UVT")).subtract(uvt);
+        if (usdAfter.signum() < 0 || uvtAfter.signum() < 0) throw new BizException(409, "ROBOT_BALANCE_INSUFFICIENT");
+        writeBalance(userId, "USDT", usdt.negate(), usdAfter, "withdrawal", no + ":W:USDT");
+        if (uvt.signum() > 0) writeBalance(userId, "UVT", uvt.negate(), uvtAfter, "withdrawal", no + ":W:UVT");
+    }
+
+    BigDecimal debitPurchase(long userId, String orderNo, BigDecimal amount) {
+        return debitPurchase(userId, orderNo, amount, "ORDER_WALLET_INSUFFICIENT");
+    }
+
+    BigDecimal debitPurchase(long userId, String orderNo, BigDecimal amount, String insufficientMessage) {
+        BigDecimal after = ((BigDecimal) lockedWallet(userId).get("USDT")).subtract(amount);
+        if (after.signum() < 0) throw new BizException(409, insufficientMessage);
+        writeBalance(userId, "USDT", amount.negate(), after, "purchase", orderNo + ":PAY");
+        return after;
+    }
+
+    void reverseCommission(long userId, String orderNo, BigDecimal usdt, BigDecimal uvt) {
+        var wallet = lockedWallet(userId);
+        reverseAsset(userId, "USDT", usdt, (BigDecimal) wallet.get("USDT"), orderNo);
+        reverseAsset(userId, "UVT", uvt, (BigDecimal) wallet.get("UVT"), orderNo);
+    }
+
+    private void reverseAsset(long userId, String asset, BigDecimal amount, BigDecimal balance, String orderNo) {
+        BigDecimal recoverable = amount.min(balance);
+        if (recoverable.signum() > 0) writeBalance(userId, asset, recoverable.negate(), balance.subtract(recoverable),
+                "clawback", orderNo + ":COMMISSION:" + asset);
+        BigDecimal unpaid = amount.subtract(recoverable);
+        if (unpaid.signum() > 0) {
+            db.update("""
+                    INSERT INTO nx_robot_clawback_item(user_id,asset,reference_no,remaining) VALUES (?,?,?,?)
+                    """, userId, asset, orderNo, unpaid);
+            db.update("""
+                    INSERT INTO nx_robot_clawback_due(user_id,asset,amount) VALUES (?,?,?)
+                    ON DUPLICATE KEY UPDATE amount=amount+?
+                    """, userId, asset, unpaid, unpaid);
+        }
+    }
+
+    boolean verifyPurchasePin(long userId, String value) {
+        return value != null && value.matches("[0-9]{6}") && passwords.matches(value,
+                db.queryForObject("SELECT payment_pin_hash FROM nx_robot_account WHERE id=?", String.class, userId));
+    }
+
+    private void writeBalance(long userId, String asset, BigDecimal delta, BigDecimal after, String category, String billNo) {
+        if (after.precision() - after.scale() > 16) throw new BizException(422, "ROBOT_AMOUNT_INVALID");
+        String column = "USDT".equals(asset) ? "usdt" : "uvt";
+        db.update("UPDATE nx_robot_wallet SET " + column + "=? WHERE user_id=?", after, userId);
+        db.update("""
+                INSERT INTO nx_robot_wallet_entry(bill_no,user_id,asset,amount,balance_after,category)
+                VALUES (?,?,?,?,?,?)
+                """, billNo, userId, asset, delta, after, category);
+    }
+
+    public PageResult<Map<String, Object>> bills(long userId, String asset, int pageNum, int pageSize) {
+        checkPage(pageNum, pageSize);
+        requireRow(userId);
+        String where = " WHERE user_id=?";
+        List<Object> params = new ArrayList<>();
+        params.add(userId);
+        if (asset != null) {
+            where += " AND asset=?";
+            params.add(asset(asset));
+        }
+        long total = db.queryForObject("SELECT COUNT(*) FROM nx_robot_wallet_entry" + where, Long.class, params.toArray());
+        params.add(pageSize);
+        params.add((pageNum - 1L) * pageSize);
+        var records = db.query("""
+                SELECT bill_no, created_at, category, asset, amount, balance_after FROM nx_robot_wallet_entry
+                """ + where + " ORDER BY id DESC LIMIT ? OFFSET ?", (rs, index) -> Map.<String, Object>of(
+                "billNo", rs.getString(1), "at", at(rs.getTimestamp(2)), "category", rs.getString(3),
+                "asset", rs.getString(4), "amount", decimal(rs.getBigDecimal(5)),
+                "balanceAfter", decimal(rs.getBigDecimal(6))), params.toArray());
+        return new PageResult<>(total, pageNum, pageSize, records);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> appBills(long userId, int page, int pageSize, String assetFilter, String direction,
+                                        String category, String cursor) {
+        if (page < 1 || pageSize < 1 || pageSize > 100) throw new BizException(400, "WALLET_BILLS_PAGE_INVALID");
+        String filter = " WHERE user_id=?";
+        List<Object> values = new ArrayList<>();
+        values.add(userId);
+        if (assetFilter != null) {
+            if (!Set.of("USDT", "UVT").contains(assetFilter)) throw new BizException(400, "WALLET_BILLS_FILTER_INVALID");
+            filter += " AND asset=?";
+            values.add(assetFilter);
+        }
+        if (direction != null) filter += switch (direction) {
+            case "IN" -> " AND amount>0";
+            case "OUT" -> " AND amount<0";
+            default -> throw new BizException(400, "WALLET_BILLS_FILTER_INVALID");
+        };
+        if (category != null) {
+            if (!"REWARD".equals(category)) throw new BizException(400, "WALLET_BILLS_FILTER_INVALID");
+            filter += " AND category IN ('earnings','commission','promotion')";
+        }
+        long total = db.queryForObject("SELECT COUNT(*) FROM nx_robot_wallet_entry" + filter, Long.class, values.toArray());
+        if (cursor != null && !"start".equals(cursor)) {
+            if (!cursor.matches("[1-9][0-9]{0,17}")) throw new BizException(400, "WALLET_BILLS_CURSOR_INVALID");
+            filter += " AND id<?";
+            values.add(Long.parseLong(cursor));
+        }
+        values.add(pageSize + 1);
+        values.add(cursor == null ? (page - 1L) * pageSize : 0L);
+        var entries = db.query("SELECT * FROM nx_robot_wallet_entry" + filter + " ORDER BY id DESC LIMIT ? OFFSET ?",
+                this::appBill, values.toArray());
+        boolean hasMore = entries.size() > pageSize;
+        var bills = hasMore ? entries.subList(0, pageSize) : entries;
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("source", "server");
+        result.put("sourceEnvironment", "PRODUCTION");
+        result.put("bills", bills);
+        result.put("page", page);
+        result.put("pageSize", pageSize);
+        result.put("total", total);
+        result.put("nextPage", hasMore ? page + 1 : null);
+        result.put("nextCursor", cursor != null && hasMore ? bills.get(bills.size() - 1).get("id") : null);
+        return result;
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> appBillSummary(long userId) {
+        var at = clock.instant();
+        var calendar = BusinessCalendar.legacy();
+        var today = calendar.dateAt(at);
+        var month = YearMonth.from(today);
+        var summary = db.queryForMap("""
+                SELECT COALESCE(SUM(CASE WHEN category IN ('earnings','commission') AND asset='USDT' THEN amount END),0) usd,
+                    COALESCE(SUM(CASE WHEN category IN ('earnings','commission') AND asset='UVT' THEN amount END),0) uvt,
+                    COALESCE(SUM(CASE WHEN category IN ('earnings','commission') AND asset='UVT'
+                        AND created_at>=? AND created_at<? THEN amount END),0) today_uvt,
+                    MAX(CASE WHEN category IN ('earnings','commission') THEN created_at END) latest,
+                    COUNT(CASE WHEN created_at>=? AND created_at<? THEN 1 END) month_total
+                FROM nx_robot_wallet_entry WHERE user_id=?
+                """, calendar.storageStart(today), calendar.storageStart(today.plusDays(1)),
+                calendar.storageStart(month), calendar.storageStart(month.plusMonths(1)), userId);
+        var recent = db.query("""
+                SELECT * FROM nx_robot_wallet_entry WHERE user_id=? AND asset='UVT' ORDER BY id DESC LIMIT 10
+                """, this::appBill, userId);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("source", "server");
+        result.put("sourceEnvironment", "PRODUCTION");
+        result.put("asOf", at.toString());
+        result.put("timeZone", calendar.zoneAt(at).getId());
+        result.put("rewardsUsdt", summary.get("usd"));
+        result.put("rewardsNex", summary.get("uvt"));
+        result.put("settledRewardsNex", summary.get("uvt"));
+        result.put("todayNexEarn", summary.get("today_uvt"));
+        result.put("pendingNex", BigDecimal.ZERO);
+        result.put("monthBillCount", summary.get("month_total"));
+        Object latest = summary.get("latest");
+        result.put("latestRewardAt", latest instanceof LocalDateTime dateTime ? at(Timestamp.valueOf(dateTime))
+                : latest == null ? null : at((Timestamp) latest));
+        result.put("recentNexBills", recent);
+        return result;
+    }
+
+    private Map<String, Object> appBill(ResultSet rs, int index) throws SQLException {
+        BigDecimal amount = rs.getBigDecimal("amount");
+        boolean incoming = amount.signum() > 0;
+        String type = switch (rs.getString("category")) {
+            case "withdrawal" -> incoming ? "WITHDRAWAL_REFUND" : "WITHDRAWAL";
+            case "earnings" -> "DEVICE_EARNING";
+            case "commission" -> "DEVICE_REFERRAL";
+            case "promotion" -> "PROMOTION_REWARD";
+            case "purchase" -> "PRODUCT_PURCHASE";
+            case "refund" -> "BALANCE_REFUND";
+            case "clawback" -> "COMMISSION_CLAWBACK";
+            default -> "ADMIN_BALANCE_ADJUSTMENT";
+        };
+        String category = switch (rs.getString("category")) {
+            case "withdrawal" -> "withdraw";
+            case "earnings" -> "earn";
+            case "commission" -> "refer";
+            case "promotion" -> "bonus";
+            case "purchase" -> "purchase";
+            case "refund" -> "refund";
+            case "clawback" -> "clawback";
+            default -> "other";
+        };
+        return Map.of("id", rs.getString("id"), "bizNo", rs.getString("bill_no"), "bizType", type,
+                "asset", rs.getString("asset"), "direction", incoming ? "IN" : "OUT", "amount", decimal(amount.abs()),
+                "balanceAfter", decimal(rs.getBigDecimal("balance_after")), "status", "SUCCESS", "category", category,
+                "createdAt", at(rs.getTimestamp("created_at")));
+    }
+
+    public PageResult<Map<String, Object>> logs(long userId, int pageNum, int pageSize) {
+        checkPage(pageNum, pageSize);
+        requireRow(userId);
+        long total = db.queryForObject("SELECT COUNT(*) FROM nx_robot_operation WHERE user_id=?", Long.class, userId);
+        var records = db.query("""
+                SELECT created_at,actor,action,before_value,after_value,note,command_key
+                FROM nx_robot_operation WHERE user_id=? ORDER BY id DESC LIMIT ? OFFSET ?
+                """, (rs, index) -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("at", at(rs.getTimestamp(1)));
+            row.put("operator", rs.getString(2));
+            row.put("action", rs.getString(3));
+            row.put("before", decode(rs.getString(4), Object.class));
+            row.put("after", decode(rs.getString(5), Object.class));
+            row.put("note", rs.getString(6));
+            row.put("commandKey", rs.getString(7));
+            return row;
+        }, userId, pageSize, (pageNum - 1L) * pageSize);
+        return new PageResult<>(total, pageNum, pageSize, records);
+    }
+
+    private Map<String, Object> requireRow(long userId) {
+        var rows = db.query(COLUMNS + ACCOUNTS + " WHERE r.id=?", (rs, i) -> profile(rs, true), userId);
+        if (rows.isEmpty()) throw unknown();
+        return rows.get(0);
+    }
+
+    private Map<String, Object> profile(ResultSet rs, boolean full) throws SQLException {
+        long id = rs.getLong("id");
+        Map<String, Object> row = reference(id, rs.getString("nickname"));
+        String phone = rs.getString("phone");
+        row.put("phoneFull", phone == null ? null : "+84 " + phone);
+        Timestamp changed = rs.getTimestamp("phone_changed_at");
+        row.put("phoneNotice", changed == null ? null : Map.of("kind", phone == null ? "NO_NUMBER" : "AUTO_CHANGED",
+                "oldPhoneMasked", rs.getString("previous_phone_masked"), "changedAt", at(changed)));
+        row.put("rank", rs.getString("rank_code"));
+        row.put("rankSource", rs.getString("rank_source"));
+        row.put("usdt", decimal(rs.getBigDecimal("usdt")));
+        row.put("uvt", decimal(rs.getBigDecimal("uvt")));
+        Object sponsor = rs.getObject("sponsor_id");
+        row.put("sponsor", sponsor == null ? null : reference(((Number) sponsor).longValue(), rs.getString("sponsor_name")));
+        row.put("directCount", rs.getLong("direct_count"));
+        row.put("deviceCount", rs.getLong("device_count"));
+        row.put("pendingCount", rs.getLong("pending_payouts"));
+        row.put("supportAgent", Map.of("id", Long.toString(rs.getLong("advisor_id")), "name", rs.getString("advisor_name")));
+        row.put("tags", decode(rs.getString("tags"), List.class));
+        row.put("status", status(rs.getBoolean("enabled")));
+        row.put("registeredAt", at(rs.getTimestamp("registered_at")));
+        if (full) {
+            row.put("language", rs.getString("language"));
+            row.put("inviteCode", rs.getString("invite_code"));
+            row.put("avatarUrl", rs.getString("avatar_url"));
+            row.put("remark", rs.getString("remark"));
+            java.sql.Date firstPurchase = rs.getDate("earliest_purchase");
+            row.put("earliestPurchasedAt", firstPurchase == null ? null : firstPurchase.toString());
+            row.put("slots", Map.of("used", rs.getLong("active_slots"), "cap", RobotDeviceService.ACTIVE_SLOTS));
+            row.put("pendingWithdrawals", rs.getLong("pending_payouts"));
+            row.put("conversationNo", rs.getString("conversation_no"));
+        }
+        return row;
+    }
+
+    private Map<String, Object> profileAudit(Map<String, Object> profile) {
+        Map<String, Object> subset = new LinkedHashMap<>();
+        for (String field : List.of("nickname", "language", "tags", "remark", "registeredAt")) {
+            subset.put(field, profile.get(field));
+        }
+        return subset;
+    }
+
+    void lockAccount(long userId) {
+        if (db.query("SELECT id FROM nx_robot_account WHERE id=? FOR UPDATE", (rs, index) -> rs.getLong(1), userId).isEmpty()) {
+            throw unknown();
+        }
+    }
+
+    void lockActiveAccount(long userId) {
+        var rows = db.query("SELECT enabled FROM nx_robot_account WHERE id=? FOR UPDATE",
+                (rs, index) -> rs.getBoolean(1), userId);
+        if (rows.isEmpty() || !rows.get(0)) throw new BizException(401, "USER_AUTH_REQUIRED");
+    }
+
+    void lockTopology() {
+        db.queryForObject("SELECT id FROM nx_robot_control WHERE id=1 FOR UPDATE", Long.class);
+    }
+
+    private Map<String, Object> lockedWallet(long userId) {
+        var rows = db.query("SELECT usdt,uvt FROM nx_robot_wallet WHERE user_id=? FOR UPDATE", (rs, i) -> {
+            Map<String, Object> wallet = new LinkedHashMap<>();
+            wallet.put("USDT", rs.getBigDecimal(1));
+            wallet.put("UVT", rs.getBigDecimal(2));
+            return wallet;
+        }, userId);
+        if (rows.isEmpty()) throw unknown();
+        return rows.get(0);
+    }
+
+    private int lockPhoneAllocation() {
+        return db.queryForObject("SELECT COALESCE(last_phone,0) FROM nx_robot_control WHERE id=2 FOR UPDATE", Integer.class);
+    }
+
+    private String nextPhone(int last) {
+        String phone = allocatePhone(last);
+        if (phone == null) throw new BizException(409, "ROBOT_PHONE_RANGE_EXHAUSTED");
+        return phone;
+    }
+
+    private String allocatePhone(int last) {
+        Integer number = availablePhone(last, Integer.MAX_VALUE);
+        if (number == null && last > 0) number = availablePhone(0, last);
+        if (number == null) return null;
+        db.update("UPDATE nx_robot_control SET last_phone=? WHERE id=2", number);
+        return number.toString();
+    }
+
+    private Integer availablePhone(int after, int limit) {
+        int candidate = SupportedUserPhonePolicy.nextVietnamMobileNumber(after);
+        while (candidate != 0 && candidate <= limit) {
+            int end = Math.min(limit, SupportedUserPhonePolicy.lastNumberInVietnamMobileSegment(candidate));
+            String phone = Integer.toString(candidate);
+            boolean occupied = db.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM nx_robot_account WHERE phone=? FOR SHARE)
+                        OR EXISTS(SELECT 1 FROM nx_user WHERE country_code IN ('+84','84') AND phone IN (?,?) FOR SHARE)
+                    """, Boolean.class, phone, phone, "0" + phone);
+            if (!occupied) return candidate;
+            if (candidate < end) {
+                String upper = Integer.toString(end);
+                Integer gap = db.queryForObject("""
+                        WITH occupied AS (
+                            (SELECT CAST(phone AS UNSIGNED) AS number FROM nx_robot_account
+                             WHERE phone BETWEEN ? AND ? FOR SHARE)
+                            UNION
+                            (SELECT CAST(phone AS UNSIGNED) FROM nx_user WHERE country_code IN ('+84','84')
+                             AND ((phone BETWEEN ? AND ? AND CHAR_LENGTH(phone)=9)
+                               OR (phone BETWEEN ? AND ? AND CHAR_LENGTH(phone)=10))
+                             AND REGEXP_LIKE(phone,'^[0-9]+$') FOR SHARE)
+                            UNION SELECT ?
+                        ), ordered AS (
+                            SELECT number, LEAD(number) OVER (ORDER BY number) AS next_number FROM occupied
+                        )
+                        SELECT MIN(number+1) FROM ordered
+                         WHERE number<? AND (next_number IS NULL OR next_number>number+1)
+                        """, Integer.class, phone, upper, phone, upper, "0" + phone, "0" + upper, candidate - 1, end);
+                if (gap != null) return gap;
+            }
+            candidate = SupportedUserPhonePolicy.nextVietnamMobileNumber(end);
+        }
+        return null;
+    }
+
+    private void requireAdvisor(Long id) {
+        if (id == null || support.eligibleAgent(id) != 1) throw new BizException(422, "ROBOT_SUPPORT_AGENT_INVALID");
+    }
+
+    private void requireSponsor(Long id) {
+        if (id != null && !db.queryForObject("SELECT EXISTS(SELECT 1 FROM nx_robot_account WHERE id=?)", Boolean.class, id)) {
+            throw new BizException(422, "ROBOT_SPONSOR_NOT_ROBOT");
+        }
+    }
+
+    private List<TeamNode> descendants(long userId, int depth) {
+        return db.query("""
+                WITH RECURSIVE tree AS (
+                    SELECT id,nickname,rank_code,enabled,sponsor_id,0 AS depth FROM nx_robot_account WHERE id=?
+                    UNION ALL
+                    SELECT child.id,child.nickname,child.rank_code,child.enabled,child.sponsor_id,tree.depth+1
+                    FROM tree JOIN nx_robot_account child ON child.sponsor_id=tree.id
+                    WHERE (?=0 OR tree.depth<?)
+                )
+                SELECT id,nickname,rank_code,enabled,sponsor_id,depth FROM tree ORDER BY depth,id
+                """, (rs, index) -> new TeamNode(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getBoolean(4),
+                rs.getObject(5, Long.class), rs.getInt(6)), userId, depth, depth);
+    }
+
+    private List<TeamNode> selected(TeamStatus request) {
+        if (request.rootUserId() != null && "TREE".equals(request.scope()) && request.userIds() == null) {
+            List<TeamNode> nodes = descendants(request.rootUserId(), 0);
+            if (nodes.isEmpty()) throw unknown();
+            return nodes;
+        }
+        if (request.rootUserId() != null || request.scope() != null || request.userIds() == null
+                || request.userIds().isEmpty() || request.userIds().size() > 100
+                || request.userIds().stream().anyMatch(id -> id == null || id <= 0)) {
+            throw new BizException(422, "ROBOT_STATUS_TARGET_INVALID");
+        }
+        List<TeamNode> result = new ArrayList<>();
+        for (long id : request.userIds().stream().distinct().sorted().toList()) {
+            List<TeamNode> rows = db.query("""
+                    SELECT id,nickname,rank_code,enabled,sponsor_id FROM nx_robot_account WHERE id=?
+                    """, (rs, index) -> new TeamNode(rs.getLong(1), rs.getString(2), rs.getString(3),
+                    rs.getBoolean(4), rs.getObject(5, Long.class), 0), id);
+            if (rows.isEmpty()) throw unknown();
+            result.add(rows.get(0));
+        }
+        return result;
+    }
+
+    private record TeamNode(long userId, String nickname, String rank, boolean enabled, Long parent, int level) {
+        Map<String, Object> ref() { return reference(userId, nickname); }
+    }
+
+    void record(long userId, String action, Object before, Object after, String note, String key) {
+        recordAs("ADMIN", AdminActorResolver.resolve(null), userId, action, before, after, note, key);
+    }
+
+    private void recordAs(String actorType, String actor, long userId, String action, Object before, Object after,
+                          String note, String key) {
+        db.update("""
+                INSERT INTO nx_robot_operation(user_id,actor,action,before_value,after_value,note,command_key)
+                VALUES (?,?,?,?,?,?,?)
+                """, userId, actor, action, encode(before), encode(after), note, key);
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("robot", true);
+        details.put("before", before);
+        details.put("after", after);
+        details.put("operationNote", note);
+        details.put("commandKey", key);
+        audit.recordRequired(AuditLogWriteRequest.builder().action("C7_ROBOT_" + action)
+                .resourceType("ROBOT_ACCOUNT").resourceId(Long.toString(userId)).actorType(actorType)
+                .actorUsername(actor).result("SUCCESS").detail(details).build());
+    }
+
+    String at(Timestamp timestamp) {
+        return timestamp.toLocalDateTime().atZone(clock.getZone()).toOffsetDateTime().toString();
+    }
+
+    private LocalDateTime registrationTime(OffsetDateTime supplied) {
+        var now = clock.instant();
+        var instant = supplied == null ? now : supplied.toInstant();
+        if (instant.isAfter(now)) throw new BizException(422, "ROBOT_DATE_IN_FUTURE");
+        return LocalDateTime.ofInstant(instant, clock.getZone());
+    }
+
+    private static Map<String, Object> reference(long id, String nickname) {
+        Map<String, Object> ref = new LinkedHashMap<>();
+        ref.put("userId", Long.toString(id));
+        ref.put("userNo", "U" + id);
+        ref.put("nickname", nickname);
+        return ref;
+    }
+
+    private static void checkLoginPassword(String password, String phone) {
+        if (!AppUserRegistrationService.validPassword(password, phone)) {
+            throw new BizException(422, "USER_NEW_PASSWORD_POLICY_REJECTED");
+        }
+    }
+
+    private static List<String> checkTags(List<String> values) {
+        if (values == null) return List.of();
+        if (values.size() > TAGS.size() || values.stream().anyMatch(value -> value == null || !TAGS.contains(value))) {
+            throw new BizException(422, "VALIDATION_FAILED");
+        }
+        return values.stream().distinct().toList();
+    }
+
+    private static String language(String value) {
+        if (value == null || !InterfaceLanguages.CODES.contains(value)) throw new BizException(400, "ROBOT_LANGUAGE_INVALID");
+        return value;
+    }
+
+    private static String asset(String value) {
+        if (!"USDT".equals(value) && !"UVT".equals(value)) throw new BizException(422, "ROBOT_AMOUNT_INVALID");
+        return value;
+    }
+
+    static BigDecimal amount(String value) {
+        if (value == null || !value.matches("[0-9]{1,16}(?:\\.[0-9]{1,8})?")) {
+            throw new BizException(422, "ROBOT_AMOUNT_INVALID");
+        }
+        return new BigDecimal(value);
+    }
+
+    private static BigDecimal positive(BigDecimal amount) {
+        if (amount.signum() <= 0) throw new BizException(422, "ROBOT_AMOUNT_INVALID");
+        return amount;
+    }
+
+    static String decimal(BigDecimal value) {
+        return value.stripTrailingZeros().toPlainString();
+    }
+
+    private static String status(boolean enabled) {
+        return enabled ? "ENABLED" : "DISABLED";
+    }
+
+    private static boolean enabled(String value, String error) {
+        return switch (value) {
+            case "ENABLED" -> true;
+            case "DISABLED" -> false;
+            default -> throw new BizException(422, error);
+        };
+    }
+
+    private static boolean statusAction(String action) {
+        if ("ENABLE".equals(action)) return true;
+        if ("DISABLE".equals(action)) return false;
+        throw new BizException(422, "ROBOT_STATUS_TARGET_INVALID");
+    }
+
+    static void checkPage(int pageNum, int pageSize) {
+        if (pageNum < 1 || pageSize < 1 || pageSize > 100) throw new BizException(422, "VALIDATION_FAILED");
+    }
+
+    private static String required(String value, int max) {
+        String text = optional(value, max);
+        if (text == null || text.isBlank()) throw new BizException(422, "VALIDATION_FAILED");
+        return text;
+    }
+
+    static String optional(String value, int max) {
+        if (value == null) return null;
+        String text = value.trim();
+        if (text.length() > max) throw new BizException(422, "VALIDATION_FAILED");
+        return text;
+    }
+
+    private static BizException unknown() {
+        return new BizException(404, "ROBOT_NOT_FOUND");
+    }
+
+    private String encode(Object value) {
+        if (value == null) return null;
+        try {
+            return json.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Robot data serialization failed", e);
+        }
+    }
+
+    private <T> T decode(String text, Class<T> type) {
+        if (text == null) return null;
+        try {
+            return json.readValue(text, type);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Robot data unreadable", e);
+        }
+    }
+}

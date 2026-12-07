@@ -1,6 +1,9 @@
 package ffdd.opsconsole.content.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
 import ffdd.opsconsole.content.application.AppSupportService;
+import ffdd.opsconsole.content.application.RobotSupportService;
+import org.springframework.beans.factory.ObjectProvider;
 import ffdd.opsconsole.content.application.ProductionSupportPathGuard;
 import ffdd.opsconsole.content.domain.ContentConversationDetail;
 import ffdd.opsconsole.content.domain.ContentConversationView;
@@ -26,6 +29,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class AppSupportController {
     private final AppSupportService service;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ObjectProvider<RobotSupportService> robots;
     private final ProductionSupportPathGuard productionPathGuard;
 
     @GetMapping("/advisor")
@@ -34,6 +39,10 @@ public class AppSupportController {
             jakarta.servlet.http.HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return parameters.isEmpty() ? ApiResult.ok(robots.getObject().advisor(Long.parseLong(authentication.getName())))
+                    : ApiResult.fail(422, "SUPPORT_ADVISOR_PARAMETERS_UNSUPPORTED");
+        }
         if (!guarded(userId)) return forbidden();
         if (!parameters.isEmpty()) return ApiResult.fail(422, "SUPPORT_ADVISOR_PARAMETERS_UNSUPPORTED");
         return service.advisor(userId);
@@ -61,6 +70,8 @@ public class AppSupportController {
             @RequestParam(required = false) Long pageSize,
             Authentication authentication) {
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication)) return ApiResult.ok(robots.getObject().appList(
+                Long.parseLong(authentication.getName()), status, pageNum, pageSize, null));
         return guarded(userId) ? service.conversations(userId, status, pageNum, pageSize) : forbidden();
     }
 
@@ -71,6 +82,8 @@ public class AppSupportController {
             @RequestParam(required = false) Long pageSize,
             Authentication authentication) {
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication)) return ApiResult.ok(robots.getObject().appList(
+                Long.parseLong(authentication.getName()), status, 1L, pageSize, beforeId));
         return guarded(userId) ? service.conversationCursor(userId, status, beforeId, pageSize) : forbidden();
     }
 
@@ -78,6 +91,7 @@ public class AppSupportController {
     public ApiResult<List<AppSupportService.ConversationCategoryAvailability>> conversationCategories(
             Authentication authentication) {
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication)) return ApiResult.ok(robots.getObject().categories());
         return guarded(userId) ? service.conversationCategories(userId) : forbidden();
     }
 
@@ -86,6 +100,8 @@ public class AppSupportController {
             @PathVariable String conversationNo, @RequestParam(required = false) Long beforeMessageId,
             Authentication authentication) {
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication)) return ApiResult.ok(robots.getObject().appDetail(
+                Long.parseLong(authentication.getName()), conversationNo, beforeMessageId));
         return guarded(userId) ? service.conversation(userId, conversationNo, beforeMessageId) : forbidden();
     }
 
@@ -95,6 +111,8 @@ public class AppSupportController {
             @RequestBody MarkReadRequest request,
             Authentication authentication) {
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication)) return ApiResult.ok(robots.getObject().markRead(
+                Long.parseLong(authentication.getName()), conversationNo, request == null ? null : request.lastSeenMessageId()));
         return guarded(userId)
                 ? service.markConversationRead(userId, conversationNo,
                         request == null ? null : request.lastSeenMessageId(),
@@ -109,6 +127,8 @@ public class AppSupportController {
             @RequestBody AppSupportService.StartConversationRequest request,
             Authentication authentication) {
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication)) return ApiResult.ok(robots.getObject().start(
+                Long.parseLong(authentication.getName()), idempotencyKey, request));
         return guarded(userId) ? service.startConversation(userId, idempotencyKey, request) : forbidden();
     }
 
@@ -119,6 +139,8 @@ public class AppSupportController {
             @RequestBody AppSupportService.ReplyRequest request,
             Authentication authentication) {
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication)) return ApiResult.ok(robots.getObject().appReply(
+                Long.parseLong(authentication.getName()), conversationNo, idempotencyKey, request));
         return guarded(userId) ? service.replyConversation(userId, conversationNo, idempotencyKey, request) : forbidden();
     }
 
@@ -152,6 +174,11 @@ public class AppSupportController {
     @GetMapping("/commands/{key}")
     public ApiResult<Map<String, Object>> commandResult(@PathVariable String key, Authentication authentication) {
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication)) {
+            var result = robots.getObject().command(Long.parseLong(authentication.getName()), key, false);
+            if (result == null) throw new ffdd.opsconsole.shared.exception.BizException(404, "SUPPORT_COMMAND_NOT_FOUND");
+            return ApiResult.ok(result);
+        }
         return guarded(userId) ? service.commandResult(userId, key) : forbidden();
     }
 

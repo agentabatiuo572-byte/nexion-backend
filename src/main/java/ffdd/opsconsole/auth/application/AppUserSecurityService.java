@@ -102,7 +102,7 @@ public class AppUserSecurityService {
                 || request.code() == null || !request.code().matches("[0-9]{6}"))
             throw new BizException(422, "USER_PHONE_BINDING_INVALID");
         requireProviderAccountWithoutPhone(userId, true);
-        String countryCode = request.countryCode().trim();
+        String countryCode = request.countryCode().trim().replace(" ", "");
         if (!countryCode.startsWith("+")) countryCode = "+" + countryCode;
         String phone = request.phone().trim();
         if (phoneTaken(countryCode, phone)) throw new BizException(409, "USER_PHONE_ALREADY_USED");
@@ -115,6 +115,7 @@ public class AppUserSecurityService {
                     audience.name(), policy.maxVerifyAttempts());
             throw new PreWriteRejection(422, "USER_PHONE_BINDING_CODE_INVALID");
         }
+        yieldRobotPhoneToVerifiedOwner(countryCode, phone);
         try {
             if (registrationMapper.bindPhone(userId, countryCode, phone) != 1)
                 throw new BizException(409, "USER_PHONE_ALREADY_BOUND");
@@ -125,6 +126,10 @@ public class AppUserSecurityService {
                 Map.of("countryCode", countryCode, "phoneMasked", maskPhone(phone)));
         if (paymentPasswords!=null) paymentPasswords.recordVerifiedPhone(userId,countryCode,phone);
         return ffdd.opsconsole.shared.api.ApiResult.ok(Map.of("status", "PHONE_BOUND"));
+    }
+
+    void yieldRobotPhoneToVerifiedOwner(String countryCode, String phone) {
+        if (registrationService != null) registrationService.yieldRobotPhoneToVerifiedOwner(countryCode, phone);
     }
 
     private UserEntity requireProviderAccountWithoutPhone(Long userId, boolean lock) {

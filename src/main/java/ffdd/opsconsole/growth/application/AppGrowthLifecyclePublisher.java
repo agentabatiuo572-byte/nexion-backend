@@ -34,6 +34,10 @@ public class AppGrowthLifecyclePublisher {
         VoucherRedemptionRow row = mapper.lockAvailableVoucher(
                 userId, voucherId.trim(), productNo.trim(), System.currentTimeMillis());
         if (row == null) throw new BizException(409, "VOUCHER_NOT_AVAILABLE_OR_NOT_APPLICABLE");
+        return priceVoucher(row, subtotalUsdt);
+    }
+
+    public static VoucherRedemption priceVoucher(VoucherRedemptionRow row, BigDecimal subtotalUsdt) {
         BigDecimal subtotal = nonNegative(subtotalUsdt);
         if (subtotal.compareTo(nonNegative(row.minPurchaseUsd())) < 0) {
             throw new BizException(409, "VOUCHER_MIN_PURCHASE_NOT_MET");
@@ -109,11 +113,11 @@ public class AppGrowthLifecyclePublisher {
                 .result("SUCCESS").riskLevel("HIGH").detail(detail).build());
     }
 
-    private BigDecimal nonNegative(BigDecimal value) {
+    private static BigDecimal nonNegative(BigDecimal value) {
         return value == null ? BigDecimal.ZERO : value.max(BigDecimal.ZERO);
     }
 
-    private String normalize(String value) {
+    private static String normalize(String value) {
         return value == null ? "UNKNOWN" : value.trim().toUpperCase(Locale.ROOT);
     }
 

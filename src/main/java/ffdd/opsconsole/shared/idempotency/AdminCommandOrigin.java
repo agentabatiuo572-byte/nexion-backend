@@ -215,11 +215,13 @@ public record AdminCommandOrigin(long actorId, String method, String path, Strin
                 "F5_COMMISSION_ANOMALY_CONFIG").contains(scope)) return "network_f5_read";
         if ("F_TEAM_CONFIG_UPDATE".equals(scope)) return null; // Bound per business key by executeBound.
         if (scope.matches("C[1-6](?:[_:].*)?")) return "user_c1hub_read";
+        if (robotScope(scope)) return "user_c7_read";
         return null; // A2 and L1 require the typed business caller's binding.
     }
 
     public static boolean supported(String scope) {
         return scope != null && (scope.matches("(?:D2|D3|E4|H2|K1|J1|I5|C[1-6])(?:[_:].*)?")
+                || robotScope(scope)
                 || g2ParameterKey(scope) != null
                 || d1CommandScope(scope)
                 || purchasePaymentPolicyScope(scope)
@@ -259,6 +261,10 @@ public record AdminCommandOrigin(long actorId, String method, String path, Strin
         String suffix = scope.substring(G2_PARAM_PREFIX.length());
         return G2_PARAMETERS.stream().filter(key -> key.equals(suffix) || key.toUpperCase(java.util.Locale.ROOT).equals(suffix))
                 .findFirst().orElse(null);
+    }
+
+    static boolean robotScope(String scope) {
+        return scope != null && scope.matches("C7_ROBOT_[A-Z_]+(?::[A-Za-z0-9_-]{1,96})?");
     }
 
     static boolean h4DirectScope(String scope) {

@@ -1,11 +1,13 @@
 package ffdd.opsconsole.finance.web;
 
 import ffdd.opsconsole.finance.cregis.CregisDepositService;
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
 import ffdd.opsconsole.finance.cregis.CregisNetwork;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.audit.AuditTraceContext;
 import ffdd.opsconsole.shared.exception.BizException;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import lombok.RequiredArgsConstructor;
@@ -27,6 +29,20 @@ public class CregisDepositController {
 
     @GetMapping("/policy")
     public ApiResult<Map<String,Object>> policy(Authentication auth) {
+        if (RobotAppSessionService.isRobot(auth)) {
+            var networks = java.util.Arrays.stream(CregisNetwork.values()).map(network -> {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("network", network.network());
+                row.put("enabled", false);
+                row.put("state", "UNAVAILABLE");
+                row.put("disabledReason", "ROBOT_OPERATION_FORBIDDEN");
+                for (String field : List.of("confirmations", "feeUsdt", "minDepositUsdt", "feeUsdtExact", "minDepositUsdtExact")) {
+                    row.put(field, null);
+                }
+                return row;
+            }).toList();
+            return ApiResult.ok(Map.of("networks", networks));
+        }
         user(auth);
         return ApiResult.ok(service.networkPolicy());
     }
@@ -58,6 +74,7 @@ public class CregisDepositController {
 
     @GetMapping
     public ApiResult<List<Map<String, Object>>> deposits(Authentication auth) {
+        if (RobotAppSessionService.isRobot(auth)) return ApiResult.ok(List.of());
         return ApiResult.ok(service.deposits(user(auth)));
     }
 

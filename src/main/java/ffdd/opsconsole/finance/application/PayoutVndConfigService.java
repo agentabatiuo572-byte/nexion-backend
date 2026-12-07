@@ -58,6 +58,19 @@ public class PayoutVndConfigService {
                 state.providerStatusAvailable(), fx));
     }
 
+    @Transactional(readOnly = true)
+    public Map<String, Object> robotPricing() {
+        State state = readState(false, false);
+        FxSource fx = readFx();
+        if (state == null || validateStored(state.values()) != null || fx == null) {
+            throw new BizException(409, "BANK_WITHDRAWAL_CONFIG_UNAVAILABLE");
+        }
+        Map<String, Object> pricing = new LinkedHashMap<>(state.values());
+        pricing.put("version", state.version());
+        pricing.put("baseRateVndPerUsdt", fx.baseRateVndPerUsdt());
+        return pricing;
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public ApiResult<Map<String, Object>> update(PayoutVndConfigUpdateRequest request) {
         return evaluateUpdate(request, UpdateMode.DIRECT);
@@ -175,6 +188,10 @@ public class PayoutVndConfigService {
     }
 
     private State readState(boolean lockVersion) {
+        return readState(lockVersion, true);
+    }
+
+    private State readState(boolean lockVersion, boolean inspectProvider) {
         try {
             Optional<String> rawVersion = lockVersion
                     ? config.activeValueForUpdate(VERSION_KEY)
@@ -185,7 +202,7 @@ public class PayoutVndConfigService {
             if (version < 0) return null;
             Map<String, Object> values = objectMapper.readValue(rawValues.get(), MAP_TYPE);
             // Ignore historical provider_ready/channelEnabled values, including malformed values.
-            return new State(version, values, payoutReadiness.ready(), true);
+            return new State(version, values, inspectProvider && payoutReadiness.ready(), inspectProvider);
         } catch (Exception ex) {
             return null;
         }

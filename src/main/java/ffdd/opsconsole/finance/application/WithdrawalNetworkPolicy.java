@@ -61,6 +61,21 @@ public class WithdrawalNetworkPolicy {
         return rows;
     }
 
+    public List<Map<String, Object>> simulatedClientStatuses(Map<String, String> values, KillSwitchState.Status gate) {
+        var rows = new ArrayList<Map<String, Object>>();
+        for (String network : List.of("TRC20", "BEP20", "ERC20")) {
+            Boolean route = "TRC20".equals(network) ? Boolean.FALSE : configured(values.get(networkKey(network)));
+            String reason = route == null ? "NETWORK_STATUS_UNAVAILABLE" : !route ? "NETWORK_SWITCH_OFF"
+                    : switch (gate) {
+                        case ENABLED -> null;
+                        case DISABLED -> "WITHDRAWAL_KILL_SWITCH_DISABLED";
+                        case UNKNOWN -> "WITHDRAWAL_KILL_SWITCH_UNAVAILABLE";
+                    };
+            rows.add(projectStatus(statusRow(network, route, reason)));
+        }
+        return rows;
+    }
+
     private String disabledReason(Boolean configured, KillSwitchState.Status gate, String network,
                                   java.util.function.Function<CregisNetwork,String> capabilityReason) {
         if (configured == null) return "NETWORK_STATUS_UNAVAILABLE";

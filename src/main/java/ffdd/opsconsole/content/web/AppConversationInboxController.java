@@ -17,6 +17,7 @@ public class AppConversationInboxController {
 
     @GetMapping("/conversation-dismissals")
     public ApiResult<List<Dismissal>> list(Authentication authentication) {
+        if (ffdd.opsconsole.auth.application.RobotAppSessionService.isRobot(authentication)) return ApiResult.ok(List.of());
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED") : service.list(userId);
     }

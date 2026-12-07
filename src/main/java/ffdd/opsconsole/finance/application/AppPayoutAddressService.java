@@ -45,6 +45,11 @@ public class AppPayoutAddressService {
     private final FundsSandboxRunScope sandboxRun;
     private final PlatformConfigFacade config;
 
+    public Map<String, Integer> addressPolicy() {
+        PayoutAddressProtection policy = requireProtection();
+        return Map.of("changeCooldownDays", policy.changeCooldownDays(), "effectiveDelayHours", policy.effectiveDelayHours());
+    }
+
     @Transactional(readOnly = true)
     public ApiResult<Map<String, Object>> list(Long userId) {
         Scope scope = scope();

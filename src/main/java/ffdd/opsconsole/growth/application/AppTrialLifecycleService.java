@@ -158,7 +158,16 @@ public class AppTrialLifecycleService {
         if (userId == null || invalidUser(activeUser(userId, false))) return ApiResult.fail(404, "USER_NOT_FOUND");
         TrialRow row = mapper.trial(userId);
         var now = businessNow();
-        if (row == null || !active(row.status()) || !withinConversionDeadline(conversionDeadline(row), now)) {
+        return purchaseOptions(userId, row, now, null);
+    }
+
+    public ApiResult<Map<String, Object>> robotPurchaseOptions(TrialRow row, java.util.function.Consumer<String> check) {
+        return purchaseOptions(row == null ? null : row.userId(), row, businessNow(), check);
+    }
+
+    private ApiResult<Map<String, Object>> purchaseOptions(Long userId, TrialRow row, LocalDateTime now,
+            java.util.function.Consumer<String> robotCheck) {
+        if (row == null || !active(effectiveState(row, now)) || !withinConversionDeadline(conversionDeadline(row), now)) {
             return ApiResult.fail(409, "TRIAL_NOT_CONVERTIBLE");
         }
         var policy = policyMap();
@@ -197,8 +206,11 @@ public class AppTrialLifecycleService {
                 if (reason == null) reason = purchaseOptions.stockOrConfigurationBlock(product);
                 if (reason == null && !trialGateEnabled()) reason = "TRIAL_KILL_SWITCH_DISABLED";
                 if (reason == null) {
-                    if (!isOriginal) purchaseOptions.checkGate(userId, code, false);
-                    HardwareQuotaPurchaseGuard.check(mapper, userId, code, 1, utcNow());
+                    if (robotCheck != null) robotCheck.accept(code);
+                    else {
+                        if (!isOriginal) purchaseOptions.checkGate(userId, code, false);
+                        HardwareQuotaPurchaseGuard.check(mapper, userId, code, 1, utcNow());
+                    }
                 }
             } catch (BizException ex) {
                 reason = ex.getMessage();
@@ -206,7 +218,7 @@ public class AppTrialLifecycleService {
                 log.warn("Could not read trial purchase option for SKU {}", code, ex);
                 reason = "TRIAL_PRODUCT_QUOTE_UNAVAILABLE";
             }
-            var methods = isOriginal && !subcent
+            var methods = robotCheck == null && isOriginal && !subcent
                     ? purchasePayments.getObject().availableTrialPaymentMethods() : List.of("WALLET");
             var option = linked("productNo", code, "name", isOriginal ? row.deviceName() : product == null ? code : product.name(),
                     "imageUrl", trialOptionImage(code), "originalTrialProduct", isOriginal,
@@ -1177,10 +1189,92 @@ public class AppTrialLifecycleService {
 
     private Map<String, Object> project(
             Long userId, TrialRow row, Map<String, String> policy, LocalDateTime now, boolean lockCapacity) {
+        return project(userId, row, policy, now, lockCapacity, null);
+    }
+
+    private record RobotProjection(boolean capacity, String orderNo, boolean refunded, String policy) {}
+
+    public ApiResult<Map<String, Object>> robotState(TrialRow row, boolean capacity, String orderNo, boolean refunded, String settlementPolicy) {
+        var now = businessNow();
+        var state = project(row == null ? null : row.userId(), row, policyMap(BusinessCalendar.legacy().dateAtStorage(now)),
+                now, false, new RobotProjection(capacity, orderNo, refunded, settlementPolicy));
+        if (row != null) state.put("originalPurchase", null);
+        return withProductImage(ApiResult.ok(state));
+    }
+
+    public TrialRow newRobotClaim(long userId, TrialRow previous, boolean capacity, String paymentProduct,
+                                   String name, String confirmedTerms) {
+        var now = businessNow();
+        var date = BusinessCalendar.legacy().dateAtStorage(now);
+        var policy = policyMap(date);
+        if (!trialGateEnabled()) throw new BizException(409, "TRIAL_KILL_SWITCH_DISABLED");
+        if (!flag(policy, "phaseOpen", true)) throw new BizException(409, "TRIAL_PHASE_CLOSED");
+        if (previous != null && !restartable(effectiveState(previous, now))) {
+            throw new BizException(409, "TRIAL_ALREADY_" + ("REDEEMED".equals(previous.status()) ? "REDEEMED" : "ACTIVE"));
+        }
+        if (previous != null && previous.cooldownUntil() != null && previous.cooldownUntil().isAfter(now)) {
+            throw new BizException(409, "TRIAL_COOLDOWN_ACTIVE");
+        }
+        String code = trialProductCode(policy);
+        if (code == null) throw new BizException(409, "TRIAL_PRODUCT_CONFIG_INVALID");
+        var product = mapper.lockTrialStartProduct(code);
+        if (!availablePhysicalTrialProduct(product) || !productReleased(product)) {
+            throw new BizException(409, "TRIAL_PRODUCT_NOT_AVAILABLE");
+        }
+        int days = positiveInt(policy, "trialDays", 3);
+        BigDecimal cap = trialOffsetCap(policy);
+        BigDecimal dailyUsdt = positiveOrNull(productDailyUsdt(product));
+        BigDecimal dailyNex = positiveOrNull(product.dailyNex());
+        if (dailyUsdt == null || dailyNex == null) throw new BizException(409, "TRIAL_DAILY_YIELD_INVALID");
+        boolean matched = paymentProduct == null ? name != null && name.trim().equals(product.name().trim())
+                : canonicalTrialProductId(paymentProduct).equalsIgnoreCase(code);
+        if (!matched || (confirmedTerms != null && !confirmedTerms.equals(trialTermsVersion(product, days, cap, dailyUsdt, dailyNex)))) {
+            throw new BizException(409, TRIAL_TERMS_CHANGED);
+        }
+        if (!capacity) throw new BizException(409, "TRIAL_CAPACITY_FULL");
+        Integer remaining = mapper.lockedTrialQuotaRemaining(date);
+        if (nonNegativeInt(policy, "seatsLeftToday", 0) <= 0 || (remaining != null && remaining <= 0)) {
+            throw new BizException(409, "TRIAL_QUOTA_EXHAUSTED");
+        }
+        return new TrialRow(userId, userId, "RTR-" + UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                "ACTIVE", null, null, product.name(), days, dailyUsdt, dailyNex,
+                cap, product.priceUsdt(), "productCode=" + code, now, now.plusDays(days),
+                null, null, null, null, null, null, 1L, null, null,
+                nonNegativeInt(policy, "graceDays", 7), nonNegativeInt(policy, "extensionDays", 3));
+    }
+
+    public record RobotQuote(String productNo, String version, String policy, BigDecimal price, BigDecimal amount,
+                              BigDecimal shadowUsdt, BigDecimal shadowNex, BigDecimal remainder, BigDecimal rewardNex,
+                              BigDecimal discount, Map<String, Object> settlement) {}
+
+    public RobotQuote robotQuote(TrialRow row, String requested, BigDecimal expected) {
+        if (!trialGateEnabled()) throw new BizException(409, "TRIAL_KILL_SWITCH_DISABLED");
+        if (!TrialPurchaseOptions.validProductNo(requested)) throw new BizException(422, "TRIAL_PRODUCT_REQUIRED");
+        if (!validExpectedAmount(expected)) throw new BizException(409, "TRIAL_AMOUNT_INVALID");
+        var now = businessNow();
+        if (row == null || !active(effectiveState(row, now))) throw new BizException(409, "TRIAL_NOT_CONVERTIBLE");
+        String code = canonicalTrialProductId(requested);
+        var policy = policyMap();
+        boolean original = code.equals(trialProductCode(policy, row));
+        var alternative = original ? null : purchaseOptions.findForPurchase(code);
+        if (!original && alternative == null) throw new BizException(409, "TRIAL_PRODUCT_NOT_ELIGIBLE");
+        var product = purchaseOptions.product(code);
+        String reason = original ? purchaseOptions.listingBlock(product) : purchaseOptions.otherListingBlock(product);
+        if (reason == null) reason = purchaseOptions.stockOrConfigurationBlock(product);
+        if (reason != null) throw new BizException(409, reason);
+        BigDecimal price = original ? row.priceUsdt() : product.priceUsdt();
+        Quote quote = quote(row, original ? policy : alternative.effectivePolicy(policy), now, false, code, price, false, true);
+        return new RobotQuote(code, quote.version(), quote.policy(), price, quote.amountUsdt(), quote.accrued().shadowUsdt(),
+                quote.accrued().shadowNex(), quote.remainderUsdt(), quote.rewardNex(), quote.discountUsdt(),
+                decimalQuote(quote, price));
+    }
+
+    private Map<String, Object> project(Long userId, TrialRow row, Map<String, String> policy, LocalDateTime now,
+                                        boolean lockCapacity, RobotProjection robot) {
         Map<String, Object> result = new LinkedHashMap<>();
         boolean trialGateEnabled = trialGateEnabled();
         boolean phaseOpen = flag(policy, "phaseOpen", true);
-        boolean riskBlocked = mapper.trialCycleSignalCount(userId) > 0;
+        boolean riskBlocked = robot == null && mapper.trialCycleSignalCount(userId) > 0;
         String configuredProductCode = trialProductCode(policy, row);
         AppTrialLifecycleMapper.ConversionProduct catalogProduct = configuredProductCode == null
                 ? null : mapper.catalogProduct(configuredProductCode);
@@ -1198,7 +1292,7 @@ public class AppTrialLifecycleService {
         }
         boolean quotaAvailable = nonNegativeInt(policy, "seatsLeftToday", 0) > 0;
         boolean capacityAvailable = row != null && !restartable(normalize(row.status()))
-                || withinPhysicalSlotCapacity(userId, startProduct, lockCapacity);
+                || (robot == null ? withinPhysicalSlotCapacity(userId, startProduct, lockCapacity) : robot.capacity());
         result.put("authoritative", true);
         result.put("serverCanonical", true);
         result.put("sourceEnvironment", "PRODUCTION");
@@ -1270,9 +1364,10 @@ public class AppTrialLifecycleService {
         }
         if ("REDEEMED".equals(effectiveState)) {
             // The purchase order may have been refunded since; the App must not keep saying "purchased".
-            String snapshot = mapper.settlementSnapshot(row.id());
-            String orderNo = snapshotValue(snapshot, "orderNo");
-            String paymentStatus = orderNo.isEmpty() ? null : mapper.orderPaymentStatus(orderNo, userId);
+            String snapshot = robot == null ? mapper.settlementSnapshot(row.id()) : "settlementPolicy=" + robot.policy();
+            String orderNo = robot == null ? snapshotValue(snapshot, "orderNo") : robot.orderNo();
+            String paymentStatus = robot == null ? (orderNo.isEmpty() ? null : mapper.orderPaymentStatus(orderNo, userId))
+                    : (robot.refunded() ? "REFUNDED" : "PAID");
             boolean refunded = "REFUNDED".equalsIgnoreCase(paymentStatus);
             result.put("conversionOrderNo", paymentStatus == null ? null : orderNo);
             result.put("conversionRefunded", refunded);

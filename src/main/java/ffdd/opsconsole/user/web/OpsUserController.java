@@ -10,6 +10,7 @@ import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.common.api.OpsErrorCode;
 import ffdd.opsconsole.user.application.OpsUser360Service;
 import ffdd.opsconsole.user.application.OpsUserService;
+import ffdd.opsconsole.user.application.RobotOpsReadService;
 import ffdd.opsconsole.user.domain.UserAccountActionOverview;
 import ffdd.opsconsole.user.domain.UserAccountActionContext;
 import ffdd.opsconsole.user.domain.UserAccountListEntryView;
@@ -70,6 +71,8 @@ public class OpsUserController {
     private final OpsUserService userService;
     private final OpsUser360Service user360Service;
     private final AdminOperatorRoleResolver roleResolver;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotOpsReadService robotReads;
     @org.springframework.beans.factory.annotation.Value("${nexion.deployment.trusted-proxy-forwarding:false}")
     private boolean trustedLoginIp;
 
@@ -107,7 +110,8 @@ public class OpsUserController {
     @PreAuthorize("hasAuthority('user_c1_read')")
     @CustomerPhoneView(value = "records.*:userNo", search = CustomerPhoneView.Search.KEYWORD)
     public ApiResult<PageResult<UserProfileListView>> profiles(
-            @ModelAttribute UserQueryRequest request, Authentication authentication) {
+            @ModelAttribute UserQueryRequest request, Authentication authentication,
+            @RequestParam(defaultValue = "false") boolean includeRobots) {
         if (riskFilterForbidden(request == null ? null : request.riskMin(),
                 request == null ? null : request.riskBand(), authentication)) {
             return ApiResult.fail(403, "C1_RISK_FILTER_FORBIDDEN");
@@ -130,17 +134,16 @@ public class OpsUserController {
                         advisors.get(record.id()), funds.get(record.id()), trustedLoginIp))
                 .toList();
         var exportOptions = userService.profileExportOptions();
-        return ApiResult.ok(exportOptions == null
-                ? new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), records)
-                : new UserProfilePage(page, records, exportOptions));
+        PageResult<UserProfileListView> projected = new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), records);
+        if (includeRobots && robotReads != null) projected = robotReads.profiles(projected, request, roleCode);
+        return ApiResult.ok(exportOptions == null ? projected : new UserProfilePage(projected, exportOptions));
     }
 
     public static final class UserProfilePage extends PageResult<UserProfileListView> {
         private final Map<String, Boolean> exportOptions;
 
-        private UserProfilePage(PageResult<UserAccountView> page, List<UserProfileListView> records,
-                                Map<String, Boolean> exportOptions) {
-            super(page.getTotal(), page.getPageNum(), page.getPageSize(), records);
+        private UserProfilePage(PageResult<UserProfileListView> page, Map<String, Boolean> exportOptions) {
+            super(page.getTotal(), page.getPageNum(), page.getPageSize(), page.getRecords());
             this.exportOptions = exportOptions;
         }
 
@@ -150,7 +153,7 @@ public class OpsUserController {
     }
 
     ApiResult<PageResult<UserProfileListView>> profiles(UserQueryRequest request) {
-        return profiles(request, SecurityContextHolder.getContext().getAuthentication());
+        return profiles(request, SecurityContextHolder.getContext().getAuthentication(), false);
     }
 
     @PostMapping("/profiles/export")
@@ -235,7 +238,15 @@ public class OpsUserController {
     @PreAuthorize("hasAuthority('user_c1hub_read')")
     @CustomerPhoneView("profile:id")
     public ApiResult<Map<String, Object>> profile360(@PathVariable String userKey) {
-        return user360Service.detail(userKey);
+        var result = user360Service.detail(userKey);
+        if (result.getCode() == 404 && robotReads != null) {
+            var robot = robotReads.profile(userKey, roleResolver.resolveCode());
+            if (robot != null) return ApiResult.ok(robot);
+        }
+        if (result.getData() == null) return result;
+        Map<String, Object> view = new java.util.LinkedHashMap<>(result.getData());
+        view.put("robot", false);
+        return ApiResult.ok(view);
     }
 
     @GetMapping("/security/overview")

@@ -1,5 +1,7 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+
 import ffdd.opsconsole.finance.hdpay.HdPayHostedDepositService;
 import ffdd.opsconsole.finance.hdpay.HdPayCreateRejectedException;
 import ffdd.opsconsole.finance.dto.AppVietQrIntentCancelRequest;
@@ -10,6 +12,8 @@ import ffdd.opsconsole.shared.security.GatewaySecurityProperties;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.Map;
+import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -49,6 +53,15 @@ public class AppVietQrIntentController {
 
     @GetMapping("/payments/config")
     public ApiResult<Map<String, Object>> paymentConfig(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            var configured = service.paymentConfig();
+            if (configured.getCode() != 0) return configured;
+            Map<Object, Object> vietQr = new LinkedHashMap<>((Map<?, ?>) configured.getData().get("vietQr"));
+            vietQr.put("enabled", false);
+            Map<String, Object> view = new LinkedHashMap<>(configured.getData());
+            view.put("vietQr", vietQr);
+            return ApiResult.ok(view);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.paymentConfig();
     }
@@ -92,6 +105,7 @@ public class AppVietQrIntentController {
     public ApiResult<Map<String, Object>> list(
             @RequestParam(required = false) Integer limit,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) return ApiResult.ok(Map.of("items", List.of()));
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.list(userId, limit);
     }

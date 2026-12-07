@@ -45,9 +45,10 @@ public class F5CommissionController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String cohort,
             @RequestParam(required = false) Long cursor,
-            @RequestParam(required = false) Integer limit) {
+            @RequestParam(required = false) Integer limit,
+            @RequestParam(defaultValue = "false") boolean includeRobots) {
         return service.overview(new F5CommissionQuery(
-                kind, currency, userId, status, cohort, cursor, limit));
+                kind, currency, userId, status, cohort, cursor, limit), includeRobots);
     }
 
     @GetMapping("/commissions/{commissionId}")

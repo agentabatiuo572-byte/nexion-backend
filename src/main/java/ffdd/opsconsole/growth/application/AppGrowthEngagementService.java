@@ -486,6 +486,10 @@ public class AppGrowthEngagementService {
         List<Map<String, Object>> rows = safeList(voucherRulesCache == null
                 ? mapper.voucherState(userId, nowMillis)
                 : voucherRulesCache.state(userId, nowMillis));
+        return voucherStateForRows(rows, attribution.accountAgeMonths() == 0, nowMillis);
+    }
+
+    public ApiResult<Map<String, Object>> voucherStateForRows(List<Map<String, Object>> rows, boolean newcomer, long nowMillis) {
         List<Map<String, Object>> vouchers = rows.stream().map(row -> {
             Map<String, Object> item = new LinkedHashMap<>(row);
             item.put("applicableSkus", voucherStringList(row.get("applicableSkus")));
@@ -495,7 +499,7 @@ public class AppGrowthEngagementService {
             }
             item.put("claimSurfaces", claimSurfaces);
             boolean audienceEligible = !"new".equalsIgnoreCase(String.valueOf(row.get("audience")))
-                    || attribution.accountAgeMonths() == 0;
+                    || newcomer;
             String grantStatus = String.valueOf(row.getOrDefault("grantStatus", "UNCLAIMED")).toUpperCase(Locale.ROOT);
             long endAt = row.get("endAt") instanceof Number number ? number.longValue() : 0L;
             if ("AVAILABLE".equals(grantStatus) && endAt > 0 && endAt < nowMillis) {

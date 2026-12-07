@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
 import ffdd.opsconsole.finance.purchase.*;
 import ffdd.opsconsole.finance.cregis.CregisNetwork;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -18,6 +19,18 @@ public class AppPurchasePaymentController {
     private final PurchasePaymentPolicyService policy;
     @GetMapping("/purchase-payment-policy")
     public ApiResult<Map<String,Object>> policy(Authentication auth) {
+        if (RobotAppSessionService.isRobot(auth)) {
+            var result = policy.current();
+            var channels = ffdd.opsconsole.promotion.domain.PromotionValues.maps(result.get("channels"));
+            channels.stream().filter(row -> {
+                String method = String.valueOf(row.get("paymentMethod"));
+                return "HDPAY_BANK".equals(method) || method.startsWith("CREGIS_USDT_");
+            }).forEach(row -> row.put("configured", false));
+            result.put("channels", channels);
+            result.remove("orderPayUsdtRoute");
+            result.remove("purchaseUsdtRoutes");
+            return ApiResult.ok(result);
+        }
         owner(auth);
         var result = policy.current();
         var channels = ffdd.opsconsole.promotion.domain.PromotionValues.maps(result.get("channels"));

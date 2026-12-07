@@ -62,7 +62,15 @@ public class ConversationSocketAccess {
         }
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<ffdd.opsconsole.content.application.RobotSupportService> robotSupport;
+
     public boolean canRead(Authentication auth, String audience, String conversationNo) {
+        if (ffdd.opsconsole.content.application.RobotSupportService.robotConversation(conversationNo)) {
+            var robots = robotSupport.getIfAvailable();
+            return robots != null && "ADMIN".equals(audience) && has(auth, "service_m3_read")
+                    && robots.canReadConversation(conversationNo, ownership.actorId(auth));
+        }
         return customerId(conversationNo).map(id -> "ADMIN".equals(audience)
                 ? has(auth, "service_m3_read") && canReadCustomer(auth.getName(), id)
                 : id.toString().equals(auth.getName())).orElse(false);

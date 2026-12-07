@@ -77,18 +77,37 @@ public class F5CommissionService {
     private final EventOutboxService eventOutboxService;
     private final AdminIdempotencyService idempotencyService;
     private final org.springframework.beans.factory.ObjectProvider<DirectReferralService> directReferrals;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotCommissionReads robotReads;
 
     public ApiResult<Map<String, Object>> overview(F5CommissionQuery query) {
+        return overview(query, false);
+    }
+
+    public ApiResult<Map<String, Object>> overview(F5CommissionQuery query, boolean includeRobots) {
         NormalizedQuery normalized = normalizeQuery(query);
         List<Map<String, Object>> rows = mapper.queryEvents(
                 normalized.kind(), normalized.currency(), normalized.userId(), normalized.status(),
                 normalized.cohort(), normalized.cursor(), normalized.limit() + 1, null);
+        long robotTotal = 0;
+        if (includeRobots && robotReads != null) {
+            var both = new java.util.ArrayList<>(rows);
+            for (var robot : robotReads.page(normalized.kind(), normalized.currency(), normalized.userId(),
+                    normalized.status(), normalized.cohort(), normalized.cursor(), normalized.limit() + 1)) {
+                robot.put("robot", true);
+                both.add(robot);
+            }
+            both.sort(java.util.Comparator.<Map<String, Object>, Long>comparing(row -> longValue(row.get("eventId"))).reversed());
+            rows = both;
+            robotTotal = robotReads.count(normalized.kind(), normalized.currency(), normalized.userId(),
+                    normalized.status(), normalized.cohort());
+        }
         boolean hasNext = rows.size() > normalized.limit();
         List<Map<String, Object>> items = rows.stream().limit(normalized.limit()).map(this::eventView).toList();
         Long nextCursor = hasNext && !items.isEmpty()
                 ? longValue(items.get(items.size() - 1).get("eventId"))
                 : null;
-        long total = mapper.countEvents(
+        long total = robotTotal + mapper.countEvents(
                 normalized.kind(), normalized.currency(), normalized.userId(), normalized.status(), normalized.cohort());
         List<Map<String, Object>> sample = mapper.queryExportEvents(null, null, null, null, null, null, 200);
         AnomalySnapshot anomalySnapshot = anomalyViews(sample);
@@ -181,7 +200,14 @@ public class F5CommissionService {
     }
 
     public ApiResult<Map<String, Object>> commission(String commissionId) {
-        Long eventId = eventId(commissionId);
+        Long id = parseEventId(commissionId);
+        if (robotReads != null && RobotCommissionReads.reservedId(id)) {
+            var robot = robotReads.detail(id);
+            if (robot == null) return ApiResult.fail(404, "COMMISSION_EVENT_NOT_FOUND");
+            robot.put("robot", true);
+            return ApiResult.ok(eventView(robot));
+        }
+        Long eventId = id;
         List<Map<String, Object>> rows = mapper.queryEvents(
                 null, null, null, null, null, null, 1, eventId);
         if (rows == null || rows.isEmpty()) {
@@ -901,12 +927,14 @@ public class F5CommissionService {
 
     private Map<String, Object> eventView(Map<String, Object> raw) {
         Map<String, Object> row = new LinkedHashMap<>(raw);
+        boolean robot = Boolean.TRUE.equals(raw.get("robot"));
+        row.put("robot", robot);
         if (raw.containsKey("claimedAt")) {
             row.put("claimedAt", salaryClaimedAt(raw));
         }
         var direct = directReferrals == null ? null : directReferrals.getIfAvailable();
         Long eventId = longValue(raw.get("eventId"));
-        boolean grouped = direct != null && eventId != null && direct.groupForEvent(eventId) != null;
+        boolean grouped = !robot && direct != null && eventId != null && direct.groupForEvent(eventId) != null;
         if (grouped) row.putAll(direct.eventSnapshot(eventId));
         String commissionId = text(raw.get("commissionId"));
         Long userId = longValue(raw.get("userId"));
@@ -931,8 +959,13 @@ public class F5CommissionService {
             default -> status;
         });
         row.put("auditKey", "F.commission." + commissionId + ".status");
-        row.putAll(actionAvailability(grouped, text(row.get("rawStatus")), text(row.get("groupStatus")),
-                text(row.get("kind")), longValue(row.get("unlockAt")), flagValue(row.get("reversalRecorded"))));
+        if (robot) {
+            row.putAll(linked("canUnlock", false, "canReverse", false,
+                    "unlockBlockedReason", "ROBOT_MANAGED_IN_C7", "reverseBlockedReason", "ROBOT_MANAGED_IN_C7"));
+        } else {
+            row.putAll(actionAvailability(grouped, text(row.get("rawStatus")), text(row.get("groupStatus")),
+                    text(row.get("kind")), longValue(row.get("unlockAt")), flagValue(row.get("reversalRecorded"))));
+        }
         return row;
     }
 
@@ -1175,6 +1208,12 @@ public class F5CommissionService {
     }
 
     private Long eventId(String commissionId) {
+        Long id = parseEventId(commissionId);
+        if (RobotCommissionReads.reservedId(id)) throw new BizException(409, "ROBOT_MANAGED_IN_C7");
+        return id;
+    }
+
+    private Long parseEventId(String commissionId) {
         String value = requireText(commissionId, "COMMISSION_ID_REQUIRED").toUpperCase(Locale.ROOT);
         if (!value.matches("^CM-\\d+$")) {
             throw new IllegalArgumentException("COMMISSION_ID_INVALID");

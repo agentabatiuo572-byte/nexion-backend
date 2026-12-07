@@ -178,10 +178,15 @@ public class ConversationSocketHandler extends TextWebSocketHandler implements S
                     String no=frame.path("conversationNo").asText(null);
                     if(no!=null && !access.canRead(auth,audience,no))throw new BizException(404,"CONVERSATION_NOT_FOUND");
                     setWatch(c, no);
-                    if (no != null) enqueue(() -> broadcastPresence(no));
+                    if (no != null && !ffdd.opsconsole.content.application.RobotSupportService.robotConversation(no))
+                        enqueue(() -> broadcastPresence(no));
                 }
                 case "typing" -> {
                     String no=frame.path("conversationNo").asText();
+                    if (ffdd.opsconsole.content.application.RobotSupportService.robotConversation(no)) {
+                        if (!access.canRead(auth, audience, no)) throw new BizException(404, "CONVERSATION_NOT_FOUND");
+                        return;
+                    }
                     synchronized (c) {
                         if (clients.get(session.getId()) != c) return;
                         if(!Objects.equals(c.watching,no) || !access.canWrite(auth,audience,no))throw new BizException(404,"CONVERSATION_NOT_FOUND");
@@ -224,6 +229,12 @@ public class ConversationSocketHandler extends TextWebSocketHandler implements S
         if (event.getConversationNo() != null) publish(Map.of("kind", "MESSAGE", "conversationNo", event.getConversationNo()));
     }
 
+    @org.springframework.transaction.event.TransactionalEventListener
+    public void robotMessage(ffdd.opsconsole.content.application.RobotSupportService.RobotMessage event) {
+        var msg = event.message();
+        publish(Map.of("kind", "ROBOT_MESSAGE", "conversationNo", msg.getConversationNo(), "agentId", msg.getOwnerAgentId()));
+    }
+
     @EventListener public void platformConfigChanged(PlatformConfigChangedEvent event) {
         if (!event.replicated()) publish(Map.of("kind", "PLATFORM", "source", socketRedis.instance()));
     }
@@ -263,6 +274,15 @@ public class ConversationSocketHandler extends TextWebSocketHandler implements S
                     });
                 });
                 broadcastPresence(no);
+            }
+            case "ROBOT_MESSAGE" -> {
+                for (Client c : admins.getOrDefault(notice.path("agentId").asText(), Set.of())) {
+                    var auth = revalidate(c);
+                    if (auth != null && access.canRead(auth, "ADMIN", no)) {
+                        send(c, Map.of("type", "event", "eventId", delivery.id(), "conversationNo", no,
+                                "eventType", "STATUS", "senderType", "SYSTEM", "robot", true));
+                    }
+                }
             }
             case "CLEARED" -> {
                 for (Client c : users.getOrDefault(customer, Set.of())) {

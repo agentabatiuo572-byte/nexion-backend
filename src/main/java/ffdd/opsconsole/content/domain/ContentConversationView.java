@@ -32,6 +32,10 @@ public record ContentConversationView(
         LocalDateTime lastHumanMessageAt,
         String customerNickname,
         @com.fasterxml.jackson.annotation.JsonIgnore String customerAvatarKey) {
+    @com.fasterxml.jackson.annotation.JsonProperty("robot")
+    public boolean robot() {
+        return ffdd.opsconsole.content.application.RobotSupportService.robotConversation(conversationNo);
+    }
     public ContentConversationView {
         archived = Boolean.TRUE.equals(archived);
     }

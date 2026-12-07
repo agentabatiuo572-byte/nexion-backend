@@ -1,5 +1,9 @@
 package ffdd.opsconsole.team.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+import ffdd.opsconsole.user.application.RobotRankService;
+import ffdd.opsconsole.user.application.RobotSalaryService;
+
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
@@ -120,6 +124,9 @@ public class AppVRankController {
 
     @GetMapping("/api/team/rank")
     public ApiResult<Map<String, Object>> current(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(robotRank.current(Long.parseLong(authentication.getName())));
+        }
         Long userId = userId(authentication);
         if (userId == null) {
             return ApiResult.fail(403, "USER_SUBJECT_REQUIRED");
@@ -163,6 +170,9 @@ public class AppVRankController {
     public ApiResult<VRankSalaryService.Receipt> claimSalary(
             @RequestHeader(value = "Idempotency-Key", required = false) String key,
             @RequestBody VRankSalaryService.ClaimRequest request, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return robotSalary.claim(Long.parseLong(authentication.getName()), key, request);
+        }
         long user = salaryUser(authentication);
         if (userScope(user).sandbox() == 1) return ApiResult.fail(409, "SALARY_NOT_CLAIMABLE");
         return salaries.claim(user, key, request);
@@ -171,9 +181,21 @@ public class AppVRankController {
     @GetMapping("/api/team/rank/salary/claims/{key}")
     public ApiResult<VRankSalaryService.Receipt> salaryReceipt(@PathVariable String key,
                                                               Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(robotSalary.receipt(Long.parseLong(authentication.getName()), key));
+        }
         long user = salaryUser(authentication);
         userScope(user);
         return ApiResult.ok(salaries.receipt(user, key));
+    }
+
+    private RobotRankService robotRank;
+    private RobotSalaryService robotSalary;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setRobotRankServices(RobotRankService robotRank, RobotSalaryService robotSalary) {
+        this.robotRank = robotRank;
+        this.robotSalary = robotSalary;
     }
 
     private long salaryUser(Authentication authentication) {

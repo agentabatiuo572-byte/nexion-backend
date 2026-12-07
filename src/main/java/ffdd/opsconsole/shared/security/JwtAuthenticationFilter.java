@@ -1,5 +1,8 @@
 package ffdd.opsconsole.shared.security;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+import org.springframework.beans.factory.ObjectProvider;
+
 import ffdd.opsconsole.shared.security.mapper.AuthSessionMapper;
 import ffdd.opsconsole.user.infrastructure.UserEntity;
 import ffdd.opsconsole.user.mapper.UserOpsMapper;
@@ -45,6 +48,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final UserAccountBlocklistVerifier blocklist;
     private final UserSessionRevocationService revocations;
     private UserDailyActivityService dailyActivity;
+    private ObjectProvider<RobotAppSessionService> robotSessions;
+
+    @Autowired
+    void setRobotSessions(ObjectProvider<RobotAppSessionService> robotSessions) {
+        this.robotSessions = robotSessions;
+    }
 
     @Autowired
     void setDailyActivity(UserDailyActivityService dailyActivity) {
@@ -66,7 +75,18 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         if (token != null) {
             try {
                 Claims claims = tokenProvider.parse(token);
-                if (isSessionActive(claims, recordActivity)) {
+                boolean robot = RobotAppSessionService.SUBJECT.equals(claims.get("subjectType"));
+                if (robot) {
+                    if (!activeRobot(claims)) {
+                        writeRobotDenied(response, 401, "USER_AUTH_REQUIRED");
+                        return;
+                    }
+                    if (!RobotAppSessionService.allowsRequest(request.getMethod(), path.substring(context.length()))) {
+                        writeRobotDenied(response, 403, "ROBOT_OPERATION_FORBIDDEN");
+                        return;
+                    }
+                }
+                if (robot || isSessionActive(claims, recordActivity)) {
                     List<SimpleGrantedAuthority> authorities = resolveAuthorities(claims);
                     UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                             claims.getSubject(), null, authorities);
@@ -105,6 +125,22 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             }
         }
         filterChain.doFilter(request, response);
+    }
+
+    private boolean activeRobot(Claims claims) {
+        try {
+            var sessions = robotSessions == null ? null : robotSessions.getIfAvailable();
+            return sessions != null && sessions.active(Long.parseLong(claims.getSubject()), claims.get("sessionId", String.class));
+        } catch (RuntimeException failure) {
+            throw new SessionStoreUnavailableException(failure, RobotAppSessionService.SUBJECT);
+        }
+    }
+
+    private static void writeRobotDenied(HttpServletResponse response, int status, String code) throws IOException {
+        response.setStatus(status);
+        response.setContentType("application/json");
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        response.getWriter().write("{\"code\":" + status + ",\"message\":\"" + code + "\"}");
     }
 
     private void authenticateFromGatewayHeaders(HttpServletRequest request, boolean recordActivity) {

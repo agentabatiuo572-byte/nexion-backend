@@ -1,5 +1,8 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+import ffdd.opsconsole.user.application.RobotPayoutService;
+import org.springframework.beans.factory.annotation.Autowired;
 import ffdd.opsconsole.finance.application.AppPayoutAddressService;
 import ffdd.opsconsole.finance.application.AppPayoutAddressService.SaveRequest;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -20,9 +23,18 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class AppPayoutAddressController {
     private final AppPayoutAddressService service;
+    private RobotPayoutService robotPayouts;
+
+    @Autowired(required = false)
+    void setRobotPayouts(RobotPayoutService robotPayouts) {
+        this.robotPayouts = robotPayouts;
+    }
 
     @GetMapping
     public ApiResult<Map<String, Object>> list(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(robotPayouts.appAddresses(Long.parseLong(authentication.getName())));
+        }
         return service.list(userId(authentication));
     }
 
