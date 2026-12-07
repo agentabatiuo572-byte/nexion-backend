@@ -384,6 +384,10 @@ public class RobotPayoutService {
         return new PageResult<>(total, pageNum, pageSize, result);
     }
 
+    public long pendingCount() {
+        return db.queryForObject("SELECT COUNT(*) FROM nx_robot_withdrawal WHERE status='REVIEWING'", Long.class);
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     public Map<String, Object> decide(String withdrawalNo, boolean arrive, String note, String key) {
         note = RobotAccountService.optional(note, 200);

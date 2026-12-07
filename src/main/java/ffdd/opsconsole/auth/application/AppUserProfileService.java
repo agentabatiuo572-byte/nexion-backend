@@ -2,6 +2,7 @@ package ffdd.opsconsole.auth.application;
 
 import ffdd.opsconsole.growth.application.H3DayOneBusinessFactService;
 import ffdd.opsconsole.growth.application.H3DayOneBusinessFactContract;
+import ffdd.opsconsole.auth.application.AppUserAvatarImageService.AvatarFile;
 import ffdd.opsconsole.auth.mapper.AppUserProfileMapper;
 import ffdd.opsconsole.platform.application.PlatformExperienceConfigService;
 import ffdd.opsconsole.shared.audit.AuditLogService;
@@ -12,7 +13,6 @@ import ffdd.opsconsole.shared.i18n.InterfaceLanguages;
 import ffdd.opsconsole.shared.storage.ObjectStorageService;
 import ffdd.opsconsole.user.application.UserNicknames;
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -32,7 +32,7 @@ import org.springframework.web.multipart.MultipartFile;
 @RequiredArgsConstructor
 public class AppUserProfileService {
     /** A user may change their nickname, and separately their avatar, once per interval. */
-    static final java.time.Duration CHANGE_INTERVAL = java.time.Duration.ofDays(7);
+    public static final java.time.Duration CHANGE_INTERVAL = java.time.Duration.ofDays(7);
 
     private final AppUserProfileMapper mapper;
     private final AdminIdempotencyService idempotency;
@@ -140,9 +140,9 @@ public class AppUserProfileService {
     public Map<String, Object> uploadAvatar(
             Long userId, String idempotencyKey, MultipartFile file) {
         requireActiveUser(userId);
-        AvatarFile avatar = validateAvatar(file);
+        AvatarFile avatar = AppUserAvatarImageService.validateUpload(file);
         return idempotency.execute("APP:PROFILE:AVATAR:USER:" + userId, idempotencyKey,
-                hash(avatar.contentType() + "|" + hash(avatar.bytes())), Map.class,
+                hash(avatar.contentType() + "|" + avatar.sha256()), Map.class,
                 () -> uploadAvatarClaimed(userId, avatar));
     }
 
@@ -184,7 +184,7 @@ public class AppUserProfileService {
     }
 
     /** Next allowed change as epoch millis, or null when the interval has passed or the user never changed it. */
-    private static Long nextChangeAt(java.time.LocalDateTime changedAt) {
+    public static Long nextChangeAt(java.time.LocalDateTime changedAt) {
         if (changedAt == null) return null;
         java.time.LocalDateTime next = changedAt.plus(CHANGE_INTERVAL);
         java.time.ZoneId storage = ffdd.opsconsole.shared.config.BusinessCalendar.STORAGE_ZONE;
@@ -204,50 +204,6 @@ public class AppUserProfileService {
         } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException("SHA256_UNAVAILABLE", ex);
         }
-    }
-
-    private String hash(byte[] value) {
-        try {
-            return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value));
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("SHA256_UNAVAILABLE", ex);
-        }
-    }
-
-    private AvatarFile validateAvatar(MultipartFile file) {
-        if (file == null || file.isEmpty() || file.getSize() <= 0 || file.getSize() > 2 * 1024 * 1024) {
-            throw new BizException(422, "USER_AVATAR_SIZE_INVALID");
-        }
-        try {
-            byte[] bytes = file.getBytes();
-            if (isPng(bytes)) return new AvatarFile(bytes, "image/png", ".png");
-            if (isJpeg(bytes)) return new AvatarFile(bytes, "image/jpeg", ".jpg");
-            if (isWebp(bytes)) return new AvatarFile(bytes, "image/webp", ".webp");
-            throw new BizException(422, "USER_AVATAR_TYPE_INVALID");
-        } catch (IOException exception) {
-            throw new BizException(422, "USER_AVATAR_READ_FAILED");
-        }
-    }
-
-    private boolean isPng(byte[] bytes) {
-        byte[] magic = {(byte) 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a};
-        return startsWith(bytes, magic);
-    }
-
-    private boolean isJpeg(byte[] bytes) {
-        return bytes.length >= 3 && (bytes[0] & 0xff) == 0xff && (bytes[1] & 0xff) == 0xd8
-                && (bytes[2] & 0xff) == 0xff;
-    }
-
-    private boolean isWebp(byte[] bytes) {
-        return bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
-                && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P';
-    }
-
-    private boolean startsWith(byte[] bytes, byte[] magic) {
-        if (bytes.length < magic.length) return false;
-        for (int i = 0; i < magic.length; i++) if (bytes[i] != magic[i]) return false;
-        return true;
     }
 
     private void removeAfterCommit(String objectKey) {
@@ -290,5 +246,4 @@ public class AppUserProfileService {
     }
 
     public record UpdateNicknameRequest(String expectedNickname, String nickname) { }
-    private record AvatarFile(byte[] bytes, String contentType, String extension) { }
 }

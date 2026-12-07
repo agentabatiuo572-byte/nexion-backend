@@ -31,16 +31,7 @@ public class AppAmbassadorPolicyService {
     public ApiResult<Map<String, Object>> policy(Long userId) {
         if (userId == null || userId <= 0) return ApiResult.fail(403, "USER_AUTH_REQUIRED");
         try {
-            PolicySnapshot snapshot = requiredPolicy(userId);
-            Map<String, Object> output = new LinkedHashMap<>();
-            output.put("policyVersion", snapshot.policyVersion());
-            output.put("revision", snapshot.revision());
-            output.put("defaultBudgetUsdt", snapshot.defaultBudgetUsdt());
-            output.put("buckets", snapshot.buckets());
-            output.put("source", "server");
-            output.put("sourceEnvironment", snapshot.sourceEnvironment());
-            output.put("runId", snapshot.runId());
-            return ApiResult.ok(output);
+            return ApiResult.ok(view(requiredPolicy(userId)));
         } catch (BizException exception) {
             return ApiResult.fail(503, "AMBASSADOR_POLICY_UNAVAILABLE");
         }
@@ -49,7 +40,26 @@ public class AppAmbassadorPolicyService {
     /** The command path consumes this exact parsed snapshot instead of duplicating limits. */
     public PolicySnapshot requiredPolicy(Long userId) {
         if (userId == null || userId <= 0) throw new BizException(403, "USER_AUTH_REQUIRED");
-        Scope scope = scope(userId, mapper.user(userId));
+        return snapshot(scope(userId, mapper.user(userId)));
+    }
+
+    public PolicySnapshot requiredRobotPolicy() {
+        return snapshot(new Scope("PRODUCTION", ""));
+    }
+
+    public Map<String, Object> view(PolicySnapshot snapshot) {
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("policyVersion", snapshot.policyVersion());
+        output.put("revision", snapshot.revision());
+        output.put("defaultBudgetUsdt", snapshot.defaultBudgetUsdt());
+        output.put("buckets", snapshot.buckets());
+        output.put("source", "server");
+        output.put("sourceEnvironment", snapshot.sourceEnvironment());
+        output.put("runId", snapshot.runId());
+        return output;
+    }
+
+    private PolicySnapshot snapshot(Scope scope) {
         AppAmbassadorPolicyMapper.PolicyRow row = mapper.policy();
         if (!validRow(row)) throw new BizException(503, "AMBASSADOR_POLICY_UNAVAILABLE");
         List<Map<String, Object>> buckets;

@@ -3,6 +3,7 @@ package ffdd.opsconsole.user.web;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.auth.application.AdminMfaProperties;
+import ffdd.opsconsole.auth.application.AppUserAvatarImageService;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.finance.application.FinanceSensitiveDataCipher;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -17,6 +18,7 @@ import ffdd.opsconsole.user.application.RobotAccountService.ChangePasswords;
 import ffdd.opsconsole.user.application.RobotAccountService.ChangeProfile;
 import ffdd.opsconsole.user.application.RobotAccountService.CreateAccount;
 import ffdd.opsconsole.user.application.RobotAccountService.TeamStatus;
+import ffdd.opsconsole.user.application.RobotAmbassadorService;
 import ffdd.opsconsole.user.application.RobotPayoutService;
 import ffdd.opsconsole.user.application.RobotDeviceService;
 import ffdd.opsconsole.user.application.RobotOrderService;
@@ -25,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -34,6 +37,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -43,7 +47,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 @RestController
 @ConditionalOnProperty(prefix = "nexion.robot", name = "enabled", havingValue = "true")
@@ -55,6 +61,7 @@ public class RobotAccountController {
     private static final String KEY = OpsAdminApi.IDEMPOTENCY_KEY_HEADER;
 
     private final RobotAccountService robots;
+    private final RobotAmbassadorService ambassadors;
     private final RobotPayoutService payouts;
     private final RobotDeviceService devices;
     private final RobotOrderService purchases;
@@ -110,6 +117,41 @@ public class RobotAccountController {
     @PreAuthorize(READ)
     public ApiResult<Map<String, Object>> options() {
         return ApiResult.ok(devices.options());
+    }
+
+    @GetMapping("/pending/counts")
+    @PreAuthorize(READ)
+    public ApiResult<Map<String, Long>> pendingCounts() {
+        return ApiResult.ok(Map.of("withdrawals", payouts.pendingCount(), "ambassadorApplications", ambassadors.pendingCount()));
+    }
+
+    @GetMapping("/{userId}/ambassador-applications")
+    @PreAuthorize(READ)
+    public ApiResult<Map<String, List<Map<String, Object>>>> ambassadorApplications(@PathVariable long userId) {
+        return ApiResult.ok(Map.of("records", ambassadors.applications(userId)));
+    }
+
+    @GetMapping("/ambassador-applications/pending")
+    @PreAuthorize(READ)
+    public ApiResult<PageResult<Map<String, Object>>> pendingAmbassadors(
+            @RequestParam(defaultValue = "1") int pageNum, @RequestParam(defaultValue = "20") int pageSize) {
+        return ApiResult.ok(ambassadors.pending(pageNum, pageSize));
+    }
+
+    @PostMapping("/ambassador-applications/{applicationId}/approve")
+    @PreAuthorize(WRITE)
+    public ApiResult<?> approveAmbassador(@PathVariable long applicationId, @RequestHeader(KEY) String key,
+                                          @RequestBody(required = false) OperationNote request) {
+        return command("AMBASSADOR_APPROVE", applicationId, key, request, () ->
+                ambassadors.decide(applicationId, true, request == null ? null : request.operationNote(), key));
+    }
+
+    @PostMapping("/ambassador-applications/{applicationId}/reject")
+    @PreAuthorize(WRITE)
+    public ApiResult<?> rejectAmbassador(@PathVariable long applicationId, @RequestHeader(KEY) String key,
+                                         @RequestBody(required = false) OperationNote request) {
+        return command("AMBASSADOR_REJECT", applicationId, key, request, () ->
+                ambassadors.decide(applicationId, false, request == null ? null : request.operationNote(), key));
     }
 
     @GetMapping("/{userId}/devices")
@@ -186,6 +228,15 @@ public class RobotAccountController {
     @PreAuthorize(WRITE)
     public ApiResult<?> profile(@PathVariable long userId, @RequestHeader(KEY) String key, @RequestBody ChangeProfile request) {
         return revealOtp(command("PROFILE", userId, key, request, () -> robots.changeProfile(userId, request, key)));
+    }
+
+    @PostMapping(value = "/{userId}/avatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize(WRITE)
+    public ApiResult<?> avatar(@PathVariable long userId, @RequestHeader(KEY) String key,
+            @RequestPart("file") MultipartFile file, @RequestParam(required = false) String operationNote) {
+        var avatar = AppUserAvatarImageService.validateRobotUpload(file);
+        return command("AVATAR", userId, key, java.util.Arrays.asList(avatar.sha256(), operationNote),
+                () -> robots.changeAvatar(userId, avatar, operationNote, key));
     }
 
     @PostMapping("/{userId}/passwords")

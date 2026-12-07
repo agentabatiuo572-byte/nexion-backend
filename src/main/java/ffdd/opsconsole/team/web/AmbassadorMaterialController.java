@@ -1,12 +1,15 @@
 package ffdd.opsconsole.team.web;
 
 import ffdd.opsconsole.shared.api.ApiResult;
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.team.application.AmbassadorMaterialService;
 import ffdd.opsconsole.team.dto.AmbassadorMaterialRequest;
+import ffdd.opsconsole.user.application.RobotAmbassadorService;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.*;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
@@ -19,9 +22,16 @@ public class AmbassadorMaterialController {
     private static final String APP="/api/app/team/ambassador-applications/{id}/materials";
     private static final String ADMIN="/api/admin/teams/ambassador-applications/{id}/materials";
     private final AmbassadorMaterialService materials;
+    @Autowired(required = false)
+    private RobotAmbassadorService robots;
 
     @GetMapping(APP)
-    public ApiResult<Map<String,Object>> app(@PathVariable long id,Authentication auth) { return ApiResult.ok(materials.appPacket(user(auth),id)); }
+    public ApiResult<Map<String,Object>> app(@PathVariable long id,Authentication auth) {
+        if (robots != null && RobotAppSessionService.isRobot(auth)) {
+            return ApiResult.ok(robots.materials(Long.parseLong(auth.getName()), id));
+        }
+        return ApiResult.ok(materials.appPacket(user(auth),id));
+    }
     @PostMapping(APP)
     public ApiResult<Map<String,Object>> submit(@PathVariable long id,@RequestHeader("Idempotency-Key") String key,@RequestBody AmbassadorMaterialRequest request,Authentication auth) {
         return materials.submit(user(auth),id,key,request);

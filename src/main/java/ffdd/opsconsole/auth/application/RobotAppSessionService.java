@@ -111,7 +111,7 @@ public class RobotAppSessionService {
     }
 
     public static boolean allowsRequest(String method, String path) {
-        return ("GET".equals(method) && List.of("/api/app/security", "/api/deposits", "/api/deposits/policy",
+        return ("GET".equals(method) && List.of("/api/app/security", "/api/app/profile", "/api/deposits", "/api/deposits/policy",
                 "/api/app/payments/config", "/api/app/deposits/vietqr/intents",
                 "/api/app/purchase-payment-policy", "/api/withdrawals", "/api/withdrawals/policy",
                 "/api/app/wallet/bills", "/api/app/wallet/bills/summary",
@@ -122,9 +122,13 @@ public class RobotAppSessionService {
                 "/api/app/support/advisor", "/api/app/support/conversation-categories", "/api/app/support/conversations",
                 "/api/app/support/conversations/cursor", "/api/app/support/attachments/policy", "/api/app/support/conversation-dismissals",
                 "/api/trial/state", "/api/trial/purchase-options", "/api/trial/eligibility",
+                "/api/app/team/ambassador-applications", "/api/app/team/ambassador-applications/policy",
+                "/api/app/team/ambassador-applications/latest",
                 "/api/payout-addresses").contains(path))
                 || ("GET".equals(method) && path.matches("/api/promotions/[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:/banner/[1-9][0-9]*)?"))
                 || ("GET".equals(method) && path.matches("/api/promotion-rewards/[A-Za-z0-9][A-Za-z0-9._-]{0,63}"))
+                || ("GET".equals(method) && path.matches("/api/app/profile/avatar/image/[1-9][0-9]{0,18}/[a-f0-9]{64}"))
+                || ("GET".equals(method) && path.matches("/api/app/team/ambassador-applications/[1-9][0-9]{0,18}/materials"))
                 || ("GET".equals(method) && path.matches("/api/app/payment-commands/(?:trial-convert|order-pay)/(?:[A-Za-z0-9._:-]|%3[Aa]){1,128}"))
                 || ("GET".equals(method) && path.matches("/api/trial/commands/(?:start|cancel)"))
                 || ("GET".equals(method) && path.matches("/api/app/support/commands/(?:[A-Za-z0-9._:-]|%3[Aa]){8,128}"))
@@ -143,6 +147,7 @@ public class RobotAppSessionService {
                 || ("POST".equals(method) && path.matches("/api/withdrawals/attempts/(?:[A-Za-z0-9_:-]|%3[Aa]){8,128}/abandon"))
                 || ("POST".equals(method) && List.of("/auth/users/refresh", "/auth/users/logout",
                         "/api/orders", "/api/orders/quote", "/api/orders/bundle", "/api/team/rank/salary/claim",
+                        "/api/app/team/ambassador-applications", "/api/app/profile/avatar",
                         "/api/app/support/conversations",
                         "/api/trial/start", "/api/trial/cancel", "/api/trial/convert",
                         "/api/withdrawals/bank/quotes", "/api/withdrawals/bank/orders", "/api/withdrawals/bank/beneficiary",

@@ -5,11 +5,14 @@ import ffdd.opsconsole.auth.application.AppUserAvatarImageService;
 import ffdd.opsconsole.auth.application.AppUserProfileService.UpdateNicknameRequest;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+import ffdd.opsconsole.user.application.RobotAccountService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -31,9 +34,14 @@ import org.springframework.web.multipart.MultipartFile;
 public class AppUserProfileController {
     private final AppUserProfileService profileService;
     private final AppUserAvatarImageService avatarImages;
+    @Autowired(required = false)
+    private RobotAccountService robots;
 
     @GetMapping
     public ApiResult<Map<String, Object>> profile(Authentication authentication) {
+        if (robots != null && RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(robots.appProfile(Long.parseLong(authentication.getName())));
+        }
         return ApiResult.ok(profileService.profile(requireUser(authentication)));
     }
 
@@ -63,6 +71,10 @@ public class AppUserProfileController {
             Authentication authentication,
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @RequestPart("file") MultipartFile file) {
+        if (robots != null && RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(robots.changeOwnAvatar(Long.parseLong(authentication.getName()), idempotencyKey,
+                    AppUserAvatarImageService.validateRobotUpload(file)));
+        }
         return ApiResult.ok(profileService.uploadAvatar(requireUser(authentication), idempotencyKey, file));
     }
 

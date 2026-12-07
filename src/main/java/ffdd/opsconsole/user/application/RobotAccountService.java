@@ -2,6 +2,12 @@ package ffdd.opsconsole.user.application;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import ffdd.opsconsole.auth.application.AppUserAvatarImageService;
+import ffdd.opsconsole.auth.application.AppUserAvatarImageService.AvatarFile;
+import ffdd.opsconsole.auth.application.AppUserProfileService;
+import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
+import ffdd.opsconsole.shared.storage.ObjectStorageService;
+import java.io.ByteArrayInputStream;
 import ffdd.opsconsole.auth.application.AppPaymentPasswordService;
 import ffdd.opsconsole.auth.application.AppUserRegistrationService;
 import ffdd.opsconsole.content.mapper.SupportBindingMapper;
@@ -38,6 +44,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 @ConditionalOnProperty(prefix = "nexion.robot", name = "enabled", havingValue = "true")
@@ -61,7 +69,8 @@ public class RobotAccountService {
                    (SELECT COUNT(*) FROM nx_robot_device d WHERE d.user_id=r.id AND d.slot_state<>'STOPPED') AS device_count,
                    (SELECT COUNT(*) FROM nx_robot_device d WHERE d.user_id=r.id AND d.slot_state='ACTIVE') AS active_slots,
                    (SELECT MIN(o.purchase_day) FROM nx_robot_order o WHERE o.user_id=r.id) AS earliest_purchase,
-                   (SELECT COUNT(*) FROM nx_robot_withdrawal z WHERE z.user_id=r.id AND z.status='REVIEWING') AS pending_payouts
+                   (SELECT COUNT(*) FROM nx_robot_withdrawal z WHERE z.user_id=r.id AND z.status='REVIEWING') AS pending_payouts,
+                   (SELECT COUNT(*) FROM nx_robot_ambassador_application aa WHERE aa.user_id=r.id AND aa.status='PENDING') AS pending_ambassadors
             """;
 
     private final JdbcTemplate db;
@@ -71,6 +80,9 @@ public class RobotAccountService {
     private final ObjectMapper json;
     private final SupportBindingMapper support;
     private final AuditLogService audit;
+    private final AppUserAvatarImageService avatarImages;
+    private final ObjectStorageService objectStorage;
+    private final AdminIdempotencyService commands;
 
     public record CreateAccount(String nickname, String language, String loginPassword, String paymentPin,
                                 Long supportAgentId, Long sponsorUserId, List<String> tags,
@@ -143,6 +155,73 @@ public class RobotAccountService {
         }
         result.put("descendantCount", descendants(userId, 0).size() - 1L);
         return result;
+    }
+
+    public String avatarObjectKey(long userId) {
+        var keys = db.query("SELECT avatar_url FROM nx_robot_account WHERE id=?", (row, index) -> row.getString(1), userId);
+        return keys.isEmpty() ? null : keys.get(0);
+    }
+
+    public Map<String, Object> appProfile(long userId) {
+        var profiles = db.query("SELECT nickname,language,avatar_url,avatar_changed_at FROM nx_robot_account WHERE id=? AND enabled=1",
+                (row, index) -> {
+                    String key = row.getString("avatar_url");
+                    Map<String, Object> profile = new LinkedHashMap<>();
+                    profile.put("nickname", row.getString("nickname"));
+                    profile.put("language", row.getString("language"));
+                    profile.put("avatarUrl", key == null ? "" : avatarImages.issueRobotUrl(userId, key));
+                    profile.put("avatarRevision", key == null ? "" : AppUserAvatarImageService.revision(key));
+                    profile.put("profileChangeIntervalDays", AppUserProfileService.CHANGE_INTERVAL.toDays());
+                    profile.put("nicknameChangeAvailableAt", null);
+                    profile.put("avatarChangeAvailableAt", AppUserProfileService.nextChangeAt(
+                            row.getObject("avatar_changed_at", LocalDateTime.class)));
+                    return profile;
+                }, userId);
+        return profiles.stream().findFirst().orElseThrow(RobotAccountService::unknown);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, Object> changeAvatar(long userId, AvatarFile avatar, String note, String commandKey) {
+        note = optional(note, 200);
+        lockAccount(userId);
+        var saved = storeAvatar(userId, avatar, note, commandKey, false);
+        return Map.of("avatarUrl", saved.get("avatarUrl"));
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> changeOwnAvatar(long userId, String commandKey, AvatarFile avatar) {
+        return commands.executeRetained("APP:PROFILE:AVATAR:ROBOT:" + userId, commandKey, avatar.sha256(), Map.class, () -> {
+            lockActiveAccount(userId);
+            LocalDateTime lastChange = db.queryForObject("SELECT avatar_changed_at FROM nx_robot_account WHERE id=?",
+                    LocalDateTime.class, userId);
+            if (AppUserProfileService.nextChangeAt(lastChange) != null) {
+                throw new BizException(409, "USER_AVATAR_CHANGE_TOO_SOON");
+            }
+            return storeAvatar(userId, avatar, null, commandKey, true);
+        });
+    }
+
+    private Map<String, Object> storeAvatar(long userId, AvatarFile avatar, String note, String commandKey, boolean self) {
+        String previous = avatarObjectKey(userId);
+        String key = "robots/" + userId + "/avatar/" + UUID.randomUUID().toString().replace("-", "") + avatar.extension();
+        String url = avatarImages.issueRobotUrl(userId, key);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status == STATUS_ROLLED_BACK) objectStorage.removeQuietly(key);
+                else if (status == STATUS_COMMITTED && AppUserAvatarImageService.ownedRobotAvatarKey(userId, previous)) {
+                    objectStorage.removeQuietly(previous);
+                }
+            }
+        });
+        objectStorage.put(key, avatar.contentType(), new ByteArrayInputStream(avatar.bytes()), avatar.bytes().length);
+        db.update("UPDATE nx_robot_account SET avatar_url=?,avatar_changed_at=? WHERE id=?",
+                key, LocalDateTime.now(clock), userId);
+        Map<String, Object> before = Map.of("hasAvatar", previous != null);
+        Map<String, Object> after = Map.of("contentType", avatar.contentType(), "sizeBytes", avatar.bytes().length);
+        if (self) recordAs("USER", "user:" + userId, userId, "AVATAR", before, after, note, commandKey);
+        else record(userId, "AVATAR", before, after, note, commandKey);
+        return Map.of("avatarUrl", url, "avatarRevision", AppUserAvatarImageService.revision(key), "status", "UPDATED");
     }
 
     public String fixedOtp(long userId) {
@@ -725,7 +804,7 @@ public class RobotAccountService {
         row.put("sponsor", sponsor == null ? null : reference(((Number) sponsor).longValue(), rs.getString("sponsor_name")));
         row.put("directCount", rs.getLong("direct_count"));
         row.put("deviceCount", rs.getLong("device_count"));
-        row.put("pendingCount", rs.getLong("pending_payouts"));
+        row.put("pendingCount", rs.getLong("pending_payouts") + rs.getLong("pending_ambassadors"));
         row.put("supportAgent", Map.of("id", Long.toString(rs.getLong("advisor_id")), "name", rs.getString("advisor_name")));
         row.put("tags", decode(rs.getString("tags"), List.class));
         row.put("status", status(rs.getBoolean("enabled")));
@@ -733,12 +812,14 @@ public class RobotAccountService {
         if (full) {
             row.put("language", rs.getString("language"));
             row.put("inviteCode", rs.getString("invite_code"));
-            row.put("avatarUrl", rs.getString("avatar_url"));
+            String avatar = rs.getString("avatar_url");
+            row.put("avatarUrl", avatar == null ? null : avatarImages.issueRobotUrl(rs.getLong("id"), avatar));
             row.put("remark", rs.getString("remark"));
             java.sql.Date firstPurchase = rs.getDate("earliest_purchase");
             row.put("earliestPurchasedAt", firstPurchase == null ? null : firstPurchase.toString());
             row.put("slots", Map.of("used", rs.getLong("active_slots"), "cap", RobotDeviceService.ACTIVE_SLOTS));
             row.put("pendingWithdrawals", rs.getLong("pending_payouts"));
+            row.put("pendingAmbassadorApplications", rs.getLong("pending_ambassadors"));
             row.put("conversationNo", rs.getString("conversation_no"));
         }
         return row;

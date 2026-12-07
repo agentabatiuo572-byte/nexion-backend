@@ -53,12 +53,7 @@ public class AppAmbassadorApplicationService {
         String normalizedBucket = trim(bucket);
         String key = trim(idempotencyKey);
         LocalDate today = ffdd.opsconsole.shared.config.BusinessCalendar.legacy().dateAt(java.time.Instant.now());
-        if (eventDate == null || eventDate.isBefore(today) || eventDate.isAfter(today.plusYears(1))
-                || normalizedCity == null || normalizedCity.length() < 2 || normalizedCity.length() > 64
-                || normalizedCity.chars().anyMatch(Character::isISOControl)
-                || budget == null || budget.scale() > 6 || budget.signum() < 0
-                || normalizedBucket == null
-                || key == null || key.length() > 128) {
+        if (!validDraft(today, eventDate, normalizedCity, budget, normalizedBucket, key)) {
             return ApiResult.fail(422, "AMBASSADOR_APPLICATION_INVALID");
         }
         var user = mapper.lockUser(userId);
@@ -91,6 +86,15 @@ public class AppAmbassadorApplicationService {
         existing = mapper.findByKey(userId, scope.sourceEnvironment(), scope.runId(), key);
         return existing != null && existing.requestHash().equals(requestHash)
                 ? ApiResult.ok(view(existing)) : ApiResult.fail(409, "AMBASSADOR_APPLICATION_RESULT_UNKNOWN");
+    }
+
+    public static boolean validDraft(LocalDate today, LocalDate eventDate, String city, BigDecimal budget,
+                                     String bucket, String commandKey) {
+        return eventDate != null && !eventDate.isBefore(today) && !eventDate.isAfter(today.plusYears(1))
+                && city != null && city.length() >= 2 && city.length() <= 64
+                && city.chars().noneMatch(Character::isISOControl)
+                && budget != null && budget.scale() <= 6 && budget.signum() >= 0
+                && bucket != null && commandKey != null && commandKey.length() <= 128;
     }
 
     public ApiResult<Map<String, Object>> latest(Long userId) {

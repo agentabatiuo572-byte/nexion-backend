@@ -4,6 +4,7 @@ import ffdd.opsconsole.auth.mapper.AppUserProfileMapper;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.storage.ObjectStorageService;
 import ffdd.opsconsole.shared.storage.StorageProperties;
+import ffdd.opsconsole.user.application.RobotAccountService;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -15,8 +16,10 @@ import java.util.Base64;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+import org.springframework.web.multipart.MultipartFile;
 
 /** Read capabilities for the current owner's avatar, never a generic object proxy. */
 @Service
@@ -30,6 +33,8 @@ public class AppUserAvatarImageService {
     private final ObjectStorageService storage;
     private final StorageProperties properties;
     private final Clock clock;
+    @Autowired
+    private ObjectProvider<RobotAccountService> robotAccounts;
 
     @Autowired
     public AppUserAvatarImageService(AppUserProfileMapper mapper, ObjectStorageService storage,
@@ -49,6 +54,17 @@ public class AppUserAvatarImageService {
         if (!ownedAvatarKey(userId, objectKey)) {
             throw new IllegalArgumentException("USER_AVATAR_IMAGE_IDENTITY_INVALID");
         }
+        return signedUrl(userId, objectKey);
+    }
+
+    public String issueRobotUrl(long userId, String objectKey) {
+        if (!ownedRobotAvatarKey(userId, objectKey)) {
+            throw new IllegalArgumentException("USER_AVATAR_IMAGE_IDENTITY_INVALID");
+        }
+        return signedUrl(userId, objectKey);
+    }
+
+    private String signedUrl(long userId, String objectKey) {
         String origin = publicOrigin();
         String revision = revision(objectKey);
         String asset = Base64.getUrlEncoder().withoutPadding()
@@ -89,19 +105,26 @@ public class AppUserAvatarImageService {
         }
         long now = clock.instant().getEpochSecond();
         // Verify the signed scope before any user lookup, including nonexistent users.
-        if (!ownedAvatarKey(userId, objectKey) || !revision(objectKey).equals(revision)
+        boolean robot = ownedRobotAvatarKey(userId, objectKey);
+        if ((!robot && !ownedAvatarKey(userId, objectKey)) || !revision(objectKey).equals(revision)
                 || expires <= now || expires > now + MAX_URL_SECONDS
                 || !MessageDigest.isEqual(suppliedSignature,
                         mac(signingKey(), payload(userId, revision, objectKey, expires)))) {
             throw unavailable();
         }
-        java.util.Map<String, Object> current;
+        Object currentKey;
         try {
-            current = mapper.profile(userId); // ACTIVE, not deleted, exactly this owner.
+            if (robot) {
+                var accounts = robotAccounts == null ? null : robotAccounts.getIfAvailable();
+                currentKey = accounts == null ? null : accounts.avatarObjectKey(userId);
+            } else {
+                var current = mapper.profile(userId); // ACTIVE, not deleted, exactly this owner.
+                currentKey = current == null ? null : current.get("avatarObjectKey");
+            }
         } catch (RuntimeException ex) {
             throw new BizException(503, "USER_AVATAR_IMAGE_UNAVAILABLE");
         }
-        if (current == null || !objectKey.equals(current.get("avatarObjectKey"))) {
+        if (!objectKey.equals(currentKey)) {
             throw unavailable();
         }
         String contentType = contentType(objectKey);
@@ -120,6 +143,43 @@ public class AppUserAvatarImageService {
     private boolean ownedAvatarKey(Long userId, String objectKey) {
         return userId != null && userId > 0 && objectKey != null
                 && objectKey.matches("users/" + userId + "/avatar/[a-f0-9]{32}\\.(png|jpg|webp)");
+    }
+
+    public static boolean ownedRobotAvatarKey(long userId, String objectKey) {
+        return userId > 0 && objectKey != null
+                && objectKey.matches("robots/" + userId + "/avatar/[a-f0-9]{32}\\.(png|jpg|webp)");
+    }
+
+    public static AvatarFile validateUpload(MultipartFile file) {
+        if (file == null || file.isEmpty() || file.getSize() <= 0 || file.getSize() > MAX_IMAGE_BYTES) {
+            throw new BizException(422, "USER_AVATAR_SIZE_INVALID");
+        }
+        try {
+            byte[] bytes = file.getBytes();
+            if (matchesImageType("image/png", bytes)) return new AvatarFile(bytes, "image/png", ".png");
+            if (matchesImageType("image/jpeg", bytes)) return new AvatarFile(bytes, "image/jpeg", ".jpg");
+            if (matchesImageType("image/webp", bytes)) return new AvatarFile(bytes, "image/webp", ".webp");
+            throw new BizException(422, "USER_AVATAR_TYPE_INVALID");
+        } catch (IOException exception) {
+            throw new BizException(422, "USER_AVATAR_READ_FAILED");
+        }
+    }
+
+    public static AvatarFile validateRobotUpload(MultipartFile file) {
+        AvatarFile avatar = validateUpload(file);
+        byte[] bytes = avatar.bytes();
+        boolean complete = switch (avatar.extension()) {
+            case ".png" -> bytes.length >= 45 && bytes[bytes.length - 8] == 'I'
+                    && bytes[bytes.length - 7] == 'E' && bytes[bytes.length - 6] == 'N'
+                    && bytes[bytes.length - 5] == 'D';
+            case ".jpg" -> bytes.length >= 16 && (bytes[bytes.length - 2] & 0xff) == 0xff
+                    && (bytes[bytes.length - 1] & 0xff) == 0xd9;
+            case ".webp" -> bytes.length >= 20 && java.nio.ByteBuffer.wrap(bytes, 4, 4)
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt() == bytes.length - 8;
+            default -> false;
+        };
+        if (!complete) throw new BizException(422, "USER_AVATAR_TYPE_INVALID");
+        return avatar;
     }
 
     private String publicOrigin() {
@@ -170,10 +230,13 @@ public class AppUserAvatarImageService {
         }
     }
 
-    private String revision(String objectKey) {
+    public static String revision(String objectKey) {
+        return digest(objectKey.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String digest(byte[] bytes) {
         try {
-            return java.util.HexFormat.of().formatHex(
-                    MessageDigest.getInstance("SHA-256").digest(objectKey.getBytes(StandardCharsets.UTF_8)));
+            return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException("SHA256_UNAVAILABLE", ex);
         }
@@ -185,7 +248,7 @@ public class AppUserAvatarImageService {
         return "image/webp";
     }
 
-    private boolean matchesImageType(String contentType, byte[] bytes) {
+    private static boolean matchesImageType(String contentType, byte[] bytes) {
         return switch (contentType) {
             case "image/png" -> startsWith(bytes,
                     new byte[] {(byte) 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a});
@@ -197,7 +260,7 @@ public class AppUserAvatarImageService {
         };
     }
 
-    private boolean startsWith(byte[] bytes, byte[] magic) {
+    private static boolean startsWith(byte[] bytes, byte[] magic) {
         if (bytes.length < magic.length) return false;
         for (int i = 0; i < magic.length; i++) if (bytes[i] != magic[i]) return false;
         return true;
@@ -208,4 +271,7 @@ public class AppUserAvatarImageService {
     }
 
     public record ImageBytes(String contentType, byte[] bytes) {}
+    public record AvatarFile(byte[] bytes, String contentType, String extension) {
+        public String sha256() { return digest(bytes); }
+    }
 }
