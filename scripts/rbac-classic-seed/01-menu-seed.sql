@@ -36,7 +36,7 @@ JOIN (SELECT 'A1' code,'运营账号 & RBAC' name,'/platform/rbac' path,1 sort U
       SELECT 'A8','权限字典','/platform/permissions',8) v
 ON 1=1
 ON DUPLICATE KEY UPDATE menu_name=VALUES(menu_name), menu_name_zh=VALUES(menu_name_zh), route_path=VALUES(route_path), sort_order=VALUES(sort_order), status=1, is_deleted=0;
--- B 域 (5)
+-- B 域 (6)
 INSERT INTO nx_admin_menu (menu_code, menu_name, menu_name_zh, parent_id, route_path, sort_order, status, is_deleted)
 SELECT v.code, v.name, v.name, p.id, v.path, v.sort, 1, 0
 FROM nx_admin_menu p JOIN (SELECT 'B' d) x ON p.menu_code='B'
@@ -44,7 +44,8 @@ JOIN (SELECT 'B1' code,'双账本总览' name,'/overview/dual-ledger' path,1 sor
       SELECT 'B2','资金池水位','/overview/liquidity',2 UNION ALL
       SELECT 'B3','用户转化概览','/overview/funnel',3 UNION ALL
       SELECT 'B4','节奏状态','/overview/rhythm',4 UNION ALL
-      SELECT 'B5','风险雷达','/overview/risk-radar',5) v
+      SELECT 'B5','风险雷达','/overview/risk-radar',5 UNION ALL
+      SELECT 'B6','经营日报','/overview/daily-report',6) v
 ON 1=1
 -- B31 is activated manually after SPM-01; normal startup preserves its B2 tombstone.
 LEFT JOIN nx_admin_menu retired ON retired.menu_code=v.code AND v.code='B2'
@@ -203,6 +204,7 @@ WHERE p.permission_code IN ('content_i7_read','content_i7_write','content_i7_cou
 INSERT IGNORE INTO nx_admin_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM nx_admin_role r JOIN nx_admin_menu m
 WHERE r.role_code IN ('SUPER_ADMIN','AUDITOR')
+  AND m.menu_code <> 'B6'
   AND (m.menu_code <> 'B2' OR m.status=1 OR m.is_deleted=0);
 -- C: risk
 INSERT IGNORE INTO nx_admin_role_menu (role_id, menu_id)
@@ -273,7 +275,12 @@ SELECT r.id, m.id FROM nx_admin_role r JOIN nx_admin_menu m ON m.menu_code IN ('
 INSERT IGNORE INTO nx_admin_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM nx_admin_role r JOIN nx_admin_menu m ON m.menu_code LIKE 'B%'
 WHERE r.role_code IN ('FINANCE','RISK','CONTENT','GROWTH','CONFIG_ADMIN')
+  AND m.menu_code <> 'B6'
   AND (m.menu_code <> 'B2' OR m.status=1 OR m.is_deleted=0);
+INSERT IGNORE INTO nx_admin_role_menu (role_id, menu_id)
+SELECT r.id, m.id FROM nx_admin_role r JOIN nx_admin_menu m ON m.menu_code='B6'
+WHERE r.role_code IN ('SUPER_ADMIN','FINANCE','FINANCE_LEAD','RISK','AUDITOR')
+  AND r.status=1 AND r.is_deleted=0 AND m.status=1 AND m.is_deleted=0;
 
 -- L: 按职能最小可见；清理旧版全角色可见的宽授权。
 DELETE rm FROM nx_admin_role_menu rm
@@ -291,7 +298,8 @@ SELECT lead_role.id, rm.menu_id
 FROM nx_admin_role lead_role
 JOIN nx_admin_role finance_role ON finance_role.role_code='FINANCE' AND finance_role.is_deleted=0
 JOIN nx_admin_role_menu rm ON rm.role_id=finance_role.id AND rm.is_deleted=0
-WHERE lead_role.role_code='FINANCE_LEAD' AND lead_role.is_deleted=0;
+WHERE lead_role.role_code='FINANCE_LEAD' AND lead_role.is_deleted=0
+  AND NOT EXISTS (SELECT 1 FROM nx_admin_menu b6 WHERE b6.id=rm.menu_id AND b6.menu_code='B6');
 INSERT IGNORE INTO nx_admin_role_menu (role_id, menu_id)
 SELECT r.id, m.id FROM nx_admin_role r JOIN nx_admin_menu m ON m.menu_code IN ('L','L1','L2','L4','L5','L6') WHERE r.role_code='GROWTH';
 

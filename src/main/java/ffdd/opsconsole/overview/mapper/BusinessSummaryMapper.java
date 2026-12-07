@@ -44,6 +44,8 @@ public interface BusinessSummaryMapper extends BaseMapper<Object> {
             UNION SELECT i.user_id FROM nx_hdpay_payin_order h JOIN nx_vietqr_intent i ON i.intent_no=h.merchant_order_id
                 WHERE #{since} IS NULL OR h.updated_at>=#{since}
             UNION SELECT user_id FROM nx_order WHERE #{since} IS NULL OR updated_at>=#{since}
+            UNION SELECT user_id FROM nx_trial_claim WHERE #{since} IS NULL OR updated_at>=#{since}
+            UNION SELECT user_id FROM nx_user_device WHERE source_channel='TRIAL' AND (#{since} IS NULL OR updated_at>=#{since})
             UNION SELECT user_id FROM nx_withdrawal_order WHERE #{since} IS NULL OR updated_at>=#{since}
             UNION SELECT user_id FROM nx_purchase_payment_intent WHERE #{since} IS NULL OR updated_at>=#{since}
             ), source_dates AS (
@@ -51,8 +53,11 @@ public interface BusinessSummaryMapper extends BaseMapper<Object> {
             UNION SELECT l.created_at FROM nx_wallet_ledger l JOIN changed_users c ON c.user_id=l.user_id
                 WHERE l.biz_type IN ('CHAIN_TOPUP','DEPOSIT','TOPUP','CARD_TOPUP','VIETQR_DEPOSIT')
             UNION SELECT COALESCE(o.paid_at,o.created_at) FROM nx_order o JOIN changed_users c ON c.user_id=o.user_id
+            UNION SELECT p.paid_at FROM nx_payment_record p JOIN changed_users c ON c.user_id=p.user_id
+                WHERE p.provider='VOUCHER'
             UNION SELECT w.completed_at FROM nx_withdrawal_order w JOIN changed_users c ON c.user_id=w.user_id
             UNION SELECT p.confirmed_at FROM nx_purchase_payment_intent p JOIN changed_users c ON c.user_id=p.user_id
+            UNION SELECT p.paid_at FROM nx_purchase_payment_intent p JOIN changed_users c ON c.user_id=p.user_id
             ) SELECT DISTINCT
             """ + BusinessSummarySql.DATE + " AS date FROM source_dates WHERE occurred_at IS NOT NULL AND occurred_at &lt; #{asOf} ORDER BY date</script>")
     List<LocalDate> dirtyDates(@Param("since") LocalDateTime since, @Param("asOf") LocalDateTime asOf);
@@ -61,11 +66,21 @@ public interface BusinessSummaryMapper extends BaseMapper<Object> {
             + "<foreach collection='dates' item='date' open='(' separator=',' close=')'>#{date}</foreach></script>")
     int deleteDates(@Param("dates") List<LocalDate> dates);
 
-    @Select("<script>WITH " + BusinessSummarySql.CTES
-            + " SELECT " + BusinessSummarySql.DATE + " AS date,metric,SUM(value) AS value FROM facts WHERE occurred_at &lt; #{asOf} AND "
+    @Select("<script>WITH " + BusinessSummarySql.REPORT_FACTS
+            + " SELECT " + BusinessSummarySql.DATE + " AS date,metric,SUM(value) AS value FROM rollup_facts WHERE occurred_at &lt; #{asOf} AND "
             + BusinessSummarySql.DATE + " IN <foreach collection='dates' item='date' open='(' separator=',' close=')'>#{date}</foreach>"
             + " GROUP BY date,metric</script>")
     List<DailyMetric> readDates(@Param("dates") List<LocalDate> dates, @Param("asOf") LocalDateTime asOf);
+
+    @Select("WITH " + BusinessSummarySql.REPORT_FACTS + """
+            SELECT order_type AS orderType,DATE_FORMAT(""" + BusinessSummarySql.DATE + """
+                   ,'%Y-%m') AS businessMonth,COUNT(DISTINCT order_no) AS orders
+              FROM classified_orders c
+             WHERE NOT EXISTS (SELECT 1 FROM report_orders r WHERE r.order_no=c.order_no
+                   AND r.occurred_at IS NOT NULL AND r.payment_source IS NOT NULL)
+             GROUP BY orderType,businessMonth ORDER BY orderType,businessMonth
+            """)
+    List<PurchaseEvidenceGap> purchaseEvidenceGaps();
 
     @Insert("<script>INSERT INTO nx_business_summary_daily(biz_date,metric,value) VALUES "
             + "<foreach collection='rows' item='row' separator=','>(#{row.date},#{row.metric},#{row.value})</foreach></script>")
@@ -75,6 +90,9 @@ public interface BusinessSummaryMapper extends BaseMapper<Object> {
             UPDATE nx_business_summary_state SET statistics_start=#{start},as_of=#{asOf},calendar_signature=#{signature} WHERE id=1
             """)
     int saveState(@Param("start") LocalDate start, @Param("asOf") LocalDateTime asOf, @Param("signature") String signature);
+
+    @Insert("INSERT IGNORE INTO nx_daily_report_snapshot (as_of,statistics_start) VALUES (#{asOf},#{start})")
+    int publishReportSnapshot(@Param("asOf") LocalDateTime asOf, @Param("start") LocalDate start);
 
     @Select("""
             SELECT COUNT(DISTINCT a.user_id) FROM nx_user_daily_active a
@@ -121,6 +139,7 @@ public interface BusinessSummaryMapper extends BaseMapper<Object> {
 
     record Metric(String metric, BigDecimal value) {}
     record DailyMetric(LocalDate date, String metric, BigDecimal value) {}
+    record PurchaseEvidenceGap(String orderType, String businessMonth, long orders) {}
     record State(LocalDate statisticsStart, LocalDateTime asOf, String calendarSignature) {}
     record Stock(long count, BigDecimal value) {}
     record Devices(long online, long abnormal) {}

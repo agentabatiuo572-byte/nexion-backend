@@ -102,4 +102,67 @@ public final class BusinessSummarySql {
                  WHERE s.gross>s.refunded GROUP BY s.user_id
             )
             """;
+
+    // Keep the older B36 live query independent of the new, historic purchase classification.
+    static final String REPORT_FACTS = CTES + """
+            , purchase_evidence AS (
+                SELECT o.order_no,o.order_type,o.user_id,COALESCE(o.paid_at,v.paid_at) AS order_paid_at,
+                       o.amount_usdt,p.intent_no,COALESCE(p.paid_at,p.confirmed_at) AS external_paid_at,
+                       CAST(JSON_UNQUOTE(JSON_EXTRACT(p.quote_json,'$.subtotalUsdt')) AS DECIMAL(24,6)) AS external_amount,
+                       l.amount AS wallet_amount,tc.id AS redeemed_claim_id,v.id AS voucher_payment_id
+                  FROM nx_order o
+                  LEFT JOIN nx_purchase_payment_intent p ON p.intent_no=o.payment_no AND p.user_id=o.user_id
+                   AND p.confirmed_at IS NOT NULL AND p.receipt_json IS NOT NULL
+                   AND p.payment_method IN ('HDPAY_BANK','CREGIS_USDT_BSC','CREGIS_USDT_ERC20','CREGIS_USDT_TRC20')
+                   AND JSON_UNQUOTE(JSON_EXTRACT(p.receipt_json,'$.orderNo'))=o.order_no
+                  LEFT JOIN nx_user_device td ON o.order_type='TRIAL_CONVERT' AND td.user_id=o.user_id
+                   AND td.source_order_no=o.order_no AND td.product_id=o.product_id AND td.source_channel='TRIAL'
+                   AND td.source_environment='PRODUCTION' AND td.run_id=''
+                  LEFT JOIN nx_trial_claim tc ON tc.user_id=o.user_id AND tc.user_device_id=td.id AND tc.is_deleted=0
+                   AND tc.status='REDEEMED' AND tc.settled_at IS NOT NULL AND tc.settlement_amount_usdt=o.amount_usdt
+                  LEFT JOIN nx_wallet_ledger l ON l.user_id=o.user_id AND l.asset='USDT' AND l.direction='OUT'
+                   AND l.biz_no=CASE WHEN o.order_type='TRIAL_CONVERT' THEN CONCAT(tc.claim_no,':CHARGE') ELSE o.order_no END
+                   AND l.biz_type=CASE o.order_type WHEN 'TRIAL_CONVERT' THEN 'TRIAL_CHARGE'
+                        WHEN 'TRADE_IN' THEN 'TRADE_IN_PURCHASE' WHEN 'CAPACITY_KEEP' THEN 'DEVICE_PURCHASE'
+                        ELSE 'ORDER_PURCHASE' END
+                   AND l.status IN ('SUCCESS','POSTED') AND l.is_deleted=0
+                  LEFT JOIN nx_payment_record v ON o.order_type IN ('SINGLE','BUNDLE')
+                   AND v.id=(SELECT vr.id FROM nx_payment_record vr WHERE vr.user_id=o.user_id AND vr.order_no=o.order_no
+                         AND vr.provider='VOUCHER' AND vr.amount_usdt=0 AND vr.currency='USDT' AND vr.is_deleted=0
+                         AND vr.payment_status IN ('PAID','REFUNDED','CHARGEBACK','DISPUTED')
+                       ORDER BY vr.paid_at IS NULL,vr.id LIMIT 1)
+                 WHERE o.is_deleted=0 AND o.order_type IN ('SINGLE','BUNDLE','TRIAL_CONVERT','TRADE_IN','CAPACITY_KEEP')
+                   AND (p.intent_no IS NOT NULL OR l.amount>0
+                       OR o.payment_status IN ('PAID','CONFIRMED','SUCCESS','REFUNDED','CHARGEBACK','DISPUTED')
+                       OR (o.paid_at IS NOT NULL AND o.payment_status IN ('CLOSED','CANCELLED')))
+                   AND NOT EXISTS (SELECT 1 FROM nx_user u WHERE u.id=o.user_id AND u.sandbox=1)
+            ), classified_orders AS (
+                SELECT order_no,order_type,user_id,
+                       CASE WHEN intent_no IS NOT NULL THEN external_paid_at ELSE order_paid_at END AS occurred_at,
+                       CASE WHEN intent_no IS NOT NULL AND external_amount>0 THEN 'DIRECT'
+                            WHEN intent_no IS NOT NULL THEN NULL
+                            WHEN wallet_amount>0 THEN 'BALANCE'
+                            WHEN amount_usdt=0 AND (voucher_payment_id IS NOT NULL
+                                 OR order_type='TRIAL_CONVERT' AND redeemed_claim_id IS NOT NULL
+                                 OR order_type='TRADE_IN' AND wallet_amount=0) THEN 'FULL_DEDUCT' END AS payment_source,
+                       CASE WHEN intent_no IS NOT NULL THEN external_amount ELSE wallet_amount END AS amount
+                  FROM purchase_evidence
+            ), report_orders AS (
+                SELECT order_no,user_id,occurred_at,payment_source,amount FROM (
+                    SELECT c.*,ROW_NUMBER() OVER(PARTITION BY order_no ORDER BY payment_source IS NULL,
+                           occurred_at IS NULL,occurred_at) AS fact_rank
+                      FROM classified_orders c
+                ) ranked WHERE fact_rank=1
+            ), rollup_facts AS (
+                SELECT user_id,occurred_at,metric,value FROM facts
+                UNION ALL SELECT user_id,occurred_at,
+                    CASE WHEN channel='DIRECT' THEN 'directPurchaseCount' ELSE 'walletTopupCount' END,1 FROM deposits
+                UNION ALL SELECT user_id,occurred_at,
+                    CASE payment_source WHEN 'DIRECT' THEN 'purchaseDirectCount' WHEN 'BALANCE' THEN 'purchaseBalanceCount'
+                         ELSE 'purchaseFullDeductCount' END,1 FROM report_orders WHERE payment_source IS NOT NULL
+                UNION ALL SELECT user_id,occurred_at,
+                    CASE WHEN payment_source='DIRECT' THEN 'purchaseDirectUsdt' ELSE 'purchaseBalanceUsdt' END,amount
+                  FROM report_orders WHERE payment_source IN ('DIRECT','BALANCE')
+            )
+            """;
 }

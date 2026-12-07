@@ -9,6 +9,11 @@ INSERT INTO nx_admin_permission
 VALUES ('user_c1_export', '导出脱敏用户清单', 'API', '/users/search', 'READ', 0, 1, 0)
 ON DUPLICATE KEY UPDATE status = 1, is_deleted = 0;
 
+INSERT IGNORE INTO nx_admin_permission
+  (permission_code,permission_name,resource_type,resource_path,perm_type,amplifies,menu_id,status,is_deleted)
+SELECT 'overview_b6_export','B6 经营日报导出登记','API','/api/admin/overview/daily-report/exports','WRITE',0,id,1,0
+FROM nx_admin_menu WHERE menu_code='B6' AND status=1 AND is_deleted=0;
+
 -- 超管：全部权限
 INSERT IGNORE INTO nx_admin_role_permission (role_id, permission_id)
 SELECT r.id, p.id FROM nx_admin_role r JOIN nx_admin_permission p WHERE r.role_code='SUPER_ADMIN'
@@ -33,7 +38,7 @@ WHERE r.role_code='AUDITOR' AND p.perm_type='READ' AND p.status=1 AND p.is_delet
   AND p.permission_code NOT IN (
       'bi_l1_write', 'bi_l2_write', 'bi_l3_write',
       'bi_l4_export_tree', 'bi_l4_write', 'finance_d3_export',
-      'overview_b3_export', 'overview_b4_export', 'user_c1_write', 'user_phone_full_read'
+      'overview_b3_export', 'overview_b4_export', 'overview_b6_export', 'user_c1_write', 'user_phone_full_read'
   );
 
 -- A 域(platform_)：config 延伸→仅超管(上面已给)+审计读(上面已给)。运营账号治理高敏不放开。
@@ -51,7 +56,7 @@ WHERE r.role_code IN ('FINANCE','RISK','CONTENT','GROWTH','CONFIG_ADMIN')
   AND p.permission_code NOT LIKE 'overview_b2_%'
   AND p.permission_code <> 'overview_b0_export'
   AND p.permission_code NOT IN ('overview_b3_view_write','overview_b3_export',
-                                'overview_b4_export','overview_b5_threshold_write')
+                                'overview_b4_export','overview_b5_threshold_write','overview_b6_export')
   AND (r.role_code NOT IN ('CONFIG_ADMIN','CONTENT','GROWTH')
        OR p.permission_code NOT IN ('overview_b5_subscribe','overview_b5_triage'))
   AND p.status=1 AND p.is_deleted=0;

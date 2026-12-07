@@ -36,6 +36,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
     private static final String ADMIN_PREFIX = "/api/admin/";
     private static final String FINANCE_PREFIX = ADMIN_PREFIX + "finance/";
+    private static final String DAILY_REPORT_PATH = ADMIN_PREFIX + "overview/daily-report";
+    private static final Set<String> DAILY_REPORT_READ_GRANTS = Set.of("finance_d1_read", "finance_d2_read");
     private static final Set<String> CUSTOMER_FINANCE_READS = Set.of(
             "topup/flows", "vietqr/orders", "cregis/deposits", "purchase-payment-records",
             "purchase-payment-records/*", "users/*/avatar", "withdrawals", "withdrawals/*",
@@ -245,7 +247,8 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
             reject(response, HttpServletResponse.SC_FORBIDDEN, "ADMIN_RBAC_RULE_MISSING");
             return;
         }
-        if (!required.matches(authorities) || restrictedFinanceRequest(path, request.getMethod(), authorities)
+        if (!required.matches(authorities) || (restrictedFinanceRequest(path, request.getMethod(), authorities)
+                || path.equals(DAILY_REPORT_PATH) || path.startsWith(DAILY_REPORT_PATH + "/"))
                 && supportOwnership.currentSupportReaderSnapshot()) {
             auditDenial(request, authentication, "ADMIN_PERMISSION_DENIED", required.describe());
             reject(response, HttpServletResponse.SC_FORBIDDEN, "ADMIN_PERMISSION_DENIED");
@@ -338,6 +341,16 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
             // B36 filters every card by its own exact grant; growth's exception is sales totals only.
             return RequiredAuthority.exact("finance_d1_read", "finance_d2_read", "device_e4_read", "bi_l3_read",
                     "user_c1_read", "bi_l1_read", "overview_b0_sales_read");
+        }
+        String remarksPath = DAILY_REPORT_PATH + "/remarks";
+        if (read && (path.equals(DAILY_REPORT_PATH) || path.equals(remarksPath))
+                || HttpMethod.POST.matches(method) && path.equals(remarksPath)
+                || (HttpMethod.PUT.matches(method) || HttpMethod.DELETE.matches(method))
+                    && pathMatcher.match(remarksPath + "/*", path)) {
+            return RequiredAuthority.allOf(DAILY_REPORT_READ_GRANTS);
+        }
+        if (HttpMethod.POST.matches(method) && path.equals(DAILY_REPORT_PATH + "/exports")) {
+            return RequiredAuthority.allOf(Set.of("finance_d1_read", "finance_d2_read", "overview_b6_export"));
         }
         if (read && pathMatcher.match("/api/admin/finance/cregis/commands/*", path)) {
             // Each owned receipt keeps its original writer's grants; policy/challenge also check D1 read in the controller.
@@ -525,12 +538,17 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
             return new RequiredAuthority(null, false, false, Set.copyOf(exact), allOfAlternative);
         }
 
+        static RequiredAuthority allOf(Set<String> authorities) {
+            return exactOrAll(authorities, Set.of());
+        }
+
         String describe() {
             if (authenticatedOnly) {
                 return "AUTHENTICATED";
             }
             if (exactAuthorities != null) {
                 String exact = String.join(" OR ", exactAuthorities);
+                if (exactAuthorities.isEmpty()) return String.join(" AND ", allOfAlternative);
                 return allOfAlternative == null ? exact : exact + " OR (" + String.join(" AND ", allOfAlternative) + ")";
             }
             return domainPrefix + (read ? "*_read" : "*_(write/high)");
