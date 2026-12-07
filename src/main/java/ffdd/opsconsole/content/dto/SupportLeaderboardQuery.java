@@ -3,25 +3,50 @@ package ffdd.opsconsole.content.dto;
 import ffdd.opsconsole.content.domain.SupportLeaderboard;
 import ffdd.opsconsole.content.domain.SupportLeaderboard.Board;
 import ffdd.opsconsole.content.domain.SupportLeaderboard.Scope;
+import ffdd.opsconsole.content.domain.SupportPerformance;
+import ffdd.opsconsole.shared.config.BusinessCalendar;
 import ffdd.opsconsole.shared.exception.BizException;
 import java.time.*;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 
 /** Raw public resource parameters; a legal query is not a grant of access. */
 public record SupportLeaderboardQuery(String board, String month, String currency, String scope, String groupId,
                                      String keyword, String pageNum,
-                                     String pageSize, String expectedVersion) {
+                                     String pageSize, String expectedVersion, DateRange range, boolean rangeContract) {
     public static final Set<String> PARAMETERS = Set.of("board","month","currency","scope","groupId","keyword",
         "pageNum","pageSize","expectedVersion");
+    public static final String CONTRACT_PARAMETER = "leaderboardContract";
+    public static final String RANGE_CONTRACT = "RANGE_V1";
     private static final long MAX_SAFE_INTEGER = 9007199254740991L;
 
     public static SupportLeaderboardQuery fromParameters(Map<String,List<String>> parameters) {
+        return fromParameters(parameters, false);
+    }
+
+    public static SupportLeaderboardQuery fromParameters(Map<String,List<String>> parameters, boolean performance) {
         Objects.requireNonNull(parameters);
-        for (var e : parameters.entrySet()) if (!PARAMETERS.contains(e.getKey()) || e.getValue() == null
-                || e.getValue().size() != 1 || e.getValue().get(0) == null) throw invalid();
+        for (var e : parameters.entrySet()) {
+            if (!(PARAMETERS.contains(e.getKey()) || performance
+                    && Set.of(CONTRACT_PARAMETER, "from", "to").contains(e.getKey())) || e.getValue() == null
+                    || e.getValue().size() != 1 || e.getValue().get(0) == null) throw invalid();
+        }
+        String contract = raw(parameters, CONTRACT_PARAMETER);
+        if (contract != null && !RANGE_CONTRACT.equals(contract))
+            throw new BizException(422, "SUPPORT_LEADERBOARD_CONTRACT_UNSUPPORTED");
+        String from = raw(parameters, "from"), to = raw(parameters, "to");
+        DateRange range = null;
+        if (from != null || to != null) {
+            if (contract == null) throw new BizException(422, "SUPPORT_LEADERBOARD_RANGE_CONTRACT_REQUIRED");
+            if (raw(parameters, "month") != null) throw rangeInvalid();
+            range = new DateRange(date(from), date(to));
+            long days = ChronoUnit.DAYS.between(range.from(), range.to());
+            if (days < 0) throw rangeInvalid();
+            if (days >= 92) throw new BizException(422, "SUPPORT_LEADERBOARD_RANGE_TOO_LONG");
+        }
         return new SupportLeaderboardQuery(raw(parameters,"board"),raw(parameters,"month"),raw(parameters,"currency"),
             raw(parameters,"scope"),raw(parameters,"groupId"),raw(parameters,"keyword"),
-            raw(parameters,"pageNum"),raw(parameters,"pageSize"),raw(parameters,"expectedVersion"));
+            raw(parameters,"pageNum"),raw(parameters,"pageSize"),raw(parameters,"expectedVersion"),range,contract != null);
     }
     /** Policy and now are server supplied. Covered months are verified source availability, not a client assertion. */
     public Normalized normalize(Instant now, Set<YearMonth> serverCoveredMonths, Set<String> serverCurrencies,
@@ -42,9 +67,16 @@ public record SupportLeaderboardQuery(String board, String month, String currenc
         if (g != null && (g < 1 || g > MAX_SAFE_INTEGER)) throw invalid();
         if (s == Scope.all && g != null) throw invalid();
         if (g != null && !serverApprovedGroups.contains(g)) throw new BizException(403,"SUPPORT_LEADERBOARD_SCOPE_DENIED");
-        YearMonth current = ffdd.opsconsole.shared.config.BusinessCalendar.legacy().month(now);
+        var calendar = BusinessCalendar.legacy();
+        LocalDate today = calendar.dateAt(now);
+        YearMonth current = YearMonth.from(today);
         YearMonth selected = null;
-        if (b == Board.customers) { if (month != null) throw invalid(); }
+        if (range != null) {
+            if (b == Board.customers) throw new BizException(422, "SUPPORT_LEADERBOARD_CUSTOMERS_RANGE_UNSUPPORTED");
+            if (range.from().isBefore(calendar.dateAt(SupportPerformance.HISTORY_START)) || range.to().isAfter(today))
+                throw new BizException(422, "SUPPORT_LEADERBOARD_RANGE_OUT_OF_BOUNDS");
+        }
+        else if (b == Board.customers) { if (month != null) throw invalid(); }
         else {
             if (month == null) selected = current;
             else {
@@ -63,10 +95,19 @@ public record SupportLeaderboardQuery(String board, String month, String currenc
         if (expectedVersion != null && !SupportLeaderboard.validVersion(expectedVersion)) throw invalid();
         if (page > 1 && expectedVersion == null) throw new BizException(422,"SUPPORT_LEADERBOARD_VERSION_REQUIRED");
         return new Normalized(b,selected,b == Board.customers ? current : selected,unit,s,g,
-            keyword == null || keyword.isBlank() ? null : keyword.strip(),page,(int)size,expectedVersion);
+            keyword == null || keyword.isBlank() ? null : keyword.strip(),page,(int)size,expectedVersion,range,rangeContract);
     }
     public record Normalized(Board board, YearMonth rankMonth, YearMonth referenceMonth, String currency,
-                             Scope scope, Long groupId, String keyword, long pageNum, int pageSize, String expectedVersion) { }
+                             Scope scope, Long groupId, String keyword, long pageNum, int pageSize, String expectedVersion,
+                             DateRange range, boolean rangeContract) { }
+    public record DateRange(LocalDate from, LocalDate to) { }
+
+    private static LocalDate date(String value) {
+        if (value == null || !value.matches("[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}")) throw rangeInvalid();
+        try { return LocalDate.parse(value); } catch (DateTimeException ex) { throw rangeInvalid(); }
+    }
+
+    private static BizException rangeInvalid() { return new BizException(422,"SUPPORT_LEADERBOARD_RANGE_INVALID"); }
     private static String raw(Map<String,List<String>> p,String name) {return p.containsKey(name) ? p.get(name).get(0) : null;}
     private static long number(String raw,long fallback) {
         if (raw == null) return fallback;

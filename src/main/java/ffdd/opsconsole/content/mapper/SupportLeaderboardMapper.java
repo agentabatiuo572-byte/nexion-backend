@@ -3,6 +3,7 @@ package ffdd.opsconsole.content.mapper;
 import ffdd.opsconsole.content.mapper.SupportAnalyticsMapper.AttributionRow;
 import java.time.LocalDateTime;
 import java.util.List;
+import org.apache.ibatis.annotations.AutomapConstructor;
 import org.apache.ibatis.annotations.Select;
 
 /** Internal public-aggregate source only; caller must authorize before entry. No private ReadScope bypass or writer. */
@@ -23,7 +24,7 @@ public interface SupportLeaderboardMapper {
             AND FIND_IN_SET('advisor',REPLACE(LOWER(p.service_types),' ',''))>0
             AND EXISTS(SELECT 1 FROM nx_admin_role_relation rr JOIN nx_admin_role r ON r.id=rr.role_id
               WHERE rr.admin_id=a.id AND rr.is_deleted=0 AND r.is_deleted=0 AND r.status=1 AND r.role_code='SUPPORT')
-            THEN 1 ELSE 0 END serviceProfile
+            THEN 1 ELSE 0 END serviceProfile,a.username
         FROM nx_admin a LEFT JOIN nx_support_agent_profile p ON p.admin_id=a.id
           LEFT JOIN nx_admin_account_state s ON s.admin_id=a.id AND s.is_deleted=0
           LEFT JOIN nx_support_admin_avatar_asset v ON v.id=s.avatar_asset_id
@@ -72,7 +73,19 @@ public interface SupportLeaderboardMapper {
 
     record Account(Long id,String nickname,Integer status,Integer isDeleted,Long version,
                    Integer profileEnabled,Integer profileDeleted,Long profileVersion,String profileSeatType,
-                   String avatarAssetId,Long avatarVersion,String avatarState,Long avatarAdminId,Integer compatibleRole,Integer serviceProfile) { }
+                   String avatarAssetId,Long avatarVersion,String avatarState,Long avatarAdminId,Integer compatibleRole,
+                   Integer serviceProfile,String username) {
+        @AutomapConstructor
+        public Account { }
+
+        public Account(Long id,String nickname,Integer status,Integer isDeleted,Long version,
+                       Integer profileEnabled,Integer profileDeleted,Long profileVersion,String profileSeatType,
+                       String avatarAssetId,Long avatarVersion,String avatarState,Long avatarAdminId,Integer compatibleRole,
+                       Integer serviceProfile) {
+            this(id,nickname,status,isDeleted,version,profileEnabled,profileDeleted,profileVersion,profileSeatType,
+                    avatarAssetId,avatarVersion,avatarState,avatarAdminId,compatibleRole,serviceProfile,null);
+        }
+    }
     record QualificationInterval(Long id,Long agentId,String state,Long version,LocalDateTime startsAt,LocalDateTime endsAt) { }
     record MemberInterval(Long id,Long agentId,Long groupId,Long version,LocalDateTime startsAt,LocalDateTime endsAt) { }
     record Group(Long id,String name,String status,Long supervisorId,Long version,LocalDateTime createdAt,LocalDateTime updatedAt) { }

@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -30,6 +31,8 @@ public class SupportLeaderboardService {
     private final SupportAdminAvatarService avatars;
     private final Clock clock;
     private final SupportPerformanceReadService performance;
+    @Value("${nexion.support.performance.leaderboard-agent-account-enabled:false}")
+    private boolean agentAccountEnabled;
 
     public SupportLeaderboardService(SupportOwnershipService ownership,SupportLeaderboardAuthorizationMapper authorization,
         SupportLeaderboardCache cache,SupportAdminAvatarService avatars,Clock clock) {
@@ -49,15 +52,20 @@ public class SupportLeaderboardService {
 
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Map<String,Object> performance(Map<String,List<String>> raw, Long agentId) {
-        var access = authorize();
-        var query = SupportLeaderboardQuery.fromParameters(SupportPerformanceReadService.parameters(raw));
+        return performanceRead(raw, agentId, authorize()).body();
+    }
+
+    private SupportPerformanceReadService.LeaderboardView performanceRead(Map<String,List<String>> raw, Long agentId,
+            Authorization access) {
+        var query = SupportLeaderboardQuery.fromParameters(SupportPerformanceReadService.parameters(raw), true);
         Instant now = clock.instant();
         YearMonth requested;
         try { requested = query.month() == null ? BusinessCalendar.legacy().month(now) : YearMonth.parse(query.month()); }
         catch (DateTimeException invalid) { throw new BizException(422, "SUPPORT_LEADERBOARD_QUERY_INVALID"); }
         var normalized = query.normalize(now, Set.of(requested), Set.of("USDT"), "USDT", access.scopes());
         var groups = normalized.groupId() == null ? access.scopes().get(normalized.scope()) : Set.of(normalized.groupId());
-        var body = performance.leaderboard(normalized, agentId, access.actor(), groups, scopeOptions(access));
+        var body = performance.leaderboard(normalized, agentId, access.actor(), groups, scopeOptions(access),
+                access.superAdmin(), agentAccountEnabled);
         reauthorize(access);
         return body;
     }
@@ -67,13 +75,14 @@ public class SupportLeaderboardService {
         try {
             if (raw.containsKey("metricVersion")) {
                 if (!raw.containsKey("expectedVersion")) throw new BizException(422,"SUPPORT_LEADERBOARD_VERSION_REQUIRED");
-                var detail = performance(raw, agentId);
-                if (!(detail.get("row") instanceof Map<?,?> row) || row.get("avatarUrl") == null)
-                    throw new BizException(404,"AVATAR_NOT_FOUND");
+                var detail = performanceRead(raw, agentId, initial);
+                var captured = detail.avatar();
+                if (captured == null) throw new BizException(404,"AVATAR_NOT_FOUND");
                 var current = authorization.avatarReference(agentId);
                 reauthorize(initial);
                 if (current == null || current.assetId() == null || current.version() == null)
                     throw new BizException(404,"AVATAR_NOT_FOUND");
+                if (!captured.equals(current)) throw new BizException(409,"AVATAR_STATE_CONFLICT");
                 return avatars.publicLeaderboardContent(new AvatarAuthorization(initial.actor(),agentId,current.version(),current.assetId()));
             }
             Resolved resolved=resolve(raw,initial); Row row=SupportLeaderboard.publicSummary(resolved.publication().snapshot(),agentId,resolved.query().expectedVersion());
@@ -159,7 +168,7 @@ public class SupportLeaderboardService {
         return now.isAfter(publication.snapshot().context().evaluatedAt().plus(Duration.ofMinutes(2L * intervalMinutes)));
     }
     private record Authorization(long actor,Account account,List<Role> roles,List<Grant> grants,List<Qualification> qualifications,
-        List<Member> own,List<Group> managed,Map<Scope,Set<Long>> scopes) { }
+        List<Member> own,List<Group> managed,Map<Scope,Set<Long>> scopes,boolean superAdmin) { }
     private Authorization authorize() {
         long actor=ownership.actorId();var authentication=SecurityContextHolder.getContext().getAuthentication();
         if(authentication==null || !authentication.isAuthenticated())throw new BizException(401,"LOGIN_REQUIRED");
@@ -181,7 +190,7 @@ public class SupportLeaderboardService {
         Map<Scope,Set<Long>> scopes=new EnumMap<>(Scope.class);scopes.put(Scope.all,Set.of());
         if(own.size()==1){if(own.get(0).groupId()==null)throw denied();scopes.put(Scope.ownGroup,Set.of(own.get(0).groupId()));}
         if(!managed.isEmpty())scopes.put(Scope.managedGroups,Set.copyOf(managed.stream().map(Group::id).toList()));
-        return new Authorization(actor,account,roles,grants,qualifications,own,managed,Map.copyOf(scopes));
+        return new Authorization(actor,account,roles,grants,qualifications,own,managed,Map.copyOf(scopes),superAdmin);
     }
     private void reauthorize(Authorization initial){Authorization current=authorize();if(!initial.equals(current))throw new BizException(409,"SUPPORT_LEADERBOARD_SCOPE_CHANGED");}
     private static <T> List<T> checked(List<T> values){if(values==null || values.stream().anyMatch(Objects::isNull))throw unavailable();return List.copyOf(values);}
@@ -202,17 +211,24 @@ public class SupportLeaderboardService {
     }
     private Map<String,Object> row(Row r,Normalized q,String version,long actor) {
         Movement m=r.movement();
-        return map("agentId",Long.toString(r.agentId()),"name",r.name(),"avatarUrl",r.avatarUrl()==null?null:avatarUrl(r.agentId(),q,version),
+        var result = map("agentId",Long.toString(r.agentId()),"name",r.name(),"avatarUrl",r.avatarUrl()==null?null:avatarUrl(r.agentId(),q,version),
             "groupName",r.groupName(),"qualification",r.qualification().name(),"rank",r.rank(),"isTied",r.isTied(),"rankMetricCoverage",r.rankMetricCoverage().name(),
             "firstPayment",count(r.firstPayment()),"customers",count(r.customers()),"amount",map("value",r.amount().value()==null?null:r.amount().value().toPlainString(),
                 "currency",ffdd.opsconsole.common.domain.LegacyUvtProof.currency(r.amount().currency()),"month",r.amount().month().toString(),"kind",r.amount().kind().name(),"coverage",r.amount().coverage().name(),"reason",r.amount().reason().name()),
             "movement",map("kind",m.kind().name(),"places",m.places(),"previousRank",m.previousRank(),"baselineAt",m.baselineAt()==null?null:m.baselineAt().toString(),
                 "baselineVersion",m.baselineVersion(),"reason",m.reason().name()),"canViewCustomers",ownership.canReadAgent(actor,r.agentId()));
+        if (agentAccountEnabled && r.agentAccount() != null) result.put("agentAccount", r.agentAccount());
+        return result;
     }
     private static Map<String,Object> count(Count c){return map("value",c.value(),"coverage",c.coverage().name(),"reason",c.reason().name());}
     private static String avatarUrl(long agent,Normalized q,String version) {
         var params=map("board",q.board().name(),"currency",q.currency(),"scope",q.scope().name(),"expectedVersion",version);
         if(q.rankMonth()!=null)params.put("month",q.rankMonth().toString());if(q.groupId()!=null)params.put("groupId",q.groupId().toString());
+        if (q.rangeContract()) params.put(SupportLeaderboardQuery.CONTRACT_PARAMETER, SupportLeaderboardQuery.RANGE_CONTRACT);
+        if (q.range() != null) {
+            params.put("from", q.range().from().toString());
+            params.put("to", q.range().to().toString());
+        }
         return "/api/admin/content/support-workbench/leaderboard/"+agent+"/avatar?"+String.join("&",params.entrySet().stream()
             .map(e->e.getKey()+"="+URLEncoder.encode(e.getValue().toString(),StandardCharsets.UTF_8)).toList());
     }

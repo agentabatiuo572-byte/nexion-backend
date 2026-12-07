@@ -12,6 +12,7 @@ import ffdd.opsconsole.content.dto.SupportAnalyticsQueryRequest.View;
 import ffdd.opsconsole.content.dto.SupportLeaderboardQuery;
 import ffdd.opsconsole.content.mapper.SupportAnalyticsMapper;
 import ffdd.opsconsole.content.mapper.SupportAnalyticsMapper.RootDisplayRow;
+import ffdd.opsconsole.content.mapper.SupportLeaderboardAuthorizationMapper;
 import ffdd.opsconsole.content.mapper.SupportLeaderboardMapper;
 import ffdd.opsconsole.shared.config.BusinessCalendar;
 import ffdd.opsconsole.platform.application.AdminObjectDisplayNameService;
@@ -474,62 +475,114 @@ public class SupportPerformanceReadService {
         return grants;
     }
 
-    Map<String, Object> leaderboard(SupportLeaderboardQuery.Normalized query, Long requestedAgent, long actor,
-            Set<Long> groups, List<Map<String, Object>> scopeOptions) {
+    record LeaderboardView(Map<String, Object> body, SupportLeaderboardAuthorizationMapper.AssetReference avatar) { }
+
+    LeaderboardView leaderboard(SupportLeaderboardQuery.Normalized query, Long requestedAgent, long actor,
+            Set<Long> groups, List<Map<String, Object>> scopeOptions, boolean superAdmin, boolean agentAccountEnabled) {
         var current = cache.currentPublication().filter(publication -> publication.snapshot().generation() == Generation.READY);
         if (current.isEmpty()) {
             if (query.expectedVersion() != null) throw new BizException(409, "SUPPORT_LEADERBOARD_VERSION_CHANGED");
-            return fields("metricVersion", SupportPerformance.DEFINITION_VERSION, "generation", "UPGRADING", "board", query.board().name());
+            var body = fields("metricVersion", SupportPerformance.DEFINITION_VERSION, "generation", "UPGRADING", "board", query.board().name());
+            if (query.rangeContract()) body.put(SupportLeaderboardQuery.CONTRACT_PARAMETER, SupportLeaderboardQuery.RANGE_CONTRACT);
+            return new LeaderboardView(body, null);
         }
         var publication = current.get();
         var snapshot = publication.snapshot();
-        var month = snapshot.months().stream().filter(m -> m.month().equals(query.referenceMonth().toString())).findFirst()
-                .orElseThrow(() -> new BizException(422, "SUPPORT_LEADERBOARD_MONTH_UNAVAILABLE"));
-        var board = boardRows(snapshot, month, query, groups, actor, publication.evidence(), true);
+        var window = rankWindow(snapshot, query);
+        var board = boardRows(snapshot, window, query, groups, publication.evidence(), true, agentAccountEnabled);
         var observed = board.rows();
         boolean complete = board.complete(), candidatesComplete = board.candidatesComplete();
         String version = board.version();
         requireVersion(query.expectedVersion(), version, "SUPPORT_LEADERBOARD_VERSION_CHANGED");
-        if (complete) rank(observed, snapshot, month, query, groups, publication.evidence());
+        if (complete) rank(observed, snapshot, window, query, groups, publication.evidence(), agentAccountEnabled);
         addRankGaps(observed, query.board(), complete);
         var matches = observed.stream().filter(r -> query.keyword() == null
                 || r.name().toLowerCase(Locale.ROOT).contains(query.keyword().toLowerCase(Locale.ROOT))).toList();
         Map<String, Object> body = fields("metricVersion", SupportPerformance.DEFINITION_VERSION, "generation", "READY",
                 "viewVersion", version, "queryVersion", version, "sourceVersion", snapshot.sourceVersion(),
                 "definitionVersion", SupportPerformance.DEFINITION_VERSION, "board", query.board().name(),
-                "rankMonth", query.rankMonth() == null ? null : month.month(), "referenceMonth", month.month(), "scope", query.scope().name(),
-                "currency", SupportPerformance.CURRENCY, "businessZone", month.businessZone(), "asOf", snapshot.asOf().toString(),
+                "rankMonth", query.rankMonth() == null ? null : window.month(), "referenceMonth", window.month(), "scope", query.scope().name(),
+                "currency", SupportPerformance.CURRENCY, "businessZone", window.businessZone(), "asOf", snapshot.asOf().toString(),
                 "publishedAt", snapshot.publishedAt().toString(), "state", complete ? "COMPLETE" : "PROVISIONAL",
                 "candidateCoverage", candidatesComplete ? "COMPLETE" : observed.isEmpty() ? "UNKNOWN" : "PARTIAL",
                 "stale", cache.staleForLeaderboardOrExport(snapshot), "refreshFailed", cache.refreshFailed(),
                 "selectableMonths", snapshot.months().stream().map(Month::month).toList(),
                 "currencies", List.of(SupportPerformance.CURRENCY), "scopeOptions", scopeOptions,
                 "exportReadiness", exportReadiness(snapshot));
+        if (query.rangeContract()) body.put(SupportLeaderboardQuery.CONTRACT_PARAMETER, SupportLeaderboardQuery.RANGE_CONTRACT);
+        if (query.range() != null) body.putAll(fields("from", query.range().from().toString(), "to", query.range().to().toString(),
+                "effectiveFrom", window.from().toString(), "effectiveTo", window.to().toString()));
         if (requestedAgent != null) {
-            body.put("row", observed.stream().filter(r -> requestedAgent == r.id()).map(Ranked::row).findFirst()
-                    .orElseThrow(() -> new BizException(404, "SUPPORT_LEADERBOARD_AGENT_NOT_FOUND")));
-            return body;
+            var row = observed.stream().filter(r -> requestedAgent == r.id()).findFirst()
+                    .orElseThrow(() -> new BizException(404, "SUPPORT_LEADERBOARD_AGENT_NOT_FOUND"));
+            body.put("row", withCustomerCapability(row, actor));
+            return new LeaderboardView(body, row.avatar());
         }
         var self = observed.stream().filter(r -> r.id() == actor).findFirst().orElse(null);
-        var podium = complete ? observed.stream().filter(r -> (Integer) r.row().get("rank") <= 3).toList() : List.<Ranked>of();
+        var podium = complete ? observed.stream().filter(r -> (Integer) r.row().get("rank") <= 3
+                && (!query.rangeContract() || r.amount().signum() > 0)).toList() : List.<Ranked>of();
+        var page = page(matches, query.pageNum(), query.pageSize());
+        var winners = podium.stream().limit(4).toList();
         body.putAll(fields("total", observed.size(), "ranked", complete ? observed.size() : 0,
                 "unranked", complete ? 0 : observed.size(), "matched", matches.size(),
                 "pageNum", query.pageNum(), "pageSize", query.pageSize(),
-                "rows", page(matches, query.pageNum(), query.pageSize()).stream().map(Ranked::row).toList(),
-                "podium", fields("total", podium.size(), "rows", podium.stream().limit(4).map(Ranked::row).toList()),
-                "self", fields("row", self == null ? null : self.row(), "gap", complete && self != null
+                "rows", page.stream().map(row -> withCustomerCapability(row, actor)).toList(),
+                "podium", fields("total", podium.size(), "rows", winners.stream().map(row -> withCustomerCapability(row, actor)).toList()),
+                "self", fields("row", self == null ? null : withCustomerCapability(self, actor), "gap", complete && self != null
                                 && (Integer) self.row().get("rank") > 1 ? text(observed.get(0).amount().subtract(self.amount())) : null,
                         "reason", self == null ? "NOT_A_CANDIDATE" : !complete ? "METRIC_INCOMPLETE"
                                 : (Integer) self.row().get("rank") == 1 ? "LEADER" : "NONE",
                         "pageNum", self == null ? null : observed.indexOf(self) / query.pageSize() + 1)));
-        return body;
+        return new LeaderboardView(body, null);
+    }
+
+    private Map<String, Object> withCustomerCapability(Ranked row, long actor) {
+        row.row().computeIfAbsent("canViewCustomers", key -> ownership.canReadAgent(actor, row.id()));
+        return row.row();
+    }
+
+    private record RankWindow(String month, Instant from, Instant to, String businessZone, boolean currentMonth,
+                              boolean amountComplete, boolean firstComplete) {
+        boolean contains(Instant at) { return SupportPerformance.contains(from, to, at); }
+    }
+
+    private static RankWindow monthWindow(Month month, Snapshot snapshot) {
+        return new RankWindow(month.month(), month.from(), month.to(), month.businessZone(),
+                month.month().equals(BusinessCalendar.legacy().month(snapshot.asOf()).toString()),
+                month.coverage() == Coverage.COMPLETE, month.firstHistoryComplete());
+    }
+
+    private static RankWindow rankWindow(Snapshot snapshot, SupportLeaderboardQuery.Normalized query) {
+        if (query.range() == null) {
+            return snapshot.months().stream().filter(month -> month.month().equals(query.referenceMonth().toString()))
+                    .map(month -> monthWindow(month, snapshot)).findFirst()
+                    .orElseThrow(() -> new BizException(422, "SUPPORT_LEADERBOARD_MONTH_UNAVAILABLE"));
+        }
+        var calendar = BusinessCalendar.legacy();
+        var range = query.range();
+        var from = calendar.startOf(range.from());
+        if (from.isBefore(snapshot.historyStart())) from = snapshot.historyStart();
+        var to = calendar.startOf(range.to().plusDays(1));
+        if (to.isAfter(snapshot.asOf())) to = snapshot.asOf();
+        if (!from.isBefore(to)) {
+            if (query.expectedVersion() != null) throw new BizException(409, "SUPPORT_LEADERBOARD_VERSION_CHANGED");
+            throw new BizException(503, "SUPPORT_LEADERBOARD_RANGE_NOT_READY");
+        }
+        var actualFrom = from;
+        var actualTo = to;
+        var covered = snapshot.months().stream().filter(m -> m.from().isBefore(actualTo) && m.to().isAfter(actualFrom)).toList();
+        boolean currentMonth = to.equals(snapshot.asOf()) && range.to().equals(calendar.dateAt(snapshot.asOf()))
+                && !covered.isEmpty() && covered.get(0).from().equals(from) && covered.get(0).month()
+                        .equals(calendar.month(snapshot.asOf()).toString());
+        return new RankWindow(null, from, to, calendar.zoneAt(from).getId(), currentMonth,
+                covered.stream().allMatch(m -> m.coverage() == Coverage.COMPLETE), covered.stream().allMatch(Month::firstHistoryComplete));
     }
 
     private record BoardRows(List<Ranked> rows, String version, boolean complete, boolean candidatesComplete) { }
 
-    private BoardRows boardRows(Snapshot snapshot, Month month, SupportLeaderboardQuery.Normalized query,
-            Set<Long> groups, long actor, SupportPerformanceCache.RankEvidence evidence, boolean withCapabilities) {
-        var cutoff = LocalDateTime.ofInstant(month.to().minusNanos(1_000), ZoneOffset.UTC);
+    private BoardRows boardRows(Snapshot snapshot, RankWindow window, SupportLeaderboardQuery.Normalized query,
+            Set<Long> groups, SupportPerformanceCache.RankEvidence evidence, boolean withActivity, boolean agentAccountEnabled) {
+        var cutoff = LocalDateTime.ofInstant(window.to().minusNanos(1_000), ZoneOffset.UTC);
         var memberships = evidence.memberships().stream()
                 .filter(member -> activeAt(member.startsAt(), member.endsAt(), cutoff))
                 .collect(Collectors.groupingBy(SupportLeaderboardMapper.MemberInterval::agentId, TreeMap::new, Collectors.toList()));
@@ -540,82 +593,104 @@ public class SupportPerformanceReadService {
         var qualifications = evidence.qualifications();
         var qualified = qualifications.stream().filter(q -> activeAt(q.startsAt(), q.endsAt(), cutoff))
                 .collect(Collectors.groupingBy(SupportLeaderboardMapper.QualificationInterval::agentId, TreeMap::new, Collectors.toList()));
-        var monthAgents = qualifications.stream().filter(q -> "ENABLED".equals(q.state())
-                && !q.startsAt().isAfter(cutoff)
-                && (q.endsAt() == null || q.endsAt().isAfter(q.startsAt())
-                    && q.endsAt().toInstant(ZoneOffset.UTC).isAfter(month.from())))
+        var historyStart = LocalDateTime.ofInstant(window.from(), ZoneOffset.UTC);
+        var historyEnd = LocalDateTime.ofInstant(window.to(), ZoneOffset.UTC);
+        var memberHistory = evidence.memberships().stream().collect(Collectors.groupingBy(SupportLeaderboardMapper.MemberInterval::agentId));
+        var windowQualifications = qualifications.stream().filter(q -> "ENABLED".equals(q.state())
+                && overlaps(q.startsAt(), q.endsAt(), historyStart, historyEnd)).toList();
+        var windowAgents = windowQualifications.stream()
                 .map(SupportLeaderboardMapper.QualificationInterval::agentId).collect(Collectors.toSet());
+        var scopedWindowAgents = !query.rangeContract() || groups.isEmpty() ? windowAgents : windowQualifications.stream()
+                .filter(q -> memberHistory.getOrDefault(q.agentId(), List.of()).stream()
+                        .anyMatch(member -> member.groupId() != null && groups.contains(member.groupId())
+                                && overlaps(member.startsAt(), member.endsAt(),
+                                q.startsAt().isAfter(historyStart) ? q.startsAt() : historyStart,
+                                q.endsAt() != null && q.endsAt().isBefore(historyEnd) ? q.endsAt() : historyEnd)))
+                .map(SupportLeaderboardMapper.QualificationInterval::agentId).collect(Collectors.toSet());
+        var bindingCutoff = query.rangeContract() ? LocalDateTime.ofInstant(snapshot.asOf().minusNanos(1_000), ZoneOffset.UTC) : cutoff;
         var currentBindings = evidence.bindings().stream().filter(binding ->
-                activeAt(binding.startsAt(), binding.endsAt(), cutoff)).toList();
+                activeAt(binding.startsAt(), binding.endsAt(), bindingCutoff)).toList();
         var boundByAgent = currentBindings.stream().collect(Collectors.groupingBy(
                 SupportLeaderboardMapper.Binding::agentId, TreeMap::new, Collectors.mapping(
                         SupportLeaderboardMapper.Binding::customerId, Collectors.toCollection(TreeSet::new))));
         var duplicated = currentBindings.stream().map(SupportLeaderboardMapper.Binding::customerId).distinct().count() != currentBindings.size();
-        var byAgent = snapshot.monthlySubtotals().stream().filter(row -> month.month().equals(row.month())
-                && row.attribution().agentId() != null && (groups.isEmpty()
-                || row.attribution().groupId() != null && groups.contains(row.attribution().groupId())))
+        var windowEvents = query.rangeContract() || withActivity ? snapshot.events().stream()
+                .filter(event -> window.contains(event.effectiveAt()) && leaderboardActivityScope(event.attribution(), groups))
+                .collect(Collectors.groupingBy(event -> event.attribution().agentId())) : Map.<Long, List<Event>>of();
+        var byAgent = window.month() == null ? windowEvents.values().stream()
+                .map(events -> SupportPerformanceAggregation.subtotal(null, events.get(0).attribution(), events))
+                .collect(Collectors.groupingBy(row -> row.attribution().agentId()))
+                : snapshot.monthlySubtotals().stream().filter(row -> window.month().equals(row.month())
+                && leaderboardActivityScope(row.attribution(), groups))
                 .collect(Collectors.groupingBy(row -> row.attribution().agentId()));
         var firstByAgent = snapshot.firstPayments().stream().filter(first -> first.confirmed()
-                && SupportPerformance.CURRENCY.equals(first.currency()) && month.contains(first.at())
-                && first.attribution().state() != AttributionState.UNKNOWN && first.attribution().agentId() != null
-                && (groups.isEmpty() || first.attribution().groupId() != null && groups.contains(first.attribution().groupId())))
+                && SupportPerformance.CURRENCY.equals(first.currency()) && window.contains(first.at())
+                && leaderboardActivityScope(first.attribution(), groups))
                 .collect(Collectors.groupingBy(first -> first.attribution().agentId(), Collectors.counting()));
-        Set<Long> attributed = query.board() == Board.netContribution ? byAgent.keySet() : firstByAgent.keySet();
+        Set<Long> attributed = query.rangeContract() ? windowEvents.entrySet().stream()
+                .filter(entry -> entry.getValue().stream().anyMatch(event -> event.kind() == Kind.CORRECTION))
+                .map(Map.Entry::getKey).collect(Collectors.toSet())
+                : query.board() == Board.netContribution ? byAgent.keySet() : firstByAgent.keySet();
         var accounts = evidence.accounts().stream().filter(account ->
                 Integer.valueOf(0).equals(account.isDeleted()) && Integer.valueOf(1).equals(account.compatibleRole())
                 || customersBoard && boundByAgent.containsKey(account.id())
-                || !customersBoard && (monthAgents.contains(account.id()) || attributed.contains(account.id()))).toList();
+                || !customersBoard && (windowAgents.contains(account.id()) || attributed.contains(account.id()))).toList();
         var accountIds = accounts.stream().map(SupportLeaderboardMapper.Account::id).collect(Collectors.toSet());
-        var monthStart = LocalDateTime.ofInstant(month.from(), ZoneOffset.UTC);
         var qualificationHistory = qualifications.stream().collect(Collectors.groupingBy(SupportLeaderboardMapper.QualificationInterval::agentId));
-        var memberHistory = evidence.memberships().stream().collect(Collectors.groupingBy(SupportLeaderboardMapper.MemberInterval::agentId));
         var provedGroups = evidence.groups().stream().map(SupportLeaderboardMapper.Group::id).collect(Collectors.toSet());
         var firstOwnership = new HashMap<Long, LocalDateTime>();
         evidence.bindings().forEach(binding -> firstOwnership.merge(binding.agentId(), binding.startsAt(),
                 (a, b) -> a.isBefore(b) ? a : b));
-        snapshot.events().stream().filter(event -> month.contains(event.effectiveAt()) && event.attribution().agentId() != null
+        snapshot.events().stream().filter(event -> window.contains(event.effectiveAt()) && event.attribution().agentId() != null
                 && event.attribution().state() != AttributionState.UNKNOWN).forEach(event ->
                 firstOwnership.merge(event.attribution().agentId(), LocalDateTime.ofInstant(event.effectiveAt(), ZoneOffset.UTC),
                         (a, b) -> a.isBefore(b) ? a : b));
-        boolean currentMonth = month.month().equals(BusinessCalendar.legacy().month(snapshot.asOf()).toString());
-        boolean knownCurrentBounds = currentMonth && !duplicated && accountIds.containsAll(boundByAgent.keySet())
+        var bindingAccounts = query.rangeContract() ? evidence.accounts() : accounts;
+        var bindingAccountIds = bindingAccounts.stream().map(SupportLeaderboardMapper.Account::id).collect(Collectors.toSet());
+        boolean knownCurrentBounds = (query.rangeContract() || window.currentMonth()) && !duplicated
+                && bindingAccountIds.containsAll(boundByAgent.keySet())
                 && boundByAgent.keySet().stream().allMatch(id -> qualificationHistory.getOrDefault(id, List.of()).stream()
-                        .anyMatch(interval -> "ENABLED".equals(interval.state()) && !interval.startsAt().isAfter(cutoff)))
-                && accounts.stream().filter(account -> Integer.valueOf(1).equals(account.serviceProfile())
-                        && (groups.isEmpty() || memberships.getOrDefault(account.id(), List.of()).stream()
-                            .anyMatch(member -> member.groupId() != null && groups.contains(member.groupId()))))
-                    .allMatch(account -> qualified.getOrDefault(account.id(), List.of()).size() == 1);
-        var historyAgents = new HashSet<>(monthAgents);
+                        .anyMatch(interval -> "ENABLED".equals(interval.state()) && !interval.startsAt().isAfter(bindingCutoff)))
+                && bindingAccounts.stream().filter(account -> Integer.valueOf(1).equals(account.serviceProfile())
+                        && (groups.isEmpty() || memberHistory.getOrDefault(account.id(), List.of()).stream()
+                            .anyMatch(member -> member.groupId() != null && groups.contains(member.groupId())
+                                    && activeAt(member.startsAt(), member.endsAt(), bindingCutoff))))
+                    .allMatch(account -> qualificationHistory.getOrDefault(account.id(), List.of()).stream().filter(
+                            q -> activeAt(q.startsAt(), q.endsAt(), bindingCutoff)).count() == 1);
+        var historyAgents = new HashSet<>(windowAgents);
         historyAgents.addAll(firstOwnership.keySet());
         historyAgents.addAll(memberHistory.keySet());
         historyAgents.addAll(attributed);
-        boolean historicalCandidates = evidence.cutover() != null && !monthStart.isBefore(evidence.cutover())
-                && accountIds.containsAll(monthAgents) && accountIds.containsAll(attributed)
+        boolean historicalCandidates = evidence.cutover() != null && !historyStart.isBefore(evidence.cutover())
+                && accountIds.containsAll(windowAgents) && accountIds.containsAll(attributed)
                 && accounts.stream().filter(account -> historyAgents.contains(account.id())
                         || Integer.valueOf(1).equals(account.serviceProfile())).allMatch(account -> {
                     var member = memberships.getOrDefault(account.id(), List.of());
-                    boolean mayBeInScope = groups.isEmpty() || attributed.contains(account.id()) || member.isEmpty() || member.stream()
-                            .anyMatch(row -> row.groupId() != null && groups.contains(row.groupId()));
+                    boolean mayBeInScope = groups.isEmpty() || attributed.contains(account.id())
+                            || scopedWindowAgents.contains(account.id()) && query.rangeContract() || member.isEmpty()
+                            || member.stream().anyMatch(row -> row.groupId() != null && groups.contains(row.groupId()));
                     return !mayBeInScope || SupportLeaderboardSourceService.completeHistory(account,
                             qualificationHistory.getOrDefault(account.id(), List.of()), memberHistory.getOrDefault(account.id(), List.of()),
-                            provedGroups, monthStart, cutoff, evidence.cutover(), firstOwnership.get(account.id()));
+                            provedGroups, historyStart, cutoff, evidence.cutover(), firstOwnership.get(account.id()));
                 });
         boolean candidatesComplete = (customersBoard ? knownCurrentBounds : historicalCandidates)
                 && memberships.values().stream().allMatch(rows -> rows.size() == 1
                         && (rows.get(0).groupId() == null || provedGroups.contains(rows.get(0).groupId())))
-                && qualified.values().stream().allMatch(rows -> rows.size() == 1) && !duplicated;
-        boolean amountComplete = month.coverage() == Coverage.COMPLETE;
-        var monthBindings = withCapabilities ? snapshot.bindings().stream()
-                .filter(binding -> leaderboardActivityScope(binding.attribution(), groups))
+                && qualified.values().stream().allMatch(rows -> rows.size() == 1)
+                && (!duplicated || query.rangeContract() && !customersBoard);
+        boolean amountComplete = window.amountComplete();
+        var windowBindings = withActivity ? snapshot.bindings().stream()
+                .filter(binding -> leaderboardActivityScope(binding.attribution(), query.rangeContract() ? Set.of() : groups))
                 .collect(Collectors.groupingBy(binding -> binding.attribution().agentId())) : Map.<Long, List<Binding>>of();
-        var monthEvents = withCapabilities ? snapshot.events().stream()
-                .filter(event -> month.contains(event.effectiveAt()) && leaderboardActivityScope(event.attribution(), groups))
-                .collect(Collectors.groupingBy(event -> event.attribution().agentId())) : Map.<Long, List<Event>>of();
         boolean complete = candidatesComplete && (query.board() == Board.customers
-                || query.board() == Board.firstPayment && month.firstHistoryComplete()
+                || query.board() == Board.firstPayment && window.firstComplete()
                 || query.board() == Board.netContribution && amountComplete);
+        String periodVersion = query.rangeContract() ? SupportLeaderboardQuery.RANGE_CONTRACT + ":"
+                + (query.range() == null ? window.month() : query.range().from() + "/" + query.range().to())
+                + ":" + window.from() + "/" + window.to() + ":" + window.businessZone() : window.month();
         String version = version("slb-v1:", snapshot, SupportPerformance.DEFINITION_VERSION, query.board().name(),
-                query.currency(), query.scope().name(), new TreeSet<>(groups).toString(), month.month(),
+                query.currency(), query.scope().name(), new TreeSet<>(groups).toString(), periodVersion,
+                Boolean.toString(agentAccountEnabled),
                 accounts.toString(), memberships.toString(), qualifications.toString(), groupNames.toString(), boundByAgent.toString());
         var observed = accounts.stream().filter(account -> (query.board() == Board.customers
                         ? boundByAgent.containsKey(account.id()) || qualified.getOrDefault(account.id(), List.of()).stream()
@@ -623,7 +698,8 @@ public class SupportPerformanceReadService {
                                         && Integer.valueOf(1).equals(account.profileEnabled())
                                         && Integer.valueOf(1).equals(account.compatibleRole())
                                         && Integer.valueOf(0).equals(account.isDeleted()))
-                        : monthAgents.contains(account.id()) || attributed.contains(account.id())) && (groups.isEmpty()
+                        : scopedWindowAgents.contains(account.id()) || attributed.contains(account.id()))
+                        && (query.rangeContract() && !customersBoard || groups.isEmpty()
                         || memberships.getOrDefault(account.id(), List.of()).stream()
                                 .anyMatch(member -> member.groupId() != null && groups.contains(member.groupId()))
                         || query.board() == Board.netContribution && byAgent.containsKey(account.id())
@@ -656,29 +732,33 @@ public class SupportPerformanceReadService {
             long customers = boundByAgent.getOrDefault(id, new TreeSet<>()).size();
             boolean currentCountsComplete = knownCurrentBounds;
             BigDecimal metric = query.board() == Board.firstPayment
-                    ? month.firstHistoryComplete() ? BigDecimal.valueOf(first) : observedCount(first)
+                    ? window.firstComplete() ? BigDecimal.valueOf(first) : observedCount(first)
                     : query.board() == Board.customers ? BigDecimal.valueOf(customers)
                     : amountComplete && value == null ? BigDecimal.ZERO : value;
             boolean metricComplete = query.board() == Board.customers ? currentCountsComplete
-                    : query.board() == Board.firstPayment ? month.firstHistoryComplete() : amountComplete;
-            String avatarUrl = "ATTACHED".equals(account.avatarState()) && Long.valueOf(id).equals(account.avatarAdminId())
+                    : query.board() == Board.firstPayment ? window.firstComplete() : amountComplete;
+            var avatar = "ATTACHED".equals(account.avatarState()) && Long.valueOf(id).equals(account.avatarAdminId())
                     && account.avatarAssetId() != null && account.avatarVersion() != null
-                    ? SupportLeaderboardService.performanceAvatarUrl(id, query, version) : null;
-            var performance = fields("currency", SupportPerformance.CURRENCY, "month", month.month(),
+                    ? new SupportLeaderboardAuthorizationMapper.AssetReference(account.avatarAssetId(), account.avatarVersion()) : null;
+            String avatarUrl = avatar == null ? null : SupportLeaderboardService.performanceAvatarUrl(id, query, version);
+            var performance = fields("currency", SupportPerformance.CURRENCY, "month", window.month(),
                     "performanceAmount", amount(value, amountComplete), "inflowTotal", amount(inflows, amountComplete),
                     "withdrawalTotal", amount(debits, amountComplete));
-            if (withCapabilities) {
-                SupportPerformanceMetrics.monthlyCustomerActivity(month.from(), month.to(),
-                        monthBindings.getOrDefault(id, List.of()), monthEvents.getOrDefault(id, List.of()))
+            if (withActivity) {
+                SupportPerformanceMetrics.customerActivity(window.from(), window.to(),
+                        windowBindings.getOrDefault(id, List.of()), windowEvents.getOrDefault(id, List.of()),
+                        binding -> !query.rangeContract() || leaderboardActivityScope(binding.attribution(), groups))
                         .forEach((key, measured) -> performance.put(key, count(measured, amountComplete)));
             }
-            return new Ranked(id, name, metric, fields("agentId", Long.toString(id), "name", name, "avatarUrl", avatarUrl,
+            var row = fields("agentId", Long.toString(id), "name", name, "avatarUrl", avatarUrl,
                     "groupName", group, "qualification", qualification, "rank", null, "isTied", false,
                     "rankMetricCoverage", metricComplete ? "COMPLETE" : metric == null ? "UNKNOWN" : "PARTIAL",
-                    "firstPayment", boardCount(first, month.firstHistoryComplete()), "customers", boardCount(customers, currentCountsComplete),
+                    "firstPayment", boardCount(first, window.firstComplete()), "customers", boardCount(customers, currentCountsComplete),
                     "performance", performance,
-                    "movement", movementUnavailable(!candidatesComplete ? "CANDIDATES_INCOMPLETE" : "METRIC_INCOMPLETE"),
-                    "canViewCustomers", withCapabilities && ownership.canReadAgent(actor, id)));
+                    "movement", movementUnavailable(query.range() != null && !window.currentMonth() ? "HISTORICAL_RANGE"
+                            : !candidatesComplete ? "CANDIDATES_INCOMPLETE" : "METRIC_INCOMPLETE"));
+            if (agentAccountEnabled && account.username() != null) row.put("agentAccount", account.username());
+            return new Ranked(id, name, metric, row, avatar);
         }).sorted(Comparator.comparing(Ranked::amount, Comparator.nullsLast(Comparator.reverseOrder()))
                 .thenComparingLong(Ranked::id)).toList();
         return new BoardRows(observed, version, complete, candidatesComplete);
@@ -687,6 +767,10 @@ public class SupportPerformanceReadService {
     private static boolean leaderboardActivityScope(EventAttribution attribution, Set<Long> groups) {
         return attribution.agentId() != null && attribution.state() != AttributionState.UNKNOWN
                 && (groups.isEmpty() || attribution.groupId() != null && groups.contains(attribution.groupId()));
+    }
+
+    private static boolean overlaps(LocalDateTime from, LocalDateTime to, LocalDateTime windowStart, LocalDateTime windowEnd) {
+        return from.isBefore(windowEnd) && (to == null || to.isAfter(from) && to.isAfter(windowStart));
     }
 
     private static void addRankGaps(List<Ranked> rows, Board board, boolean complete) {
@@ -706,16 +790,16 @@ public class SupportPerformanceReadService {
         }
     }
 
-    private void rank(List<Ranked> rows, Snapshot snapshot, Month month, SupportLeaderboardQuery.Normalized query,
-                      Set<Long> groups, SupportPerformanceCache.RankEvidence evidence) {
+    private void rank(List<Ranked> rows, Snapshot snapshot, RankWindow window, SupportLeaderboardQuery.Normalized query,
+                      Set<Long> groups, SupportPerformanceCache.RankEvidence evidence, boolean agentAccountEnabled) {
         var ranks = ranks(rows, true);
         var calendar = BusinessCalendar.legacy();
         var day = calendar.dateAt(snapshot.asOf());
         String unavailable = null;
         BoardRows priorBoard = null;
         SupportPerformanceCache.DaySnapshot prior = null;
-        if (!YearMonth.from(day).toString().equals(month.month())) {
-            unavailable = "HISTORICAL_MONTH";
+        if (!window.currentMonth()) {
+            unavailable = query.range() == null ? "HISTORICAL_MONTH" : "HISTORICAL_RANGE";
         } else if (day.getDayOfMonth() == 1 && query.board() != Board.customers) {
             unavailable = "MONTH_START";
         } else {
@@ -724,7 +808,8 @@ public class SupportPerformanceReadService {
                 unavailable = "NO_BASELINE";
             } else {
                 var priorMonth = prior.snapshot().months().get(prior.snapshot().months().size() - 1);
-                priorBoard = boardRows(prior.snapshot(), priorMonth, query, groups, 0, prior.evidence(), false);
+                priorBoard = boardRows(prior.snapshot(), monthWindow(priorMonth, prior.snapshot()), query, groups,
+                        prior.evidence(), false, agentAccountEnabled);
                 if (!priorBoard.complete()) unavailable = "NO_BASELINE";
             }
         }
@@ -1077,5 +1162,6 @@ public class SupportPerformanceReadService {
 
     private static Long id(Object value) { return value == null ? null : Long.valueOf(value.toString()); }
 
-    private record Ranked(long id, String name, BigDecimal amount, Map<String, Object> row) { }
+    private record Ranked(long id, String name, BigDecimal amount, Map<String, Object> row,
+                          SupportLeaderboardAuthorizationMapper.AssetReference avatar) { }
 }

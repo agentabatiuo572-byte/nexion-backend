@@ -264,13 +264,13 @@ public class SupportLeaderboardSourceService {
             String groupLabel=groupId!=null?groups.get(groupId).name():groups.values().stream()
                 .filter(g -> a.id().equals(g.supervisorId()) && "ENABLED".equals(g.status())).map(Group::name).sorted().findFirst().orElse("待分组");
             candidates.add(new Candidate(a.id(),name,avatar,groupLabel,qualification,
-                firstPayment,new Count(customers,Coverage.COMPLETE,Reason.NONE),amount,null));
+                firstPayment,new Count(customers,Coverage.COMPLETE,Reason.NONE),amount,null,a.username()));
         }
         String sourceVersion=fingerprint(context,raw,candidates,candidateCoverage);
         List<Candidate> versioned=new ArrayList<>();
         for (Candidate c:candidates) {
             Amount old=c.amount(); Amount amount=new Amount(old.value(),old.currency(),old.month(),old.kind(),old.coverage(),old.reason(),sourceVersion);
-            versioned.add(new Candidate(c.agentId(),c.name(),c.avatarUrl(),c.groupName(),c.qualification(),c.firstPayment(),c.customers(),amount,null));
+            versioned.add(new Candidate(c.agentId(),c.name(),c.avatarUrl(),c.groupName(),c.qualification(),c.firstPayment(),c.customers(),amount,null,c.agentAccount()));
         }
         // Month selection remains current-only; older months are separately governed by saved publications.
         return new Read(context,sourceVersion,candidateCoverage,versioned,List.of(currentMonth),raw);

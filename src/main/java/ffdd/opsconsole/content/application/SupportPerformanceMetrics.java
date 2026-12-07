@@ -39,14 +39,21 @@ public final class SupportPerformanceMetrics {
     }
 
     static Map<String, Long> monthlyCustomerActivity(Instant from, Instant to, List<Binding> bindings, List<Event> events) {
-        var firstBinding = new HashMap<Long, Instant>();
+        return customerActivity(from, to, bindings, events, binding -> true);
+    }
+
+    static Map<String, Long> customerActivity(Instant from, Instant to, List<Binding> bindings, List<Event> events,
+                                             Predicate<Binding> scope) {
+        var firstBinding = new HashMap<Long, Binding>();
         for (var binding : bindings) {
             if (binding.from().isBefore(to)) {
-                firstBinding.merge(binding.customerId(), binding.from(), (left, right) -> left.isBefore(right) ? left : right);
+                firstBinding.merge(binding.customerId(), binding,
+                        (left, right) -> left.from().isAfter(right.from()) ? right : left);
             }
         }
         var activity = new LinkedHashMap<String, Long>();
-        activity.put("newlyBound", firstBinding.values().stream().filter(at -> !at.isBefore(from)).count());
+        activity.put("newlyBound", firstBinding.values().stream()
+                .filter(binding -> !binding.from().isBefore(from) && scope.test(binding)).count());
         activity.put("withInflow", distinct(events, Kind.INFLOW));
         activity.put("withWithdrawal", distinct(events, Kind.WITHDRAWAL));
         return activity;
