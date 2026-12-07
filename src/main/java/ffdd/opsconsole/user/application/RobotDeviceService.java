@@ -2,6 +2,7 @@ package ffdd.opsconsole.user.application;
 
 import ffdd.opsconsole.content.mapper.SupportBindingMapper;
 import ffdd.opsconsole.shared.api.PageResult;
+import ffdd.opsconsole.shared.canonical.mapper.CanonicalStateMapper;
 import ffdd.opsconsole.shared.config.VietnamBusinessPeriod;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.team.application.DirectReferralPolicyService;
@@ -50,6 +51,7 @@ public class RobotDeviceService {
     private final SupportBindingMapper support;
     private final DirectReferralPolicyService referralPolicy;
     private final RobotSalesService sales;
+    private final CanonicalStateMapper canonical;
 
     public record Grant(String skuId, int quantity, LocalDate purchasedAt, Boolean settleUpline, String operationNote) {}
     public record DailyEarning(String dailyUsdt, String dailyUvt, String operationNote) {}
@@ -117,11 +119,14 @@ public class RobotDeviceService {
                             "actualPaidUsdt", rs.getBigDecimal(9), "cumulativeOutputUsdt", rs.getBigDecimal("cumulative"));
                 }, today(), today(), userId, profile.app());
         var active = devices.stream().filter(device -> "ACTIVE".equals(device.get("status"))).toList();
+        // The App installs the device lifecycle from this schedule, so robots get the same E3 config as real users.
+        var schedule = new LinkedHashMap<String, String>();
+        canonical.e3CapacityConfig().forEach(row -> schedule.put(row.configKey(), row.configValue()));
         return map("devices", devices, "dailyUsdt", sum(active, "dailyUsdt"), "dailyNex", sum(active, "dailyNex"),
                 "realizedTodayUsdt", sum(devices, "todayEarningsUsdt"), "realizedTodayNex", sum(devices, "todayEarningsNex"),
                 "walletUsdt", profile.usdt(), "walletNex", profile.uvt(), "serverNow", clock.millis(),
                 "userJoinedAt", profile.joined().atZone(clock.getZone()).toInstant().toEpochMilli(), "timezone", clock.getZone().getId(),
-                "slotCap", ACTIVE_SLOTS, "slotsUsed", active.size(), "reservedSlotCount", 0, "trialSlotCount", 0, "capacitySchedule", Map.of(),
+                "slotCap", ACTIVE_SLOTS, "slotsUsed", active.size(), "reservedSlotCount", 0, "trialSlotCount", 0, "capacitySchedule", schedule,
                 "source", "nx_user_device + nx_compute_receipt + nx_compute_e3_config", "sourceEnvironment", "PRODUCTION",
                 "runId", "", "serverCanonical", true);
     }
