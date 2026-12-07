@@ -4,6 +4,7 @@ import ffdd.opsconsole.content.mapper.SupportBindingMapper;
 import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.canonical.mapper.CanonicalStateMapper;
 import ffdd.opsconsole.shared.config.VietnamBusinessPeriod;
+import ffdd.opsconsole.shared.capacity.E3DeviceCapacityPolicy;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.team.application.DirectReferralPolicyService;
 import ffdd.opsconsole.team.domain.DirectReferralPolicy;
@@ -91,7 +92,7 @@ public class RobotDeviceService {
                 SELECT d.id,d.slot_state,d.phone_device,d.daily_usdt,d.daily_uvt,
                     COALESCE(i.product_name,o.product_name) AS product_name,COALESCE(i.sku_id,o.sku_id) AS sku_id,o.purchase_day,
                     COALESCE(i.unit_price_usdt-i.discount_usdt/i.quantity,o.amount_usdt/o.quantity),
-                    COALESCE(p.gpu_model,i.product_name,o.product_name) AS gpu,COALESCE(p.vram_total_gb,0) AS vram,p.cover_url,
+                    COALESCE(p.gpu_model,i.product_name,o.product_name) AS gpu,COALESCE(p.vram_total_gb,0) AS vram,p.cover_url,p.series_code,p.product_type,
                     COALESCE(SUM(e.usdt),0) AS cumulative,COALESCE(SUM(CASE WHEN e.business_day=? THEN e.usdt END),0) AS today_usdt,
                     COALESCE(SUM(CASE WHEN e.business_day=? THEN e.uvt END),0) AS today_uvt
                 FROM nx_robot_device d JOIN nx_robot_order o ON o.order_no=d.order_no
@@ -101,7 +102,7 @@ public class RobotDeviceService {
                 WHERE d.user_id=? AND d.slot_state<>'STOPPED' AND (? OR d.phone_device=0)
                 GROUP BY d.id,d.slot_state,d.phone_device,d.daily_usdt,d.daily_uvt,o.product_name,o.sku_id,o.purchase_day,
                     o.amount_usdt,o.quantity,i.product_name,i.sku_id,i.unit_price_usdt,i.discount_usdt,i.quantity,
-                    p.gpu_model,p.vram_total_gb,p.cover_url ORDER BY d.id
+                    p.gpu_model,p.vram_total_gb,p.cover_url,p.series_code,p.product_type ORDER BY d.id
                 """, (rs, i) -> {
                     String status = rs.getString("slot_state");
                     long purchased = VietnamBusinessPeriod.storageBoundary(rs.getObject("purchase_day", LocalDate.class))
@@ -114,7 +115,7 @@ public class RobotDeviceService {
                             "dailyNex", rs.getBigDecimal("daily_uvt"), "todayEarningsUsdt", rs.getBigDecimal("today_usdt"),
                             "todayEarningsNex", rs.getBigDecimal("today_uvt"), "gpuModel", rs.getString("gpu"), "vramTotalGb", rs.getInt("vram"),
                             "basePowerW", 0, "location", "—", "capacityPct", 100, "capacityAgeMonths", 0,
-                            "capacityConfigKey", "FLEET", "capacitySubsidized", false, "capacitySubsidyDays", 0,
+                            "capacityConfigKey", capacityKey(rs.getString("series_code"), rs.getString("product_type"), rs.getBoolean("phone_device")), "capacitySubsidized", false, "capacitySubsidyDays", 0,
                             "capacitySubsidyRemainingDays", 0, "capacitySubsidyEndsAt", null,
                             "actualPaidUsdt", rs.getBigDecimal(9), "cumulativeOutputUsdt", rs.getBigDecimal("cumulative"));
                 }, today(), today(), userId, profile.app());
@@ -122,13 +123,23 @@ public class RobotDeviceService {
         // The App installs the device lifecycle from this schedule, so robots get the same E3 config as real users.
         var schedule = new LinkedHashMap<String, String>();
         canonical.e3CapacityConfig().forEach(row -> schedule.put(row.configKey(), row.configValue()));
+        if (!devices.isEmpty() && !E3DeviceCapacityPolicy.validConfig(schedule)) throw new BizException(409, "E3_CAPACITY_CONFIG_INCOMPLETE");
         return map("devices", devices, "dailyUsdt", sum(active, "dailyUsdt"), "dailyNex", sum(active, "dailyNex"),
                 "realizedTodayUsdt", sum(devices, "todayEarningsUsdt"), "realizedTodayNex", sum(devices, "todayEarningsNex"),
                 "walletUsdt", profile.usdt(), "walletNex", profile.uvt(), "serverNow", clock.millis(),
                 "userJoinedAt", profile.joined().atZone(clock.getZone()).toInstant().toEpochMilli(), "timezone", clock.getZone().getId(),
                 "slotCap", ACTIVE_SLOTS, "slotsUsed", active.size(), "reservedSlotCount", 0, "trialSlotCount", 0, "capacitySchedule", schedule,
                 "source", "nx_user_device + nx_compute_receipt + nx_compute_e3_config", "sourceEnvironment", "PRODUCTION",
-                "runId", "", "serverCanonical", true);
+                "runId", "", "serverCanonical", true,
+                // Robots see their devices but cannot operate them in the App (PRD 第 5 节「设备操作」).
+                "restrictedFeatures", List.of("DEVICE_CONTROL"));
+    }
+
+    /** Same E3 classification as real devices; a product without a known series keeps the unclassified key. */
+    private static String capacityKey(String seriesCode, String productType, boolean phone) {
+        String type = productType == null || productType.isBlank() ? (phone ? "PHONE" : "DEVICE") : productType;
+        String key = E3DeviceCapacityPolicy.classify(seriesCode, type);
+        return key == null ? "FLEET" : key;
     }
 
     private BigDecimal sum(List<Map<String, Object>> devices, String field) {
