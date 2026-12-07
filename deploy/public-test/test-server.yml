@@ -66,6 +66,8 @@ nexion:
   support:
     acceptance-sandbox:
       mode: DISABLED
+    performance:
+      leaderboard-agent-account-enabled: true
   market:
     g2-acceptance-sandbox:
       mode: DISABLED
