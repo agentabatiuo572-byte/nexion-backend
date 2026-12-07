@@ -3,6 +3,8 @@ package ffdd.opsconsole.user.application;
 import ffdd.opsconsole.content.mapper.SupportBindingMapper;
 import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.canonical.mapper.CanonicalStateMapper;
+import ffdd.opsconsole.shared.config.BusinessCalendar;
+import ffdd.opsconsole.shared.config.BusinessPeriodSql;
 import ffdd.opsconsole.shared.config.VietnamBusinessPeriod;
 import ffdd.opsconsole.shared.capacity.E3DeviceCapacityPolicy;
 import ffdd.opsconsole.shared.exception.BizException;
@@ -48,6 +50,15 @@ public class RobotDeviceService {
             FROM nx_robot_device d JOIN nx_robot_order o ON o.order_no=d.order_no
             LEFT JOIN nx_robot_purchase_item i ON i.order_no=d.order_no AND i.sku_id=d.purchase_sku
             """;
+    // Only C7 grants can backdate purchase_day. Their operation timestamp records actual delivery.
+    private static final String GRANTED_AT = """
+            (SELECT MIN(g.created_at) FROM nx_robot_operation g
+             WHERE g.user_id=o.user_id AND g.action='DEVICES_GRANT'
+               AND JSON_UNQUOTE(JSON_EXTRACT(g.after_value,'$.orderNo'))=o.order_no)
+            """.strip();
+    private static final String AUTO_EARNING_START = """
+            AND (o.source<>'GRANT' OR a.business_day>=DATE(%s))
+            """.formatted(BusinessPeriodSql.businessTime(BusinessCalendar.GROWTH_TEAM, GRANTED_AT));
 
     private final JdbcTemplate db;
     private final Clock clock;
@@ -310,11 +321,11 @@ public class RobotDeviceService {
         if (accountEnabled(userId)) creditEarnings(userId, MAX_BACKFILL_DAYS, true);
     }
 
-    private Map<String, Object> creditEarnings(long userId, int historyDays, boolean includeToday) {
+    private Map<String, Object> creditEarnings(long userId, int historyDays, boolean automatic) {
         var instant = clock.instant();
         LocalDate today = VietnamBusinessPeriod.dateAt(instant);
         LocalDate from = today.minusDays(historyDays);
-        LocalDate through = includeToday ? today : today.minusDays(1);
+        LocalDate through = automatic ? today : today.minusDays(1);
         LocalDateTime now = LocalDateTime.ofInstant(instant, clock.getZone());
         var missingByDay = db.query("""
                 WITH RECURSIVE earning_days(business_day) AS (
@@ -326,11 +337,13 @@ public class RobotDeviceService {
                 FROM nx_robot_device d JOIN nx_robot_order o ON o.order_no=d.order_no
                 JOIN earning_days a ON a.business_day>=o.purchase_day
                 WHERE d.user_id=? AND d.slot_state='ACTIVE' AND o.status='PAID' AND (d.phone_device=0 OR ?)
+                  %s
                   AND NOT EXISTS (
                       SELECT 1 FROM nx_robot_device_earning e WHERE e.device_id=d.id AND e.business_day=a.business_day
                   )
                 ORDER BY a.business_day,d.id
-                """, (rs, row) -> new EarningDevice(rs.getLong(1), rs.getBigDecimal(2), rs.getBigDecimal(3),
+                """.formatted(automatic ? AUTO_EARNING_START : ""),
+                (rs, row) -> new EarningDevice(rs.getLong(1), rs.getBigDecimal(2), rs.getBigDecimal(3),
                 rs.getObject(4, LocalDate.class)), from, through, userId, slotUsage(userId).phoneAllowed()).stream()
                 .collect(Collectors.groupingBy(EarningDevice::day, LinkedHashMap::new, Collectors.toList()));
         BigDecimal usdt = BigDecimal.ZERO;
