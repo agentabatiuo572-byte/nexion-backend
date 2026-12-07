@@ -1,6 +1,7 @@
 package ffdd.opsconsole.user.application;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.auth.application.AppUserAvatarImageService;
 import ffdd.opsconsole.auth.application.AppUserAvatarImageService.AvatarFile;
@@ -338,10 +339,11 @@ public class RobotAccountService {
         note = optional(note, 200);
         int last = lockPhoneAllocation();
         lockAccount(userId);
+        String previous = db.queryForObject("SELECT phone FROM nx_robot_account WHERE id=?", String.class, userId);
         String phone = nextPhone(last);
         db.update("UPDATE nx_robot_account SET phone=?,previous_phone_masked=NULL,phone_changed_at=NULL WHERE id=?", phone, userId);
         clearPhoneChallenges(userId);
-        record(userId, "PHONE_REASSIGN", null, Map.of("phoneChanged", true), note, key);
+        record(userId, "PHONE_REASSIGN", maskedPhone(previous), maskedPhone(phone), note, key);
         return Map.of("phoneFull", "+84 " + phone);
     }
 
@@ -355,12 +357,15 @@ public class RobotAccountService {
         if (matching.isEmpty()) return;
         long userId = matching.get(0);
         String next = allocatePhone(last);
-        String masked = old.substring(0, 3) + "****" + old.substring(old.length() - 4);
+        String masked = maskedPhone(old);
         db.update("UPDATE nx_robot_account SET phone=?,previous_phone_masked=?,phone_changed_at=? WHERE id=?",
                 next, masked, LocalDateTime.now(clock), userId);
         clearPhoneChallenges(userId);
-        String nextMasked = next == null ? null : next.substring(0, 3) + "****" + next.substring(next.length() - 4);
-        recordAs("SYSTEM", "SYSTEM", userId, "PHONE_AUTO_CHANGED", masked, nextMasked, null, null);
+        recordAs("SYSTEM", "SYSTEM", userId, "PHONE_AUTO_CHANGED", masked, maskedPhone(next), null, null);
+    }
+
+    private static String maskedPhone(String phone) {
+        return phone == null ? null : phone.substring(0, 3) + "****" + phone.substring(phone.length() - 4);
     }
 
     @Transactional
@@ -528,7 +533,7 @@ public class RobotAccountService {
         }
         wallet.put(asset, after);
         record(userId, "BALANCE", Map.of("asset", asset, "amount", decimal(before)),
-                Map.of("asset", asset, "amount", decimal(after)), note, key);
+                Map.of("asset", asset, "amount", decimal(after), "direction", request.direction()), note, key);
         return Map.of("usdt", decimal((BigDecimal) wallet.get("USDT")), "uvt", decimal((BigDecimal) wallet.get("UVT")));
     }
 
@@ -766,15 +771,29 @@ public class RobotAccountService {
         requireRow(userId);
         long total = db.queryForObject("SELECT COUNT(*) FROM nx_robot_operation WHERE user_id=?", Long.class, userId);
         var records = db.query("""
-                SELECT created_at,actor,action,before_value,after_value,note,command_key
-                FROM nx_robot_operation WHERE user_id=? ORDER BY id DESC LIMIT ? OFFSET ?
+                SELECT l.created_at,l.actor,l.action,l.before_value,l.after_value,l.note,l.command_key,
+                       o.sku_id,o.quantity
+                FROM nx_robot_operation l
+                LEFT JOIN nx_robot_order o ON l.action='DEVICES_GRANT' AND o.user_id=l.user_id
+                    AND o.order_no=JSON_UNQUOTE(JSON_EXTRACT(l.after_value,'$.orderNo'))
+                WHERE l.user_id=? ORDER BY l.id DESC LIMIT ? OFFSET ?
                 """, (rs, index) -> {
             Map<String, Object> row = new LinkedHashMap<>();
+            String action = rs.getString(3);
+            JsonNode before = readLogValue(userId, action, rs.getString(4));
+            JsonNode after = readLogValue(userId, action, rs.getString(5));
+            String sku = rs.getString(8);
+            if (sku != null) {
+                var grant = (com.fasterxml.jackson.databind.node.ObjectNode) after;
+                grant.put("skuId", sku);
+                grant.put("quantity", rs.getInt(9));
+            }
+            RobotOperationLog log = RobotOperationLog.project(action, before, after);
             row.put("at", at(rs.getTimestamp(1)));
             row.put("operator", rs.getString(2));
-            row.put("action", rs.getString(3));
-            row.put("before", decode(rs.getString(4), Object.class));
-            row.put("after", decode(rs.getString(5), Object.class));
+            row.put("action", log.action());
+            row.put("before", log.before());
+            row.put("after", log.after());
             row.put("note", rs.getString(6));
             row.put("commandKey", rs.getString(7));
             return row;
@@ -970,19 +989,44 @@ public class RobotAccountService {
 
     private void recordAs(String actorType, String actor, long userId, String action, Object before, Object after,
                           String note, String key) {
+        String payoutNetwork = switch (action) {
+            case "PAYOUT_BANK_CARD" -> "BANK";
+            case "PAYOUT_ADDRESS" -> (String) ((Map<?, ?>) after).get("network");
+            default -> null;
+        };
+        String beforeValue = encode(before);
+        String afterValue = encode(after);
+        if (payoutNetwork != null) {
+            String purpose = payoutLogPurpose(userId, action);
+            beforeValue = beforeValue == null ? null : encode(secrets.encrypt(beforeValue, purpose));
+            afterValue = encode(secrets.encrypt(afterValue, purpose));
+        }
         db.update("""
                 INSERT INTO nx_robot_operation(user_id,actor,action,before_value,after_value,note,command_key)
                 VALUES (?,?,?,?,?,?,?)
-                """, userId, actor, action, encode(before), encode(after), note, key);
+                """, userId, actor, action, beforeValue, afterValue, note, key);
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("robot", true);
-        details.put("before", before);
-        details.put("after", after);
+        // Payout account values belong to the C7 log, whose read permission is separate from A4.
+        details.put("before", payoutNetwork == null ? before : null);
+        details.put("after", payoutNetwork == null ? after : Map.of("network", payoutNetwork));
         details.put("operationNote", note);
         details.put("commandKey", key);
         audit.recordRequired(AuditLogWriteRequest.builder().action("C7_ROBOT_" + action)
                 .resourceType("ROBOT_ACCOUNT").resourceId(Long.toString(userId)).actorType(actorType)
                 .actorUsername(actor).result("SUCCESS").detail(details).build());
+    }
+
+    private JsonNode readLogValue(long userId, String action, String stored) {
+        JsonNode value = decode(stored, JsonNode.class);
+        if (value != null && value.isTextual() && ("PAYOUT_BANK_CARD".equals(action) || "PAYOUT_ADDRESS".equals(action))) {
+            return decode(secrets.decrypt(value.textValue(), payoutLogPurpose(userId, action)), JsonNode.class);
+        }
+        return value;
+    }
+
+    private static String payoutLogPurpose(long userId, String action) {
+        return "robot-operation:" + userId + ":" + action;
     }
 
     String at(Timestamp timestamp) {

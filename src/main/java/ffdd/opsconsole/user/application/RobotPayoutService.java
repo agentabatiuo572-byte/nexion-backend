@@ -87,17 +87,37 @@ public class RobotPayoutService {
         }
         accounts.lockAccount(userId);
         requireUnused(userId, network);
+        Map<String, String> before = payoutLogValues(userId, network);
         save(userId, network, address, null);
-        accounts.record(userId, "PAYOUT_ADDRESS", null, Map.of("network", network), note, key);
+        accounts.record(userId, "PAYOUT_ADDRESS", before, Map.of("network", network, "address", address), note, key);
         return destinations(userId);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
     public Map<String, Object> prebindBank(long userId, String rawName, String rawNumber, String note, String key) {
         note = RobotAccountService.optional(note, 200);
+        accounts.lockAccount(userId);
+        Map<String, String> before = payoutLogValues(userId, BANK);
         bindBank(userId, rawName, rawNumber);
-        accounts.record(userId, "PAYOUT_BANK_CARD", null, Map.of("network", BANK), note, key);
+        accounts.record(userId, "PAYOUT_BANK_CARD", before, bankLogValues(rawName.trim(), rawNumber.trim()), note, key);
         return destinations(userId);
+    }
+
+    private Map<String, String> payoutLogValues(long userId, String network) {
+        var existing = db.query("""
+                SELECT account_ciphertext,name_ciphertext FROM nx_robot_payout_destination
+                WHERE user_id=? AND network=?
+                """, (rs, index) -> {
+            String key = destinationKey(userId, network);
+            String account = secrets.decrypt(rs.getString(1), key);
+            if (BANK.equals(network)) return bankLogValues(secrets.decrypt(rs.getString(2), key + ":name"), account);
+            return Map.of("network", network, "address", account);
+        }, userId, network);
+        return existing.isEmpty() ? null : existing.get(0);
+    }
+
+    private static Map<String, String> bankLogValues(String accountName, String accountNo) {
+        return Map.of("accountName", accountName, "accountNoTail", accountNo.substring(accountNo.length() - 4));
     }
 
     void bindBank(long userId, String rawName, String rawNumber) {

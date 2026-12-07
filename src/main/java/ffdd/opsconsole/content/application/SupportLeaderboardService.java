@@ -155,7 +155,9 @@ public class SupportLeaderboardService {
         Set<Long> groups=q.groupId()==null?a.scopes().get(q.scope()):Set.of(q.groupId());
         return SupportLeaderboardPolicy.context(q.board(),q.rankMonth(),q.referenceMonth(),q.currency(),q.scope(),groups,DEFINITION,now);
     }
-    private static boolean expired(Publication p,Instant now,int interval){return !now.isBefore(p.snapshot().context().evaluatedAt().plusSeconds(interval*60L));}
+    private static boolean expired(Publication publication, Instant now, int intervalMinutes) {
+        return now.isAfter(publication.snapshot().context().evaluatedAt().plus(Duration.ofMinutes(2L * intervalMinutes)));
+    }
     private record Authorization(long actor,Account account,List<Role> roles,List<Grant> grants,List<Qualification> qualifications,
         List<Member> own,List<Group> managed,Map<Scope,Set<Long>> scopes) { }
     private Authorization authorize() {
