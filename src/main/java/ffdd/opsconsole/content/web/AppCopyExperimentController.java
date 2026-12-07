@@ -1,5 +1,7 @@
 package ffdd.opsconsole.content.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+
 import ffdd.opsconsole.content.application.AppCopyExperimentService;
 import ffdd.opsconsole.content.domain.AppCopyDeliveryView;
 import ffdd.opsconsole.content.domain.AppExperimentConversionView;
@@ -19,6 +21,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class AppCopyExperimentController {
     private final AppCopyExperimentService service;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ffdd.opsconsole.user.application.RobotAccountService robots;
 
     @GetMapping("/copies/{copyKey}")
     public ApiResult<AppCopyDeliveryView> deliver(
@@ -34,6 +38,10 @@ public class AppCopyExperimentController {
     public ApiResult<AppCopyDeliveryView> deliverByPosition(
             @PathVariable String positionKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            if (robots == null) return ApiResult.fail(403, "ROBOT_OPERATION_FORBIDDEN");
+            return service.defaultByPosition(positionKey, robots.appLanguage(Long.parseLong(authentication.getName())));
+        }
         Long userId = authenticatedUserId(authentication);
         return userId == null
                 ? ApiResult.fail(403, "USER_AUTH_REQUIRED")
@@ -45,6 +53,13 @@ public class AppCopyExperimentController {
             @PathVariable String experimentId,
             @RequestBody(required = false) AppExperimentConversionRequest request,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            String key = request == null ? null : request.conversionKey();
+            if (!AppCopyExperimentService.validConversion(experimentId, key)) {
+                return ApiResult.fail(422, "CONTENT_EXPERIMENT_CONVERSION_INVALID");
+            }
+            return ApiResult.ok(new AppExperimentConversionView(experimentId.trim(), key.trim(), false));
+        }
         Long userId = authenticatedUserId(authentication);
         if (userId == null) {
             return ApiResult.fail(403, "USER_AUTH_REQUIRED");

@@ -72,6 +72,16 @@ public class AppStoreProductNotificationService {
     }
 
     @Transactional(readOnly = true)
+    public ApiResult<NotificationView> unsubscribedStatus(String productNo) {
+        if (!validProductNo(productNo)) return ApiResult.fail(400, "PRODUCT_NO_INVALID");
+        AppStoreProductNotificationMapper.ProductRow product = mapper.product(productNo.trim());
+        if (product == null || !saleStatus(product.status())) return ApiResult.fail(404, "PRODUCT_NOT_FOUND");
+        StorefrontProductReleasePolicy.Decision release = releasePolicy.evaluate(product.productNo(), product.unlockPhase());
+        return ApiResult.ok(new NotificationView(true, "nx_product", false, revision(product.updatedAt()),
+                product.productNo(), release.reason(), release.releasePhaseId()));
+    }
+
+    @Transactional(readOnly = true)
     public ApiResult<NotificationListView> list(Long userId) {
         if (!validUser(userId)) return ApiResult.fail(403, "USER_SUBJECT_REQUIRED");
         Scope scope = scope(userId);

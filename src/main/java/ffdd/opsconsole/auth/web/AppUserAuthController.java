@@ -201,6 +201,10 @@ public class AppUserAuthController {
             @RequestHeader(value = "Authorization", required = false) String authorization) {
         if (authorization == null || !authorization.startsWith("Bearer ") || authorization.substring(7).isBlank())
             throw new BizException(401, "USER_AUTH_REQUIRED");
+        if (RobotAppSessionService.isRobot(authentication)) {
+            if (robotSessions == null) return ApiResult.fail(403, "ROBOT_OPERATION_FORBIDDEN");
+            return robotSessions.discard(authentication);
+        }
         return authService.discardSession(authentication);
     }
 

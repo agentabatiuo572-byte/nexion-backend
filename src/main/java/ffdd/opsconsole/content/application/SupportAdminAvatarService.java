@@ -178,6 +178,12 @@ public class SupportAdminAvatarService {
         }
         return attachedContent(admin);
     }
+    @Transactional
+    public SupportAttachmentService.Content assignedAdvisorContent(Long admin) {
+        SupportWorkbenchService.requireSafeId(admin);
+        return attachedContent(admin);
+    }
+
     @Transactional(isolation=Isolation.READ_COMMITTED)
     public SupportAttachmentService.Content supportContent(Long admin,Long customer) {
         Long actor=attachments.actor("ADMIN");SupportWorkbenchService.requireSafeId(admin);

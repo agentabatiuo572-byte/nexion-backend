@@ -5,7 +5,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.HexFormat;
 import javax.crypto.Cipher;
+import javax.crypto.Mac;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
@@ -52,6 +54,20 @@ public class FinanceSensitiveDataCipher {
             return versioned ? AAD_ENVELOPE_PREFIX + encoded : encoded;
         } catch (Exception ex) {
             throw new IllegalStateException("FINANCE_DATA_ENCRYPTION_FAILED", ex);
+        }
+    }
+
+    /** Keep low-entropy credentials out of command receipts and their publicly reproducible hashes. */
+    public String robotCommandFingerprint(String input) {
+        requireKeyMaterial();
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key().getEncoded(), "HmacSHA256"));
+            byte[] commandKey = mac.doFinal("NEXION_ROBOT_COMMAND_V1".getBytes(StandardCharsets.UTF_8));
+            mac.init(new SecretKeySpec(commandKey, "HmacSHA256"));
+            return HexFormat.of().formatHex(mac.doFinal(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception ex) {
+            throw new IllegalStateException("ROBOT_COMMAND_FINGERPRINT_UNAVAILABLE", ex);
         }
     }
 

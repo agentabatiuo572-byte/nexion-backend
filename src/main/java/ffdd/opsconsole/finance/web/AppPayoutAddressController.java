@@ -40,6 +40,10 @@ public class AppPayoutAddressController {
 
     @PostMapping("/otp/send")
     public ApiResult<Map<String, Object>> sendOtp(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return requireRobotPayouts().sendAddressOtp(Long.parseLong(authentication.getName()),
+                    RobotAppSessionService.sessionId(authentication));
+        }
         return service.sendOtp(userId(authentication));
     }
 
@@ -48,7 +52,16 @@ public class AppPayoutAddressController {
             Authentication authentication,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             @RequestBody(required = false) SaveRequest request) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return requireRobotPayouts().changeOwnAddress(Long.parseLong(authentication.getName()),
+                    RobotAppSessionService.sessionId(authentication), request, idempotencyKey);
+        }
         return service.save(userId(authentication), request, idempotencyKey);
+    }
+
+    private RobotPayoutService requireRobotPayouts() {
+        if (robotPayouts == null) throw new BizException(403, "ROBOT_OPERATION_FORBIDDEN");
+        return robotPayouts;
     }
 
     private Long userId(Authentication authentication) {

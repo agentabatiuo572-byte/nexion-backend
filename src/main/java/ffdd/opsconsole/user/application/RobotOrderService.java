@@ -56,6 +56,7 @@ public class RobotOrderService {
     private final JdbcTemplate db;
     private final Clock clock;
     private final RobotAccountService accounts;
+    private final RobotPaymentPasswordService pins;
     private final RobotDeviceService devices;
     private final RobotSalesService sales;
     private final AppOrderCommandMapper inventory;
@@ -230,7 +231,8 @@ public class RobotOrderService {
             if ("PAID".equals(order.get("status"))) return ApiResult.ok(receipt(userId, no, order, true));
             if (!"PENDING".equals(effectiveStatus(order))) throw new BizException(409, "ORDER_NOT_PAYABLE");
             BigDecimal amount = (BigDecimal) order.get("amount_usdt");
-            requireWalletPayment(userId, authorization, amount);
+            var pinRejection = walletPaymentRejection(userId, authorization, amount);
+            if (pinRejection != null) return pinRejection;
             var bundle = orderItems(no);
             String sku = order.get("sku_id").toString();
             int quantity = ((Number) order.get("quantity")).intValue();
@@ -270,13 +272,24 @@ public class RobotOrderService {
         });
     }
 
-    void requireWalletPayment(long userId, Authorization authorization, BigDecimal amount) {
+    public Map<String, Object> noExternalPaymentForOrder(long userId, String orderNo) {
+        String number = orderNo.trim();
+        if (!Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM nx_robot_order WHERE user_id=? AND order_no=?)
+                """, Boolean.class, userId, number))) {
+            throw new BizException(404, "ORDER_NOT_FOUND");
+        }
+        return map("orderNo", number, "state", "NONE", "intentNo", null);
+    }
+
+    ApiResult<Map<String, Object>> walletPaymentRejection(long userId, Authorization authorization, BigDecimal amount) {
         if (amount.signum() > 0) {
-            if (authorization == null || authorization.paymentPassword() == null) throw new BizException(422, "PAYMENT_PASSWORD_REQUIRED");
-            if (!Long.valueOf(1).equals(authorization.credentialVersion())) throw new BizException(409, "PAYMENT_PASSWORD_VERSION_CONFLICT");
-            if (!accounts.verifyPurchasePin(userId, authorization.paymentPassword())) throw new BizException(422, "PAYMENT_PASSWORD_INCORRECT");
+            var verification = pins.verifyWalletPin(userId, authorization == null ? null : authorization.paymentPassword(),
+                    authorization == null ? null : authorization.credentialVersion());
+            if (verification.getCode() != 0) return RobotPaymentPasswordService.failure(verification);
         }
         if (payments.commercePaymentEmergencyStopped()) throw new BizException(409, "COMMERCE_PAYMENT_EMERGENCY_STOPPED");
+        return null;
     }
 
     private void checkNoActiveTrial(long userId, String sku) {

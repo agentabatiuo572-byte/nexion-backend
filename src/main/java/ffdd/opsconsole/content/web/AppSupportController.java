@@ -53,6 +53,7 @@ public class AppSupportController {
             jakarta.servlet.http.HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication)) return ApiResult.ok(new SupportStrongReminderView(null));
         return guarded(userId) ? service.strongReminder(userId) : forbidden();
     }
 
@@ -163,6 +164,9 @@ public class AppSupportController {
             @RequestParam(required = false) Long pageSize,
             Authentication authentication) {
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return service.publishedFaqPage(language, category, surface, pageNum, pageSize);
+        }
         return guarded(userId) ? service.faqPage(userId, language, category, surface, pageNum, pageSize) : forbidden();
     }
 

@@ -1,5 +1,7 @@
 package ffdd.opsconsole.content.terms.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.content.terms.LegalTermsService;
 import ffdd.opsconsole.content.terms.domain.LegalTermsCurrentView;
@@ -33,6 +35,7 @@ public class LegalTermsController {
             @RequestParam(defaultValue = "GLOBAL") String jurisdiction,
             Authentication authentication,
             @RequestHeader(value = "Authorization", required = false) String authorization) {
+        if (RobotAppSessionService.isRobot(authentication)) return service.current(locale, jurisdiction, null);
         Long userId = userId(authentication);
         // Public registration reads have no credential; an invalid supplied identity must not become anonymous consent state.
         if (userId == null && (authorization != null || (authentication != null

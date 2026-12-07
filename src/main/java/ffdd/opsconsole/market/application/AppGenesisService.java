@@ -135,6 +135,14 @@ public class AppGenesisService {
         return ApiResult.ok(series == null ? accountViewWithoutSeries(userId) : accountView(userId, series));
     }
 
+    public ApiResult<Map<String, Object>> accountWithoutHoldings(BigDecimal walletBalance) {
+        return ApiResult.ok(linked("series", null, "holdings", List.of(), "emissions", List.of(),
+                "emissionTotals", Map.of("paidUsdt", BigDecimal.ZERO, "pendingUsdt", BigDecimal.ZERO), "orders", List.of(),
+                "walletBalanceUsdt", money(walletBalance), "marketEnabled", false,
+                "emissionOpen", emissionOpen(), "sale", null, "eligibility", null, "serverCanonical", true,
+                "sourceEnvironment", "PRODUCTION", "runId", ""));
+    }
+
     public ApiResult<Map<String, Object>> eligibility(Long userId) {
         if (runtimeMode() == RuntimeMode.SANDBOX) {
             if (sandbox.isPresent()) return sandbox.get().genesisEligibility(userId);

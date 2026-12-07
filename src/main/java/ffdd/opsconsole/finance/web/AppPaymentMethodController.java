@@ -1,5 +1,7 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+
 import ffdd.opsconsole.finance.application.AppPaymentMethodService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.exception.BizException;
@@ -19,7 +21,14 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class AppPaymentMethodController {
     private final AppPaymentMethodService service;
-    @GetMapping public ApiResult<Map<String, Object>> list(Authentication authentication) { return service.list(userId(authentication)); }
+    @GetMapping
+    public ApiResult<Map<String, Object>> list(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(Map.of("cards", java.util.List.of(), "serverCanonical", true,
+                    "sourceEnvironment", "PRODUCTION", "runId", "", "source", "provider", "sandbox", false));
+        }
+        return service.list(userId(authentication));
+    }
     @PostMapping("/bind") public ApiResult<Map<String, Object>> bind(Authentication authentication, @RequestHeader(name="Idempotency-Key", required=false) String key, @RequestBody(required=false) AppPaymentMethodService.BindRequest request) { return service.bind(userId(authentication), request, key); }
     @PostMapping("/{methodId}/unbind") public ApiResult<Map<String, Object>> unbind(Authentication authentication, @PathVariable Long methodId, @RequestHeader(name="Idempotency-Key", required=false) String key, @RequestBody(required=false) PaymentMethodCommand request) { return service.unbind(userId(authentication), methodId, request == null ? null : request.expectedVersion(), key); }
     @PostMapping("/{methodId}/default") public ApiResult<Map<String, Object>> setDefault(Authentication authentication, @PathVariable Long methodId, @RequestHeader(name="Idempotency-Key", required=false) String key, @RequestBody(required=false) PaymentMethodCommand request) { return service.setDefault(userId(authentication), methodId, request == null ? null : request.expectedVersion(), key); }

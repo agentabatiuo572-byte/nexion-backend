@@ -31,13 +31,7 @@ public class AppGenesisHistoryService {
         boolean personal = kind.equals("orders") || kind.equals("emissions");
         if (personal && (userId == null || !Integer.valueOf(0).equals(users.userSandbox(userId))
                 || users.userPolicy(userId) == null)) throw new BizException(403, "USER_SUBJECT_REQUIRED");
-        long beforeId = Long.MAX_VALUE;
-        if (cursor != null) {
-            try {
-                if (!cursor.matches("[1-9][0-9]{0,18}")) throw new NumberFormatException();
-                beforeId = Long.parseLong(cursor);
-            } catch (NumberFormatException ex) { throw new BizException(422, "GENESIS_HISTORY_CURSOR_INVALID"); }
-        }
+        long beforeId = beforeId(cursor);
         List<Map<String, Object>> rows = switch (kind) {
             case "listings" -> history.listings(beforeId);
             case "transactions" -> history.transactions(beforeId);
@@ -61,9 +55,28 @@ public class AppGenesisHistoryService {
             }
             return item;
         }).toList();
+        return response(items, more ? String.valueOf(visible.get(visible.size()-1).get("cursorId")) : null);
+    }
+
+    public ApiResult<Map<String, Object>> emptyAccountPage(String cursor) {
+        beforeId(cursor);
+        return response(List.of(), null);
+    }
+
+    private long beforeId(String cursor) {
+        if (cursor == null) return Long.MAX_VALUE;
+        try {
+            if (!cursor.matches("[1-9][0-9]{0,18}")) throw new NumberFormatException();
+            return Long.parseLong(cursor);
+        } catch (NumberFormatException ex) {
+            throw new BizException(422, "GENESIS_HISTORY_CURSOR_INVALID");
+        }
+    }
+
+    private ApiResult<Map<String, Object>> response(List<Map<String, Object>> items, String nextCursor) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("items", items);
-        result.put("nextCursor", more ? String.valueOf(visible.get(visible.size()-1).get("cursorId")) : null);
+        result.put("nextCursor", nextCursor);
         result.put("serverCanonical", true);
         result.put("sourceEnvironment", "PRODUCTION");
         result.put("runId", "");

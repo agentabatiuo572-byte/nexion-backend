@@ -89,7 +89,13 @@ public class RobotTrialService {
             if (quote.amount().setScale(2, java.math.RoundingMode.HALF_UP).compareTo(amount) > 0) {
                 return ApiResult.fail(409, "TRIAL_AMOUNT_MISMATCH", quoteDetails);
             }
-            orders.requireWalletPayment(userId, authorization, quote.amount());
+            var pinRejection = orders.walletPaymentRejection(userId, authorization, quote.amount());
+            if (pinRejection != null) {
+                Map<String, Object> failure = new java.util.LinkedHashMap<>(pinRejection.getData());
+                failure.put("claimNo", row.trial().claimNo());
+                failure.put("productNo", quote.productNo());
+                return ApiResult.fail(pinRejection.getCode(), pinRejection.getMessage(), failure);
+            }
             if (devices.usedSlots(userId) > RobotDeviceService.ACTIVE_SLOTS) {
                 throw new BizException(409, "CAPACITY_REPLACEMENT_REQUIRED");
             }

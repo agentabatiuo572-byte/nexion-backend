@@ -1,5 +1,7 @@
 package ffdd.opsconsole.market.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+
 import ffdd.opsconsole.market.application.AppGenesisService;
 import ffdd.opsconsole.growth.application.H3WeeklyParticipationObservationService;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -20,6 +22,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class AppGenesisController {
     private final AppGenesisService service;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ffdd.opsconsole.user.application.RobotAccountService robots;
     private final H3WeeklyParticipationObservationService h3WeeklyParticipationObservationService;
 
     @GetMapping("/api/genesis/state")
@@ -29,12 +33,17 @@ public class AppGenesisController {
 
     @GetMapping("/api/genesis/account")
     public ApiResult<Map<String, Object>> account(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            if (robots == null) return ApiResult.fail(403, "ROBOT_OPERATION_FORBIDDEN");
+            return service.accountWithoutHoldings(robots.appWalletBalanceUsdt(Long.parseLong(authentication.getName())));
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.account(userId);
     }
 
     @GetMapping("/api/genesis/eligibility")
     public ApiResult<Map<String, Object>> eligibility(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) return ApiResult.fail(403, "GENESIS_PRODUCTION_USER_REQUIRED");
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.eligibility(userId);
     }
@@ -61,6 +70,7 @@ public class AppGenesisController {
             @RequestBody AppGenesisService.PurchaseRequest request,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) return ApiResult.fail(403, "GENESIS_PRODUCTION_USER_REQUIRED");
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.purchase(userId, idempotencyKey, request);
     }

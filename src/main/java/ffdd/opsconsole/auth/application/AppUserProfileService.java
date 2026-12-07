@@ -82,11 +82,7 @@ public class AppUserProfileService {
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> updateLanguage(Long userId, String language) {
         requireActiveUser(userId);
-        String normalized = language == null ? "" : language.trim().toLowerCase(java.util.Locale.ROOT);
-        if (!InterfaceLanguages.CODES.contains(normalized)) {
-            throw new BizException(422, "USER_LANGUAGE_INVALID");
-        }
-        String effectiveLanguage = experienceConfigService.interfaceLanguages().contains(normalized) ? normalized : "en";
+        String effectiveLanguage = effectiveLanguage(language);
         if (mapper.updateLanguage(userId, effectiveLanguage) != 1) {
             throw new BizException(404, "USER_NOT_FOUND_OR_INACTIVE");
         }
@@ -103,6 +99,14 @@ public class AppUserProfileService {
                 .detail(Map.of("language", effectiveLanguage))
                 .build());
         return Map.of("language", effectiveLanguage, "status", "UPDATED");
+    }
+
+    public String effectiveLanguage(String language) {
+        String normalized = language == null ? "" : language.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!InterfaceLanguages.CODES.contains(normalized)) {
+            throw new BizException(422, "USER_LANGUAGE_INVALID");
+        }
+        return experienceConfigService.interfaceLanguages().contains(normalized) ? normalized : "en";
     }
 
     @Transactional(rollbackFor = Exception.class)

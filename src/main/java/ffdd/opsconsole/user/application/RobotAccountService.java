@@ -181,6 +181,55 @@ public class RobotAccountService {
         return profiles.stream().findFirst().orElseThrow(RobotAccountService::unknown);
     }
 
+    public String appLanguage(long userId) {
+        return db.query("SELECT language FROM nx_robot_account WHERE id=? AND enabled=1",
+                (row, index) -> row.getString(1), userId).stream().findFirst().orElseThrow(RobotAccountService::unknown);
+    }
+
+    public List<String> nicknameCandidates(long userId) {
+        appLanguage(userId);
+        return UserNicknames.candidates(6, nickname -> nicknameTaken(userId, nickname));
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> updateOwnNickname(long userId, String key,
+            AppUserProfileService.UpdateNicknameRequest request) {
+        if (request == null || request.expectedNickname() == null || request.expectedNickname().isBlank()
+                || !UserNicknames.isGenerated(request.nickname())) {
+            throw new BizException(422, "USER_NICKNAME_NOT_CURATED");
+        }
+        String expected = request.expectedNickname().trim();
+        String nickname = request.nickname().trim();
+        return commands.execute("APP:PROFILE:NICKNAME:ROBOT:" + userId, key, RobotAppOtpService.digest(expected + "|" + nickname),
+                Map.class, () -> {
+                    lockActiveAccount(userId);
+                    String current = db.queryForObject("SELECT nickname FROM nx_robot_account WHERE id=?",
+                            String.class, userId);
+                    if (nickname.equals(current)) return Map.of("nickname", current, "status", "UNCHANGED");
+                    if (!expected.equals(current)) throw new BizException(409, "USER_PROFILE_VERSION_CONFLICT");
+                    if (nicknameTaken(userId, nickname)) throw new BizException(409, "USER_NICKNAME_TAKEN");
+                    db.update("UPDATE nx_robot_account SET nickname=? WHERE id=?", nickname, userId);
+                    return Map.of("nickname", nickname, "status", "UPDATED");
+                });
+    }
+
+    public BigDecimal appWalletBalanceUsdt(long userId) {
+        return db.queryForObject("SELECT usdt FROM nx_robot_wallet WHERE user_id=?", BigDecimal.class, userId);
+    }
+
+    private boolean nicknameTaken(long userId, String nickname) {
+        return Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM nx_robot_account WHERE nickname=? AND id<>?)
+                """, Boolean.class, nickname, userId));
+    }
+
+    @Transactional
+    public Map<String, Object> updateOwnLanguage(long userId, String effectiveLanguage) {
+        lockActiveAccount(userId);
+        db.update("UPDATE nx_robot_account SET language=? WHERE id=?", effectiveLanguage, userId);
+        return Map.of("language", effectiveLanguage, "status", "UPDATED");
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     public Map<String, Object> changeAvatar(long userId, AvatarFile avatar, String note, String commandKey) {
         note = optional(note, 200);
@@ -618,11 +667,6 @@ public class RobotAccountService {
                     ON DUPLICATE KEY UPDATE amount=amount+?
                     """, userId, asset, unpaid, unpaid);
         }
-    }
-
-    boolean verifyPurchasePin(long userId, String value) {
-        return value != null && value.matches("[0-9]{6}") && passwords.matches(value,
-                db.queryForObject("SELECT payment_pin_hash FROM nx_robot_account WHERE id=?", String.class, userId));
     }
 
     private void writeBalance(long userId, String asset, BigDecimal delta, BigDecimal after, String category, String billNo) {

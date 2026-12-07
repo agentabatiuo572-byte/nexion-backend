@@ -80,6 +80,11 @@ public class AppRiskDisclosureService implements RiskDisclosureGateFacade {
         return loadCurrent(null, country, false, locale);
     }
 
+    @Transactional(readOnly = true)
+    public ApiResult<AppRiskDisclosureView> publishedForRobot(String locale) {
+        return loadCurrent(null, "+84", false, locale, true);
+    }
+
     @Transactional
     public ApiResult<AppRiskDisclosureView> acknowledge(Long userId, AppRiskDisclosureAckRequest request) {
         if (request == null || !Boolean.TRUE.equals(request.confirmed())) {
@@ -163,10 +168,15 @@ public class AppRiskDisclosureService implements RiskDisclosureGateFacade {
     }
 
     private ApiResult<AppRiskDisclosureView> loadCurrent(Long userId, String publicCountry, boolean issueReadToken, String locale) {
+        return loadCurrent(userId, publicCountry, issueReadToken, locale, false);
+    }
+
+    private ApiResult<AppRiskDisclosureView> loadCurrent(Long userId, String publicCountry, boolean issueReadToken,
+            String locale, boolean robot) {
         if ((userId == null && !StringUtils.hasText(publicCountry)) || (userId != null && userId <= 0)) {
             return ApiResult.fail(401, "USER_AUTH_REQUIRED");
         }
-        JurisdictionResolution resolution = resolveJurisdiction(userId, publicCountry);
+        JurisdictionResolution resolution = resolveJurisdiction(userId, publicCountry, robot);
         if (resolution.error() != null) return ApiResult.fail(resolution.error().code(), resolution.error().message());
         DisclosureJurisdictionView jurisdiction = resolution.jurisdiction();
         DisclosureDraftView disclosure = repository.findDisclosureVersion(jurisdiction.code(), jurisdiction.version()).orElse(null);
@@ -213,9 +223,9 @@ public class AppRiskDisclosureService implements RiskDisclosureGateFacade {
         return current;
     }
 
-    private JurisdictionResolution resolveJurisdiction(Long userId, String publicCountry) {
+    private JurisdictionResolution resolveJurisdiction(Long userId, String publicCountry, boolean robot) {
         if (isStrictLocalSandbox()) {
-            if (!Integer.valueOf(1).equals(ackMapper.isSandboxUser(userId))) {
+            if (robot || !Integer.valueOf(1).equals(ackMapper.isSandboxUser(userId))) {
                 return JurisdictionResolution.error(403, "RISK_DISCLOSURE_SANDBOX_USER_REQUIRED");
             }
             return repository.listJurisdictions().stream()
@@ -244,7 +254,7 @@ public class AppRiskDisclosureService implements RiskDisclosureGateFacade {
                         .map(CountryCodeNormalizer::normalize)
                         .anyMatch(country::equals))
                 .toList() : List.of();
-        if (matches.isEmpty() && userId != null) {
+        if (matches.isEmpty() && (userId != null || robot)) {
             matches = publishedJurisdictions.stream()
                     .filter(row -> "SBV".equalsIgnoreCase(row.code()))
                     .toList();

@@ -94,6 +94,25 @@ public class AppCopyExperimentService {
                 || !POSITION_KEY_PATTERN.matcher(positionKey.trim()).matches()) {
             return ApiResult.fail(422, "CONTENT_COPY_POSITION_REQUEST_INVALID");
         }
+        return publishedByPosition(positionKey, copy -> deliver(userId, copy.copyKey()));
+    }
+
+    @Transactional(readOnly = true)
+    public ApiResult<AppCopyDeliveryView> defaultByPosition(String positionKey, String language) {
+        if (!StringUtils.hasText(positionKey) || !POSITION_KEY_PATTERN.matcher(positionKey.trim()).matches()) {
+            return ApiResult.fail(422, "CONTENT_COPY_POSITION_REQUEST_INVALID");
+        }
+        return publishedByPosition(positionKey, copy -> ApiResult.ok(view(copy, null, InterfaceLanguages.baseCode(language))));
+    }
+
+    public static boolean validConversion(String experimentId, String conversionKey) {
+        return StringUtils.hasText(experimentId) && StringUtils.hasText(conversionKey)
+                && EXPERIMENT_ID_PATTERN.matcher(experimentId.trim()).matches()
+                && CONVERSION_KEY_PATTERN.matcher(conversionKey.trim()).matches();
+    }
+
+    private ApiResult<AppCopyDeliveryView> publishedByPosition(String positionKey,
+            java.util.function.Function<CopyBody, ApiResult<AppCopyDeliveryView>> delivery) {
         List<CopyBody> matches = repository.findPublishedCopiesByPosition(positionKey.trim());
         if (matches == null || matches.isEmpty()) {
             return ApiResult.fail(404, "CONTENT_COPY_POSITION_NOT_FOUND");
@@ -101,14 +120,12 @@ public class AppCopyExperimentService {
         if (matches.size() != 1) {
             return ApiResult.fail(409, "CONTENT_COPY_POSITION_AMBIGUOUS");
         }
-        return deliver(userId, matches.get(0).copyKey());
+        return delivery.apply(matches.get(0));
     }
 
     @Transactional(rollbackFor = Exception.class)
     public ApiResult<AppExperimentConversionView> convert(long userId, String experimentId, String conversionKey) {
-        if (userId <= 0 || !StringUtils.hasText(experimentId) || !StringUtils.hasText(conversionKey)
-                || !EXPERIMENT_ID_PATTERN.matcher(experimentId.trim()).matches()
-                || !CONVERSION_KEY_PATTERN.matcher(conversionKey.trim()).matches()) {
+        if (userId <= 0 || !validConversion(experimentId, conversionKey)) {
             return ApiResult.fail(422, "CONTENT_EXPERIMENT_CONVERSION_INVALID");
         }
         String normalizedExperimentId = experimentId.trim();
