@@ -435,14 +435,17 @@ public class RobotOrderService {
                 JOIN nx_robot_order o ON o.order_no=v.order_no AND o.status='PAID'
                 WHERE u.beneficiary_id=?
                 """, BigDecimal.class, userId);
-        // C7 grants write sale volume only when the operator requests upline settlement.
+        // The original L1 row proves a grant settled with an upline, even if the reward amount was zero.
         String performanceAt = "COALESCE(p.paid_at," + BusinessPeriodSql.storageStart(BusinessCalendar.GROWTH_TEAM, "o.purchase_day") + ")";
         var monthlyPoints = db.queryForObject(RobotTeamReadService.ACTIVE_TREE + """
                 SELECT COALESCE(SUM(v.compute_points),0)
                 FROM members m JOIN nx_robot_order o ON o.user_id=m.id AND o.status='PAID'
                 LEFT JOIN nx_robot_purchase p ON p.order_no=o.order_no
                 JOIN nx_robot_sale_volume v ON v.order_no=o.order_no
-                WHERE p.refunded_at IS NULL AND (p.paid_at IS NOT NULL OR o.source='GRANT')
+                WHERE p.refunded_at IS NULL
+                  AND CASE WHEN o.source='GRANT' THEN EXISTS (
+                      SELECT 1 FROM nx_robot_sale_upline u WHERE u.order_no=o.order_no AND u.layer_no=1
+                  ) ELSE p.paid_at IS NOT NULL END
                   AND %1$s>=? AND %1$s<?
                 """.formatted(performanceAt), BigDecimal.class, userId, month.fromOrderStorage(), month.untilOrderStorage());
         return new EligibilityFacts(rank, directs, allPoints, monthlyPoints, utc);

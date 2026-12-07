@@ -91,6 +91,9 @@ public class RobotAppSessionService {
                 """, this::session, user, digest(raw), Timestamp.valueOf(now()));
         if (sessions.isEmpty()) return ApiResult.fail(401, "USER_REFRESH_TOKEN_INVALID");
         Session session = sessions.get(0);
+        if (session.surface() != AppSessionSurface.APP) {
+            releasePhoneSlots(user);
+        }
         String next = refreshSecret();
         db.update("UPDATE nx_robot_session SET refresh_hash=?,expires_at=?,last_active_at=? WHERE session_id=?",
                 digest(next), Timestamp.valueOf(now().plusDays(config.sessionLifetimes().refreshDays())),
@@ -207,7 +210,7 @@ public class RobotAppSessionService {
     }
 
     private void releasePhoneSlots(long userId) {
-        // The login transaction already locks this robot account. Record exactly the slots being released.
+        // Login and refresh already hold the robot account lock. Record exactly the slots being released.
         db.update("""
                 INSERT INTO nx_robot_operation(user_id,actor,action,before_value,after_value)
                 SELECT user_id,'SYSTEM','PHONE_AUTO_DEACTIVATED',

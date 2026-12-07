@@ -187,14 +187,15 @@ public class RobotDeviceService {
         if (products.isEmpty()) throw new BizException(422, "ROBOT_PRODUCT_INVALID");
         Product product = products.get(0);
         String order = "RO-" + UUID.randomUUID().toString().toUpperCase(java.util.Locale.ROOT);
+        BigDecimal amount = product.price().multiply(BigDecimal.valueOf(request.quantity()));
         db.update("""
                 INSERT INTO nx_robot_order(order_no,user_id,sku_id,product_name,quantity,amount_usdt,source,purchase_day,status)
                 VALUES (?,?,?,?,?,?,'GRANT',?,'PAID')
-                """, order, userId, product.sku(), product.name(), request.quantity(),
-                product.price().multiply(BigDecimal.valueOf(request.quantity())), bought);
+                """, order, userId, product.sku(), product.name(), request.quantity(), amount, bought);
         List<String> devices = deliver(userId, order, product, request.quantity());
-        if (!Boolean.FALSE.equals(request.settleUpline())) {
-            sales.record(userId, order, product.price().multiply(BigDecimal.valueOf(request.quantity())), bought);
+        if (!Boolean.FALSE.equals(request.settleUpline())
+                && db.queryForObject("SELECT sponsor_id FROM nx_robot_account WHERE id=?", Long.class, userId) != null) {
+            sales.record(userId, order, amount, bought);
         }
         var result = Map.<String, Object>of("orderNo", order, "deviceIds", devices);
         accounts.record(userId, "DEVICES_GRANT", null, result, note, key);
