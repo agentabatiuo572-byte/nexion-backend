@@ -241,7 +241,7 @@ public class SupportPerformanceExportService {
 
     void finishLegacyTasks() {
         TransactionTemplate transaction = new TransactionTemplate(transactions);
-        for (String status : List.of("PENDING_APPROVAL", "APPROVED")) {
+        for (String status : List.of("PENDING_APPROVAL", "APPROVED", "PENDING_GENERATION")) {
             SupportPerformanceExportMapper.LegacyGenerationTask after = null;
             while (true) {
                 var page = mapper.legacyGenerationTasks(status, after, LEGACY_TASK_PAGE_SIZE);

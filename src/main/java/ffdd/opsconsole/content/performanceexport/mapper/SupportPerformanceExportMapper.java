@@ -95,7 +95,7 @@ public interface SupportPerformanceExportMapper {
                                                      @Param("limit") int limit);
 
     @Select("SELECT " + TASK_COLUMNS + " FROM nx_support_performance_export_task"
-            + " WHERE id=#{id} AND status IN ('PENDING_APPROVAL','APPROVED') AND is_deleted=0 FOR UPDATE")
+            + " WHERE id=#{id} AND status IN ('PENDING_APPROVAL','APPROVED','PENDING_GENERATION') AND is_deleted=0 FOR UPDATE")
     TaskRow lockLegacyGenerationTask(@Param("id") Long id);
 
     @Select("SELECT " + TASK_COLUMNS + " FROM nx_support_performance_export_task"
