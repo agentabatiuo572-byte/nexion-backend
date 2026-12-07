@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.mapper;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneSql;
 import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import static ffdd.opsconsole.finance.hdpay.HdPayOrderMapper.TERMINAL_SUBMISSION_ERRORS;
@@ -60,7 +61,7 @@ public interface D1BankOrderMapper extends BaseMapper<Object> {
               AND (#{keyword} IS NULL OR intentNo LIKE CONCAT('%',#{keyword},'%')
                    OR memoCode LIKE CONCAT('%',#{keyword},'%') OR CAST(userId AS CHAR)=#{keyword})
             """;
-    String PAGE = ", order_page AS (SELECT intentNo " + FILTER
+    String PAGE = ", order_page AS (SELECT intentNo " + FILTER + CustomerPhoneSql.FILTER_START + "userId" + CustomerPhoneSql.FILTER_END
             + " ORDER BY createdAt DESC, intentNo DESC LIMIT #{limit} OFFSET #{offset}) ";
 
     // One canonical order, regardless of APP projection closure or receipt count.
@@ -178,6 +179,13 @@ public interface D1BankOrderMapper extends BaseMapper<Object> {
                  AND i.settlement_target_type='WALLET_TOPUP'
             )
             """;
+    @Select("<script>" + CANDIDATES + " SELECT COUNT(*) " + FILTER + CustomerPhoneSql.FILTER_START + "userId" + CustomerPhoneSql.FILTER_END + "</script>")
+    long countMatchingOrders(@Param("paymentRail") String paymentRail, @Param("status") String status,
+                     @Param("settlementStatus") String settlementStatus,
+                     @Param("keyword") String keyword, @Param("asOf") LocalDateTime asOf,
+                     @Param("userId") Long userId, @Param("date") BusinessDateWindow date,
+                     @Param("scope") ReadScope scope, @Param("advisorAdminId") Long advisorAdminId);
+
     @Select("<script>" + CANDIDATES + " SELECT COUNT(*) " + FILTER + "</script>")
     long countOrders(@Param("paymentRail") String paymentRail, @Param("status") String status,
                      @Param("settlementStatus") String settlementStatus,

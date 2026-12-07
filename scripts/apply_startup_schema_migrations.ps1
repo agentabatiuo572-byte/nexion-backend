@@ -649,6 +649,7 @@ $migrations = @(
   (Join-Path $root "scripts\migrations\20261205_b242_cregis_deposit_outcomes.sql")
   (Join-Path $root "scripts\migrations\20261205_b246_bank_withdrawal_refund_schema.sql")
   (Join-Path $root "scripts\migrations\20261205_b252_cregis_refund_dispatch_holds.sql")
+  (Join-Path $root "scripts\migrations\20261207_b254_customer_phone_permission.sql")
 )
 
 # Retirement invariant: the normal dev/prod startup chain can apply canonical

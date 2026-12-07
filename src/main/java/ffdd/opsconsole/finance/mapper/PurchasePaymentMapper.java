@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.mapper;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneSql;
 import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import ffdd.opsconsole.shared.canonical.mapper.PurchaseGateQuotaMapper;
@@ -31,7 +32,7 @@ public interface PurchasePaymentMapper extends BaseMapper<Object>, HardwareQuota
               AND (p.intent_no LIKE CONCAT('%',#{keyword},'%') OR CAST(p.user_id AS CHAR)=#{keyword})
             </if>
             """ + FinanceCustomerOrderSql.CREATED_AT
-            + FinanceCustomerOrderSql.START + "p.user_id" + FinanceCustomerOrderSql.END;
+            + FinanceCustomerOrderSql.START + "p.user_id" + FinanceCustomerOrderSql.END + CustomerPhoneSql.FILTER_START + "p.user_id" + CustomerPhoneSql.FILTER_END;
 
     @Select("<script>SELECT COUNT(*) " + RECORDS_FILTER + "</script>")
     long countRecords(@Param("status") String status, @Param("method") String method,

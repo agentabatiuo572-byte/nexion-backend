@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import ffdd.opsconsole.content.application.SupportOwnershipService;
 import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import ffdd.opsconsole.common.api.OpsAdminApi;
@@ -35,6 +36,7 @@ public class OpsD1BankOrderController {
 
     @GetMapping
     @PreAuthorize("hasAuthority('finance_d1_read')")
+    @CustomerPhoneView(value = "records.*:userId", search = CustomerPhoneView.Search.CUSTOMER)
     public ApiResult<Map<String, Object>> list(@RequestParam(required = false) String paymentRail,
             @RequestParam(required = false) String status, @RequestParam(required = false) String settlementStatus,
             @RequestParam(required = false) String keyword, @RequestParam(required = false) Long userId,

@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import ffdd.opsconsole.content.application.SupportOwnershipService;
 import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import ffdd.opsconsole.common.api.OpsAdminApi;
@@ -78,6 +79,7 @@ public class CregisDepositAdminController {
 
     @GetMapping("/exceptions")
     @PreAuthorize("hasAuthority('finance_d1_read')")
+    @CustomerPhoneView({"uncertainAddresses.*:userId", "heldDeposits.*:userId", "reviewCases.*:userId"})
     public ApiResult<Map<String, Object>> exceptions(@RequestParam(defaultValue = "0") long heldBeforeId) {
         var exceptions = d1Customers.page(deposits.exceptions(heldBeforeId), "uncertainAddresses", "heldDeposits", "reviewCases");
         return ApiResult.ok(makerNames.page(exceptions, "reviewCases", "switchCases"));
@@ -85,6 +87,7 @@ public class CregisDepositAdminController {
 
     @GetMapping("/deposits")
     @PreAuthorize("hasAuthority('finance_d1_read')")
+    @CustomerPhoneView(value = "items.*:userId", search = CustomerPhoneView.Search.CUSTOMER)
     public ApiResult<Map<String, Object>> deposits(@RequestParam(defaultValue = "0") long beforeId,
             @RequestParam(defaultValue = "20") int limit, @RequestParam(required = false) Long userId,
             @RequestParam(required = false) String status, @RequestParam(required = false) String keyword,
@@ -193,6 +196,7 @@ public class CregisDepositAdminController {
 
     @GetMapping("/review-cases")
     @PreAuthorize("hasAuthority('finance_d1_read')")
+    @CustomerPhoneView("*:userId")
     public ApiResult<List<Map<String, Object>>> reviewCases() {
         return ApiResult.ok(makerNames.rows(d1Customers.rows(reviews.cases())));
     }
@@ -232,12 +236,14 @@ public class CregisDepositAdminController {
 
     @GetMapping("/review-cases/before/{beforeId}")
     @PreAuthorize("hasAuthority('finance_d1_read')")
+    @CustomerPhoneView("*:userId")
     public ApiResult<List<Map<String, Object>>> reviewCasesBefore(@PathVariable long beforeId) {
         return ApiResult.ok(makerNames.rows(d1Customers.rows(reviews.casesBefore(beforeId))));
     }
 
     @GetMapping("/review-evidence/{cid}")
     @PreAuthorize("hasAuthority('finance_d1_read')")
+    @CustomerPhoneView(":userId")
     public ApiResult<Map<String, Object>> reviewEvidence(@PathVariable long cid,
             @RequestParam(required=false) String network,
             @RequestParam(defaultValue="false") boolean observation,
@@ -253,6 +259,7 @@ public class CregisDepositAdminController {
 
     @GetMapping("/low-amount-target/{cid}")
     @PreAuthorize("hasAuthority('finance_d1_read')")
+    @CustomerPhoneView(":userId")
     public ApiResult<Map<String, Object>> lowAmountTarget(@PathVariable long cid) {
         admins.require(true);
         var target = reviews.lowAmountTarget(cid);

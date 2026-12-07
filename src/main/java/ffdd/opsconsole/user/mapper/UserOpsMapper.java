@@ -1,5 +1,6 @@
 package ffdd.opsconsole.user.mapper;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneSql;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.user.domain.UserAccountListEntryView;
 import ffdd.opsconsole.user.domain.UserAccountControlFactView;
@@ -444,7 +445,8 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
             """;
     String PROFILE_FILTER = """
              WHERE u.is_deleted = 0
-             <if test='query.keyword != null and query.keyword != ""'>
+            """ + CustomerPhoneSql.PROFILE_FILTER + """
+             <if test='query.keyword != null and query.keyword != "" and (customerPhone == null or !customerPhone.keyword)'>
                AND (u.nickname LIKE CONCAT('%', #{query.keyword}, '%')
                     OR u.referral_code LIKE CONCAT('%', #{query.keyword}, '%')
                     OR CONCAT('U', LPAD(u.id, GREATEST(8, LENGTH(CAST(u.id AS CHAR))), '0')) LIKE CONCAT('%', #{query.keyword}, '%')

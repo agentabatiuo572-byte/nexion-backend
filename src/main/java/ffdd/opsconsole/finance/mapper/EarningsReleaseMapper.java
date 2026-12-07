@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.mapper;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneSql;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -181,6 +182,7 @@ public interface EarningsReleaseMapper {
                AND e.amount>e.recovered_amount AND e.is_deleted=0
              <if test="userId != null">AND e.user_id=#{userId}</if>
              <if test="clusterId != null and clusterId != ''">AND e.cluster_id=#{clusterId}</if>
+            """ + CustomerPhoneSql.FILTER_START + "e.user_id" + CustomerPhoneSql.FILTER_END + """
              ORDER BY e.id ASC LIMIT #{limit}
             </script>
             """)

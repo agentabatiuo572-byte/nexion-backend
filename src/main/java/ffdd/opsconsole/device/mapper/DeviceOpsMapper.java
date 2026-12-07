@@ -1,5 +1,6 @@
 package ffdd.opsconsole.device.mapper;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneSql;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.device.domain.DeviceOpsRepository.E5RestoreState;
 import ffdd.opsconsole.device.domain.DeviceOpsView;
@@ -282,7 +283,7 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
     List<E5ActivityRow> e5Activity24h(@Param("scope") ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope);
 
     @Select("<script>SELECT COUNT(*) " + RUNTIME_FROM + " WHERE " + LIST_SCOPE + DEVICE_FILTERS
-            + CUSTOMER_DEVICE_SCOPE + "</script>")
+            + CUSTOMER_DEVICE_SCOPE + CustomerPhoneSql.FILTER_START + "d.user_id" + CustomerPhoneSql.FILTER_END + "</script>")
     long countDevices(@Param("phones") boolean phones, @Param("simEnabled") boolean simEnabled,
                       @Param("simState") String simState, @Param("source") String source,
                       @Param("productCode") String productCode, @Param("keyword") String keyword,
@@ -291,7 +292,7 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
 
     @Select("<script>SELECT " + DEVICE_COLUMNS + LIST_FROM + """
               LEFT JOIN nx_admin_device_sku sku ON sku.sku_id = d.product_code AND sku.is_deleted = 0
-             WHERE """ + LIST_SCOPE + DEVICE_FILTERS + CUSTOMER_DEVICE_SCOPE + """
+             WHERE """ + LIST_SCOPE + DEVICE_FILTERS + CUSTOMER_DEVICE_SCOPE + CustomerPhoneSql.FILTER_START + "d.user_id" + CustomerPhoneSql.FILTER_END + """
              ORDER BY d.id DESC LIMIT #{limit} OFFSET #{offset}
             </script>
             """)

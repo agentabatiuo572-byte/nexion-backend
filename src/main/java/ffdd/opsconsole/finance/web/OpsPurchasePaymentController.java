@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import ffdd.opsconsole.content.application.SupportOwnershipService;
 import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import ffdd.opsconsole.finance.application.BankChannelOperatorPolicy;
@@ -54,6 +55,7 @@ public class OpsPurchasePaymentController {
         return result;
     }
     @GetMapping("/purchase-payment-records") @PreAuthorize("hasAuthority('finance_d1_read')")
+    @CustomerPhoneView(value = "items.*:userId", search = CustomerPhoneView.Search.CUSTOMER)
     public ApiResult<Map<String,Object>> records(@RequestParam(required=false) String status,
             @RequestParam(required=false) String paymentMethod, @RequestParam(required=false) Long userId,
             @RequestParam(required=false) String keyword, @RequestParam(defaultValue="1") int pageNum,
@@ -67,6 +69,7 @@ public class OpsPurchasePaymentController {
     }
 
     @GetMapping("/purchase-payment-records/{intentNo}") @PreAuthorize("hasAuthority('finance_d1_read')")
+    @CustomerPhoneView(":userId")
     public ApiResult<Map<String,Object>> detail(@PathVariable String intentNo) {
         return ApiResult.ok(d1Customers.detail(service.detail(intentNo, supportOwnership.currentCustomerOrderScope(), supportOwnership)));
     }

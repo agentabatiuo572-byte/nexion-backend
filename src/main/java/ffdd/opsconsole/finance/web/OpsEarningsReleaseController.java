@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.finance.application.EarningsReleaseService;
 import ffdd.opsconsole.risk.dto.EarningsManualReleaseRequest;
@@ -24,6 +25,7 @@ public class OpsEarningsReleaseController {
 
     @GetMapping
     @PreAuthorize("hasAuthority('risk_k1_read')")
+    @CustomerPhoneView(value = "items.*:userId", search = CustomerPhoneView.Search.CUSTOMER, identity = true)
     public ApiResult<Map<String, Object>> entries(
             @RequestParam(value = "userId", required = false) Long userId,
             @RequestParam(value = "clusterId", required = false) String clusterId,

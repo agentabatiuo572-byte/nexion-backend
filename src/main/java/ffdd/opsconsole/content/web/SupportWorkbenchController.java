@@ -1,5 +1,6 @@
 package ffdd.opsconsole.content.web;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.content.application.SupportMaintenanceService;
 import ffdd.opsconsole.content.application.SupportWorkbenchService;
@@ -90,12 +91,14 @@ public class SupportWorkbenchController {
 
     @GetMapping({"/customers/{customerId}","/customers/{customerId}/360"})
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
+    @CustomerPhoneView("profile.identity.data:customerId")
     public ApiResult<Map<String,Object>> detail(@PathVariable Long customerId) {
         productionPathGuard.requireOpsWriteAllowed();
         return ApiResult.ok(workbench.detail(customerId));
     }
     @GetMapping("/customers/{customerId}/full-profile")
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
+    @CustomerPhoneView("profile:id")
     public ApiResult<Map<String,Object>> fullProfile(@PathVariable Long customerId) {
         productionPathGuard.requireOpsWriteAllowed();
         SupportWorkbenchService.requireSafeId(customerId);

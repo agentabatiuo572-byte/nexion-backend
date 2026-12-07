@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.mapper;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneSql;
 import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
@@ -884,7 +885,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
               </if>
               <if test='date.fromInclusive != null'>AND e.created_at &gt;= #{date.fromInclusive}</if>
               <if test='date.toExclusive != null'>AND e.created_at &lt; #{date.toExclusive}</if>
-            """ + FinanceCustomerOrderSql.START + "e.user_id" + FinanceCustomerOrderSql.END + """
+            """ + FinanceCustomerOrderSql.START + "e.user_id" + FinanceCustomerOrderSql.END + CustomerPhoneSql.FILTER_START + "e.user_id" + CustomerPhoneSql.FILTER_END + """
               AND (#{beforeId}=0 OR e.id &lt; #{beforeId})
              ORDER BY e.id DESC LIMIT #{limit}
             </script>

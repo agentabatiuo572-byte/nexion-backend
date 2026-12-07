@@ -1,5 +1,6 @@
 package ffdd.opsconsole.auth.mapper;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneSql;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.auth.infrastructure.AppUserSecurityEntity;
 import java.time.LocalDateTime;
@@ -92,6 +93,7 @@ public interface AppUserSecurityMapper extends BaseMapper<AppUserSecurityEntity>
     Map<String, Object> accountDeletionByRequestNoForUpdate(@Param("requestNo") String requestNo);
 
     @Select("""
+            <script>
             SELECT request_no AS requestNo,user_id AS userId,status,version,
                    requested_at AS requestedAt,reviewed_at AS reviewedAt,
                    completed_at AS completedAt,reason,original_reason AS originalReason,block_reason AS blockReason,
@@ -99,18 +101,21 @@ public interface AppUserSecurityMapper extends BaseMapper<AppUserSecurityEntity>
               FROM nx_user_account_deletion_request
              WHERE is_deleted=0
                AND (#{status} IS NULL OR #{status}='' OR status=#{status})
+            """ + CustomerPhoneSql.FILTER_START + "user_id" + CustomerPhoneSql.FILTER_END + """
              ORDER BY requested_at DESC,id DESC
              LIMIT #{limit} OFFSET #{offset}
+            </script>
             """)
     List<Map<String, Object>> listAccountDeletions(
             @Param("status") String status, @Param("offset") int offset, @Param("limit") int limit);
 
     @Select("""
+            <script>
             SELECT COUNT(*)
               FROM nx_user_account_deletion_request
              WHERE is_deleted=0
                AND (#{status} IS NULL OR #{status}='' OR status=#{status})
-            """)
+            """ + CustomerPhoneSql.FILTER_START + "user_id" + CustomerPhoneSql.FILTER_END + "</script>")
     long countAccountDeletions(@Param("status") String status);
 
     @Select("""

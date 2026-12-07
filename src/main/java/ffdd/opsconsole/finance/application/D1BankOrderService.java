@@ -103,7 +103,7 @@ public class D1BankOrderService {
         if (offset > Integer.MAX_VALUE) validation("D1_BANK_ORDER_PAGE_INVALID");
         LocalDateTime asOf = LocalDateTime.now(clock);
         String matchedKeyword = search.isEmpty() ? null : search;
-        long total = orders.countOrders(rail, state, settlement, matchedKeyword, asOf, userId, date, scope, advisorAdminId);
+        long total = orders.countMatchingOrders(rail, state, settlement, matchedKeyword, asOf, userId, date, scope, advisorAdminId);
         long manualReviewCount = orders.countOrders(rail, state, "MANUAL_REVIEW", matchedKeyword, asOf,
                 userId, date, scope, advisorAdminId);
         boolean canReadCoverage = TreasuryCoverageAccess.canRead();

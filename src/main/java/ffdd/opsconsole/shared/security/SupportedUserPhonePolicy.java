@@ -34,6 +34,16 @@ public final class SupportedUserPhonePolicy {
         return destination;
     }
 
+    public static String displayNumber(String countryCode, String phone) {
+        try {
+            String country = normalizeCountryCode(countryCode);
+            String destination = toE164Digits(country, phone);
+            return "+" + country + " " + destination.substring(country.length());
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
     private static String normalizeCountryCode(String countryCode) {
         String country = countryCode == null ? "" : countryCode.trim().replace(" ", "");
         return country.startsWith("+") ? country.substring(1) : country;

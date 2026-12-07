@@ -1,5 +1,7 @@
 package ffdd.opsconsole.shared.security;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneFilter;
+
 import ffdd.opsconsole.content.application.SupportOwnershipService;
 import ffdd.opsconsole.content.application.LearningCourseActivationApproval;
 import ffdd.opsconsole.platform.application.AuditReplayBusinessPermissionGuard;
@@ -194,6 +196,8 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
                 && "/api/admin/platform/business-calendar".equals(path);
         boolean operatingLanguagesRead = HttpMethod.GET.matches(request.getMethod())
                 && "/api/admin/platform/config/operating-languages".equals(path);
+        boolean customerPhoneAccess = HttpMethod.GET.matches(request.getMethod())
+                && "/api/admin/customer-phone/access".equals(path);
         boolean selfAvatarRequest = isSelfAvatarRequest(path, request.getMethod());
         boolean selfInviteRequest = path.equals("/api/admin/content/support-agents/self/invite-code")
                 && (HttpMethod.GET.matches(request.getMethod()) || HttpMethod.POST.matches(request.getMethod()));
@@ -207,7 +211,7 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
                 && "/api/admin/ops-dashboard/exports".equals(path);
         boolean exportMaskingOptionsRead = HttpMethod.GET.matches(request.getMethod())
                 && "/api/admin/exports/masking-options".equals(path);
-        if ((reasonPolicyRead || businessCalendarRead || operatingLanguagesRead || selfAvatarRequest || selfInviteRequest || supportCommandRead
+        if ((reasonPolicyRead || businessCalendarRead || operatingLanguagesRead || customerPhoneAccess || selfAvatarRequest || selfInviteRequest || supportCommandRead
                 || commandReceiptStatusRead || commandInvestigationRead || dashboardExportRequest
                 || exportMaskingOptionsRead || "/api/admin/auth/activity".equals(path))
                 && !isTrustedAuthenticatedAdmin(authentication)) {
@@ -220,7 +224,7 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
             reject(response, HttpServletResponse.SC_FORBIDDEN, "ADMIN_PASSWORD_CHANGE_REQUIRED");
             return;
         }
-        if (reasonPolicyRead || businessCalendarRead || operatingLanguagesRead || selfAvatarRequest || selfInviteRequest
+        if (reasonPolicyRead || businessCalendarRead || operatingLanguagesRead || customerPhoneAccess || selfAvatarRequest || selfInviteRequest
                 || supportCommandRead || commandReceiptStatusRead || commandInvestigationRead || exportMaskingOptionsRead) {
             filterChain.doFilter(request, response);
             return;
@@ -233,6 +237,7 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
         Set<String> authorities = authentication.getAuthorities().stream()
                 .map(GrantedAuthority::getAuthority)
                 .filter(StringUtils::hasText)
+                .filter(authority -> !CustomerPhoneFilter.PERMISSION.equals(authority))
                 .collect(java.util.stream.Collectors.toSet());
         RequiredAuthority required = requiredAuthority(path, request.getMethod());
         if (required == null) {

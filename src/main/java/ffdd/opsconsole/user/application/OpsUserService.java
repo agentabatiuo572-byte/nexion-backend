@@ -1,6 +1,7 @@
 package ffdd.opsconsole.user.application;
 
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneFilter;
 import lombok.RequiredArgsConstructor;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
@@ -433,6 +434,10 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
             throw new IllegalArgumentException("C1_EXPORT_REASON_INVALID");
         }
         UserQueryRequest query = exportQuery(request, 1, 200);
+        CustomerPhoneFilter.bindKeyword(query.keyword());
+        var customerFilter = CustomerPhoneFilter.current();
+        String searchVersion = customerFilter == null ? ""
+                : customerFilter.digits() == null ? "|customerCode" : "|phoneSearch";
         String validationError = validateProfileQuery(query);
         if (validationError != null) {
             throw new IllegalArgumentException(validationError);
@@ -460,7 +465,7 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
                 receiptScope,
                 normalizedKey,
                 // Keep the exact digest for existing masked files and explicit masked retries.
-                filterHash((masked ? "" : "masked=false|") + filterHash(query) + "|reason=" + exportReason),
+                filterHash((masked ? "" : "masked=false|") + filterHash(query) + searchVersion + "|reason=" + exportReason),
                 UserProfileExportFile.class,
                 () -> buildProfileExport(normalizedKey, request, scope, role, full, masked, advisorColumns));
         if (Boolean.FALSE.equals(file.masked()) == masked) {
@@ -627,7 +632,8 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
         if (request == null) {
             return null;
         }
-        if (!supportPhoneSearch && looksLikeRawPhone(request.keyword())) {
+        var customerFilter = CustomerPhoneFilter.current();
+        if (!supportPhoneSearch && (customerFilter == null || !customerFilter.keyword()) && looksLikeRawPhone(request.keyword())) {
             return "C1_RAW_PHONE_SEARCH_FORBIDDEN";
         }
         if (StringUtils.hasText(request.phoneHash())

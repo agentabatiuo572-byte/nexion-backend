@@ -1,6 +1,7 @@
 package ffdd.opsconsole.user.web;
 
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import lombok.RequiredArgsConstructor;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
@@ -104,6 +105,7 @@ public class OpsUserController {
     @org.springframework.transaction.annotation.Transactional(
             isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     @PreAuthorize("hasAuthority('user_c1_read')")
+    @CustomerPhoneView(value = "records.*:userNo", search = CustomerPhoneView.Search.KEYWORD)
     public ApiResult<PageResult<UserProfileListView>> profiles(
             @ModelAttribute UserQueryRequest request, Authentication authentication) {
         if (riskFilterForbidden(request == null ? null : request.riskMin(),
@@ -183,18 +185,21 @@ public class OpsUserController {
 
     @GetMapping("/account-actions/overview")
     @PreAuthorize("hasAuthority('user_c2_read')")
+    @CustomerPhoneView({"accounts.*:id", "accountLists.*:userId"})
     public ApiResult<UserAccountActionOverview> accountActionOverview() {
         return userService.accountActionOverview();
     }
 
     @GetMapping("/account-actions/accounts/{userKey}")
     @PreAuthorize("hasAuthority('user_c2_read')")
+    @CustomerPhoneView(":id")
     public ApiResult<UserAccountView> accountActionAccount(@PathVariable String userKey) {
         return userService.accountActionAccount(userKey);
     }
 
     @GetMapping("/account-actions/accounts")
     @PreAuthorize("hasAuthority('user_c2_read')")
+    @CustomerPhoneView(value = "records.*:id", search = CustomerPhoneView.Search.CUSTOMER)
     public ApiResult<PageResult<ffdd.opsconsole.user.domain.UserAccountActionListView>> accountActionAccounts(
             @RequestParam(defaultValue = "FROZEN") String status,
             @RequestParam(defaultValue = "1") int pageNum,
@@ -204,6 +209,7 @@ public class OpsUserController {
 
     @GetMapping("/account-actions/accounts/{userKey}/context")
     @PreAuthorize("hasAuthority('user_c2_read')")
+    @CustomerPhoneView({"account:id", "accountList:userId"})
     public ApiResult<UserAccountActionContext> accountActionContext(@PathVariable String userKey) {
         return userService.accountActionContext(userKey);
     }
@@ -227,12 +233,14 @@ public class OpsUserController {
 
     @GetMapping("/profiles/{userKey}/360")
     @PreAuthorize("hasAuthority('user_c1hub_read')")
+    @CustomerPhoneView("profile:id")
     public ApiResult<Map<String, Object>> profile360(@PathVariable String userKey) {
         return user360Service.detail(userKey);
     }
 
     @GetMapping("/security/overview")
     @PreAuthorize("hasAuthority('user_c5_read')")
+    @CustomerPhoneView({"selectedUser:userId", "lockedUsers.*:userId"})
     public ApiResult<UserSecurityOverview> securityOverview(
             @RequestParam(required = false) String userKey,
             @RequestParam(required = false) Long userId,
@@ -310,24 +318,28 @@ public class OpsUserController {
 
     @GetMapping("/profiles/{userId}/asset-adjustment-context")
     @PreAuthorize("hasAuthority('user_c3_read')")
+    @CustomerPhoneView("account:id")
     public ApiResult<Map<String, Object>> assetAdjustmentContext(@PathVariable Long userId) {
         return userService.assetAdjustmentContext(userId);
     }
 
     @GetMapping("/asset-adjustments")
     @PreAuthorize("hasAuthority('user_c3_read')")
+    @CustomerPhoneView("records.*:userId")
     public ApiResult<PageResult<UserAssetAdjustmentView>> assetAdjustments(@ModelAttribute UserAssetAdjustmentQueryRequest request) {
         return userService.assetAdjustments(request);
     }
 
     @GetMapping("/asset-adjustments/accounts")
     @PreAuthorize("hasAuthority('user_c3_read')")
+    @CustomerPhoneView(value = "records.*:id", search = CustomerPhoneView.Search.CUSTOMER)
     public ApiResult<PageResult<UserAccountView>> assetAdjustmentAccounts(@ModelAttribute UserQueryRequest request) {
         return userService.assetAdjustmentAccounts(request);
     }
 
     @GetMapping("/asset-adjustments/{adjustmentNo}")
     @PreAuthorize("hasAuthority('user_c3_read')")
+    @CustomerPhoneView({"user:id", "adjustment:userId"})
     public ApiResult<UserAssetAdjustmentDetail> assetAdjustmentDetail(@PathVariable String adjustmentNo) {
         return userService.assetAdjustmentDetail(adjustmentNo);
     }

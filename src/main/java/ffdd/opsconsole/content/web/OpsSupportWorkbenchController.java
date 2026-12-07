@@ -1,5 +1,6 @@
 package ffdd.opsconsole.content.web;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.content.application.OpsSupportAgentService;
 import ffdd.opsconsole.content.domain.SupportAdvisorUserOption;
@@ -39,6 +40,7 @@ public class OpsSupportWorkbenchController {
     // 用户账号列表 — M1 客服总览 读
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
     @GetMapping("/users")
+    @CustomerPhoneView("records.*:userNo")
     public ApiResult<PageResult<UserProfileListView>> users(UserQueryRequest request) {
         ApiResult<PageResult<UserAccountView>> result = userService.supportWorkbenchProfilePage(request);
         if (result.getCode() != 0 || result.getData() == null) {
@@ -55,6 +57,7 @@ public class OpsSupportWorkbenchController {
 
     @PreAuthorize("hasAuthority('service_m1_write')")
     @GetMapping("/advisor-users")
+    @CustomerPhoneView("records.*:userId")
     public ApiResult<PageResult<SupportAdvisorUserOption>> advisorUsers(UserQueryRequest request) {
         if (!supportAgentService.canManageSupportSeats()) {
             return ApiResult.fail(403, "SUPPORT_SEAT_MANAGEMENT_FORBIDDEN");

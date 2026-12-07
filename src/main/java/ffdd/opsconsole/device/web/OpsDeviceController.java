@@ -1,6 +1,7 @@
 package ffdd.opsconsole.device.web;
 
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import lombok.RequiredArgsConstructor;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -82,6 +83,7 @@ public class OpsDeviceController {
 
     @GetMapping
     @PreAuthorize("hasAuthority('device_e5_read')")
+    @CustomerPhoneView(value = "records.*:userId", search = CustomerPhoneView.Search.CUSTOMER)
     public ApiResult<PageResult<StoreDeviceView>> devices(DeviceOpsQueryRequest request) {
         return deviceService.devices(request);
     }
@@ -301,6 +303,7 @@ public class OpsDeviceController {
 
     @GetMapping("/orders")
     @PreAuthorize("hasAuthority('device_e4_read')")
+    @CustomerPhoneView(value = "records.*:userNo", search = CustomerPhoneView.Search.CUSTOMER)
     public ApiResult<PageResult<PendingOrderView>> orders(DeviceOrderQueryRequest request,
             @RequestParam(required = false) Long userId,
             @RequestParam(required = false) String createdFrom,
@@ -327,6 +330,7 @@ public class OpsDeviceController {
 
     @GetMapping("/orders/{orderNo}")
     @PreAuthorize("hasAuthority('device_e4_read')")
+    @CustomerPhoneView({":userId", "order:userNo"})
     public ApiResult<PendingOrderDetailView> order(@PathVariable String orderNo) {
         var result = deviceService.orderWithCustomer(orderNo);
         if (result.getCode() != 0) return ApiResult.fail(result.getCode(), result.getMessage());

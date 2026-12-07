@@ -1,5 +1,6 @@
 package ffdd.opsconsole.content.web;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.content.application.SupportConversationHistoryService;
 import ffdd.opsconsole.content.domain.ContentConversationMessagePage;
@@ -15,6 +16,7 @@ public class SupportConversationHistoryController {
     private final SupportConversationHistoryService history;
     @GetMapping("/{conversationNo}/messages")
     @PreAuthorize("hasAuthority('service_m3_read')")
+    @CustomerPhoneView("customerIdentity:customerId")
     public ApiResult<ContentConversationMessagePage> messages(@PathVariable String conversationNo,@RequestParam(required=false) Long beforeMessageId) {
         return ApiResult.ok(history.page(conversationNo,beforeMessageId));
     }

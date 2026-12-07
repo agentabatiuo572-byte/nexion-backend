@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
 import ffdd.opsconsole.finance.application.D1MakerNameService;
 import ffdd.opsconsole.finance.cregis.CregisExceptionRefundService;
@@ -31,10 +32,12 @@ public class CregisExceptionRefundController {
     @PostMapping("/preview") @PreAuthorize(WRITE)
     public ApiResult<Map<String,Object>> preview(@RequestBody Ownership r){return ApiResult.ok(service.preview(r.challengeId(),r.signature()));}
     @GetMapping("/cases") @PreAuthorize(READ)
+    @CustomerPhoneView("records.*:claimantUserId")
     public ApiResult<Map<String,Object>> cases(@RequestParam(defaultValue="0")long beforeId,@RequestParam(defaultValue="20")int limit){
         var page = d1Customers.pageBy(service.cases(beforeId,limit), "claimantUserId", "records");
         return ApiResult.ok(makerNames.page(page, "records"));}
     @GetMapping("/cases/{id}") @PreAuthorize(READ)
+    @CustomerPhoneView(":claimantUserId")
     public ApiResult<Map<String,Object>> detail(@PathVariable long id){
         return ApiResult.ok(makerNames.detail(d1Customers.detail(service.detail(id), "claimantUserId")));}
     @PostMapping("/cases") @PreAuthorize(WRITE)

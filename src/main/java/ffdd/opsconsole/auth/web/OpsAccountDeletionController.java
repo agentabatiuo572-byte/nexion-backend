@@ -1,5 +1,6 @@
 package ffdd.opsconsole.auth.web;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import ffdd.opsconsole.auth.application.AccountDeletionAdminService;
 import ffdd.opsconsole.auth.dto.AccountDeletionAdminView;
 import ffdd.opsconsole.auth.dto.AccountDeletionAdminPage;
@@ -25,6 +26,7 @@ public class OpsAccountDeletionController {
 
     @GetMapping
     @PreAuthorize("hasAuthority('user_c1_read')")
+    @CustomerPhoneView(value = "records.*:userId", search = CustomerPhoneView.Search.CUSTOMER, identity = true)
     public ApiResult<AccountDeletionAdminPage> list(
             @RequestParam(required = false) String status,
             @RequestParam(defaultValue = "1") int page,
@@ -34,6 +36,7 @@ public class OpsAccountDeletionController {
 
     @GetMapping("/{requestNo}")
     @PreAuthorize("hasAuthority('user_c1_read')")
+    @CustomerPhoneView(value = ":userId", identity = true)
     public ApiResult<AccountDeletionAdminView> get(@PathVariable String requestNo) {
         return ApiResult.ok(service.find(requestNo));
     }

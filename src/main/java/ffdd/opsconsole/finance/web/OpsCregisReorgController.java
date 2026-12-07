@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.finance.application.D1CustomerIdentityService;
 import ffdd.opsconsole.finance.application.D1MakerNameService;
@@ -19,9 +20,11 @@ public class OpsCregisReorgController {
     private final D1CustomerIdentityService d1Customers;
     private final D1MakerNameService makerNames;
     @GetMapping("/incidents") @PreAuthorize("hasAuthority('finance_d1_read')")
+    @CustomerPhoneView("records.*:userId")
     public ApiResult<Map<String,Object>> incidents(@RequestParam(defaultValue="0") long beforeId,@RequestParam(defaultValue="20") int limit){
         return ApiResult.ok(d1Customers.page(service.incidents(beforeId,limit), "records"));}
     @GetMapping("/proposals") @PreAuthorize("hasAuthority('finance_d1_read')")
+    @CustomerPhoneView("records.*:userId")
     public ApiResult<Map<String,Object>> proposals(@RequestParam(defaultValue="0") long beforeId,@RequestParam(defaultValue="20") int limit){
         var page = d1Customers.page(service.proposals(beforeId,limit), "records");
         return ApiResult.ok(makerNames.page(page, "records"));}

@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.mapper;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneSql;
 import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
@@ -306,7 +307,7 @@ public interface DepositOrderMapper extends BaseMapper<DepositOrderEntity> {
              </if>
              <if test='userId != null'>AND user_id = #{userId}</if>
             """ + FinanceCustomerOrderSql.CREATED_AT
-            + FinanceCustomerOrderSql.START + "all_flows.user_id" + FinanceCustomerOrderSql.END + """
+            + FinanceCustomerOrderSql.START + "all_flows.user_id" + FinanceCustomerOrderSql.END + CustomerPhoneSql.FILTER_START + "all_flows.user_id" + CustomerPhoneSql.FILTER_END + """
              <if test='keyword != null and keyword != ""'>
                AND (flow_no LIKE CONCAT('%', #{keyword}, '%')
                     OR proof LIKE CONCAT('%', #{keyword}, '%')
@@ -420,7 +421,7 @@ public interface DepositOrderMapper extends BaseMapper<DepositOrderEntity> {
              </if>
              <if test='userId != null'>AND user_id = #{userId}</if>
             """ + FinanceCustomerOrderSql.CREATED_AT
-            + FinanceCustomerOrderSql.START + "all_flows.user_id" + FinanceCustomerOrderSql.END + """
+            + FinanceCustomerOrderSql.START + "all_flows.user_id" + FinanceCustomerOrderSql.END + CustomerPhoneSql.FILTER_START + "all_flows.user_id" + CustomerPhoneSql.FILTER_END + """
              <if test='keyword != null and keyword != ""'>
                AND (flow_no LIKE CONCAT('%', #{keyword}, '%')
                     OR proof LIKE CONCAT('%', #{keyword}, '%')

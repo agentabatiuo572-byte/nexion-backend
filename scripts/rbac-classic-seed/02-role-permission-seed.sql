@@ -33,7 +33,7 @@ WHERE r.role_code='AUDITOR' AND p.perm_type='READ' AND p.status=1 AND p.is_delet
   AND p.permission_code NOT IN (
       'bi_l1_write', 'bi_l2_write', 'bi_l3_write',
       'bi_l4_export_tree', 'bi_l4_write', 'finance_d3_export',
-      'overview_b3_export', 'overview_b4_export', 'user_c1_write'
+      'overview_b3_export', 'overview_b4_export', 'user_c1_write', 'user_phone_full_read'
   );
 
 -- A 域(platform_)：config 延伸→仅超管(上面已给)+审计读(上面已给)。运营账号治理高敏不放开。
@@ -103,6 +103,7 @@ WHERE r.role_code='RISK'
   AND (p.permission_code NOT LIKE 'user_c3_%' OR p.permission_code='user_c3_read')
   AND p.permission_code NOT IN (
       'user_c5_phone_replacement_exception_grant', 'user_c5_phone_replacement_exception_revoke', 'user_c1_export',
+      'user_phone_full_read',
       'user_c5_payment_password_policy_write', 'user_c5_payment_password_release',
       'user_c1hub_2fa_reset', 'user_c1hub_account_freeze', 'user_c1hub_account_unfreeze',
       'user_c1hub_compensation_grant', 'user_c1hub_device_recycle', 'user_c1hub_device_replace',

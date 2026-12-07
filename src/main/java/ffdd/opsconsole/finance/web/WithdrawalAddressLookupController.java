@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.web;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.content.web.OpsSupportAdminAvatarController;
 import ffdd.opsconsole.finance.application.WithdrawalAddressLookupService;
@@ -22,6 +23,7 @@ public class WithdrawalAddressLookupController {
     private final WithdrawalAddressLookupService service;
 
     @GetMapping
+    @CustomerPhoneView("records.*:userId")
     public ApiResult<AddressUsers> lookup(@RequestParam(required = false) String address,
                                          @RequestParam(required = false) Integer pageNum,
                                          @RequestParam(required = false) Integer pageSize) {

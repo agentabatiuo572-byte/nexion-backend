@@ -1,5 +1,6 @@
 package ffdd.opsconsole.content.web;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.content.application.*;
 import ffdd.opsconsole.content.domain.*;
@@ -28,6 +29,7 @@ public class OpsSupportBindingController {
     }
 
     @GetMapping("/binding-pool") @PreAuthorize("hasAuthority('service_m1_read')")
+    @CustomerPhoneView("records.*:customerId")
     public ApiResult<ffdd.opsconsole.shared.api.PageResult<Map<String,Object>>> pool(@RequestParam(required=false) String keyword,@RequestParam(required=false) String reason,
             @RequestParam(required=false) Long groupId,
             @RequestParam(defaultValue="1") long pageNum,@RequestParam(defaultValue="20") int pageSize){

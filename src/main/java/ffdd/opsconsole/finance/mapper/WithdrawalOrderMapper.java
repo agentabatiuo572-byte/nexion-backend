@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.mapper;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneSql;
 import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.finance.domain.WithdrawalOrderView;
@@ -131,7 +132,7 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                AND COALESCE(w.d2_k4_risk_score, k4o.override_score, k4.model_score) &gt;= #{minRiskScore}
              </if>
             """ + D2_KEYWORD_FILTER
-            + FinanceCustomerOrderSql.START + "w.user_id" + FinanceCustomerOrderSql.END + """
+            + FinanceCustomerOrderSql.START + "w.user_id" + FinanceCustomerOrderSql.END + CustomerPhoneSql.FILTER_START + "w.user_id" + CustomerPhoneSql.FILTER_END + """
              <if test='ipSegment != null and ipSegment != ""'>
                AND EXISTS (
                  SELECT 1 FROM nx_user_session ips
@@ -198,7 +199,7 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                    CONCAT('U', LPAD(w.user_id, GREATEST(8, CHAR_LENGTH(CAST(w.user_id AS CHAR))), '0')) AS userNo,
                    u.nickname AS nickname,
                    CASE
-                      WHEN u.phone IS NULL OR LENGTH(u.phone) &lt; 7 THEN u.phone
+                      WHEN u.phone NOT REGEXP '^[0-9]{8,15}$' OR COALESCE(u.sandbox, 0) = 1 THEN NULL
                        ELSE CONCAT(SUBSTRING(u.phone, 1, 3), '****', SUBSTRING(u.phone, LENGTH(u.phone) - 3))
                    END AS phoneMasked,
                    COALESCE(u.status, 'UNKNOWN') AS userStatus,
@@ -319,7 +320,7 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                AND COALESCE(w.d2_k4_risk_score, k4o.override_score, k4.model_score) &gt;= #{minRiskScore}
              </if>
             """ + D2_KEYWORD_FILTER
-            + FinanceCustomerOrderSql.START + "w.user_id" + FinanceCustomerOrderSql.END + """
+            + FinanceCustomerOrderSql.START + "w.user_id" + FinanceCustomerOrderSql.END + CustomerPhoneSql.FILTER_START + "w.user_id" + CustomerPhoneSql.FILTER_END + """
              <if test='ipSegment != null and ipSegment != ""'>
                AND EXISTS (SELECT 1 FROM nx_user_session ips WHERE ips.user_id=w.user_id AND ips.is_deleted=0 AND ips.client_ip LIKE CONCAT(#{ipSegment}, '%'))
              </if>
@@ -404,7 +405,7 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                    CONCAT('U', LPAD(w.user_id, GREATEST(8, CHAR_LENGTH(CAST(w.user_id AS CHAR))), '0')) AS userNo,
                    u.nickname AS nickname,
                    CASE
-                     WHEN u.phone IS NULL OR LENGTH(u.phone) &lt; 7 THEN u.phone
+                     WHEN u.phone NOT REGEXP '^[0-9]{8,15}$' OR COALESCE(u.sandbox, 0) = 1 THEN NULL
                        ELSE CONCAT(SUBSTRING(u.phone, 1, 3), '****', SUBSTRING(u.phone, LENGTH(u.phone) - 3))
                    END AS phoneMasked,
                    COALESCE(u.status, 'UNKNOWN') AS userStatus,

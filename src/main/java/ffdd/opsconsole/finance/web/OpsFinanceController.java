@@ -1,6 +1,7 @@
 package ffdd.opsconsole.finance.web;
 
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import ffdd.opsconsole.content.application.SupportOwnershipService;
 import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -51,6 +52,7 @@ public class OpsFinanceController {
 
     @GetMapping("/topup/flows")
     @PreAuthorize("hasAuthority('finance_d1_read')")
+    @CustomerPhoneView(value = "records.*:userId", search = CustomerPhoneView.Search.CUSTOMER)
     public ApiResult<PageResult<DepositFlowView>> topupFlows(
             @RequestParam(required = false) String status,
             @RequestParam(required = false) Long userId,
@@ -195,6 +197,7 @@ public class OpsFinanceController {
 
     @GetMapping("/withdrawals")
     @PreAuthorize("hasAuthority('finance_d2_read')")
+    @CustomerPhoneView(value = "records.*:userId", search = CustomerPhoneView.Search.CUSTOMER)
     public ApiResult<PageResult<WithdrawalReviewView>> withdrawals(
             @RequestParam(required = false) String status,
             @RequestParam(required = false) Long userId,
@@ -236,6 +239,7 @@ public class OpsFinanceController {
 
     @GetMapping("/withdrawals/{withdrawalNo}")
     @PreAuthorize("hasAuthority('finance_d2_read')")
+    @CustomerPhoneView(":userId")
     public ApiResult<WithdrawalReviewView> withdrawalDetail(@PathVariable String withdrawalNo) {
         var result = financeService.withdrawalDetail(withdrawalNo, supportOwnership.currentCustomerOrderScope(), supportOwnership);
         return result.getCode() == 0 ? ApiResult.ok(d1Customers.withdrawal(result.getData())) : result;
@@ -247,6 +251,7 @@ public class OpsFinanceController {
     // finance_d2_withdrawal_freeze, finance_d2_withdrawal_unfreeze,
     // finance_d2_withdrawal_reject, finance_d2_withdrawal_refund.
     @PreAuthorize("@d2WithdrawalAuthorization.canReview(authentication,#request)")
+    @CustomerPhoneView(value = ":userId", maskOnly = true)
     public ApiResult<WithdrawalOrderView> reviewWithdrawal(
             @PathVariable String withdrawalNo,
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
@@ -256,6 +261,7 @@ public class OpsFinanceController {
 
     @PostMapping("/withdrawals/{withdrawalNo}/confirm")
     @PreAuthorize("hasAuthority('finance_d2_withdrawal_approve')")
+    @CustomerPhoneView(value = ":userId", maskOnly = true)
     public ApiResult<WithdrawalOrderView> confirmWithdrawal(
             @PathVariable String withdrawalNo,
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,

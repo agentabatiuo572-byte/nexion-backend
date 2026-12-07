@@ -1,5 +1,6 @@
 package ffdd.opsconsole.device.mapper;
 
+import ffdd.opsconsole.shared.customer.CustomerPhoneSql;
 import static ffdd.opsconsole.shared.canonical.mapper.PurchaseGateQuotaMapper.HELD;
 import ffdd.opsconsole.shared.canonical.mapper.TrialConversionReadSql;
 
@@ -1601,7 +1602,7 @@ public interface DeviceCatalogMapper extends BaseMapper<DeviceSkuEntity> {
              </if>
             """;
 
-    @Select("<script>SELECT COUNT(*) FROM nx_order o WHERE o.is_deleted=0 " + ORDER_LIST_FILTERS + "</script>")
+    @Select("<script>SELECT COUNT(*) FROM nx_order o WHERE o.is_deleted=0 " + ORDER_LIST_FILTERS + CustomerPhoneSql.FILTER_START + "o.user_id" + CustomerPhoneSql.FILTER_END + "</script>")
     long countOrders(@Param("state") String state, @Param("keyword") String keyword, @Param("userId") Long userId,
                      @Param("scope") ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope,
                      @Param("advisorAdminId") Long advisorAdminId, @Param("window") BusinessDateWindow window);
@@ -1613,7 +1614,7 @@ public interface DeviceCatalogMapper extends BaseMapper<DeviceSkuEntity> {
               FROM nx_order o
               LEFT JOIN nx_product p ON p.id=o.product_id AND p.is_deleted=0
              WHERE o.is_deleted = 0
-            """ + ORDER_LIST_FILTERS + """
+            """ + ORDER_LIST_FILTERS + CustomerPhoneSql.FILTER_START + "o.user_id" + CustomerPhoneSql.FILTER_END + """
              ORDER BY o.created_at DESC, o.id DESC
              LIMIT #{limit} OFFSET #{offset}
             </script>
