@@ -50,13 +50,7 @@ public final class SupportLeaderboard {
     /** qualificationBirth is a proven first-ever SERVICE qualification, never account creation or a regrant. */
     public record Candidate(long agentId, String name, String avatarUrl, String groupName,
                             Qualification qualification, Count firstPayment, Count customers,
-                            Amount amount, Instant qualificationBirth, String agentAccount) {
-        public Candidate(long agentId, String name, String avatarUrl, String groupName,
-                         Qualification qualification, Count firstPayment, Count customers,
-                         Amount amount, Instant qualificationBirth) {
-            this(agentId,name,avatarUrl,groupName,qualification,firstPayment,customers,amount,qualificationBirth,null);
-        }
-
+                            Amount amount, Instant qualificationBirth) {
         public Candidate {
             if (agentId <= 0 || name == null || name.isBlank() || groupName == null || qualification == null
                     || firstPayment == null || customers == null || amount == null) throw invalid();
@@ -112,9 +106,7 @@ public final class SupportLeaderboard {
     /** Public whitelist: no customer, order, contact, storage or evidence identifier. */
     public record Row(long agentId, String name, String avatarUrl, String groupName, Qualification qualification,
                       Integer rank, boolean isTied, Count firstPayment, Count customers, Amount amount,
-                      Coverage rankMetricCoverage, Movement movement,
-                      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-                      String agentAccount) { }
+                      Coverage rankMetricCoverage, Movement movement) { }
     public record Snapshot(Context context, String sourceVersion, Coverage candidateCoverage,
                            State state, String comparisonKey, String viewVersion, List<Row> rows,
                            Map<Long, Instant> qualificationBirths) {
@@ -183,8 +175,7 @@ public final class SupportLeaderboard {
             rows.add(new Row(c.agentId(), c.name(), c.avatarUrl(), c.groupName(), c.qualification(),
                 complete ? rank : null, complete && frequencies.get(value) > 1, c.firstPayment(), c.customers(), c.amount(),
                 metricCoverage(c, context.board()), unavailable(complete ? Reason.NO_BASELINE
-                    : candidateCoverage != Coverage.COMPLETE ? Reason.CANDIDATES_INCOMPLETE : Reason.METRIC_INCOMPLETE),
-                c.agentAccount()));
+                    : candidateCoverage != Coverage.COMPLETE ? Reason.CANDIDATES_INCOMPLETE : Reason.METRIC_INCOMPLETE)));
             previous = value;
         }
         String comparison = hash(comparisonParts(context, ids));
@@ -317,7 +308,7 @@ public final class SupportLeaderboard {
     }
     private static void requireToken(String token) { if (token == null || token.isBlank() || token.length() > 512) throw invalid(); }
     private static Movement unavailable(Reason reason) { return new Movement(MovementKind.UNAVAILABLE, null, null, null, null, reason); }
-    private static Row withMovement(Row r, Movement m) { return new Row(r.agentId(),r.name(),r.avatarUrl(),r.groupName(),r.qualification(),r.rank(),r.isTied(),r.firstPayment(),r.customers(),r.amount(),r.rankMetricCoverage(),m,r.agentAccount()); }
+    private static Row withMovement(Row r, Movement m) { return new Row(r.agentId(),r.name(),r.avatarUrl(),r.groupName(),r.qualification(),r.rank(),r.isTied(),r.firstPayment(),r.customers(),r.amount(),r.rankMetricCoverage(),m); }
     private static boolean sameBoardPeriodCurrency(Context a, Context b) { return a.board() == b.board() && Objects.equals(a.rankMonth(),b.rankMonth())
         && ffdd.opsconsole.common.domain.LegacyUvtProof.matches(b.rankCurrency(),a.rankCurrency()); }
     private static boolean sameScope(Context a, Context b) { return a.scope() == b.scope() && a.approvedGroupIds().equals(b.approvedGroupIds()); }
@@ -333,7 +324,6 @@ public final class SupportLeaderboard {
             r.amount().month().toString(),r.amount().kind().name(),r.amount().coverage().name(),r.amount().reason().name(),r.amount().sourceVersion(),
             r.movement().kind().name(),Objects.toString(r.movement().places(),null),Objects.toString(r.movement().previousRank(),null),
             Objects.toString(r.movement().baselineAt(),null),r.movement().baselineVersion(),r.movement().reason().name());
-        if (r.agentAccount() != null) Collections.addAll(parts, "agentAccount", r.agentAccount());
     }
     private static String viewVersion(Context c,String sourceVersion,Coverage candidateCoverage,List<Row> rows,Map<Long,Instant> births) {
         Set<Long> ids=new HashSet<>();rows.forEach(r -> ids.add(r.agentId()));

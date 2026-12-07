@@ -1,5 +1,7 @@
 package ffdd.opsconsole.content.application;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -9,6 +11,7 @@ import ffdd.opsconsole.shared.exception.BizException;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -18,20 +21,28 @@ import org.springframework.stereotype.Service;
 @Service
 public class SupportLeaderboardCache {
     static final String KEY="uvel:support:leaderboard:v1:snapshot", LOCK="uvel:support:leaderboard:v1:lock";
+    private static final String ACCOUNTS_KEY="uvel:support:leaderboard:v1:sample-accounts";
     static final Duration LEASE=Duration.ofMinutes(10);
     static final DefaultRedisScript<Long> PUBLISH=new DefaultRedisScript<>("""
         if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+        if KEYS[3] then redis.call('SET', KEYS[3], ARGV[3]) end
         redis.call('SET', KEYS[2], ARGV[2])
         return 1
         """,Long.class);
     private final StringRedisTemplate redis;
+    @Value("${nexion.support.performance.leaderboard-agent-account-enabled:false}")
+    private boolean agentAccountEnabled;
     private final ObjectMapper json=new ObjectMapper().registerModule(new JavaTimeModule())
         .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final AtomicReference<Decoded> decoded=new AtomicReference<>();
-    private record Decoded(String payload,Generation generation) { }
+    private record Decoded(String payload,String accounts,Generation generation) { }
     public record Entry(Publication publication,boolean refreshFailed) { }
-    public record Generation(Map<String,Entry> entries) {
-        public Generation { entries=Map.copyOf(entries); }
+    public record Generation(Map<String,Entry> entries,@JsonIgnore Map<String,Map<Long,String>> sampleAccounts) {
+        public Generation(Map<String,Entry> entries) { this(entries,Map.of()); }
+        public Generation {
+            entries=Map.copyOf(entries);
+            sampleAccounts=sampleAccounts==null?Map.of():Map.copyOf(sampleAccounts);
+        }
         public List<YearMonth> months(Context selected) {
             var months=new TreeSet<YearMonth>();
             for(Entry entry:entries.values()) {Context c=entry.publication().snapshot().context();
@@ -42,11 +53,20 @@ public class SupportLeaderboardCache {
         }
     }
     public SupportLeaderboardCache(StringRedisTemplate redis){this.redis=redis;}
+    boolean agentAccountEnabled(){return agentAccountEnabled;}
     public Generation current() {
-        final String payload;
-        try {payload=redis.opsForValue().get(KEY);}catch(DataAccessException ex){throw unavailable();}
+        String payload, accounts=null;
+        try {
+            if(agentAccountEnabled) {
+                var values=redis.opsForValue().multiGet(List.of(KEY,ACCOUNTS_KEY));
+                if(values==null)throw unavailable();
+                payload=values.get(0);accounts=values.get(1);
+            } else payload=redis.opsForValue().get(KEY);
+        }catch(DataAccessException ex){throw unavailable();}
         if(payload==null)throw new BizException(503,"SUPPORT_LEADERBOARD_CACHE_NOT_READY");
-        Decoded previous=decoded.get();if(previous!=null && previous.payload().equals(payload))return previous.generation();
+        Decoded previous=decoded.get();
+        if(previous!=null && previous.payload().equals(payload) && Objects.equals(previous.accounts(),accounts))
+            return previous.generation();
         try {
             Generation generation=json.readValue(payload,Generation.class);
             for(var entry:generation.entries().entrySet()) {
@@ -64,8 +84,9 @@ public class SupportLeaderboardCache {
                 (a,b)->Comparator.comparing((Entry e)->e.publication().snapshot().context().evaluatedAt())
                     .thenComparing(e->e.publication().publishedAt()).thenComparingLong(e->e.publication().publicationId())
                     .compare(a,b)>=0?a:b));
-            generation=new Generation(current);
-            decoded.set(new Decoded(payload,generation));return generation;
+            // Keep the original legacy generation readable by a rolled-back backend.
+            generation=new Generation(current,accounts==null?Map.of():json.readValue(accounts,new TypeReference<>(){}));
+            decoded.set(new Decoded(payload,accounts,generation));return generation;
         }catch(java.io.IOException | IllegalArgumentException | NullPointerException ex){throw new BizException(503,"SUPPORT_LEADERBOARD_CACHE_INVALID");}
     }
     public String tryLock() {
@@ -85,9 +106,12 @@ public class SupportLeaderboardCache {
     public boolean publish(String token,Generation generation,Runnable beforeWrite) {
         try {
             String payload=json.writeValueAsString(generation);
+            String accounts=agentAccountEnabled?json.writeValueAsString(generation.sampleAccounts()):null;
             beforeWrite.run();
-            boolean published=Long.valueOf(1).equals(redis.execute(PUBLISH,List.of(LOCK,KEY),token,payload));
-            if(published)decoded.set(new Decoded(payload,generation));return published;
+            boolean published=Long.valueOf(1).equals(accounts==null
+                    ? redis.execute(PUBLISH,List.of(LOCK,KEY),token,payload)
+                    : redis.execute(PUBLISH,List.of(LOCK,KEY,ACCOUNTS_KEY),token,payload,accounts));
+            if(published)decoded.set(new Decoded(payload,accounts,generation));return published;
         }catch(java.io.IOException ex){throw new IllegalArgumentException("Invalid cache generation",ex);}
         catch(DataAccessException ex){throw unavailable();}
     }

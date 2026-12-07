@@ -125,8 +125,7 @@ public class SupportLeaderboardPublicationService {
                 || !SupportLeaderboard.validVersion(snapshot.viewVersion()) || snapshot.comparisonKey() == null
                 || snapshot.comparisonKey().length() != 64) throw unavailable();
         List<Candidate> candidates = snapshot.rows().stream().map(r -> new Candidate(r.agentId(),r.name(),r.avatarUrl(),
-            r.groupName(),r.qualification(),r.firstPayment(),r.customers(),r.amount(),snapshot.qualificationBirths().get(r.agentId()),
-            r.agentAccount())).toList();
+            r.groupName(),r.qualification(),r.firstPayment(),r.customers(),r.amount(),snapshot.qualificationBirths().get(r.agentId()))).toList();
         Snapshot base = SupportLeaderboard.calculate(snapshot.context(),snapshot.sourceVersion(),snapshot.candidateCoverage(),candidates);
         if (snapshot.state() != base.state() || !snapshot.comparisonKey().equals(base.comparisonKey())
                 || !snapshot.qualificationBirths().equals(base.qualificationBirths()) || snapshot.rows().size() != base.rows().size()) throw unavailable();

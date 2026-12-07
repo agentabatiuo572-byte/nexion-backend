@@ -14,7 +14,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -31,8 +30,6 @@ public class SupportLeaderboardService {
     private final SupportAdminAvatarService avatars;
     private final Clock clock;
     private final SupportPerformanceReadService performance;
-    @Value("${nexion.support.performance.leaderboard-agent-account-enabled:false}")
-    private boolean agentAccountEnabled;
 
     public SupportLeaderboardService(SupportOwnershipService ownership,SupportLeaderboardAuthorizationMapper authorization,
         SupportLeaderboardCache cache,SupportAdminAvatarService avatars,Clock clock) {
@@ -65,7 +62,7 @@ public class SupportLeaderboardService {
         var normalized = query.normalize(now, Set.of(requested), Set.of("USDT"), "USDT", access.scopes());
         var groups = normalized.groupId() == null ? access.scopes().get(normalized.scope()) : Set.of(normalized.groupId());
         var body = performance.leaderboard(normalized, agentId, access.actor(), groups, scopeOptions(access),
-                access.superAdmin(), agentAccountEnabled);
+                access.superAdmin(), cache.agentAccountEnabled());
         reauthorize(access);
         return body;
     }
@@ -117,14 +114,14 @@ public class SupportLeaderboardService {
             Resolved r=resolve(raw,initial); Snapshot snapshot=r.publication().snapshot();
             reauthorize(initial);
             Map<String,Object> body=metadata(r,initial);
-            if(agent!=null) body.put("row",row(SupportLeaderboard.publicSummary(snapshot,agent,r.query().expectedVersion()),r.query(),snapshot.viewVersion(),initial.actor()));
+            if(agent!=null) body.put("row",row(SupportLeaderboard.publicSummary(snapshot,agent,r.query().expectedVersion()),r,initial.actor()));
             else {
                 Page p=SupportLeaderboard.page(snapshot,r.query().keyword(),r.query().pageNum(),r.query().pageSize(),r.query().expectedVersion(),initial.actor());
                 Podium podium=SupportLeaderboard.podium(snapshot);
                 body.putAll(map("total",p.total(),"ranked",p.ranked(),"unranked",p.unranked(),"matched",p.matched(),
-                    "pageNum",p.pageNum(),"pageSize",p.pageSize(),"rows",p.rows().stream().map(x->row(x,r.query(),p.viewVersion(),initial.actor())).toList(),
-                    "podium",map("total",podium.total(),"rows",podium.rows().stream().map(x->row(x,r.query(),p.viewVersion(),initial.actor())).toList()),
-                    "self",map("row",p.self().row()==null?null:row(p.self().row(),r.query(),p.viewVersion(),initial.actor()),
+                    "pageNum",p.pageNum(),"pageSize",p.pageSize(),"rows",p.rows().stream().map(x->row(x,r,initial.actor())).toList(),
+                    "podium",map("total",podium.total(),"rows",podium.rows().stream().map(x->row(x,r,initial.actor())).toList()),
+                    "self",map("row",p.self().row()==null?null:row(p.self().row(),r,initial.actor()),
                         "gap",p.self().gap()==null?null:p.self().gap().toPlainString(),"reason",p.self().reason().name(),"pageNum",p.self().pageNum())));
             }
             reauthorize(initial); return body;
@@ -132,7 +129,8 @@ public class SupportLeaderboardService {
         catch(BizException ex){reauthorize(initial);throw ex;}
         catch(IllegalArgumentException | IllegalStateException | NullPointerException ex){reauthorize(initial);throw unavailable();}
     }
-    private record Resolved(Normalized query,Publication publication,List<YearMonth> months,Instant now,int interval,boolean refreshFailed) { }
+    private record Resolved(Normalized query,Publication publication,List<YearMonth> months,Instant now,int interval,
+        boolean refreshFailed,Map<Long,String> agentAccounts) { }
     private Resolved resolve(Map<String,List<String>> raw,Authorization access) {
         SupportLeaderboardQuery query=SupportLeaderboardQuery.fromParameters(raw);
         Instant now=clock.instant();
@@ -158,7 +156,8 @@ public class SupportLeaderboardService {
         if((selected.referenceMonth().equals(currentMonth) || selected.businessPeriod().from().equals(SupportLeaderboardPolicy.PRODUCTION_START))
                 && !selected.businessPeriod().equals(published.businessPeriod()))
             throw new BizException(503,"SUPPORT_LEADERBOARD_CACHE_NOT_READY");
-        return new Resolved(preliminary,publication,months,now,SupportLeaderboardPolicy.REFRESH_MINUTES,entry.refreshFailed());
+        var agentAccounts=generation.sampleAccounts().getOrDefault(published.evaluatedAt().toString(),Map.of());
+        return new Resolved(preliminary,publication,months,now,SupportLeaderboardPolicy.REFRESH_MINUTES,entry.refreshFailed(),agentAccounts);
     }
     private static Context context(Normalized q,Authorization a,Instant now) {
         Set<Long> groups=q.groupId()==null?a.scopes().get(q.scope()):Set.of(q.groupId());
@@ -209,15 +208,18 @@ public class SupportLeaderboardService {
         if(a.scopes().containsKey(Scope.managedGroups))options.add(map("scope","managedGroups","groups",a.managed().stream().map(g->map("id",g.id().toString(),"name",g.name())).toList()));
         return options;
     }
-    private Map<String,Object> row(Row r,Normalized q,String version,long actor) {
+    private Map<String,Object> row(Row r,Resolved resolved,long actor) {
         Movement m=r.movement();
+        Normalized q=resolved.query();
+        String version=resolved.publication().snapshot().viewVersion();
         var result = map("agentId",Long.toString(r.agentId()),"name",r.name(),"avatarUrl",r.avatarUrl()==null?null:avatarUrl(r.agentId(),q,version),
             "groupName",r.groupName(),"qualification",r.qualification().name(),"rank",r.rank(),"isTied",r.isTied(),"rankMetricCoverage",r.rankMetricCoverage().name(),
             "firstPayment",count(r.firstPayment()),"customers",count(r.customers()),"amount",map("value",r.amount().value()==null?null:r.amount().value().toPlainString(),
                 "currency",ffdd.opsconsole.common.domain.LegacyUvtProof.currency(r.amount().currency()),"month",r.amount().month().toString(),"kind",r.amount().kind().name(),"coverage",r.amount().coverage().name(),"reason",r.amount().reason().name()),
             "movement",map("kind",m.kind().name(),"places",m.places(),"previousRank",m.previousRank(),"baselineAt",m.baselineAt()==null?null:m.baselineAt().toString(),
                 "baselineVersion",m.baselineVersion(),"reason",m.reason().name()),"canViewCustomers",ownership.canReadAgent(actor,r.agentId()));
-        if (agentAccountEnabled && r.agentAccount() != null) result.put("agentAccount", r.agentAccount());
+        var agentAccount=resolved.agentAccounts().get(r.agentId());
+        if (agentAccount!=null) result.put("agentAccount",agentAccount);
         return result;
     }
     private static Map<String,Object> count(Count c){return map("value",c.value(),"coverage",c.coverage().name(),"reason",c.reason().name());}
