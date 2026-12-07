@@ -25,7 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class RobotTeamReadService {
     private static final int PAGE_SIZE = 500;
     private static final ZoneId PROOF_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
-    private static final String ACTIVE_TREE = """
+    static final String ACTIVE_TREE = """
             WITH RECURSIVE members AS (
                 SELECT id,1 AS depth,f3_leg AS leg FROM nx_robot_account WHERE sponsor_id=? AND enabled=1
                 UNION ALL
@@ -36,6 +36,7 @@ public class RobotTeamReadService {
     private final JdbcTemplate db;
     private final Clock clock;
     private final RobotOrderService orders;
+    private final RobotDeviceService devices;
     private final RobotRankService ranks;
     private final AppTeamQuotaService publishedQuota;
 
@@ -89,9 +90,7 @@ public class RobotTeamReadService {
                 """, (rs, index) -> new ProofAccount(rs.getObject("registered_at", LocalDateTime.class), rs.getString("invite_code")), userId);
         long members = db.queryForObject(ACTIVE_TREE + "SELECT COUNT(*) FROM members", Long.class, userId);
         long invited = db.queryForObject("SELECT COUNT(*) FROM nx_robot_account WHERE sponsor_id=? AND enabled=1", Long.class, userId);
-        long online = db.queryForObject("""
-                SELECT COUNT(*) FROM nx_robot_device WHERE user_id=? AND slot_state='ACTIVE'
-                """, Long.class, userId);
+        long online = devices.slotUsage(userId).active();
         var earned = db.queryForObject("""
                 SELECT COALESCE(SUM(amount),0) FROM nx_robot_wallet_entry
                 WHERE user_id=? AND asset='USDT' AND amount>0

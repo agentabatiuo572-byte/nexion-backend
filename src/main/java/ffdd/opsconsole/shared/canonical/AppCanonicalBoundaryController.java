@@ -1,8 +1,6 @@
 package ffdd.opsconsole.shared.canonical;
 
 import ffdd.opsconsole.auth.application.RobotAppSessionService;
-
-import ffdd.opsconsole.auth.application.RobotAppSessionService;
 import ffdd.opsconsole.user.application.RobotOrderService;
 import ffdd.opsconsole.user.application.RobotDeviceService;
 import ffdd.opsconsole.user.application.RobotTrialService;

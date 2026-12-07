@@ -426,16 +426,21 @@ public class RobotOrderService {
                 Integer.class, userId);
         int rank = db.queryForObject("SELECT CAST(SUBSTRING(rank_code,2) AS UNSIGNED) FROM nx_robot_account WHERE id=?",
                 Integer.class, userId);
-        var points = db.queryForMap("""
-                SELECT COALESCE(SUM(v.compute_points),0) AS total_points,
-                    COALESCE(SUM(CASE WHEN o.purchase_day>=DATE(?) AND o.purchase_day<DATE(?) THEN v.compute_points END),0) AS month_points
+        var allPoints = db.queryForObject("""
+                SELECT COALESCE(SUM(v.compute_points),0)
                 FROM nx_robot_sale_volume v
                 JOIN nx_robot_sale_upline u ON u.order_no=v.order_no AND u.layer_no<=7
                 JOIN nx_robot_order o ON o.order_no=v.order_no AND o.status='PAID'
                 WHERE u.beneficiary_id=?
-                """, month.fromOrderStorage(), month.untilOrderStorage(), userId);
-        return new EligibilityFacts(rank, directs, new BigDecimal(points.get("total_points").toString()),
-                new BigDecimal(points.get("month_points").toString()), utc);
+                """, BigDecimal.class, userId);
+        var monthlyPoints = db.queryForObject(RobotTeamReadService.ACTIVE_TREE + """
+                SELECT COALESCE(SUM(v.compute_points),0)
+                FROM members m JOIN nx_robot_order o ON o.user_id=m.id AND o.status='PAID'
+                JOIN nx_robot_purchase p ON p.order_no=o.order_no AND p.refunded_at IS NULL
+                JOIN nx_robot_sale_volume v ON v.order_no=o.order_no
+                WHERE p.paid_at>=? AND p.paid_at<?
+                """, BigDecimal.class, userId, month.fromOrderStorage(), month.untilOrderStorage());
+        return new EligibilityFacts(rank, directs, allPoints, monthlyPoints, utc);
     }
 
     private Product product(Long id, String sku, boolean lock) {

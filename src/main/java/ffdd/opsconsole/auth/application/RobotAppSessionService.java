@@ -193,6 +193,10 @@ public class RobotAppSessionService {
             db.update("UPDATE nx_robot_session SET revoked=1 WHERE user_id=? AND revoked=0", account.id());
         } else {
             db.update("UPDATE nx_robot_session SET revoked=1 WHERE user_id=? AND revoked=0 AND surface='APP'", account.id());
+            db.update("""
+                    UPDATE nx_robot_device SET slot_state='INVENTORY'
+                    WHERE user_id=? AND phone_device=1 AND slot_state='ACTIVE'
+                    """, account.id());
         }
         String refresh = refreshSecret();
         db.update("""
