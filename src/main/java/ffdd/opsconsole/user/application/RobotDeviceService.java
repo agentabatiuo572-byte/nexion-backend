@@ -119,6 +119,7 @@ public class RobotDeviceService {
                             "capacitySubsidyRemainingDays", 0, "capacitySubsidyEndsAt", null,
                             "actualPaidUsdt", rs.getBigDecimal(9), "cumulativeOutputUsdt", rs.getBigDecimal("cumulative"));
                 }, today(), today(), userId, profile.app());
+        SlotUsage slots = slotUsage(userId);
         var active = devices.stream().filter(device -> "ACTIVE".equals(device.get("status"))).toList();
         // The App installs the device lifecycle from this schedule, so robots get the same E3 config as real users.
         var schedule = new LinkedHashMap<String, String>();
@@ -128,7 +129,8 @@ public class RobotDeviceService {
                 "realizedTodayUsdt", sum(devices, "todayEarningsUsdt"), "realizedTodayNex", sum(devices, "todayEarningsNex"),
                 "walletUsdt", profile.usdt(), "walletNex", profile.uvt(), "serverNow", clock.millis(),
                 "userJoinedAt", profile.joined().atZone(clock.getZone()).toInstant().toEpochMilli(), "timezone", clock.getZone().getId(),
-                "slotCap", ACTIVE_SLOTS, "slotsUsed", active.size(), "reservedSlotCount", 0, "trialSlotCount", 0, "capacitySchedule", schedule,
+                "slotCap", ACTIVE_SLOTS, "slotsUsed", slots.used(), "reservedSlotCount", slots.reservedOrders(),
+                "trialSlotCount", slots.trials(), "capacitySchedule", schedule,
                 "source", "nx_user_device + nx_compute_receipt + nx_compute_e3_config", "sourceEnvironment", "PRODUCTION",
                 "runId", "", "serverCanonical", true,
                 // Robots see their devices but cannot operate them in the App (PRD 第 5 节「设备操作」).
@@ -389,10 +391,22 @@ public class RobotDeviceService {
     }
 
     long usedSlots(long userId) {
+        return slotUsage(userId).used();
+    }
+
+    SlotUsage slotUsage(long userId) {
         return db.queryForObject("""
-                SELECT (SELECT COUNT(*) FROM nx_robot_device WHERE user_id=? AND slot_state='ACTIVE')
-                    + (SELECT COUNT(*) FROM nx_robot_trial WHERE user_id=? AND status='ACTIVE' AND expires_at>?)
-                """, Long.class, userId, userId, LocalDateTime.now(clock));
+                SELECT (SELECT COUNT(*) FROM nx_robot_device WHERE user_id=? AND slot_state='ACTIVE'),
+                       EXISTS(SELECT 1 FROM nx_robot_trial WHERE user_id=? AND status='ACTIVE'
+                              AND TIMESTAMPADD(DAY,grace_days,expires_at)>?)
+                """, (rs, i) -> new SlotUsage(rs.getLong(1), rs.getInt(2)),
+                userId, userId, LocalDateTime.now(clock));
+    }
+
+    record SlotUsage(long active, int trials) {
+        // A robot order reserves nothing before payment. Balance payment delivers in the same transaction.
+        int reservedOrders() { return 0; }
+        long used() { return active + trials; }
     }
 
     private void requireAccount(long userId) {

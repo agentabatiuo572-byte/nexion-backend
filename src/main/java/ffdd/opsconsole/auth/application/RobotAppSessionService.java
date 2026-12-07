@@ -124,7 +124,14 @@ public class RobotAppSessionService {
                 "/api/trial/state", "/api/trial/purchase-options", "/api/trial/eligibility",
                 "/api/app/team/ambassador-applications", "/api/app/team/ambassador-applications/policy",
                 "/api/app/team/ambassador-applications/latest",
+                "/api/app/home/overview", "/api/product/phase", "/api/earnings/release-status",
+                "/api/tasks/assignments", "/api/tasks/v2/assignments", "/api/tasks/receipts",
+                "/api/tasks/v2/settlements", "/api/app/network/device-rank", "/api/app/team/network",
+                "/api/app/team/insights/commissions", "/api/app/team/insights/unilevel",
+                "/api/app/team/insights/leaderboard", "/api/app/team/insights/direct-referral",
+                "/api/app/team/quota", "/api/app/proof",
                 "/api/payout-addresses").contains(path))
+                || ("GET".equals(method) && path.matches("/api/tasks/(?:receipts|v2/settlements)/[^/]+"))
                 || ("GET".equals(method) && path.matches("/api/promotions/[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:/banner/[1-9][0-9]*)?"))
                 || ("GET".equals(method) && path.matches("/api/promotion-rewards/[A-Za-z0-9][A-Za-z0-9._-]{0,63}"))
                 || ("GET".equals(method) && path.matches("/api/app/profile/avatar/image/[1-9][0-9]{0,18}/[a-f0-9]{64}"))

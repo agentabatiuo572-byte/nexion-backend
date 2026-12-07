@@ -419,7 +419,7 @@ public class RobotOrderService {
         }
     }
 
-    private EligibilityFacts eligibilityFacts(long userId) {
+    EligibilityFacts eligibilityFacts(long userId) {
         var utc = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
         var month = HardwareQuotaPeriod.atUtc(utc);
         int directs = db.queryForObject("SELECT COUNT(*) FROM nx_robot_account WHERE sponsor_id=? AND enabled=1",
@@ -653,5 +653,5 @@ public class RobotOrderService {
     }
 
     private record Product(long id, String sku, String name, BigDecimal price, String inventory, int stock) {}
-    private record EligibilityFacts(int rank, int directs, BigDecimal allPoints, BigDecimal monthlyPoints, LocalDateTime utc) {}
+    record EligibilityFacts(int rank, int directs, BigDecimal allPoints, BigDecimal monthlyPoints, LocalDateTime utc) {}
 }

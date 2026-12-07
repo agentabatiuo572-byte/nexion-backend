@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
@@ -38,9 +39,28 @@ public class AppTeamQuotaService {
         if ("SANDBOX".equals(scope.sourceEnvironment())) {
             return ApiResult.fail(503, "TEAM_QUOTA_RUN_SCOPE_UNAVAILABLE");
         }
+        return buildSnapshot(scope, () -> productCatalog.catalog(userId), () -> {
+            VRankEvaluationSnapshot facts = performanceRepository.computeSnapshot(userId);
+            Map<String, Object> factMap = new LinkedHashMap<>();
+            factMap.put("rank", rank(scope.vRank()));
+            factMap.put("directRefs", Math.max(0, facts.directRefs()));
+            factMap.put("directInvites", Math.max(0, mapper.directInvites(userId)));
+            factMap.put("activeDirect", Math.max(0, mapper.activeDirect(userId)));
+            factMap.put("teamComputePoints", nonNegative(mapper.monthlyTeamComputePoints(userId)));
+            return factMap;
+        });
+    }
+
+    public ApiResult<Map<String, Object>> robotSnapshot(String language, Map<String, Object> robotFacts) {
+        return buildSnapshot(new Scope("PRODUCTION", "", null),
+                () -> productCatalog.publishedRobotCatalog(language), () -> robotFacts);
+    }
+
+    private ApiResult<Map<String, Object>> buildSnapshot(Scope scope,
+            Supplier<ApiResult<Map<String, Object>>> catalog, Supplier<Map<String, Object>> facts) {
         List<AppTeamQuotaMapper.QuotaRow> rows = mapper.quotaRows();
         if (rows == null || rows.isEmpty()) return ApiResult.fail(503, "TEAM_QUOTA_NOT_READY");
-        ApiResult<Map<String, Object>> catalogResult = productCatalog.catalog(userId);
+        ApiResult<Map<String, Object>> catalogResult = catalog.get();
         if (catalogResult == null || catalogResult.getCode() != 0 || catalogResult.getData() == null) {
             return ApiResult.fail(503, "TEAM_QUOTA_CATALOG_NOT_READY");
         }
@@ -58,13 +78,7 @@ public class AppTeamQuotaService {
             source.forEach((key, item) -> value.put(String.valueOf(key), item));
             productsById.put(String.valueOf(source.get("id")), value);
         }
-        VRankEvaluationSnapshot facts = performanceRepository.computeSnapshot(userId);
-        Map<String, Object> factMap = new LinkedHashMap<>();
-        factMap.put("rank", rank(scope.vRank()));
-        factMap.put("directRefs", Math.max(0, facts.directRefs()));
-        factMap.put("directInvites", Math.max(0, mapper.directInvites(userId)));
-        factMap.put("activeDirect", Math.max(0, mapper.activeDirect(userId)));
-        factMap.put("teamComputePoints", nonNegative(mapper.monthlyTeamComputePoints(userId)));
+        Map<String, Object> factMap = facts.get();
         List<Map<String, Object>> tiers = new ArrayList<>();
         for (AppTeamQuotaMapper.QuotaRow row : rows) {
             Map<String, Object> product = productsById.get(row.productNo());

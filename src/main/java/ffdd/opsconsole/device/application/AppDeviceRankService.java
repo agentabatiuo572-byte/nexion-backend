@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -44,6 +45,14 @@ public class AppDeviceRankService {
         Integer sandbox = mapper.userSandbox(userId);
         if (sandbox == null || sandbox != ("SANDBOX".equals(scope.sourceEnvironment()) ? 1 : 0))
             throw new BizException(403, "DEVICE_RANK_USER_SCOPE_REQUIRED");
+        return snapshot(scope, () -> mapper.currentPhone(userId, scope.sourceEnvironment(), scope.runId()));
+    }
+
+    public ApiResult<Map<String, Object>> unrankedSnapshot() {
+        return snapshot(configs.scope(), () -> null);
+    }
+
+    private ApiResult<Map<String, Object>> snapshot(Scope scope, Supplier<AppDeviceRankMapper.Phone> currentPhone) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("source", "SIMULATED_DEVICE_DISTRIBUTION");
         result.put("sourceEnvironment", scope.sourceEnvironment());
@@ -61,7 +70,7 @@ public class AppDeviceRankService {
             result.put("modelVersion", model.version());
             result.put("generatedAt", model.generatedAt());
             if (!model.enabled()) { result.put("state", "disabled"); return ApiResult.ok(result); }
-            AppDeviceRankMapper.Phone phone = mapper.currentPhone(userId, scope.sourceEnvironment(), scope.runId());
+            AppDeviceRankMapper.Phone phone = currentPhone.get();
             if (phone == null || phone.deviceTops() == null || phone.deviceTops().signum() <= 0) {
                 result.put("state", "unranked");
                 return ApiResult.ok(result);

@@ -38,6 +38,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -199,6 +201,37 @@ public class AppHomeOverviewService {
         }
     }
 
+    /** Completes a robot-owned projection with the same published Home data as other accounts. */
+    public ApiResult<Map<String, Object>> withPublishedOverview(Map<String, Object> result, OwnedDeviceRow device,
+                                                               Predicate<String> purchaseEligible) {
+        try {
+            List<MarketProductRow> products = safe(mapper.marketProducts());
+            List<MarketTaskRow> tasks = safe(mapper.marketTasks());
+            List<String> skuCodes = new ArrayList<>();
+            for (MarketProductRow product : products) {
+                if (product != null) skuCodes.add(product.productNo());
+            }
+            if (device != null) skuCodes.add(device.productCode());
+            Map<String, String> images = productImages == null ? Map.of() : productImages.urls(skuCodes);
+            HomeSharedSnapshotCache.Snapshot snapshot = sharedSnapshotCache.current();
+            List<TaskPriceHistoryRow> history = snapshot != null && snapshot.validUntil() > clock.millis()
+                    ? snapshot.marketTaskPriceHistory() : mapper.marketTaskPriceHistory();
+            AppHomeOverviewMapper.OnGridSummary grid = mapper.onGrid("PRODUCTION", false);
+            result.put("marketBoard", marketBoard(tasks, safe(history), products, images));
+            result.put("doTheMath", doTheMath(device == null ? null : new OwnedBase(device, null, null), products,
+                    images, candidates -> candidates.stream().filter(row -> purchaseEligible.test(row.productNo()))
+                            .findFirst().orElse(null)));
+            result.put("weeklyPromo", promo());
+            result.put("onGrid", linked("clients", clients(mapper.onGridClients(false)),
+                    "activeDevices", mapper.globalActiveDevices(false), "activeJobs", publicStatsService.currentActiveJobsDisplay(),
+                    "perSecUsdt", fact(grid == null ? null : grid.perSecUsdt(), grid == null ? null : grid.activeJobs())));
+            result.put("source", PRODUCTION_SOURCE);
+            return ApiResult.ok(result);
+        } catch (DataAccessException ex) {
+            return ApiResult.fail(503, "APP_HOME_OVERVIEW_UNAVAILABLE");
+        }
+    }
+
     private ApiResult<Map<String, Object>> sandboxOverview(Long userId, String runId, LocalDateTime now,
                                                            LocalDateTime dayStart, LocalDateTime weekStart,
                                                            LocalDateTime monthStart) {
@@ -328,6 +361,11 @@ public class AppHomeOverviewService {
 
     private Map<String, Object> doTheMath(Long userId, OwnedBase owned, List<MarketProductRow> products,
                                          Map<String, String> images) {
+        return doTheMath(owned, products, images, candidates -> immediatelyPurchasable(userId, candidates));
+    }
+
+    private Map<String, Object> doTheMath(OwnedBase owned, List<MarketProductRow> products, Map<String, String> images,
+                                         Function<List<MarketProductRow>, MarketProductRow> eligibleTarget) {
         OwnedDeviceRow base = owned == null ? null : owned.row();
         if (base == null || base.dailyUsdt() == null || base.dailyUsdt().signum() <= 0) return null;
         String baseKind = ProductSeries.kind(base.seriesCode(), base.deviceType());
@@ -352,7 +390,7 @@ public class AppHomeOverviewService {
                         .thenComparing(MarketProductRow::productNo))
                 .toList();
         if (candidates.isEmpty()) return null;
-        MarketProductRow target = immediatelyPurchasable(userId, candidates);
+        MarketProductRow target = eligibleTarget.apply(candidates);
         if (target == null) return null;
         String targetKind = deviceKind(target);
         long multiplier = target.dailyUsdt().divide(base.dailyUsdt(), 0, RoundingMode.HALF_UP).longValue();
