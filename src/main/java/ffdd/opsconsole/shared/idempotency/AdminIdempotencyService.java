@@ -68,6 +68,12 @@ public class AdminIdempotencyService {
                 AdminCommandOrigin.current(scope, readAuthority, target));
     }
 
+    public <T> T executeBoundIndependent(String scope, String key, String requestHash, Class<T> responseType,
+                                         String readAuthority, String target, Supplier<T> action) {
+        return execute(scope, key, requestHash, responseType, action, true, false,
+                AdminCommandOrigin.current(scope, readAuthority, target), true);
+    }
+
     public <T> T executeBoundTargets(String scope, String key, String requestHash, Class<T> responseType,
                                      String readAuthority, java.util.List<AdminCommandOrigin.Target> targets,
                                      Supplier<T> action) {

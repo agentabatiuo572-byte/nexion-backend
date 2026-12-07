@@ -23,6 +23,7 @@ import ffdd.opsconsole.user.application.RobotPayoutService;
 import ffdd.opsconsole.user.application.RobotDeviceService;
 import ffdd.opsconsole.user.application.RobotOrderService;
 import ffdd.opsconsole.user.application.RobotRankService;
+import jakarta.servlet.http.HttpServletResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.util.HexFormat;
@@ -207,15 +208,17 @@ public class RobotAccountController {
     @PatchMapping("/devices/{deviceId}/daily-earning")
     @PreAuthorize(WRITE)
     public ApiResult<?> daily(@PathVariable long deviceId, @RequestHeader(KEY) String key,
-                              @RequestBody RobotDeviceService.DailyEarning request) {
-        return command("DEVICE_DAILY_EARNING", deviceId, key, request, () -> devices.dailyEarning(deviceId, request, key));
+                              @RequestBody RobotDeviceService.DailyEarning request, HttpServletResponse response) {
+        return earningsCommand("DEVICE_DAILY_EARNING", deviceId, key, request, response,
+                () -> devices.dailyEarning(deviceId, request, key));
     }
 
     @PostMapping("/{userId}/earnings/backfill")
     @PreAuthorize(WRITE)
     public ApiResult<?> backfill(@PathVariable long userId, @RequestHeader(KEY) String key,
-                                 @RequestBody RobotDeviceService.Backfill request) {
-        return command("EARNINGS_BACKFILL", userId, key, request, () -> devices.backfill(userId, request, key));
+                                 @RequestBody RobotDeviceService.Backfill request, HttpServletResponse response) {
+        return earningsCommand("EARNINGS_BACKFILL", userId, key, request, response,
+                () -> devices.backfill(userId, request, key));
     }
 
     @PostMapping
@@ -406,6 +409,15 @@ public class RobotAccountController {
         if (result.getCode() >= 400 && result.getCode() < 500) {
             throw new BizException(result.getCode(), result.getMessage());
         }
+        return result;
+    }
+
+    private ApiResult<?> earningsCommand(String operation, long target, String key, Object content,
+                                          HttpServletResponse response, Supplier<ApiResult<?>> action) {
+        String scope = "C7_ROBOT_" + operation + ":" + target;
+        ApiResult<?> result = idempotency.executeBoundIndependent(scope, key, fingerprint(scope, content),
+                ApiResult.class, "user_c7_read", Long.toString(target), action::get);
+        if (result.getCode() >= 400) response.setStatus(result.getCode());
         return result;
     }
 

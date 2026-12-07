@@ -60,7 +60,7 @@ public class RobotSalesService {
                 FROM nx_robot_order o JOIN nx_product p ON p.product_no=o.sku_id AND p.is_deleted=0 WHERE o.order_no=?
                 """, amount, openDay("BINARY", businessDay), openDay("LEADERSHIP", businessDay), order);
         LocalDateTime unlock = sourceTime.plusDays(commissions.robotCoolingDays());
-        var split = firstSeven.isEmpty() || !referral.sevenLayerActive(sourceTime) ? null : referral.atForShare(sourceTime);
+        var split = firstSeven.isEmpty() || !referral.sevenLayerActive(sourceTime) ? null : referral.at(sourceTime);
         for (var ancestor : chain) {
             var layer = plan.available() && ancestor.depth() <= 7 ? plan.layers().get(ancestor.depth() - 1) : null;
             BigDecimal usdt = layer == null ? BigDecimal.ZERO : layer.budgetUsdt();

@@ -676,7 +676,7 @@ public class RobotAccountService {
         };
         if (category != null) {
             if (!"REWARD".equals(category)) throw new BizException(400, "WALLET_BILLS_FILTER_INVALID");
-            filter += " AND category IN ('earnings','commission','promotion')";
+            filter += " AND category IN ('earnings','commission','promotion','binary')";
         }
         long total = db.queryForObject("SELECT COUNT(*) FROM nx_robot_wallet_entry" + filter, Long.class, values.toArray());
         if (cursor != null && !"start".equals(cursor)) {
@@ -709,11 +709,11 @@ public class RobotAccountService {
         var today = calendar.dateAt(at);
         var month = YearMonth.from(today);
         var summary = db.queryForMap("""
-                SELECT COALESCE(SUM(CASE WHEN category IN ('earnings','commission') AND asset='USDT' THEN amount END),0) usd,
+                SELECT COALESCE(SUM(CASE WHEN category IN ('earnings','commission','binary') AND asset='USDT' THEN amount END),0) usd,
                     COALESCE(SUM(CASE WHEN category IN ('earnings','commission') AND asset='UVT' THEN amount END),0) uvt,
                     COALESCE(SUM(CASE WHEN category IN ('earnings','commission') AND asset='UVT'
                         AND created_at>=? AND created_at<? THEN amount END),0) today_uvt,
-                    MAX(CASE WHEN category IN ('earnings','commission') THEN created_at END) latest,
+                    MAX(CASE WHEN category IN ('earnings','commission','binary') THEN created_at END) latest,
                     COUNT(CASE WHEN created_at>=? AND created_at<? THEN 1 END) month_total
                 FROM nx_robot_wallet_entry WHERE user_id=?
                 """, calendar.storageStart(today), calendar.storageStart(today.plusDays(1)),
@@ -746,6 +746,7 @@ public class RobotAccountService {
             case "withdrawal" -> incoming ? "WITHDRAWAL_REFUND" : "WITHDRAWAL";
             case "earnings" -> "DEVICE_EARNING";
             case "commission" -> "DEVICE_REFERRAL";
+            case "binary" -> "TEAM_COMMISSION";
             case "promotion" -> "PROMOTION_REWARD";
             case "purchase" -> "PRODUCT_PURCHASE";
             case "refund" -> "BALANCE_REFUND";
@@ -755,7 +756,7 @@ public class RobotAccountService {
         String category = switch (rs.getString("category")) {
             case "withdrawal" -> "withdraw";
             case "earnings" -> "earn";
-            case "commission" -> "refer";
+            case "commission", "binary" -> "refer";
             case "promotion" -> "bonus";
             case "purchase" -> "purchase";
             case "refund" -> "refund";
