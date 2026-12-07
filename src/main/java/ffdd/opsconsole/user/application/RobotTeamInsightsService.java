@@ -49,8 +49,8 @@ public class RobotTeamInsightsService {
                    o.order_no order_no,o.amount_usdt order_amount,o.purchase_day event_day,
                    COALESCE(p.paid_at,(SELECT MIN(g.created_at) FROM nx_robot_operation g
                       WHERE o.source='GRANT' AND g.user_id=o.user_id AND g.action='DEVICES_GRANT'
-                        AND JSON_UNQUOTE(JSON_EXTRACT(g.after_value,'$.orderNo'))=o.order_no)) occurred_at,
-                   u.unlock_at unlock_at,u.usdt usdt,u.uvt uvt,NULL device_id,NULL policy_version,NULL price_usdt,
+                        AND JSON_UNQUOTE(JSON_EXTRACT(g.after_value,'$.orderNo'))=o.order_no)) snapshot_at,
+                   p.paid_at display_at,u.unlock_at unlock_at,u.usdt usdt,u.uvt uvt,NULL device_id,NULL policy_version,NULL price_usdt,
                    NULL basis_usdt,NULL released_at,NULL salary_month,NULL salary_rank,
                    COALESCE(cu.remaining,0) recovery_usdt,COALESCE(cv.remaining,0) recovery_uvt
             FROM requested r JOIN nx_robot_sale_upline u ON u.beneficiary_id=r.user_id
@@ -66,7 +66,7 @@ public class RobotTeamInsightsService {
             SELECT CONCAT('RDE-',e.id) id,'direct_device_earning' kind,
                    IF(e.released_at IS NULL,'cooling','unlocked') status,e.layer_no,d.user_id contributor,b.nickname source_name,
                    CONCAT('RE:',e.device_id,':',e.business_day) source_ref,NULL order_no,NULL order_amount,
-                   e.business_day event_day,w.created_at occurred_at,e.release_at unlock_at,e.usdt,e.uvt,
+                   e.business_day event_day,w.created_at snapshot_at,NULL display_at,e.release_at unlock_at,e.usdt,e.uvt,
                    e.device_id,e.policy_version,e.price_usdt,f.usdt+f.uvt*e.price_usdt basis_usdt,e.released_at,
                    NULL salary_month,NULL salary_rank,0 recovery_usdt,0 recovery_uvt
             FROM requested r JOIN nx_robot_earning_referral e ON e.beneficiary_id=r.user_id
@@ -78,15 +78,18 @@ public class RobotTeamInsightsService {
             """;
     private static final String POOLS = """
             SELECT CONCAT('RPOOL-',a.read_id),LOWER(a.kind),IF(a.credited,'unlocked','cooling'),NULL,NULL,'System',
-                   CAST(a.end_day AS CHAR),NULL,NULL,p.settled_on,IF(a.kind='LEADERSHIP',a.unlock_at,NULL),
-                   a.unlock_at,a.payout_usdt,0,
+                   CAST(a.end_day AS CHAR),NULL,NULL,p.settled_on,IF(a.kind='BINARY',w.created_at,a.unlock_at),
+                   IF(a.kind='LEADERSHIP',a.unlock_at,NULL),a.unlock_at,a.payout_usdt,0,
                    NULL,NULL,NULL,NULL,NULL,NULL,NULL,0,0
             FROM requested r JOIN nx_robot_pool_award a ON a.user_id=r.user_id
-            JOIN nx_robot_pool_period p ON p.kind=a.kind AND p.end_day=a.end_day WHERE a.payout_usdt>0
+            JOIN nx_robot_pool_period p ON p.kind=a.kind AND p.end_day=a.end_day
+            LEFT JOIN nx_robot_wallet_entry w ON a.kind='BINARY' AND w.user_id=a.user_id AND w.category='binary'
+                AND w.bill_no=CONCAT('R-F3:',a.end_day,':',a.user_id,':USDT')
+            WHERE a.payout_usdt>0
             """;
     private static final String SALARIES = """
             SELECT CONCAT('RSAL-',s.read_id),'vrank_salary','unlocked',NULL,NULL,'System',s.claim_no,NULL,NULL,
-                   DATE(%s),s.claimed_at,s.claimed_at,s.amount_usdt,0,
+                   DATE(%s),s.claimed_at,s.claimed_at,s.claimed_at,s.amount_usdt,0,
                    NULL,NULL,NULL,NULL,s.claimed_at,s.month_start,s.rank_code,0,0
             FROM requested r JOIN nx_robot_salary_claim s ON s.user_id=r.user_id WHERE s.amount_usdt>0
             """.formatted(BusinessPeriodSql.businessTime(BusinessCalendar.GROWTH_TEAM, "s.claimed_at"));
@@ -96,7 +99,7 @@ public class RobotTeamInsightsService {
                         WHEN COALESCE(cu.remaining,0)>0 OR COALESCE(cv.remaining,0)>0 THEN 'recovery_pending'
                         ELSE 'reversed' END,NULL,
                    o.user_id,b.nickname,w.bill_no,o.order_no,o.amount_usdt,
-                   DATE(%s),w.created_at,w.created_at,IF(w.asset='USDT',w.amount,0),IF(w.asset='UVT',w.amount,0),
+                   DATE(%s),w.created_at,w.created_at,w.created_at,IF(w.asset='USDT',w.amount,0),IF(w.asset='UVT',w.amount,0),
                    NULL,NULL,NULL,NULL,w.created_at,NULL,NULL,COALESCE(cu.remaining,0),COALESCE(cv.remaining,0)
             FROM requested r JOIN nx_robot_wallet_entry w ON w.user_id=r.user_id
             LEFT JOIN nx_robot_promotion_quote q ON w.category='promotion' AND q.order_no=SUBSTRING_INDEX(w.bill_no,':',1)
@@ -109,14 +112,15 @@ public class RobotTeamInsightsService {
             """.formatted(BusinessPeriodSql.businessTime(BusinessCalendar.GROWTH_TEAM, "w.created_at"));
     private static final String ALL_REWARDS = String.join(" UNION ALL ", PURCHASES, DEVICE_REWARDS, POOLS, SALARIES, WALLET_REWARDS);
     private static final String AS_OF = """
-            FROM events e WHERE (e.occurred_at<=? OR (e.occurred_at IS NULL AND e.event_day<=?))
+            FROM events e WHERE ((e.kind<>'binary' AND e.snapshot_at<=?)
+                OR ((e.kind='binary' OR e.snapshot_at IS NULL) AND e.event_day<=?))
             """;
     private static final String WITHIN_PERIOD = """
              AND (? IS NULL OR e.event_day BETWEEN ? AND ?)
             """;
     private static final String PAGE = """
-             ORDER BY COALESCE(e.occurred_at,CAST(e.event_day AS DATETIME)) DESC,e.id DESC LIMIT ? OFFSET ?
-            """;
+             ORDER BY COALESCE(e.display_at,%s) DESC,e.id DESC LIMIT ? OFFSET ?
+            """.formatted(BusinessPeriodSql.storageStart(BusinessCalendar.GROWTH_TEAM, "e.event_day"));
 
     private final JdbcTemplate db;
     private final Clock clock;
@@ -271,22 +275,23 @@ public class RobotTeamInsightsService {
 
     private void requireSnapshotTime(String source, long userId, ReadTime time, LocalDate first, boolean verifiedPolicyOnly) {
         if (!time.continuation()) return;
-        // Binary settlement persists its actual settlement date but has no intra-day insertion time.
-        // A prior settlement date is before the cutoff; the cutoff date itself is ambiguous.
+        // F3 stores the settlement date. On that date, a wallet credit proves the award already existed
+        // at the cutoff only if the credit had posted by then. A later credit does not move the award to a new page.
         String scope = """
-                FROM events e WHERE e.occurred_at IS NULL AND (e.kind<>'binary' OR e.event_day=?)
+                FROM events e WHERE ((e.kind<>'binary' AND e.snapshot_at IS NULL)
+                    OR (e.kind='binary' AND e.event_day=? AND (e.snapshot_at IS NULL OR e.snapshot_at>?)))
                 """ + WITHIN_PERIOD;
         if (verifiedPolicyOnly) scope += " AND e.policy_version>0";
         boolean missing = Boolean.TRUE.equals(db.queryForObject(source + "SELECT EXISTS(SELECT 1 " + scope + ")",
-                Boolean.class, userId, time.day(), first, first, time.day()));
+                Boolean.class, userId, time.day(), time.boundary(), first, first, time.day()));
         if (missing) throw new BizException(409, "TEAM_REWARD_SNAPSHOT_STALE");
     }
 
     private static String events(String select) {
         return """
                 WITH requested AS (SELECT ? user_id), events
-                (id,kind,status,layer_no,contributor,source_name,source_ref,order_no,order_amount,event_day,occurred_at,
-                 unlock_at,usdt,uvt,device_id,policy_version,price_usdt,basis_usdt,released_at,salary_month,salary_rank,
+                (id,kind,status,layer_no,contributor,source_name,source_ref,order_no,order_amount,event_day,snapshot_at,
+                 display_at,unlock_at,usdt,uvt,device_id,policy_version,price_usdt,basis_usdt,released_at,salary_month,salary_rank,
                  recovery_usdt,recovery_uvt) AS (
                 """ + select + ") ";
     }
@@ -333,11 +338,11 @@ public class RobotTeamInsightsService {
     }
 
     private static Reward reward(ResultSet rs) throws SQLException {
-        LocalDateTime occurred = rs.getObject("occurred_at", LocalDateTime.class);
+        LocalDateTime displayed = rs.getObject("display_at", LocalDateTime.class);
         LocalDate day = rs.getObject("event_day", LocalDate.class);
         return new Reward(rs.getString("id"), rs.getString("kind"), rs.getString("status"), rs.getObject("layer_no", Integer.class),
                 rs.getString("source_name"), rs.getString("source_ref"), rs.getString("order_no"), rs.getBigDecimal("order_amount"),
-                day, occurred == null ? VietnamBusinessPeriod.storageBoundary(day) : occurred,
+                day, displayed == null ? VietnamBusinessPeriod.storageBoundary(day) : displayed,
                 rs.getObject("unlock_at", LocalDateTime.class), rs.getBigDecimal("usdt"), rs.getBigDecimal("uvt"),
                 rs.getString("device_id"), rs.getObject("policy_version", Long.class), rs.getBigDecimal("price_usdt"),
                 rs.getBigDecimal("basis_usdt"), rs.getObject("released_at", LocalDateTime.class),
@@ -377,7 +382,7 @@ public class RobotTeamInsightsService {
     }
 
     private record Reward(String id, String kind, String status, Integer layer, String name, String sourceRef,
-                          String order, BigDecimal orderAmount, LocalDate eventDay, LocalDateTime occurred, LocalDateTime unlock,
+                          String order, BigDecimal orderAmount, LocalDate eventDay, LocalDateTime displayed, LocalDateTime unlock,
                           BigDecimal usdt, BigDecimal uvt, String device, Long policy, BigDecimal price,
                           BigDecimal basis, LocalDateTime released, LocalDate salaryMonth, String salaryRank,
                           BigDecimal recoveryUsdt, BigDecimal recoveryUvt) {
@@ -393,7 +398,7 @@ public class RobotTeamInsightsService {
             result.put("orderAmountUSD", orderAmount);
             result.put("amountUSDT", usdt);
             result.put("amountNEX", uvt);
-            result.put("ts", epoch(occurred));
+            result.put("ts", epoch(displayed));
             result.put("unlockAt", epoch(unlock));
             result.put("settlementState", "CANONICAL");
             result.put("withdrawable", "unlocked".equals(status));

@@ -193,10 +193,7 @@ public class RobotAppSessionService {
             db.update("UPDATE nx_robot_session SET revoked=1 WHERE user_id=? AND revoked=0", account.id());
         } else {
             db.update("UPDATE nx_robot_session SET revoked=1 WHERE user_id=? AND revoked=0 AND surface='APP'", account.id());
-            db.update("""
-                    UPDATE nx_robot_device SET slot_state='INVENTORY'
-                    WHERE user_id=? AND phone_device=1 AND slot_state='ACTIVE'
-                    """, account.id());
+            releasePhoneSlots(account.id());
         }
         String refresh = refreshSecret();
         db.update("""
@@ -207,6 +204,22 @@ public class RobotAppSessionService {
                 session.execution(), session.device(), digest(refresh),
                 Timestamp.valueOf(now().plusDays(config.sessionLifetimes().refreshDays())), Timestamp.valueOf(now()));
         return response(account, session, refresh);
+    }
+
+    private void releasePhoneSlots(long userId) {
+        // The login transaction already locks this robot account. Record exactly the slots being released.
+        db.update("""
+                INSERT INTO nx_robot_operation(user_id,actor,action,before_value,after_value)
+                SELECT user_id,'SYSTEM','PHONE_AUTO_DEACTIVATED',
+                       JSON_OBJECT('slotState','ACTIVE','deviceIds',JSON_ARRAYAGG(id)),
+                       JSON_OBJECT('slotState','INVENTORY','deviceIds',JSON_ARRAYAGG(id))
+                FROM nx_robot_device WHERE user_id=? AND phone_device=1 AND slot_state='ACTIVE'
+                GROUP BY user_id
+                """, userId);
+        db.update("""
+                UPDATE nx_robot_device SET slot_state='INVENTORY'
+                WHERE user_id=? AND phone_device=1 AND slot_state='ACTIVE'
+                """, userId);
     }
 
     private ApiResult<UserLoginResponse> response(Account account, Session session, String refresh) {

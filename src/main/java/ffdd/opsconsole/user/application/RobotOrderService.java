@@ -15,6 +15,8 @@ import ffdd.opsconsole.shared.canonical.StorefrontPurchaseGatePolicy;
 import ffdd.opsconsole.shared.canonical.StorefrontProductReleasePolicy;
 import ffdd.opsconsole.shared.canonical.mapper.CanonicalStateMapper;
 import ffdd.opsconsole.shared.canonical.mapper.HardwareQuotaPurchaseMapper;
+import ffdd.opsconsole.shared.config.BusinessCalendar;
+import ffdd.opsconsole.shared.config.BusinessPeriodSql;
 import ffdd.opsconsole.shared.config.HardwareQuotaPeriod;
 import ffdd.opsconsole.shared.config.StorageTime;
 import ffdd.opsconsole.shared.config.VietnamBusinessPeriod;
@@ -433,13 +435,16 @@ public class RobotOrderService {
                 JOIN nx_robot_order o ON o.order_no=v.order_no AND o.status='PAID'
                 WHERE u.beneficiary_id=?
                 """, BigDecimal.class, userId);
+        // C7 grants write sale volume only when the operator requests upline settlement.
+        String performanceAt = "COALESCE(p.paid_at," + BusinessPeriodSql.storageStart(BusinessCalendar.GROWTH_TEAM, "o.purchase_day") + ")";
         var monthlyPoints = db.queryForObject(RobotTeamReadService.ACTIVE_TREE + """
                 SELECT COALESCE(SUM(v.compute_points),0)
                 FROM members m JOIN nx_robot_order o ON o.user_id=m.id AND o.status='PAID'
-                JOIN nx_robot_purchase p ON p.order_no=o.order_no AND p.refunded_at IS NULL
+                LEFT JOIN nx_robot_purchase p ON p.order_no=o.order_no
                 JOIN nx_robot_sale_volume v ON v.order_no=o.order_no
-                WHERE p.paid_at>=? AND p.paid_at<?
-                """, BigDecimal.class, userId, month.fromOrderStorage(), month.untilOrderStorage());
+                WHERE p.refunded_at IS NULL AND (p.paid_at IS NOT NULL OR o.source='GRANT')
+                  AND %1$s>=? AND %1$s<?
+                """.formatted(performanceAt), BigDecimal.class, userId, month.fromOrderStorage(), month.untilOrderStorage());
         return new EligibilityFacts(rank, directs, allPoints, monthlyPoints, utc);
     }
 
