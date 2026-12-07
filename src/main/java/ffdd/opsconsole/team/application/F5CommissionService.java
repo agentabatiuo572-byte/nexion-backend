@@ -961,7 +961,8 @@ public class F5CommissionService {
         row.put("auditKey", "F.commission." + commissionId + ".status");
         if (robot) {
             row.putAll(linked("canUnlock", false, "canReverse", false,
-                    "unlockBlockedReason", "ROBOT_MANAGED_IN_C7", "reverseBlockedReason", "ROBOT_MANAGED_IN_C7"));
+                    "unlockBlockedReason", "ROBOT_MANAGED_IN_C7", "reverseBlockedReason", "ROBOT_MANAGED_IN_C7",
+                    "recoveryPendingUSDT", "0", "recoveryPendingNEX", "0", "reversalRecorded", false));
         } else {
             row.putAll(actionAvailability(grouped, text(row.get("rawStatus")), text(row.get("groupStatus")),
                     text(row.get("kind")), longValue(row.get("unlockAt")), flagValue(row.get("reversalRecorded"))));
