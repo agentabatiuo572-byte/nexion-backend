@@ -45,6 +45,37 @@ import static ffdd.opsconsole.finance.application.SupportPaymentFactService.*;
 @ApplicationService
 public class SupportPaymentSourceService implements FinanceSupportPaymentFactsFacade {
     private static final int HISTORY_LEDGER_BATCH_SIZE = 200;
+
+    @Override
+    public BookedPayments readBookedPayments(Collection<Long> customers, Instant from, Instant to) {
+        var ids = List.copyOf(customers);
+        var zone = ffdd.opsconsole.shared.config.StorageTime.ZONE;
+        var first = LocalDateTime.ofInstant(from, zone);
+        var last = LocalDateTime.ofInstant(to, zone);
+        var deposits = new ArrayList<BookedDeposit>();
+        var purchases = new ArrayList<ffdd.opsconsole.finance.facade.SupportDirectPurchaseFactsFacade.Fact>();
+        var corrections = new ArrayList<ffdd.opsconsole.finance.facade.SupportFundsReadFacade.ConfirmedDepositCorrection>();
+        for (int offset = 0; offset < ids.size(); offset += HISTORY_LEDGER_BATCH_SIZE) {
+            var batch = ids.subList(offset, Math.min(offset + HISTORY_LEDGER_BATCH_SIZE, ids.size()));
+            for (var row : mapper.bookedDeposits(batch)) {
+                deposits.add(new BookedDeposit(row.ledgerId(), row.customerId(), row.businessNo(),
+                        Source.valueOf(row.source()), row.amount(), row.at().atZone(zone).toInstant()));
+            }
+            for (var row : mapper.bookedPurchases(batch)) {
+                purchases.add(new ffdd.opsconsole.finance.facade.SupportDirectPurchaseFactsFacade.Fact(
+                        row.intentNo(), row.customerId(), row.orderNo(), row.purchaseKind(), row.paymentMethod(),
+                        row.providerReference(), row.paidAt() == null ? null : row.paidAt().atZone(zone).toInstant(),
+                        row.amount(), null, null, null, null, null, row.paidVnd()));
+            }
+            for (var row : mapper.bookedCorrections(batch, first, last)) {
+                corrections.add(new ffdd.opsconsole.finance.facade.SupportFundsReadFacade.ConfirmedDepositCorrection(
+                        row.operationNo(), row.customerId(), row.originalFactId(), row.phase(),
+                        row.effectiveAt().atZone(zone).toInstant(), row.signedUsdt()));
+            }
+        }
+        return new BookedPayments(List.copyOf(deposits), List.copyOf(purchases), List.copyOf(corrections));
+    }
+
     @Override
     public List<WalletReference> walletReferences(Collection<Long> customers, Instant from, Instant to) {
         var ids = List.copyOf(customers);

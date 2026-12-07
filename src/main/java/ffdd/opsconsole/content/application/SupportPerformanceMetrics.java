@@ -16,6 +16,11 @@ public final class SupportPerformanceMetrics {
 
     public static Map<String, Long> counts(Snapshot snapshot, Instant from, Instant to, List<Event> events,
                                            Predicate<EventAttribution> scope) {
+        return counts(snapshot, from, to, events, scope, snapshot.firstPayments());
+    }
+
+    public static Map<String, Long> counts(Snapshot snapshot, Instant from, Instant to, List<Event> events,
+                                           Predicate<EventAttribution> scope, List<FirstPayment> firstPayments) {
         var bindings = snapshot.bindings().stream().filter(binding -> scope.test(binding.attribution())).toList();
         var bound = new java.util.HashSet<Long>();
         for (var binding : bindings) {
@@ -31,7 +36,7 @@ public final class SupportPerformanceMetrics {
         var counts = new LinkedHashMap<String, Long>();
         counts.put("boundAtCutoff", (long) bound.size());
         counts.putAll(monthlyCustomerActivity(from, to, bindings, events));
-        counts.put("firstPayment", snapshot.firstPayments().stream()
+        counts.put("firstPayment", firstPayments.stream()
                 .filter(first -> first.confirmed() && "USDT".equals(first.currency()) && scope.test(first.attribution())
                         && SupportPerformance.contains(from, to, first.at())).count());
         counts.put("negativePerformance", balance.values().stream().filter(amount -> amount.signum() < 0).count());

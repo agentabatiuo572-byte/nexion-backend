@@ -13,6 +13,63 @@ import org.apache.ibatis.annotations.InsertProvider;
 // Exact source observations, not generic CRUD; every read bypasses both MyBatis caches.
 @SuppressWarnings("MybatisPlusBaseMapper")
 public interface SupportPaymentSourceMapper {
+    record BookedDepositRow(long ledgerId, long customerId, String businessNo, String source,
+                            java.math.BigDecimal amount, LocalDateTime at) { }
+
+    @Select("""
+        <script>
+        SELECT l.id ledgerId,l.user_id customerId,l.biz_no businessNo,
+               IF(l.biz_type='VIETQR_DEPOSIT','VIETQR','DEPOSIT_ORDER') source,l.amount,l.created_at at
+          FROM nx_visible_wallet_ledger l JOIN nx_user u ON u.id=l.user_id AND u.sandbox=0
+         WHERE l.user_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+           AND l.is_deleted=0 AND l.asset='USDT' AND l.direction='IN' AND l.status='SUCCESS' AND l.amount&gt;0
+           AND (l.biz_type='VIETQR_DEPOSIT' OR (l.biz_type IN ('CHAIN_TOPUP','DEPOSIT','TOPUP')
+                AND l.biz_no REGEXP '^CR-[0-9]+$'))
+         ORDER BY l.id
+        </script>
+        """)
+    List<BookedDepositRow> bookedDeposits(@Param("ids") List<Long> ids);
+
+    record BookedPurchaseRow(String intentNo, long customerId, String orderNo, String purchaseKind,
+                             String paymentMethod, String providerReference, LocalDateTime paidAt,
+                             java.math.BigDecimal amount, java.math.BigDecimal paidVnd) { }
+
+    @Select("""
+        <script>
+        SELECT i.intent_no intentNo,i.user_id customerId,o.order_no orderNo,i.kind purchaseKind,
+               i.payment_method paymentMethod,i.provider_reference providerReference,
+               COALESCE(i.paid_at,o.paid_at,p.paid_at) paidAt,p.amount_usdt amount,i.confirmed_bank_amount_vnd paidVnd
+          FROM nx_purchase_payment_intent i
+          JOIN nx_user u ON u.id=i.user_id AND u.sandbox=0
+          JOIN nx_order o ON o.payment_no=i.intent_no AND o.user_id=i.user_id AND o.is_deleted=0
+          JOIN nx_payment_record p ON p.payment_no=i.intent_no AND p.order_no=o.order_no AND p.user_id=i.user_id
+                AND p.payment_status='PAID' AND p.currency='USDT' AND p.wallet_ledger_id IS NULL AND p.is_deleted=0
+         WHERE i.user_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+           AND i.payment_method IN ('CREGIS_USDT_BSC','CREGIS_USDT_ERC20','CREGIS_USDT_TRC20','HDPAY_BANK')
+           AND p.amount_usdt&gt;0
+         ORDER BY o.order_no,p.id
+        </script>
+        """)
+    List<BookedPurchaseRow> bookedPurchases(@Param("ids") List<Long> ids);
+
+    record BookedCorrectionRow(String operationNo, long customerId, String originalFactId, String phase,
+                               LocalDateTime effectiveAt, java.math.BigDecimal signedUsdt) { }
+
+    @Select("""
+        <script>
+        SELECT o.operation_no operationNo,r.user_id customerId,o.original_fact_id originalFactId,o.phase,
+               o.created_at effectiveAt,IF(o.phase='REVERSE',-r.net_amount,r.net_amount) signedUsdt
+          FROM nx_cregis_reorg_operation o JOIN nx_cregis_reorg_resolution r ON r.incident_id=o.incident_id
+          JOIN nx_user u ON u.id=r.user_id AND u.sandbox=0
+         WHERE r.user_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+           AND o.phase IN ('REVERSE','RESTORE') AND r.net_amount&gt;0
+           AND o.created_at&gt;=#{from} AND o.created_at&lt;#{to}
+         ORDER BY o.created_at,o.operation_no
+        </script>
+        """)
+    List<BookedCorrectionRow> bookedCorrections(@Param("ids") List<Long> ids,
+            @Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
+
     record BankTopupAmount(Long ledgerId, java.math.BigDecimal amountVnd) { }
 
     @Select("""

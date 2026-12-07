@@ -96,14 +96,16 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
     private Table read(Type type, Window window, Scope scope, SupportPerformance.Snapshot snapshot,
                        boolean completeCustomerDetail) {
         Long actor = ownership.actorId();
-        if (snapshot == null || actor == null) return null;
+        if (snapshot == null || snapshot.booked() == null || actor == null) return null;
         var month = snapshot.months().stream().filter(entry -> window.month().equals(entry.month())).findFirst().orElse(null);
         if (month == null) return null;
-        var coverage = new Coverage(Status.valueOf(month.coverage().name()),
-                month.reasons().stream().map(Enum::name).toList());
+        var booked = snapshot.booked();
+        var amountCoverage = booked.amountCoverage(month.from(), month.to());
+        var coverage = new Coverage(Status.valueOf(amountCoverage.name()),
+                amountCoverage == SupportPerformance.Coverage.COMPLETE ? List.of() : List.of("SOURCE_INCOMPLETE"));
         if (type != Type.SUMMARY) return detail(type, window, scope, actor, snapshot, month, coverage, completeCustomerDetail);
         var buckets = new LinkedHashMap<EventAttribution, MonthlySubtotal>();
-        snapshot.monthlySubtotals().stream().filter(row -> window.month().equals(row.month())
+        booked.monthlySubtotals().stream().filter(row -> window.month().equals(row.month())
                         && visible(row.attribution(), scope, actor)).forEach(row -> buckets.put(row.attribution(), row));
         snapshot.bindings().stream().filter(binding -> binding.from().isBefore(month.to())
                         && (binding.to() == null || binding.to().isAfter(month.from()))).map(SupportPerformance.Binding::attribution)
@@ -115,8 +117,9 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
         var agentNames = names.byIds(subtotals.stream().map(row -> row.attribution().agentId())
                 .filter(Objects::nonNull).distinct().toList());
         var groupNames = groupNames();
-        var monthlyEvents = snapshot.events().stream().filter(event -> month.contains(event.effectiveAt()))
+        var monthlyEvents = booked.events().stream().filter(event -> month.contains(event.effectiveAt()))
                 .collect(Collectors.groupingBy(event -> SupportPerformanceAggregation.subtotalAttribution(event.attribution())));
+        var firstPayments = booked.firstPayments();
         var supervisors = history.supervisorsAtCutoff(LocalDateTime.ofInstant(month.to(), ZoneOffset.UTC));
         var supervisorNames = names.byIds(supervisors.stream().map(SupportPerformanceHistoryMapper.Supervisor::adminId).distinct().toList());
         var byGroup = supervisors.stream().collect(Collectors.toMap(SupportPerformanceHistoryMapper.Supervisor::groupId,
@@ -127,10 +130,16 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
             var row = values(subtotal, window, agentNames, groupNames, coverage);
             Long supervisor = byGroup.get(assignment.groupId());
             if (supervisor != null) row.put("supervisorAtCutoff", supervisorNames.get(supervisor));
-            SupportPerformanceMetrics.counts(snapshot, month.from(), month.to(), events, assignment::equals)
+            boolean knownAttribution = assignment.state() != SupportPerformance.AttributionState.UNKNOWN;
+            SupportPerformanceMetrics.counts(snapshot, month.from(), month.to(), events, assignment::equals, firstPayments)
                     .forEach((key, count) -> {
-                        if (count > 0 || coverage.status() == Status.COMPLETE) row.put("counts." + key, count.toString());
+                        if ("firstPayment".equals(key) ? knownAttribution : count > 0 || coverage.status() == Status.COMPLETE) {
+                            row.put("counts." + key, count.toString());
+                        }
                     });
+            if (!knownAttribution) row.put("missingSources",
+                    java.util.stream.Stream.concat(coverage.reasons().stream(), java.util.stream.Stream.of("ATTRIBUTION_UNKNOWN"))
+                            .collect(Collectors.joining(",")));
             fillReferences(row, "references.", events);
             putTotal(row, "vndReference.bankTopupReceived", events.stream().filter(event -> event.kind() == Kind.INFLOW
                     && "VN_BANK_TOPUP".equals(event.channel())).map(Event::vnd).filter(Objects::nonNull).toList());
@@ -158,6 +167,7 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
         if (cache.refreshFailed()) return "EXPORT_REFRESH_FAILED";
         if (window == null) return null;
         if (snapshot == null) return "EXPORT_SOURCE_UNAVAILABLE";
+        if (snapshot.booked() == null) return "EXPORT_GENERATION_UPGRADING";
         if (cache.staleForLeaderboardOrExport(snapshot)) return "EXPORT_DATA_STALE";
         return null;
     }
@@ -174,7 +184,7 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
 
     private Table detail(Type type, Window window, Scope scope, Long actor, SupportPerformance.Snapshot snapshot,
             SupportPerformance.Month month, Coverage coverage, boolean completeCustomerDetail) {
-        var portfolio = snapshot.events().stream().filter(event -> event.effectiveAt().isBefore(month.to())
+        var portfolio = snapshot.booked().events().stream().filter(event -> event.effectiveAt().isBefore(month.to())
                 && visible(event.attribution(), scope, actor)).toList();
         var monthEvents = portfolio.stream().filter(event -> month.contains(event.effectiveAt())).toList();
         if (monthEvents.isEmpty()) return new Table(type, Columns.forType(type), List.of(), coverage, 0, List.of());
@@ -298,7 +308,8 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
                 : event.amountUsdt() == null ? null : SupportPerformance.CURRENCY);
         row.put("roundingAdjustmentUsdt", decimal(event.roundingUsdt()));
         row.put("totalPaidUsdt", decimal(event.totalPaidUsdt()));
-        row.put("performanceDeltaUsdt", event.settlementUnknown() ? null : decimal(event.deltaUsdt()));
+        boolean excludedWithdrawal = event.kind() == Kind.WITHDRAWAL_REFERENCE && !"CONFIRMED".equals(event.sourceStatus());
+        row.put("performanceDeltaUsdt", event.settlementUnknown() && !excludedWithdrawal ? null : decimal(event.deltaUsdt()));
         if (event.kind() == Kind.WITHDRAWAL) row.put("walletDebitUsdt", decimal(event.amountUsdt()));
         row.put("withdrawalFeeUsdt", decimal(event.feeUsdt()));
         row.put("channelFeeUsdt", decimal(event.channelFeeUsdt()));
@@ -312,6 +323,7 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
         var reasons = new LinkedHashSet<>(coverage.reasons());
         reasons.addAll(event.factReasons());
         event.missingAmounts(true).forEach((column, reason) -> {
+            if (excludedWithdrawal && "WITHDRAWAL_SETTLEMENT_UNVERIFIED".equals(reason)) return;
             if (row.get(column) == null) row.put(column, "未知");
             if ("businessAmount".equals(column)) row.put("businessCurrency", "未知");
             reasons.add(SupportPerformanceExportService.label(column) + "：" + reason);

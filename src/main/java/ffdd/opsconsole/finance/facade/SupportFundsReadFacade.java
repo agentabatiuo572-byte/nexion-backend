@@ -28,7 +28,13 @@ public interface SupportFundsReadFacade extends DomainFacade {
         public boolean contains(Instant at) {return !at.isBefore(from) && at.isBefore(to);}
     }
     record WithdrawalReference(String withdrawalNo,long customerId,String rail,String state,Instant requestedAt,
-                               Instant effectiveAt,BigDecimal requestedUsdt) { }
+                               Instant effectiveAt,BigDecimal requestedUsdt,BigDecimal feeUsdt,
+                               BigDecimal networkFeeUsdt,BigDecimal receivedUsdt) {
+        public WithdrawalReference(String withdrawalNo,long customerId,String rail,String state,Instant requestedAt,
+                                   Instant effectiveAt,BigDecimal requestedUsdt) {
+            this(withdrawalNo,customerId,rail,state,requestedAt,effectiveAt,requestedUsdt,null,null,null);
+        }
+    }
     record ConfirmedWithdrawal(String withdrawalNo,long customerId,String rail,Instant requestedAt,Instant completedAt,
             BigDecimal walletDebitUsdt,BigDecimal feeUsdt,BigDecimal networkFeeUsdt,BigDecimal receivedUsdt,
             BigDecimal receivedVnd,String evidenceKey,String settlementEventId) { }

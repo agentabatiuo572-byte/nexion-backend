@@ -14,9 +14,16 @@ public interface FinanceSupportPaymentFactsFacade extends DomainFacade {
     default Map<Long, BigDecimal> bankTopupOriginalAmounts(List<SupportPaymentFacts.Fact> provedFacts) { return Map.of(); }
     default Map<Long, ChainTopupEvidence> chainTopupEvidence(List<SupportPaymentFacts.Fact> provedFacts) { return Map.of(); }
     default List<WalletReference> walletReferences(Collection<Long> customers, Instant from, Instant to) { return List.of(); }
+    default BookedPayments readBookedPayments(Collection<Long> customers, Instant from, Instant to) {
+        throw new UnsupportedOperationException("Booked payment source unavailable");
+    }
 
     record ChainTopupEvidence(String network, BigDecimal fee, String status) { }
     record WalletReference(long ledgerId, long customerId, String businessNo, String kind, BigDecimal amount, Instant at) { }
+    record BookedDeposit(long ledgerId, long customerId, String businessNo, SupportPaymentFacts.Source source,
+                         BigDecimal amount, Instant at) { }
+    record BookedPayments(List<BookedDeposit> deposits, List<SupportDirectPurchaseFactsFacade.Fact> purchases,
+                          List<SupportFundsReadFacade.ConfirmedDepositCorrection> corrections) { }
     default BeforeSource beforeSource(long customer, SupportPaymentFacts.Source source, String stableBusinessKey) {
         return beforeSource(customer,source,stableBusinessKey,null);
     }

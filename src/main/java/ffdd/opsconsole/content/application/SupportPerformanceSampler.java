@@ -77,9 +77,13 @@ public class SupportPerformanceSampler {
     }
 
     SupportPerformanceCache.DaySnapshot freeze(Capture capture, SupportAnalyticsFactSnapshot source) {
-        if (capture.withdrawalReadFailed) {
+        var payments = source.payments();
+        if (capture.withdrawalReadFailed
+                || payments.issues().stream().anyMatch(issue -> issue.reason().endsWith("SOURCE_READ_FAILED"))
+                || payments.firstHistory().stream().flatMap(customer -> customer.reasons().stream())
+                        .anyMatch(reason -> reason.endsWith("SOURCE_READ_FAILED"))) {
             cache.markRefreshFailed(capture.directory.asOf());
-            log.warn("Support performance v2 funds source read failed, previous generation retained");
+            log.warn("Support performance payment source read failed, previous generation retained");
             return null;
         }
         try {
@@ -114,13 +118,106 @@ public class SupportPerformanceSampler {
             }
             var snapshot = new SupportPerformance.Snapshot(directory.definitionVersion(), directory.sourceVersion(),
                     directory.historyStart(), directory.asOf(), SupportPerformance.Generation.READY, months, events,
-                    capture.purchases.issues(), subtotals, bindings, first, verifiedFirstCustomers, null);
+                    capture.purchases.issues(), subtotals, bindings, first, verifiedFirstCustomers, null,
+                    bookedPerformance(capture, source, firstSource, historyReader));
             return new SupportPerformanceCache.DaySnapshot(snapshot, SupportPerformanceCache.RankEvidence.capture(leaderboard));
         } catch (RuntimeException failure) {
             cache.markRefreshFailed(capture.directory.asOf());
             log.warn("Support performance v2 generation failed type={}", failure.getClass().getSimpleName());
             return null;
         }
+    }
+
+    private SupportPerformance.BookedPerformance bookedPerformance(Capture capture, SupportAnalyticsFactSnapshot source,
+            SupportPerformanceFirstPaymentService.Snapshot legacyFirst,
+            java.util.function.Function<List<SupportPerformanceHistoryMapper.Point>,
+                    java.util.Map<String, List<SupportPerformanceHistoryMapper.Evidence>>> historyReader) {
+        var payments = source.payments();
+        var directory = capture.directory;
+        var booked = paymentsEvidence.readBookedPayments(source.subjects(), directory.historyStart(), directory.asOf());
+        var zone = ZoneId.of(payments.businessZone());
+        var settled = new java.util.LinkedHashMap<String, SupportPaymentFacts.Fact>();
+        payments.facts().forEach(fact -> settled.put(fact.factId(), fact));
+        for (var deposit : booked.deposits()) {
+            String id = "DEPOSIT:" + deposit.ledgerId();
+            var proved = settled.get(id);
+            if (proved != null && proved.customerId() == deposit.customerId()
+                    && proved.amount().compareTo(deposit.amount()) == 0) continue;
+            var at = LocalDateTime.ofInstant(deposit.at(), zone);
+            settled.put(id, new SupportPaymentFacts.Fact(id, SupportPaymentFacts.Kind.DEPOSIT, deposit.source(),
+                    List.of(), deposit.customerId(), deposit.ledgerId(), deposit.businessNo(), null, null, null,
+                    SupportPerformance.CURRENCY, deposit.amount(), at, "nx_wallet_ledger.created_at", 0, null, at, null,
+                    null, SupportPaymentFacts.Status.UNKNOWN));
+        }
+        var bookedFacts = List.copyOf(settled.values());
+        var observedPayments = new SupportPaymentFacts.Snapshot(bookedFacts, payments.issues(), payments.coverage(),
+                payments.businessZone(), payments.evaluatedAt(), payments.firstHistory(), payments.customerCoverage(),
+                payments.excludedRows());
+        var deposits = bookedFacts.stream().filter(fact -> fact.kind() == SupportPaymentFacts.Kind.DEPOSIT
+                        && SupportPerformance.CURRENCY.equals(fact.currency())
+                        && SupportPerformanceAggregation.depositChannel(fact.source(), fact.sourceBusinessId()) != null
+                        && SupportPerformance.contains(directory.historyStart(), directory.asOf(), fact.succeededAt().atZone(zone).toInstant()))
+                .toList();
+        var bankAmounts = paymentsEvidence.bankTopupOriginalAmounts(deposits);
+        var observedDeposits = deposits.stream().map(fact -> new ObservedDeposit(fact.factId(), fact.customerId(),
+                fact.ledgerId(), fact.source(), fact.sourceBusinessId(), fact.succeededAt().atZone(zone).toInstant(),
+                fact.amount(), fact.historicalEnvironmentStatus(), bankAmounts.get(fact.ledgerId()))).toList();
+        var corrections = new java.util.LinkedHashMap<String, ConfirmedDepositCorrection>();
+        booked.corrections().forEach(correction -> corrections.put(correction.operationNo(), correction));
+        capture.depositCorrections.forEach(correction -> corrections.put(correction.operationNo(), correction));
+        var bookedCorrections = List.copyOf(corrections.values());
+        var attributions = SupportPerformanceDepositAttribution.resolve(source, observedDeposits, bookedCorrections);
+        var chainTopups = paymentsEvidence.chainTopupEvidence(bookedFacts.stream()
+                .filter(fact -> fact.kind() == SupportPaymentFacts.Kind.DEPOSIT
+                        && "CHAIN_TOPUP".equals(SupportPerformanceAggregation.depositChannel(fact.source(), fact.sourceBusinessId())))
+                .toList());
+        var purchases = new java.util.LinkedHashMap<String, SupportDirectPurchaseFactsFacade.Fact>();
+        var purchaseGaps = new ArrayList<SupportDirectPurchaseFactsFacade.Issue>();
+        for (var purchase : booked.purchases()) {
+            if (purchase.paidAt() == null) {
+                purchaseGaps.add(new SupportDirectPurchaseFactsFacade.Issue(purchase.intentNo(), purchase.customerId(),
+                        "MISSING_PAYMENT_TIME", purchase.paymentMethod(), null));
+                continue;
+            }
+            var previous = purchases.putIfAbsent(purchase.orderNo(), purchase);
+            if (previous != null && !previous.equals(purchase)) {
+                throw new BizException(503, "SUPPORT_PERFORMANCE_BOOKED_ORDER_CONFLICT");
+            }
+        }
+        capture.purchases.facts().forEach(proved -> purchases.put(proved.orderNo(), proved));
+        var purchaseFacts = List.copyOf(purchases.values());
+        var bookedEvents = SupportPerformanceAggregation.events(observedPayments, observedDeposits, bookedCorrections,
+                capture.withdrawals, capture.withdrawalReferences, purchaseFacts, capture.purchases.refunds(),
+                capture.references, directory.historyStart(), directory.asOf(), attributions, historyReader, chainTopups, true);
+        var bookedFirstSource = firstPayments.select(observedPayments,
+                new SupportDirectPurchaseFactsFacade.Snapshot(purchaseFacts, purchaseGaps),
+                directory.asOf(), directory.historyStart());
+        var firstEvidence = SupportPerformanceAggregation.firstPayments(bookedFirstSource, historyReader);
+        var oldFirst = legacyFirst.observedFirst();
+        var resolvedAt = bookedEvents.stream().filter(event -> event.kind() == SupportPerformance.Kind.INFLOW)
+                .collect(java.util.stream.Collectors.toMap(SupportPerformance.Event::id, SupportPerformance.Event::attribution));
+        var bookedFirstEvidence = firstEvidence.stream().map(first -> {
+            String eventId = "DEVICE_PURCHASE".equals(first.kind()) ? "DIRECT_PURCHASE:" + first.orderNo() : first.factId();
+            var assignment = resolvedAt.getOrDefault(eventId, first.attribution());
+            var previous = oldFirst.get(first.customerId());
+            // A newly visible payment earlier than the proven history invalidates the old lifetime result.
+            boolean knownDirectPurchase = "DEVICE_PURCHASE".equals(first.kind()) && purchases.containsKey(first.orderNo());
+            boolean verified = first.confirmed() && (knownDirectPurchase || previous != null
+                    && first.factId().equals(previous.factId()) && first.at().equals(previous.paidAt()));
+            return new SupportPerformance.FirstPayment(first.customerId(), first.factId(), first.orderNo(), first.kind(),
+                    first.channel(), first.currency(), first.amount(), first.at(), assignment, verified);
+        }).toList();
+        var withdrawalIds = bookedEvents.stream().filter(event -> event.kind() == SupportPerformance.Kind.WITHDRAWAL)
+                .map(SupportPerformance.Event::businessNo).collect(java.util.stream.Collectors.toSet());
+        var incompleteAmountsAt = capture.withdrawalReferences.stream()
+                .filter(reference -> "CONFIRMED".equals(reference.state())
+                        && reference.requestedUsdt() == null && reference.effectiveAt() != null
+                        && !withdrawalIds.contains(reference.withdrawalNo()))
+                .map(WithdrawalReference::effectiveAt).toList();
+        boolean unknownAmountTime = !purchaseGaps.isEmpty() || capture.withdrawalReferences.stream()
+                .anyMatch(reference -> "CONFIRMED".equals(reference.state()) && reference.effectiveAt() == null);
+        return new SupportPerformance.BookedPerformance(bookedEvents, SupportPerformanceAggregation.byMonth(directory.months(), bookedEvents),
+                bookedFirstEvidence, bookedFirstSource.activity(), incompleteAmountsAt, unknownAmountTime);
     }
 
     private Instant earliestUnverifiedBirth(Collection<Long> subjects, java.util.Set<Long> verified) {

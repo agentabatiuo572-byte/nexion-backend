@@ -65,6 +65,8 @@ public class SupportPerformanceExportService {
     private static final int LEGACY_TASK_PAGE_SIZE = 100;
     private static final String COLUMN_LABELS_V2 = "v2:";
     private static final String COMPLETE_CUSTOMER_VERSION = COLUMN_LABELS_V2 + "none:";
+    private static final String BOOKED_TEMPLATE_VERSION = "v3:";
+    private static final String BOOKED_COMPLETE_CUSTOMER_VERSION = BOOKED_TEMPLATE_VERSION + "none:";
 
     private final SupportPerformanceExportMapper mapper;
     private final PerformanceExportFactSource facts;
@@ -390,7 +392,7 @@ public class SupportPerformanceExportService {
                 tables.add(new TableItem(type, table));
             }
         }
-        String versionPrefix = complete ? COMPLETE_CUSTOMER_VERSION : COLUMN_LABELS_V2;
+        String versionPrefix = complete ? BOOKED_COMPLETE_CUSTOMER_VERSION : BOOKED_TEMPLATE_VERSION;
         String version = versionPrefix + sha256(seed.toString()).substring(0, 64 - versionPrefix.length());
         return new Plan(window, scope, version, items, tables);
     }
@@ -409,7 +411,7 @@ public class SupportPerformanceExportService {
             return item;
         }
         if (readFailed || table != null && table.coverage() != null && table.coverage().status() == Status.FAILED) {
-            item.put("columns", columnLabels(Columns.forType(type)));
+            item.put("columns", bookedColumnLabels(Columns.forType(type)));
             item.put("availableRows", null);
             item.put("restrictedHistoryRows", null);
             item.put("coverage", coverageMap(new Coverage(Status.FAILED, List.of("SOURCE_READ_FAILED"))));
@@ -418,7 +420,7 @@ public class SupportPerformanceExportService {
             return item;
         }
         if (window == null || table == null) {
-            item.put("columns", columnLabels(Columns.forType(type)));
+            item.put("columns", bookedColumnLabels(Columns.forType(type)));
             item.put("availableRows", null);
             item.put("restrictedHistoryRows", null);
             item.put("coverage", null);
@@ -430,18 +432,19 @@ public class SupportPerformanceExportService {
         String status;
         List<String> reasons = coverage == null ? List.of() : coverage.reasons();
         if (table.rows().isEmpty()) {
-            status = "EMPTY";
-            reasons = List.of("EXPORT_EMPTY");
+            boolean verifiedEmpty = coverage != null && coverage.status() == Status.COMPLETE;
+            status = verifiedEmpty ? "EMPTY" : "UNAVAILABLE";
+            reasons = verifiedEmpty ? List.of("EXPORT_EMPTY") : append(reasons, "EXPORT_ROWS_UNVERIFIED");
         } else if (table.rows().size() > limit(type)
                 || write(table.rows()).getBytes(StandardCharsets.UTF_8).length > MAX_FROZEN_BYTES
-                || csv(table).getBytes(StandardCharsets.UTF_8).length > MAX_FROZEN_BYTES) {
+                || csv(table, bookedColumnLabels(table.columns())).getBytes(StandardCharsets.UTF_8).length > MAX_FROZEN_BYTES) {
             status = "LIMIT_EXCEEDED";
             reasons = append(reasons, "EXPORT_ROW_LIMIT");
         } else {
             status = "AVAILABLE";
         }
-        item.put("columns", columnLabels(table.columns()));
-        item.put("availableRows", table.rows().size());
+        item.put("columns", bookedColumnLabels(table.columns()));
+        item.put("availableRows", "UNAVAILABLE".equals(status) ? null : table.rows().size());
         item.put("restrictedHistoryRows", table.restrictedHistoryRows());
         item.put("coverage", coverageMap(coverage));
         item.put("status", status);
@@ -553,9 +556,16 @@ public class SupportPerformanceExportService {
     }
 
     private static List<String> frozenColumnLabels(TaskRow task, List<String> columns) {
+        if (task.previewVersion().startsWith(BOOKED_TEMPLATE_VERSION)) return bookedColumnLabels(columns);
         return task.previewVersion().startsWith(COLUMN_LABELS_V2)
                 ? columnLabels(columns)
                 : columns.stream().map(SupportPerformanceExportService::legacyLabel).toList();
+    }
+
+    private static List<String> bookedColumnLabels(List<String> columns) {
+        return columns.stream().map(column -> label(column)
+                + ("performanceAmount".equals(column) || "performanceDeltaUsdt".equals(column)
+                        ? "（以实际结算为准）" : "")).toList();
     }
 
     static String label(String column) {
@@ -1026,7 +1036,8 @@ public class SupportPerformanceExportService {
 
     private static boolean isCompleteCustomerTask(TaskRow task) {
         return "CUSTOMER_DETAIL".equals(task.taskType()) && task.previewVersion() != null
-                && task.previewVersion().startsWith(COMPLETE_CUSTOMER_VERSION);
+                && (task.previewVersion().startsWith(COMPLETE_CUSTOMER_VERSION)
+                        || task.previewVersion().startsWith(BOOKED_COMPLETE_CUSTOMER_VERSION));
     }
 
     private static List<String> outwardReason(String error) {

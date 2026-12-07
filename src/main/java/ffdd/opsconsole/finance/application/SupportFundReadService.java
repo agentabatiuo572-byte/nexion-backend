@@ -171,6 +171,9 @@ public class SupportFundReadService {
             for(var wallet:wallets)require(scope.contains(number(wallet,"userId")),Gap.WALLET);
             var raw=mapper.raw(ids,walletIds.isEmpty()?List.of(-1L):walletIds);
             var birth=auth.read(ids);var paymentHistory=payments.readHistory(ids);
+            if (performance != null && paymentHistory.issues().stream().anyMatch(issue -> issue.reason().endsWith("SOURCE_READ_FAILED"))) {
+                performance.readFailed().run();
+            }
             var withdrawalRows=mapper.withdrawals(ids);var ledgers=mapper.ledgers(ids);
             var purchaseRefunds=mapper.purchaseWalletRefunds(ids);
             var roundRefunds=withdrawalRoundRefunds(withdrawalRows);
@@ -442,7 +445,10 @@ public class SupportFundReadService {
         if (effectiveAt != null && !performance.contains(effectiveAt)) return;
         BigDecimal requestedAmount = row.get("amount") == null ? null : decimal(row.get("amount"));
         performance.withdrawalReferences().accept(new WithdrawalReference(text(row, "withdrawalNo"), number(row, "userId"),
-                rail, status, requestedAt, effectiveAt, requestedAmount != null && requestedAmount.signum() > 0 ? requestedAmount : null));
+                rail, status, requestedAt, effectiveAt, requestedAmount != null && requestedAmount.signum() > 0 ? requestedAmount : null,
+                row.get("actualFee") == null ? null : decimal(row.get("actualFee")),
+                row.get("networkFee") == null ? null : decimal(row.get("networkFee")),
+                row.get("netReceive") == null ? null : decimal(row.get("netReceive"))));
     }
     /** Keeps global directory order while grouping bounded JSON pages by component in the caller's physical snapshot. */
     private final class OperationRows {

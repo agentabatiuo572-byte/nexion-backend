@@ -1,6 +1,7 @@
 package ffdd.opsconsole.content.application;
 
 import ffdd.opsconsole.common.boundary.ApplicationService;
+import ffdd.opsconsole.content.domain.SupportPerformance;
 import ffdd.opsconsole.finance.facade.FinanceSupportPaymentFactsFacade;
 import ffdd.opsconsole.finance.facade.SupportDirectPurchaseFactsFacade;
 import ffdd.opsconsole.finance.facade.SupportPaymentFacts;
@@ -48,13 +49,19 @@ public class SupportPerformanceFirstPaymentService {
     }
 
     Snapshot select(SupportPaymentFacts.Snapshot legacy, SupportDirectPurchaseFactsFacade.Snapshot direct, Instant asOf) {
+        return select(legacy, direct, asOf, asOf);
+    }
+
+    Snapshot select(SupportPaymentFacts.Snapshot legacy, SupportDirectPurchaseFactsFacade.Snapshot direct, Instant asOf,
+                    Instant activityFrom) {
         ZoneId storageZone = ZoneId.of(legacy.businessZone());
         Map<Long, ObservedPayment> first = new HashMap<>();
+        var activity = new java.util.ArrayList<SupportPerformance.PaymentActivity>();
         var directOrders = new HashSet<String>();
         for (var purchase : direct.facts()) {
             directOrders.add(purchase.orderNo());
             if (purchase.paidAt().isBefore(asOf)) {
-                chooseFirst(first, new ObservedPayment("PURCHASE:" + purchase.orderNo(), purchase.customerId(),
+                observe(first, activity, activityFrom, new ObservedPayment("PURCHASE:" + purchase.orderNo(), purchase.customerId(),
                         Kind.DEVICE_PURCHASE, purchase.orderNo(), purchase.paidAt(), purchase.businessAmountUsdt(),
                         "USDT", purchase.paymentMethod(), purchase.intentNo()));
             }
@@ -66,17 +73,21 @@ public class SupportPerformanceFirstPaymentService {
             }
             Instant paidAt = payment.succeededAt().atZone(storageZone).toInstant();
             if (paidAt.isBefore(asOf)) {
-                chooseFirst(first, new ObservedPayment(payment.factId(), payment.customerId(), payment.kind(),
+                observe(first, activity, activityFrom, new ObservedPayment(payment.factId(), payment.customerId(), payment.kind(),
                         payment.orderNo(), paidAt, payment.amount(), payment.currency(), payment.source().name(),
                         payment.sourceBusinessId()));
             }
         }
-        return new Snapshot(first, legacy.firstHistory(), legacy.issues(), direct.issues());
+        return new Snapshot(first, legacy.firstHistory(), legacy.issues(), direct.issues(), activity);
     }
 
-    private static void chooseFirst(Map<Long, ObservedPayment> first, ObservedPayment payment) {
+    private static void observe(Map<Long, ObservedPayment> first, List<SupportPerformance.PaymentActivity> activity,
+                                Instant activityFrom, ObservedPayment payment) {
         first.merge(payment.customerId(), payment,
                 (selected, next) -> FIRST_PAYMENT.compare(selected, next) <= 0 ? selected : next);
+        if (!payment.paidAt().isBefore(activityFrom) && SupportPerformance.CURRENCY.equals(payment.currency())) {
+            activity.add(new SupportPerformance.PaymentActivity(payment.customerId(), payment.factId(), payment.paidAt()));
+        }
     }
 
     public record ObservedPayment(String factId, long customerId, Kind kind, String orderNo, Instant paidAt,
@@ -85,12 +96,20 @@ public class SupportPerformanceFirstPaymentService {
     public record Snapshot(Map<Long, ObservedPayment> observedFirst,
                            List<SupportPaymentFacts.FirstHistory> legacyHistory,
                            List<SupportPaymentFacts.Issue> legacyIssues,
-                           List<SupportDirectPurchaseFactsFacade.Issue> directIssues) {
+                           List<SupportDirectPurchaseFactsFacade.Issue> directIssues,
+                           List<SupportPerformance.PaymentActivity> activity) {
+        public Snapshot(Map<Long, ObservedPayment> observedFirst, List<SupportPaymentFacts.FirstHistory> legacyHistory,
+                        List<SupportPaymentFacts.Issue> legacyIssues,
+                        List<SupportDirectPurchaseFactsFacade.Issue> directIssues) {
+            this(observedFirst, legacyHistory, legacyIssues, directIssues, List.of());
+        }
+
         public Snapshot {
             observedFirst = Map.copyOf(observedFirst);
             legacyHistory = List.copyOf(legacyHistory);
             legacyIssues = List.copyOf(legacyIssues);
             directIssues = List.copyOf(directIssues);
+            activity = List.copyOf(activity);
         }
 
         java.util.Set<Long> coveredCustomers() {

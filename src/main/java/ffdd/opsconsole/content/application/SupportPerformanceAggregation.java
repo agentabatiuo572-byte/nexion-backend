@@ -34,15 +34,26 @@ public final class SupportPerformanceAggregation {
             SupportPerformanceDepositAttribution.Result attribution,
             java.util.function.Function<List<Point>, Map<String, List<Evidence>>> history,
             Map<Long, ChainTopupEvidence> chainTopups) {
+        return events(payments, deposits, corrections, withdrawals, withdrawalReferences, purchases, refunds,
+                walletReferences, from, to, attribution, history, chainTopups, false);
+    }
+
+    static List<Event> events(SupportPaymentFacts.Snapshot payments,
+            List<ObservedDeposit> deposits, List<ConfirmedDepositCorrection> corrections,
+            List<ConfirmedWithdrawal> withdrawals, List<WithdrawalReference> withdrawalReferences,
+            List<Fact> purchases, List<Refund> refunds, List<WalletReference> walletReferences, Instant from, Instant to,
+            SupportPerformanceDepositAttribution.Result attribution,
+            java.util.function.Function<List<Point>, Map<String, List<Evidence>>> history,
+            Map<Long, ChainTopupEvidence> chainTopups, boolean booked) {
         var reversedOriginals = corrections.stream().filter(correction -> "REVERSE".equals(correction.phase())
                         && Objects.equals(attribution.verifiedOriginals().get(correction.originalFactId()), correction.customerId()))
                 .map(ConfirmedDepositCorrection::originalFactId).collect(Collectors.toSet());
         var originals = new HashMap<String, SupportPaymentFacts.Fact>();
         for (var fact : payments.facts()) {
             if (fact.kind() == SupportPaymentFacts.Kind.DEPOSIT && SupportPerformance.CURRENCY.equals(fact.currency())
-                    && Objects.equals(attribution.verifiedOriginals().get(fact.factId()), fact.customerId())
+                    && (booked || Objects.equals(attribution.verifiedOriginals().get(fact.factId()), fact.customerId()))
                     && depositChannel(fact) != null) {
-                if (fact.source() == SupportPaymentFacts.Source.DEPOSIT_ORDER) {
+                if (!booked && fact.source() == SupportPaymentFacts.Source.DEPOSIT_ORDER) {
                     var chain = chainTopups.get(fact.ledgerId());
                     boolean credited = chain != null && switch (chain.status()) {
                         case "CREDITED", "REORG_INVESTIGATING", "PROVIDER_CONFLICT_HOLD" -> true;
@@ -66,7 +77,8 @@ public final class SupportPerformanceAggregation {
         for (var deposit : deposits) {
             var original = originals.get(deposit.factId());
             if (original == null || original.customerId() != deposit.customerId()) continue;
-            var assigned = normalized(attribution.events().get(deposit.factId()));
+            var assigned = depositAttribution(booked && original.sourceIds().isEmpty() ? null : attribution.events().get(deposit.factId()),
+                    historical.get(deposit.factId()), booked);
             var chain = chainTopups.get(original.ledgerId());
             events.putIfAbsent(deposit.factId(), new Event(deposit.factId(), deposit.customerId(), assigned,
                     archivedInterval(assigned, historical.get(deposit.factId())),
@@ -77,14 +89,19 @@ public final class SupportPerformanceAggregation {
         }
         for (var correction : corrections) {
             var original = originals.get(correction.originalFactId());
-            if (original == null || original.customerId() != correction.customerId()) continue;
-            var assigned = normalized(attribution.events().get(correction.operationNo()));
-            var chain = chainTopups.get(original.ledgerId());
+            boolean identified = original != null && original.customerId() == correction.customerId();
+            if (!identified && !booked) continue;
+            var assigned = identified ? depositAttribution(booked && original.sourceIds().isEmpty() ? null
+                            : attribution.events().get(correction.operationNo()),
+                    historical.get(correction.originalFactId()), booked) : UNKNOWN;
+            var chain = identified ? chainTopups.get(original.ledgerId()) : null;
             String id = "CORRECTION:" + correction.operationNo();
             events.putIfAbsent(id, new Event(id, correction.customerId(), assigned,
                     archivedInterval(assigned, historical.get(correction.originalFactId())),
-                    Kind.CORRECTION, depositChannel(original), chain == null ? null : chain.network(), false, correction.operationNo(),
-                    original.sourceBusinessId(), correction.originalFactId(), correction.effectiveAt(), correction.effectiveAt(), correction.phase(),
+                    Kind.CORRECTION, identified ? depositChannel(original) : "CHAIN_TOPUP",
+                    chain == null ? null : chain.network(), false, correction.operationNo(),
+                    identified ? original.sourceBusinessId() : null, correction.originalFactId(),
+                    correction.effectiveAt(), correction.effectiveAt(), correction.phase(),
                     correction.signedUsdt().abs(), correction.signedUsdt(), null, null, null, null, null, null, null));
         }
         for (var withdrawal : withdrawals) {
@@ -108,6 +125,16 @@ public final class SupportPerformanceAggregation {
             String id = "WITHDRAWAL_REFERENCE:" + reference.withdrawalNo();
             Evidence evidence = unique(historical.get(id));
             var assigned = attribution(evidence);
+            if (booked && "CONFIRMED".equals(reference.state()) && reference.requestedUsdt() != null) {
+                String withdrawalId = "WITHDRAWAL:" + reference.withdrawalNo();
+                // The order gross is the reserved wallet debit, including fees.
+                events.putIfAbsent(withdrawalId, new Event(withdrawalId, reference.customerId(), assigned, interval(assigned, evidence),
+                        Kind.WITHDRAWAL, channel, network, false, reference.withdrawalNo(), null, null,
+                        reference.requestedAt(), reference.effectiveAt(), reference.state(), reference.requestedUsdt(),
+                        reference.requestedUsdt().negate(), null, null, reference.feeUsdt(), null,
+                        reference.networkFeeUsdt(), reference.receivedUsdt(), null));
+                continue;
+            }
             events.putIfAbsent(id, new Event(id, reference.customerId(), assigned, interval(assigned, evidence),
                     Kind.WITHDRAWAL_REFERENCE, channel, network, false, reference.withdrawalNo(), null, null,
                     reference.requestedAt(), reference.effectiveAt(), reference.state(), reference.requestedUsdt(),
@@ -258,6 +285,13 @@ public final class SupportPerformanceAggregation {
 
     private static EventAttribution normalized(EventAttribution value) {
         return value == null ? UNKNOWN : value;
+    }
+
+    private static EventAttribution depositAttribution(EventAttribution archived, List<Evidence> history, boolean booked) {
+        if (booked && (archived == null || archived.state() == AttributionState.UNKNOWN)) {
+            return attribution(unique(history));
+        }
+        return normalized(archived);
     }
 
     private static EventAttribution attribution(Evidence row) {

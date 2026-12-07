@@ -41,11 +41,13 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class SupportPerformanceCache {
-    static final String SNAPSHOT_KEY = "uvel:support:performance:v6:snapshot";
-    static final String LOCK_KEY = "uvel:support:performance:v6:lock";
-    static final String FAILED_KEY = "uvel:support:performance:v6:refresh-failed";
-    private static final String CUTOFF_KEY = "uvel:support:performance:v6:cutoff";
-    private static final String DAY_PREFIX = "uvel:support:performance:v6:day:";
+    static final String SNAPSHOT_KEY = "uvel:support:performance:v7:snapshot";
+    static final String LOCK_KEY = "uvel:support:performance:v7:lock";
+    static final String FAILED_KEY = "uvel:support:performance:v7:refresh-failed";
+    private static final String CUTOFF_KEY = "uvel:support:performance:v7:cutoff";
+    private static final String DAY_PREFIX = "uvel:support:performance:v7:day:";
+    private static final String PREVIOUS_SNAPSHOT = "uvel:support:performance:v6:snapshot";
+    private static final String PREVIOUS_DAY_PREFIX = "uvel:support:performance:v6:day:";
     static final Duration LOCK_LEASE = Duration.ofMinutes(2);
     private static final DefaultRedisScript<Long> PUBLISH = new DefaultRedisScript<>("""
         if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
@@ -101,6 +103,7 @@ public class SupportPerformanceCache {
     DaySnapshot priorDay(LocalDate day, Board board) {
         try {
             String prior = redis.opsForValue().get(DAY_PREFIX + day.minusDays(1) + ":" + board.name());
+            if (prior == null) prior = redis.opsForValue().get(PREVIOUS_DAY_PREFIX + day.minusDays(1) + ":" + board.name());
             return prior == null ? null : json.readValue(prior, DaySnapshot.class);
         } catch (java.io.IOException | DataAccessException unavailable) {
             return null;
@@ -213,8 +216,11 @@ public class SupportPerformanceCache {
     }
 
     Optional<DaySnapshot> currentPublication() {
-        final String payload;
-        try { payload = redis.opsForValue().get(SNAPSHOT_KEY); }
+        String payload;
+        try {
+            payload = redis.opsForValue().get(SNAPSHOT_KEY);
+            if (payload == null) payload = redis.opsForValue().get(PREVIOUS_SNAPSHOT);
+        }
         catch (DataAccessException failure) { throw unavailable(); }
         if (payload == null) return Optional.empty();
         Decoded previous = decoded.get();
@@ -244,12 +250,14 @@ public class SupportPerformanceCache {
             var sampleDay = calendar.dateAt(snapshot.asOf());
             String day = DAY_PREFIX + sampleDay;
             var month = snapshot.months().isEmpty() ? null : snapshot.months().get(snapshot.months().size() - 1);
+            var booked = snapshot.booked();
             boolean sameDay = month != null && calendar.dateAt(snapshot.publishedAt()).equals(sampleDay);
             boolean published = Long.valueOf(1).equals(redis.execute(PUBLISH,
                     List.of(LOCK_KEY, SNAPSHOT_KEY, FAILED_KEY, day + ":customers", CUTOFF_KEY,
                             day + ":netContribution", day + ":firstPayment"), token, payload, cutoffMicros(snapshot.asOf()),
-                    sameDay ? "1" : "0", sameDay && month.coverage() == SupportPerformance.Coverage.COMPLETE ? "1" : "0",
-                    sameDay && month.firstHistoryComplete() ? "1" : "0"));
+                    sameDay ? "1" : "0", sameDay && booked != null
+                            && booked.amountCoverage(month.from(), month.to()) == SupportPerformance.Coverage.COMPLETE ? "1" : "0",
+                    sameDay && booked != null ? "1" : "0"));
             if (published) decoded.set(new Decoded(payload, publication));
             return published;
         } catch (java.io.IOException failure) {

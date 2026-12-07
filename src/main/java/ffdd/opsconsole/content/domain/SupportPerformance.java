@@ -54,6 +54,45 @@ public final class SupportPerformance {
                                String currency, BigDecimal amount, Instant at, EventAttribution attribution,
                                boolean confirmed) { }
 
+    public record PaymentActivity(long customerId, String factId, Instant at) { }
+
+    public record BookedPerformance(List<Event> events, List<MonthlySubtotal> monthlySubtotals,
+                                    List<FirstPayment> firstEvidence, List<PaymentActivity> paymentActivity,
+                                    List<Instant> incompleteAmountsAt, boolean unknownAmountTime) {
+        public BookedPerformance {
+            events = List.copyOf(events);
+            monthlySubtotals = List.copyOf(monthlySubtotals);
+            firstEvidence = List.copyOf(firstEvidence);
+            paymentActivity = List.copyOf(paymentActivity);
+            incompleteAmountsAt = List.copyOf(incompleteAmountsAt);
+        }
+
+        public Coverage amountCoverage(Instant from, Instant to) {
+            if (!unknownAmountTime && incompleteAmountsAt.stream().noneMatch(at -> contains(from, to, at))) {
+                return Coverage.COMPLETE;
+            }
+            return events.stream().anyMatch(event -> contains(from, to, event.effectiveAt())
+                    && (event.kind() == Kind.INFLOW || event.kind() == Kind.WITHDRAWAL || event.kind() == Kind.CORRECTION))
+                    ? Coverage.PARTIAL : Coverage.UNKNOWN;
+        }
+
+        public List<FirstPayment> firstPayments() {
+            return firstEvidence.stream().filter(BookedPerformance::establishedFirst).toList();
+        }
+
+        public long excludedFirstPaymentCustomerCount(Instant from, Instant to) {
+            var established = new HashSet<Long>();
+            firstEvidence.stream().filter(BookedPerformance::establishedFirst)
+                    .map(FirstPayment::customerId).forEach(established::add);
+            return paymentActivity.stream().filter(payment -> contains(from, to, payment.at()))
+                    .mapToLong(PaymentActivity::customerId).filter(customer -> !established.contains(customer)).distinct().count();
+        }
+
+        private static boolean establishedFirst(FirstPayment first) {
+            return first.confirmed() && first.attribution().state() != AttributionState.UNKNOWN;
+        }
+    }
+
     /** Internal money event. Customer and business identifiers are disclosed only by authorized projections. */
     public record Event(String id, long customerId, EventAttribution attribution, BindingPeriod bindingPeriod,
                         Kind kind, String channel, String network, boolean devicePurchase, String businessNo,
@@ -167,7 +206,16 @@ public final class SupportPerformance {
                            List<Event> events,
                            List<SupportDirectPurchaseFactsFacade.Issue> directPurchaseIssues,
                            List<MonthlySubtotal> monthlySubtotals, List<Binding> bindings,
-                           List<FirstPayment> firstPayments, java.util.Set<Long> firstHistoryReady, Instant publishedAt) {
+                           List<FirstPayment> firstPayments, java.util.Set<Long> firstHistoryReady, Instant publishedAt,
+                           BookedPerformance booked) {
+        public Snapshot(String definitionVersion, String sourceVersion, Instant historyStart, Instant asOf,
+                        Generation generation, List<Month> months, List<Event> events,
+                        List<SupportDirectPurchaseFactsFacade.Issue> directPurchaseIssues,
+                        List<MonthlySubtotal> monthlySubtotals, List<Binding> bindings, List<FirstPayment> firstPayments,
+                        java.util.Set<Long> firstHistoryReady, Instant publishedAt) {
+            this(definitionVersion, sourceVersion, historyStart, asOf, generation, months, events,
+                    directPurchaseIssues, monthlySubtotals, bindings, firstPayments, firstHistoryReady, publishedAt, null);
+        }
         public Snapshot(String definitionVersion, String sourceVersion, Instant historyStart, Instant asOf,
                         Generation generation, List<Month> months, List<Event> events,
                         List<SupportDirectPurchaseFactsFacade.Issue> directPurchaseIssues,
@@ -230,7 +278,7 @@ public final class SupportPerformance {
 
         public Snapshot published(Instant at) {
             return new Snapshot(definitionVersion, sourceVersion, historyStart, asOf, generation, months, events,
-                    directPurchaseIssues, monthlySubtotals, bindings, firstPayments, firstHistoryReady, at);
+                    directPurchaseIssues, monthlySubtotals, bindings, firstPayments, firstHistoryReady, at, booked);
         }
     }
 
