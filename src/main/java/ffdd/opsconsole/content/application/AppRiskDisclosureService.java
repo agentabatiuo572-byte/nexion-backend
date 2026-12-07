@@ -241,7 +241,8 @@ public class AppRiskDisclosureService implements RiskDisclosureGateFacade {
                 .collect(java.util.stream.Collectors.toMap(
                         row -> row.code().toUpperCase(java.util.Locale.ROOT), row -> row.name(),
                         (first, ignored) -> first, LinkedHashMap::new));
-        List<DisclosureJurisdictionView> publishedJurisdictions = repository.listJurisdictions().stream()
+        var jurisdictionsForRead = robot ? repository.listPublishedJurisdictionsForRead() : repository.listJurisdictions();
+        List<DisclosureJurisdictionView> publishedJurisdictions = jurisdictionsForRead.stream()
                 .filter(row -> activeJurisdictions.containsKey(row.code().toUpperCase(java.util.Locale.ROOT)))
                 .filter(row -> "published".equalsIgnoreCase(row.status()))
                 .map(row -> new DisclosureJurisdictionView(

@@ -7,6 +7,7 @@ import ffdd.opsconsole.auth.application.AppPaymentPasswordService.ChangeVerifica
 import ffdd.opsconsole.auth.application.AppPaymentPasswordService.Reset;
 import ffdd.opsconsole.auth.application.AppPaymentPasswordService.Setup;
 import ffdd.opsconsole.auth.application.AppPaymentPasswordService.State;
+import ffdd.opsconsole.auth.facade.PaymentAuthorizationFacade.Authorization;
 import ffdd.opsconsole.auth.mapper.PaymentPasswordMapper;
 import ffdd.opsconsole.finance.application.FinanceSensitiveDataCipher;
 import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
@@ -20,6 +21,7 @@ import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -36,6 +38,7 @@ public class RobotPaymentPasswordService {
     private static final String CHANGE_PROOF_INVALID = "PAYMENT_PASSWORD_CHANGE_PROOF_INVALID_OR_EXPIRED";
     private static final String RESET_PROOF_INVALID = "PAYMENT_PASSWORD_RESET_PROOF_INVALID_OR_EXPIRED";
     private static final String RESET_CODE_INVALID = "PAYMENT_PASSWORD_RESET_CODE_INVALID_OR_EXPIRED";
+    private static final int MAX_WINDOW_SECONDS = 86_400;
 
     private final JdbcTemplate db;
     private final Clock clock;
@@ -198,8 +201,40 @@ public class RobotPaymentPasswordService {
         return answer;
     }
 
-    ApiResult<State> verifyWalletPin(long userId, String pin, Long version) {
-        return verifyCurrent(userId, credential(userId), pin, version);
+    ApiResult<State> verifyWalletPin(long userId, String operation, String key, Authorization authorization) {
+        if (authorization == null || authorization.paymentPassword() == null || authorization.credentialVersion() == null
+                || authorization.attemptNo() == null) return ApiResult.fail(422, "PAYMENT_PASSWORD_REQUIRED", state(userId));
+        if (!authorization.paymentPassword().matches("[0-9]{6}") || !authorization.attemptNo().matches(KEY_FORMAT)) {
+            return ApiResult.fail(422, "PAYMENT_PASSWORD_INVALID", state(userId));
+        }
+        String attemptHash = RobotAppOtpService.digest(operation + "|" + key + "|" + authorization.credentialVersion());
+        AtomicBoolean verifiedNow = new AtomicBoolean();
+        WalletPinAttempt attempt;
+        try {
+            attempt = commands.executeRetained("ROBOT_WALLET_PIN_ATTEMPT:" + userId, authorization.attemptNo(),
+                    attemptHash, WalletPinAttempt.class, () -> {
+                        accounts.lockActiveAccount(userId);
+                        var result = verifyCurrent(userId, credential(userId), authorization.paymentPassword(),
+                                authorization.credentialVersion());
+                        verifiedNow.set(true);
+                        return new WalletPinAttempt(result.getCode(), result.getMessage(), result.getData());
+                    });
+        } catch (BizException invalid) {
+            if ("IDEMPOTENCY_KEY_PAYLOAD_MISMATCH".equals(invalid.getMessage())) {
+                return ApiResult.fail(409, "PAYMENT_PASSWORD_ATTEMPT_CONFLICT", state(userId));
+            }
+            throw invalid;
+        }
+        if (attempt.code() == 0 && !verifiedNow.get()) {
+            return ApiResult.fail(409, "PAYMENT_PASSWORD_ATTEMPT_ALREADY_USED", state(userId));
+        }
+        return new ApiResult<>(attempt.code(), attempt.message(), attempt.state());
+    }
+
+    void requireWalletPinVersion(long userId, Long version) {
+        if (version == null || credential(userId).version() != version) {
+            throw new BizException(409, "PAYMENT_PASSWORD_VERSION_CONFLICT");
+        }
     }
 
     private ApiResult<State> verifyCurrent(long userId, Credential credential, String pin, Long version) {
@@ -210,47 +245,77 @@ public class RobotPaymentPasswordService {
         if (credential.version() != version) return ApiResult.fail(409, "PAYMENT_PASSWORD_VERSION_CONFLICT", before);
         if (before.lockedUntil() != null) return ApiResult.fail(429, "PAYMENT_PASSWORD_LOCKED", before);
         if (passwords.matches(pin, credential.hash())) {
-            db.update("DELETE FROM nx_robot_otp_challenge WHERE challenge_no=? AND user_id=?", guardKey(userId, credential), userId);
+            clearPinFailures(userId);
             return ApiResult.ok(state(userId, credential, policy));
         }
-        recordPinFailure(userId, credential, policy);
+        Instant now = clock.instant();
+        if (db.update("""
+                DELETE FROM nx_robot_otp_challenge WHERE challenge_no=? AND user_id=? AND consumed=1 AND expires_at<=?
+                """, guardKey(userId, credential), userId, dbTime(now)) != 0) {
+            clearPinFailures(userId);
+        }
+        recordPinFailure(userId, credential, policy, now);
         State after = state(userId, credential, policy);
         return after.lockedUntil() == null ? ApiResult.fail(422, "PAYMENT_PASSWORD_INCORRECT", after)
                 : ApiResult.fail(429, "PAYMENT_PASSWORD_LOCKED", after);
     }
 
-    private void recordPinFailure(long userId, Credential credential, Policy policy) {
-        Instant now = clock.instant();
-        String key = guardKey(userId, credential);
-        Timestamp current = dbTime(now);
+    private void recordPinFailure(long userId, Credential credential, Policy policy, Instant now) {
         db.update("""
-                DELETE FROM nx_robot_otp_challenge WHERE user_id=? AND challenge_no LIKE 'PINTRY-%' AND expires_at<=?
-                """, userId, current);
+                DELETE FROM nx_robot_otp_challenge WHERE user_id=? AND challenge_no LIKE 'PINFAIL-%' AND expires_at<?
+                """, userId, dbTime(now));
+        // Record each failure for the longest supported policy window, preserving its occurrence time
+        // when a live policy shortens or widens the window.
+        String failureKey = failurePrefix(userId, credential) + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
         db.update("""
-                INSERT INTO nx_robot_otp_challenge(challenge_no,user_id,expires_at,attempts) VALUES(?,?,?,1)
-                ON DUPLICATE KEY UPDATE attempts=attempts+1
-                """, key, userId, dbTime(now.plusSeconds(policy.windowSeconds())));
+                INSERT INTO nx_robot_otp_challenge(challenge_no,user_id,expires_at)
+                VALUES (?,?,?)
+                """, failureKey, userId, dbTime(now.plusSeconds(MAX_WINDOW_SECONDS)));
+        int failures = pinFailuresInWindow(userId, credential, policy, now);
+        if (failures >= policy.maxAttempts()) {
+            db.update("""
+                    INSERT INTO nx_robot_otp_challenge(challenge_no,user_id,expires_at,attempts,consumed) VALUES (?,?,?,?,1)
+                    ON DUPLICATE KEY UPDATE expires_at=VALUES(expires_at),attempts=VALUES(attempts),consumed=1
+                    """, guardKey(userId, credential), userId, dbTime(now.plusSeconds(policy.lockSeconds())), failures);
+        }
+    }
+
+    private int pinFailuresInWindow(long userId, Credential credential, Policy policy, Instant now) {
+        return db.queryForObject("""
+                SELECT COUNT(*) FROM nx_robot_otp_challenge
+                WHERE user_id=? AND challenge_no LIKE ? AND expires_at>=?
+                """, Integer.class, userId, failurePrefix(userId, credential) + "%",
+                dbTime(now.plusSeconds(MAX_WINDOW_SECONDS - policy.windowSeconds())));
+    }
+
+    private String failurePrefix(long userId, Credential credential) {
+        return "PINFAIL-" + RobotAppOtpService.digest(userId + "|" + credential.version()).substring(0, 16) + "-";
+    }
+
+    private void clearPinFailures(long userId) {
         db.update("""
-                UPDATE nx_robot_otp_challenge SET consumed=1,expires_at=?
-                WHERE challenge_no=? AND user_id=? AND attempts>=?
-                """, dbTime(now.plusSeconds(policy.lockSeconds())), key, userId, policy.maxAttempts());
+                DELETE FROM nx_robot_otp_challenge WHERE user_id=?
+                 AND (challenge_no LIKE 'PINTRY-%' OR challenge_no LIKE 'PINFAIL-%')
+                """, userId);
     }
 
     private State state(long userId, Credential credential, Policy policy) {
         Instant now = clock.instant();
-        var guards = db.query("""
-                SELECT attempts,consumed,expires_at FROM nx_robot_otp_challenge
-                WHERE challenge_no=? AND user_id=? AND expires_at>?
-                """, (row, index) -> new State(true, credential.version(), row.getBoolean(2)
-                ? row.getObject(3, LocalDateTime.class).atZone(clock.getZone()).toInstant() : null,
-                row.getBoolean(2) ? 0 : Math.max(0, policy.maxAttempts() - row.getInt(1)), now),
-                guardKey(userId, credential), userId, dbTime(now));
-        return guards.isEmpty() ? new State(true, credential.version(), null, policy.maxAttempts(), now) : guards.get(0);
+        Instant lockedUntil = db.query("""
+                SELECT expires_at FROM nx_robot_otp_challenge WHERE challenge_no=? AND user_id=? AND consumed=1
+                """, (row, index) -> row.getObject(1, LocalDateTime.class).atZone(clock.getZone()).toInstant(),
+                guardKey(userId, credential), userId).stream().findFirst().orElse(null);
+        if (lockedUntil != null && lockedUntil.isAfter(now)) {
+            return new State(true, credential.version(), lockedUntil, 0, now);
+        }
+        int remaining = lockedUntil == null ? Math.max(0, policy.maxAttempts() - pinFailuresInWindow(userId, credential, policy, now))
+                : policy.maxAttempts();
+        return new State(true, credential.version(), null, remaining, now);
     }
 
     private ApiResult<Map<String, Object>> update(long userId, String key, String kind, String newPassword) {
         db.update("UPDATE nx_robot_account SET payment_pin_hash=? WHERE id=?", passwords.encode(newPassword), userId);
-        db.update("DELETE FROM nx_robot_otp_challenge WHERE user_id=? AND challenge_no LIKE 'PINTRY-%'", userId);
+        clearPinFailures(userId);
         db.update("""
                 INSERT INTO nx_robot_operation(user_id,actor,action,after_value,command_key)
                 VALUES (?,?,'PASSWORDS',JSON_OBJECT('paymentPinReset',CAST('true' AS JSON),'operation',?),?)
@@ -330,6 +395,7 @@ public class RobotPaymentPasswordService {
         return data;
     }
 
+    private record WalletPinAttempt(int code, String message, State state) {}
     private record Policy(int maxAttempts, int windowSeconds, int lockSeconds) {}
     private record Credential(String hash, String phone, long version) {}
     private record CommandReceipt(String kind, ApiResult<Map<String, Object>> result) {}

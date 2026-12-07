@@ -36,6 +36,10 @@ public interface TrustDisclosureRepository {
 
     List<DisclosureJurisdictionView> listJurisdictions();
 
+    default List<DisclosureJurisdictionView> listPublishedJurisdictionsForRead() {
+        return listJurisdictions().stream().filter(row -> "published".equalsIgnoreCase(row.status())).toList();
+    }
+
     default List<DisclosureJurisdictionView> listJurisdictionsWithPublicationTimes() {
         return listJurisdictions();
     }

@@ -224,15 +224,18 @@ public class RobotOrderService {
     }
 
     public ApiResult<Map<String, Object>> pay(long userId, String no, String key, Authorization authorization) {
-        return command(userId, "PAY", key, no, () -> {
+        return walletCommand(userId, "PAY", key, no, authorization, () -> {
+            var order = owned(userId, no);
+            boolean requiresPin = "PENDING".equals(effectiveStatus(order)) && ((BigDecimal) order.get("amount_usdt")).signum() > 0;
+            return new WalletAdmission(requiresPin, Map.of(), null);
+        }, verifiedVersion -> {
             accounts.lockTopology();
             accounts.lockActiveAccount(userId);
             var order = owned(userId, no);
             if ("PAID".equals(order.get("status"))) return ApiResult.ok(receipt(userId, no, order, true));
             if (!"PENDING".equals(effectiveStatus(order))) throw new BizException(409, "ORDER_NOT_PAYABLE");
             BigDecimal amount = (BigDecimal) order.get("amount_usdt");
-            var pinRejection = walletPaymentRejection(userId, authorization, amount);
-            if (pinRejection != null) return pinRejection;
+            requireWalletPayment(userId, verifiedVersion, amount.signum() > 0);
             var bundle = orderItems(no);
             String sku = order.get("sku_id").toString();
             int quantity = ((Number) order.get("quantity")).intValue();
@@ -282,15 +285,54 @@ public class RobotOrderService {
         return map("orderNo", number, "state", "NONE", "intentNo", null);
     }
 
-    ApiResult<Map<String, Object>> walletPaymentRejection(long userId, Authorization authorization, BigDecimal amount) {
-        if (amount.signum() > 0) {
-            var verification = pins.verifyWalletPin(userId, authorization == null ? null : authorization.paymentPassword(),
-                    authorization == null ? null : authorization.credentialVersion());
-            if (verification.getCode() != 0) return RobotPaymentPasswordService.failure(verification);
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    ApiResult<Map<String, Object>> walletCommand(long userId, String operation, String key, String body,
+            Authorization authorization, Supplier<WalletAdmission> prepare,
+            java.util.function.Function<Long, ApiResult<Map<String, Object>>> settle) {
+        String commandKey = requireOrderKey(key);
+        String scope = "ROBOT_ORDER_" + operation + ":" + userId;
+        String hash = HdPayPayoutDigest.sha(body);
+        String existingHash = idempotency.retainedRequestHash(scope, commandKey);
+        if (existingHash != null) {
+            if (!hash.equals(existingHash)) throw new BizException(409, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
+            var recovery = idempotency.recoveryResult(scope, commandKey, hash, ApiResult.class);
+            if (recovery.response() != null) return (ApiResult<Map<String, Object>>) recovery.response();
+            if (recovery.status() == AdminIdempotencyService.RecoveryStatus.PROCESSING) {
+                throw new BizException(409, "IDEMPOTENCY_REQUEST_IN_PROGRESS");
+            }
+            if (recovery.status() == AdminIdempotencyService.RecoveryStatus.UNKNOWN) {
+                throw new BizException(409, "IDEMPOTENCY_RESULT_UNKNOWN");
+            }
         }
-        if (payments.commercePaymentEmergencyStopped()) throw new BizException(409, "COMMERCE_PAYMENT_EMERGENCY_STOPPED");
-        return null;
+
+        // Bind the order or quote across PIN retries. This reservation never represents a payment result.
+        idempotency.executeRetained("ROBOT_WALLET_REQUEST_" + operation + ":" + userId, commandKey, hash,
+                Boolean.class, () -> true);
+        WalletAdmission admission = prepare.get();
+        if (admission.rejection() != null) {
+            return command(userId, operation, commandKey, body, admission::rejection);
+        }
+        Long verifiedVersion = null;
+        if (admission.pinRequired()) {
+            var verification = pins.verifyWalletPin(userId, operation, commandKey, authorization);
+            if (verification.getCode() != 0) {
+                var rejection = RobotPaymentPasswordService.failure(verification);
+                rejection.getData().putAll(admission.failureIdentity());
+                return rejection;
+            }
+            verifiedVersion = authorization.credentialVersion();
+        }
+        Long acceptedVersion = verifiedVersion;
+        return command(userId, operation, commandKey, body, () -> settle.apply(acceptedVersion));
     }
+
+    void requireWalletPayment(long userId, Long verifiedVersion, boolean requiresPin) {
+        if (requiresPin) pins.requireWalletPinVersion(userId, verifiedVersion);
+        if (payments.commercePaymentEmergencyStopped()) throw new BizException(409, "COMMERCE_PAYMENT_EMERGENCY_STOPPED");
+    }
+
+    record WalletAdmission(boolean pinRequired, Map<String, Object> failureIdentity,
+                           ApiResult<Map<String, Object>> rejection) {}
 
     private void checkNoActiveTrial(long userId, String sku) {
         if (db.queryForObject("""
@@ -654,11 +696,13 @@ public class RobotOrderService {
     @SuppressWarnings({"rawtypes", "unchecked"})
     ApiResult<Map<String, Object>> command(long user, String operation, String key, String body,
                                                    Supplier<ApiResult<Map<String, Object>>> callback) {
-        if (key == null || key.isBlank() || key.trim().length() > 128) {
-            throw new BizException(400, "IDEMPOTENCY_KEY_REQUIRED");
-        }
-        return (ApiResult) idempotency.executeRetained("ROBOT_ORDER_" + operation + ":" + user, key.trim(),
+        return (ApiResult) idempotency.executeRetained("ROBOT_ORDER_" + operation + ":" + user, requireOrderKey(key),
                 HdPayPayoutDigest.sha(body), ApiResult.class, callback::get);
+    }
+
+    private String requireOrderKey(String key) {
+        if (key == null || key.isBlank() || key.trim().length() > 128) throw new BizException(400, "IDEMPOTENCY_KEY_REQUIRED");
+        return key.trim();
     }
 
     private record BasketItem(Product product, int quantity) {

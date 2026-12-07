@@ -77,25 +77,22 @@ public class RobotTrialService {
 
     public ApiResult<Map<String, Object>> convert(long userId, String product, BigDecimal amount, String version,
                                                   String key, Authorization authorization) {
-        return orders.command(userId, "TRIAL_CONVERT", key,
-                String.valueOf(map("product", product, "amount", amount, "version", version)), () -> {
+        return orders.walletCommand(userId, "TRIAL_CONVERT", key,
+                String.valueOf(map("product", product, "amount", amount, "version", version)), authorization, () -> {
+                    var row = find(userId);
+                    var quote = terms.robotQuote(row == null ? null : row.trial(), product, amount);
+                    return new RobotOrderService.WalletAdmission(true,
+                            map("claimNo", row.trial().claimNo(), "productNo", quote.productNo()),
+                            rejectQuote(row, quote, amount, version));
+                }, verifiedVersion -> {
             accounts.lockTopology();
             accounts.lockActiveAccount(userId);
             var row = find(userId);
             var quote = terms.robotQuote(row == null ? null : row.trial(), product, amount);
-            var quoteDetails = map("claimNo", row.trial().claimNo(), "productNo", quote.productNo(),
-                    "quoteVersion", quote.version(), "quote", quote.settlement());
-            if (!quote.version().equals(version)) return ApiResult.fail(409, "TRIAL_QUOTE_CHANGED", quoteDetails);
-            if (quote.amount().setScale(2, java.math.RoundingMode.HALF_UP).compareTo(amount) > 0) {
-                return ApiResult.fail(409, "TRIAL_AMOUNT_MISMATCH", quoteDetails);
-            }
-            var pinRejection = orders.walletPaymentRejection(userId, authorization, quote.amount());
-            if (pinRejection != null) {
-                Map<String, Object> failure = new java.util.LinkedHashMap<>(pinRejection.getData());
-                failure.put("claimNo", row.trial().claimNo());
-                failure.put("productNo", quote.productNo());
-                return ApiResult.fail(pinRejection.getCode(), pinRejection.getMessage(), failure);
-            }
+            var rejection = rejectQuote(row, quote, amount, version);
+            if (rejection != null) return rejection;
+            // A zero-value trial confirmation still requires payment authorization.
+            orders.requireWalletPayment(userId, verifiedVersion, true);
             if (devices.usedSlots(userId) > RobotDeviceService.ACTIVE_SLOTS) {
                 throw new BizException(409, "CAPACITY_REPLACEMENT_REQUIRED");
             }
@@ -119,6 +116,16 @@ public class RobotTrialService {
                     "rewardNex", quote.rewardNex(), "settlement", quote.settlement()));
             return ApiResult.ok(receipt);
         });
+    }
+
+    private ApiResult<Map<String, Object>> rejectQuote(Claim row, AppTrialLifecycleService.RobotQuote quote,
+            BigDecimal amount, String version) {
+        String code;
+        if (!quote.version().equals(version)) code = "TRIAL_QUOTE_CHANGED";
+        else if (quote.amount().setScale(2, java.math.RoundingMode.HALF_UP).compareTo(amount) > 0) code = "TRIAL_AMOUNT_MISMATCH";
+        else return null;
+        return ApiResult.fail(409, code, map("claimNo", row.trial().claimNo(), "productNo", quote.productNo(),
+                "quoteVersion", quote.version(), "quote", quote.settlement()));
     }
 
     private boolean hasRoom(long userId) {

@@ -33,9 +33,8 @@ record RobotOperationLog(String action, Object before, Object after) {
             case "ORDER_REFUND" -> new RobotOperationLog(action, null, fields(after, "orderNo"));
             case "WITHDRAWAL_ARRIVE", "WITHDRAWAL_RETURN" -> new RobotOperationLog(action, null, fields(after, "withdrawalNo"));
             case "AMBASSADOR_APPROVE", "AMBASSADOR_REJECT" -> new RobotOperationLog(action, null, fields(after, "applicationId"));
-            case "PAYOUT_ADDRESS" -> new RobotOperationLog("PAYOUT_ADDRESS_SET", fields(before, "network", "address"),
-                    fields(after, "network", "address"));
-            case "APP_PAYOUT_ADDRESS_CHANGED" -> new RobotOperationLog("PAYOUT_ADDRESS_SET", null, fields(after, "network"));
+            case "PAYOUT_ADDRESS", "APP_PAYOUT_ADDRESS_CHANGED" -> new RobotOperationLog("PAYOUT_ADDRESS_SET",
+                    fields(before, "network", "address"), fields(after, "network", "address"));
             case "PAYOUT_BANK_CARD" -> new RobotOperationLog("PAYOUT_BANK_CARD_SET",
                     fields(before, "accountName", "accountNoTail"), fields(after, "accountName", "accountNoTail"));
             case "SESSIONS_REVOKE" -> new RobotOperationLog(action, null, fields(after, "revokedSessions"));

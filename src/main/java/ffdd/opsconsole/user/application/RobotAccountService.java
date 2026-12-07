@@ -1068,6 +1068,11 @@ public class RobotAccountService {
         if (value != null && value.isTextual() && ("PAYOUT_BANK_CARD".equals(action) || "PAYOUT_ADDRESS".equals(action))) {
             return decode(secrets.decrypt(value.textValue(), payoutLogPurpose(userId, action)), JsonNode.class);
         }
+        if ("APP_PAYOUT_ADDRESS_CHANGED".equals(action) && value != null && value.hasNonNull("addressCiphertext")) {
+            String network = value.get("network").asText();
+            String address = secrets.decrypt(value.get("addressCiphertext").asText(), RobotPayoutService.destinationKey(userId, network));
+            return json.createObjectNode().put("network", network).put("address", address);
+        }
         return value;
     }
 

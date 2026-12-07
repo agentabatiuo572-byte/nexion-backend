@@ -2,7 +2,10 @@ package ffdd.opsconsole.user.application;
 
 import ffdd.opsconsole.finance.application.FinanceSensitiveDataCipher;
 import ffdd.opsconsole.finance.application.AppWithdrawalService;
+import ffdd.opsconsole.auth.application.AppOtpPolicy;
 import ffdd.opsconsole.finance.application.AppPayoutAddressService;
+import ffdd.opsconsole.finance.application.WithdrawalNetworkPolicy;
+import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.finance.application.AppWithdrawalService.ConfirmedQuote;
 import ffdd.opsconsole.finance.hdpay.HttpHdPayPayoutGateway;
 import ffdd.opsconsole.finance.hdpay.HdPayGatewayException;
@@ -66,6 +69,8 @@ public class RobotPayoutService {
     private final AppPayoutAddressService addressPolicy;
     private final RobotAppOtpService otp;
     private final AdminIdempotencyService commands;
+    private final WithdrawalNetworkPolicy networks;
+    private final PlatformConfigFacade config;
 
     public Map<String, Object> destinations(long userId) {
         requireAccount(userId);
@@ -182,11 +187,12 @@ public class RobotPayoutService {
         String fingerprint = secrets.robotCommandFingerprint("payout-address|" + sessionId + "|" + network + "|"
                 + address + "|" + challenge + "|" + code);
         return (ApiResult<Map<String, Object>>) (ApiResult) commands.execute("ROBOT_ADDRESS:" + userId, key,
-                fingerprint, ApiResult.class, () -> changeOwnAddressOnce(userId, sessionId, network, address, challenge, code));
+                fingerprint, ApiResult.class, () -> changeOwnAddressOnce(userId, sessionId, network, address, challenge, code, key.trim()));
     }
 
     private ApiResult<Map<String, Object>> changeOwnAddressOnce(long userId, String sessionId, String network,
-            String address, String challenge, String code) {
+            String address, String challenge, String code, String key) {
+        networks.requireSimulatedEnabledForWrite(network);
         accounts.lockActiveAccount(userId);
         if (Boolean.TRUE.equals(db.queryForObject("""
                 SELECT EXISTS(SELECT 1 FROM nx_robot_withdrawal WHERE user_id=? AND status='REVIEWING')
@@ -200,7 +206,7 @@ public class RobotPayoutService {
             return ApiResult.fail(409, "PAYOUT_ADDRESS_CHANGE_COOLDOWN");
         }
         var protection = addressPolicy.addressPolicy();
-        if (!otp.verify(userId, "ADDR", sessionId, challenge, code, 5)) {
+        if (!otp.verify(userId, "ADDR", sessionId, challenge, code, AppOtpPolicy.securityVerifyAttempts(config))) {
             return ApiResult.fail(422, "PAYOUT_ADDRESS_OTP_INVALID");
         }
         if (current != null && address.equalsIgnoreCase(secrets.decrypt(current.ciphertext(), destinationKey(userId, network)))) {
@@ -209,14 +215,17 @@ public class RobotPayoutService {
         Timestamp createdAt = current == null ? Timestamp.valueOf(now) : current.createdAt();
         Timestamp effectiveAt = Timestamp.valueOf(now.plusHours(protection.get("effectiveDelayHours")));
         Timestamp changeAt = Timestamp.valueOf(now.plusDays(protection.get("changeCooldownDays")));
-        save(userId, network, address, null, effectiveAt);
-        // The destination table predates App changes. Retain their timing facts with the robot operation.
+        String ciphertext = save(userId, network, address, null, effectiveAt);
+        // The destination table predates App changes. Keep the timing facts alongside the encrypted log values.
+        String previous = current == null ? null : current.ciphertext();
         db.update("""
-                INSERT INTO nx_robot_operation(user_id,actor,action,after_value)
-                VALUES (?,?,'APP_PAYOUT_ADDRESS_CHANGED',JSON_OBJECT('network',?,'effectiveAt',?,'createdAt',?,'changeAllowedAt',?))
-                """, userId, "user:" + userId, network, effectiveAt.toString(), createdAt.toString(), changeAt.toString());
-        return ApiResult.ok(appAddress(userId,
-                db.queryForObject(APP_ADDRESSES + " AND d.network=?", this::addressRow, userId, network)));
+                INSERT INTO nx_robot_operation(user_id,actor,action,before_value,after_value,command_key)
+                VALUES (?,?,'APP_PAYOUT_ADDRESS_CHANGED',
+                        IF(? IS NULL,NULL,JSON_OBJECT('network',?,'addressCiphertext',?)),
+                        JSON_OBJECT('network',?,'addressCiphertext',?,'effectiveAt',?,'createdAt',?,'changeAllowedAt',?),?)
+                """, userId, "user:" + userId, previous, network, previous, network, ciphertext,
+                effectiveAt.toString(), createdAt.toString(), changeAt.toString(), key);
+        return ApiResult.ok(appAddress(userId, new AppAddress(network, ciphertext, effectiveAt, createdAt, changeAt)));
     }
 
     private AppAddress addressRow(ResultSet row, int index) throws SQLException {
@@ -564,16 +573,17 @@ public class RobotPayoutService {
         save(userId, network, value, name, Timestamp.valueOf(LocalDateTime.now(clock)));
     }
 
-    private void save(long userId, String network, String value, String name, Timestamp effectiveAt) {
+    private String save(long userId, String network, String value, String name, Timestamp effectiveAt) {
         String associatedData = destinationKey(userId, network);
+        String ciphertext = secrets.encrypt(value, associatedData);
         db.update("""
                 INSERT INTO nx_robot_payout_destination(user_id,network,account_ciphertext,name_ciphertext,effective_at)
                 VALUES (?,?,?,?,?)
                 ON DUPLICATE KEY UPDATE account_ciphertext=VALUES(account_ciphertext),
                   name_ciphertext=VALUES(name_ciphertext), effective_at=VALUES(effective_at)
-                """, userId, network, secrets.encrypt(value, associatedData),
-                name == null ? null : secrets.encrypt(name, associatedData + ":name"),
+                """, userId, network, ciphertext, name == null ? null : secrets.encrypt(name, associatedData + ":name"),
                 effectiveAt);
+        return ciphertext;
     }
 
     static String destinationKey(long userId, String network) {

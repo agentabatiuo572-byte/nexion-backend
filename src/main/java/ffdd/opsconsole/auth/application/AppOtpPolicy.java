@@ -12,6 +12,18 @@ public record AppOtpPolicy(int ttlMinutes, int cooldownSeconds, int max24h, int 
                 read(configs, "auth.risk.otp_max_verify_attempts", 5, 1, 10));
     }
 
+    /** Effective verification limit used by the App payout-address and two-factor mappers. */
+    public static int securityVerifyAttempts(PlatformConfigFacade configs) {
+        String raw = configs.activeValue("auth.risk.otp_max_verify_attempts").orElse("");
+        if (!raw.matches("[0-9]+")) return 5;
+        try {
+            int value = Integer.parseInt(raw);
+            return value >= 1 && value <= 10 ? value : 5;
+        } catch (NumberFormatException invalid) {
+            return 5;
+        }
+    }
+
     static int sendCooldownSeconds(PlatformConfigFacade configs) {
         return read(configs, "auth.risk.otp_send_cooldown_seconds", 60, 30, 300);
     }

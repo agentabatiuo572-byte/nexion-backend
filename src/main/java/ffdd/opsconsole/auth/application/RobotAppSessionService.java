@@ -222,7 +222,7 @@ public class RobotAppSessionService {
         }
         verifyCurrentPassword(account, request.currentPassword());
         if (matchesPassword(request.newPassword(), account.loginHash())) {
-            throw new BizException(422, "USER_NEW_PASSWORD_MUST_DIFFER");
+            throw new CurrentPasswordRejection(422, "USER_NEW_PASSWORD_MUST_DIFFER");
         }
         db.update("UPDATE nx_robot_account SET login_password_hash=? WHERE id=?",
                 passwords.encode(request.newPassword()), userId);
@@ -273,18 +273,39 @@ public class RobotAppSessionService {
     }
 
     private void verifyCurrentPassword(Account account, String password) {
-        if (locked(account.id())) throw new CurrentPasswordRejection(429, "USER_SECURITY_VERIFICATION_RATE_LIMITED");
-        if (!matchesPassword(password, account.loginHash())) {
-            failed(account.id());
-            if (locked(account.id())) throw new CurrentPasswordRejection(429, "USER_SECURITY_VERIFICATION_RATE_LIMITED");
-            throw new CurrentPasswordRejection(401, "CURRENT_PASSWORD_INVALID");
+        // The account row is already locked. This window is independent of password login.
+        String key = "SECPASS-" + account.id();
+        LocalDateTime now = now();
+        var guard = db.query("""
+                SELECT attempts,consumed,expires_at FROM nx_robot_otp_challenge
+                WHERE challenge_no=? AND user_id=? AND expires_at>=?
+                """, (row, index) -> new SecurityPasswordWindow(row.getInt(1), row.getBoolean(2),
+                row.getObject(3, LocalDateTime.class)), key, account.id(), Timestamp.valueOf(now))
+                .stream().findFirst().orElse(null);
+        if (guard != null && guard.locked() && guard.until().isAfter(now)) {
+            throw new CurrentPasswordRejection(429, "USER_SECURITY_VERIFICATION_RATE_LIMITED");
         }
-        db.update("DELETE FROM nx_robot_auth_guard WHERE user_id=?", account.id());
+        if (matchesPassword(password, account.loginHash())) {
+            db.update("DELETE FROM nx_robot_otp_challenge WHERE challenge_no=? AND user_id=?", key, account.id());
+            return;
+        }
+        int attempts = guard == null || guard.locked() ? 1 : guard.attempts() + 1;
+        boolean locked = attempts >= AppUserSecurityVerificationGuard.MAX_FAILURES;
+        LocalDateTime until = guard == null || guard.locked() || locked
+                ? now.plusMinutes(AppUserSecurityVerificationGuard.WINDOW_MINUTES) : guard.until();
+        db.update("""
+                INSERT INTO nx_robot_otp_challenge(challenge_no,user_id,expires_at,attempts,consumed) VALUES (?,?,?,?,?)
+                ON DUPLICATE KEY UPDATE expires_at=VALUES(expires_at),attempts=VALUES(attempts),consumed=VALUES(consumed)
+                """, key, account.id(), Timestamp.valueOf(until), attempts, locked);
+        if (locked) throw new CurrentPasswordRejection(429, "USER_SECURITY_VERIFICATION_RATE_LIMITED");
+        throw new CurrentPasswordRejection(401, "CURRENT_PASSWORD_INVALID");
     }
 
     private boolean matchesPassword(String password, String hash) {
         return password != null && !password.isBlank() && password.length() <= 64 && passwords.matches(password, hash);
     }
+
+    private record SecurityPasswordWindow(int attempts, boolean locked, LocalDateTime until) {}
 
     public static class CurrentPasswordRejection extends BizException {
         CurrentPasswordRejection(int code, String message) { super(code, message); }
