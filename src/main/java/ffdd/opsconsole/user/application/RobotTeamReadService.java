@@ -39,6 +39,8 @@ public class RobotTeamReadService {
     private final RobotDeviceService devices;
     @org.springframework.beans.factory.annotation.Value("${nexion.robot.phase2-first-enabled:false}")
     private boolean phase2FirstEnabled;
+    @org.springframework.beans.factory.annotation.Value("${nexion.robot.phase2-second-enabled:false}")
+    private boolean phase2SecondEnabled;
     private final RobotRankService ranks;
     private final AppTeamQuotaService publishedQuota;
 
@@ -91,12 +93,15 @@ public class RobotTeamReadService {
                 SELECT registered_at,invite_code FROM nx_robot_account WHERE id=?
                 """, (rs, index) -> new ProofAccount(rs.getObject("registered_at", LocalDateTime.class), rs.getString("invite_code")), userId);
         long members = db.queryForObject(ACTIVE_TREE + "SELECT COUNT(*) FROM members", Long.class, userId);
-        long invited = db.queryForObject("SELECT COUNT(*) FROM nx_robot_account WHERE sponsor_id=? AND enabled=1", Long.class, userId);
+        long invited = db.queryForObject("""
+                SELECT COUNT(*) FROM nx_robot_account WHERE enabled=1
+                  AND IF(? AND actual_created_at IS NOT NULL,original_sponsor_id,sponsor_id)=?
+                """, Long.class, phase2SecondEnabled, userId);
         long online = devices.slotUsage(userId).active();
         var earned = db.queryForObject("""
                 SELECT COALESCE(SUM(amount),0) FROM nx_robot_wallet_entry
                 WHERE user_id=? AND asset='USDT' AND amount>0
-                  AND category IN ('earnings','commission','trial','promotion','rank','binary','leadership','DAILY_MILESTONE')
+                  AND category IN ('earnings','commission','trial','promotion','rank','binary','leadership','DAILY_MILESTONE','REFERRAL_REWARD')
                 """, BigDecimal.class, userId);
         var now = clock.instant();
         var joined = account.joined().atZone(StorageTime.ZONE).toInstant();
@@ -120,7 +125,13 @@ public class RobotTeamReadService {
                 "streakRule", "H5 business date; a missing date breaks current streak; longest is persisted maximum",
                 "percentileRule", "USDT earnings against active production users; strict-greater tie-aware top share"));
         result.put("referralCode", account.referralCode());
-        result.put("referral", Map.of("invitedCount", invited, "lifetimeInviterNex", BigDecimal.ZERO));
+        BigDecimal referralUvt = phase2SecondEnabled ? db.queryForObject("""
+                SELECT COALESCE(SUM(w.amount),0) FROM nx_robot_referral_reward r JOIN nx_robot_wallet_entry w
+                  ON w.user_id=r.beneficiary_id AND w.bill_no=CONCAT(r.settlement_no,':INVITER:UVT')
+                  AND w.category='REFERRAL_REWARD' AND w.asset='UVT' AND w.amount=r.uvt
+                WHERE r.beneficiary_id=? AND r.leg='INVITER' AND r.status='CREDITED' AND r.uvt>0
+                """, BigDecimal.class, userId) : BigDecimal.ZERO;
+        result.put("referral", Map.of("invitedCount", invited, "lifetimeInviterNex", referralUvt));
         result.put("team", Map.of("totalMembers", members, "activeMembers", members));
         result.put("availability", streak == null
                 ? Map.of("status", "PARTIAL", "streak", "UNAVAILABLE", "percentile", "UNAVAILABLE")

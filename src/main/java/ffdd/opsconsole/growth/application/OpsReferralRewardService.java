@@ -1217,6 +1217,28 @@ public class OpsReferralRewardService {
         return policies;
     }
 
+    /** Read-only policy evidence for a separately stored robot registration. */
+    RobotRegistrationPolicy robotRegistrationPolicy(LocalDateTime registeredAt) {
+        boolean enabled = referralEnabled();
+        PriorPolicy policy = policyAt(priorPolicies(), registeredAt);
+        if (enabled && config.activeValue(EFFECTIVE_AT_KEY).filter(value -> !Instant.EPOCH.toString().equals(value)).isPresent()) {
+            var start = effectiveAtRequired();
+            if (!registeredAt.isBefore(start)) policy = new PriorPolicy(start, null, lockMode(), effectiveRewards());
+        }
+        if (policy == null || !hasPositiveRewards(policy.rewards())) return null;
+        var rewards = policy.rewards();
+        return new RobotRegistrationPolicy(policy.effectiveAt(), robotConfigVersion(), enabled, autoSettlementEnabled(),
+                delayHours(NEWCOMER_DELAY_PARAM), delayHours(INVITER_DELAY_PARAM),
+                rewards.newcomerUsdt(), rewards.newcomerNex(), rewards.inviterNex());
+    }
+
+    boolean robotTimingEnabled() { return referralEnabled() && autoSettlementEnabled(); }
+
+    long robotConfigVersion() { return version(config.activeValue(VERSION_KEY).orElse("1")); }
+
+    record RobotRegistrationPolicy(LocalDateTime effectiveAt, long version, boolean enabled, boolean automatic,
+            int newcomerDelay, int inviterDelay, BigDecimal newcomerUsdt, BigDecimal newcomerUvt, BigDecimal inviterUvt) {}
+
     public List<ReferralRewardMapper.AppPendingRewardWindow> appPriorPendingRewardWindows() {
         return priorPolicies().stream()
                 .map(prior -> new ReferralRewardMapper.AppPendingRewardWindow(

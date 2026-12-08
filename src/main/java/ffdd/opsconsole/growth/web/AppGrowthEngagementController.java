@@ -7,6 +7,7 @@ import ffdd.opsconsole.growth.application.AppGrowthEngagementService;
 import ffdd.opsconsole.growth.application.AppGrowthWheelService;
 import ffdd.opsconsole.growth.application.AppReferralRewardService;
 import ffdd.opsconsole.growth.application.RobotPointsService;
+import ffdd.opsconsole.growth.application.RobotReferralRewardService;
 import ffdd.opsconsole.growth.application.RobotQuestService;
 import ffdd.opsconsole.growth.application.RobotShareService;
 import ffdd.opsconsole.growth.domain.AppReferralRewardView;
@@ -35,11 +36,16 @@ public class AppGrowthEngagementController {
     private RobotPointsService robotPoints;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private RobotQuestService robotQuests;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotReferralRewardService robotReferrals;
 
     @GetMapping("/api/app/referral-rewards")
     public ApiResult<AppReferralRewardView> referralRewards(
             @RequestParam(required = false) Integer limit,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotReferrals != null) {
+            return robotReferrals.snapshot(Long.parseLong(authentication.getName()), limit);
+        }
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED")
                 : referralRewardService.snapshot(userId, limit);
@@ -47,6 +53,9 @@ public class AppGrowthEngagementController {
 
     @GetMapping("/api/app/referral-rewards/welcome-gift")
     public ApiResult<WelcomeGiftStatus> welcomeGift(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotReferrals != null) {
+            return robotReferrals.welcomeGift(Long.parseLong(authentication.getName()));
+        }
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED") : referralRewardService.welcomeGift(userId);
     }

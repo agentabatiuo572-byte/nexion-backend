@@ -72,6 +72,8 @@ public class RobotOrderService {
     private final RobotPromotionService promotions;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private RobotPromotionCommands promotionCommands;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ffdd.opsconsole.growth.application.RobotReferralRewardService referralRewards;
 
     public ApiResult<Map<String, Object>> quote(long userId, Map<String, Object> request, String key) {
         var selections = PromotionQuoteService.selections(request);
@@ -285,6 +287,7 @@ public class RobotOrderService {
             }
             promotions.issue(no, selections);
             sales.record(userId, no, amount, purchaseDay, paidAt, true);
+            if (referralRewards != null && amount.signum() > 0) referralRewards.releasePurchased(userId);
             return ApiResult.ok(receipt(userId, no, order, false));
         });
     }
@@ -384,6 +387,7 @@ public class RobotOrderService {
         if (quote.amount().signum() > 0) accounts.debitPurchase(userId, no, quote.amount(), "TRIAL_WALLET_INSUFFICIENT");
         devices.deliverPurchase(userId, no, product.sku(), 1);
         sales.record(userId, no, quote.amount(), purchaseDay, now, true);
+        if (referralRewards != null && quote.amount().signum() > 0) referralRewards.releasePurchased(userId);
         var response = receipt(userId, no, owned(userId, no), false);
         response.put("productNo", product.sku());
         return response;

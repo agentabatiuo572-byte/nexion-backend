@@ -249,7 +249,8 @@ public class RobotAppSessionService {
     }
 
     public static boolean allowsPhase2SecondRequest(String method, String path) {
-        return ("GET".equals(method) && path.matches("/api/content/learning/courses(?:/[^/]+(?:/quiz/receipts/[^/]+)?)?"))
+        return ("GET".equals(method) && (path.matches("/api/content/learning/courses(?:/[^/]+(?:/quiz/receipts/[^/]+)?)?")
+                    || path.matches("/api/app/referral-rewards(?:/welcome-gift)?")))
                 || ("POST".equals(method) && path.matches("/api/content/learning/courses/[^/]+/(?:start|complete|quiz)"));
     }
 

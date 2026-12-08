@@ -96,6 +96,10 @@ public class RobotQuestService {
         return recordFact(user, instance, event, null, subject, at, 1);
     }
 
+    public void referralCredited(long user, String settlementNo) {
+        dayOneFact(user, RobotQuestSnapshots.REFERRAL_DAY, settlementNo);
+    }
+
     public void learningCompleted(long user, String course, String version) {
         dayOneFact(user, RobotQuestSnapshots.LEARNING,
                 ffdd.opsconsole.promotion.domain.PromotionValues.sha256(course + "|" + version));
@@ -225,6 +229,16 @@ public class RobotQuestService {
                         JOIN nx_growth_weekly_exchange_referral_rollout r ON r.id=1 AND e.completed_at>=r.effective_at
                         WHERE e.user_id=? AND e.status='COMPLETED' AND e.completed_at>=? AND e.completed_at<?
                         ORDER BY e.completed_at,e.id LIMIT 1
+                        """, (r, i) -> new WeekFact(r.getString(1), r.getObject(2, LocalDateTime.class)),
+                        user, instance.from(), instance.until()).stream().findFirst().orElse(null);
+                case RobotQuestSnapshots.REFERRAL_WEEK -> db.query("""
+                        SELECT r.settlement_no,r.credited_at FROM nx_robot_referral_reward r JOIN nx_robot_wallet_entry w
+                          ON w.user_id=r.beneficiary_id AND w.bill_no=CONCAT(r.settlement_no,':INVITER:UVT')
+                          AND w.category='REFERRAL_REWARD' AND w.asset='UVT' AND w.amount=r.uvt
+                        JOIN nx_growth_weekly_exchange_referral_rollout g ON g.id=1 AND r.credited_at>=g.effective_at
+                        WHERE r.beneficiary_id=? AND r.leg='INVITER' AND r.status='CREDITED' AND r.uvt>0
+                          AND r.credited_at>=? AND r.credited_at<?
+                        ORDER BY r.credited_at,r.settlement_no LIMIT 1
                         """, (r, i) -> new WeekFact(r.getString(1), r.getObject(2, LocalDateTime.class)),
                         user, instance.from(), instance.until()).stream().findFirst().orElse(null);
                 case RobotQuestSnapshots.LEARNING -> db.query("""

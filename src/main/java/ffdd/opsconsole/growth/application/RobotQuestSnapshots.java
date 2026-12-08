@@ -39,6 +39,8 @@ public class RobotQuestSnapshots {
     static final String PAGE_STORE = "H3_STOREFRONT_THREE_PRODUCTS_VIEWED";
     static final String GENESIS_MARKET = "H3_GENESIS_SECONDARY_MARKET_VIEWED";
     static final String EXCHANGE = "H3_EXCHANGE_COMPLETED";
+    static final String REFERRAL_DAY = "H8_REFERRAL_REWARD_SETTLED";
+    static final String REFERRAL_WEEK = "H3_REFERRAL_REGISTERED";
     static final String LEARNING = "LEARNING_COURSE_COMPLETED";
     static final String PURCHASE = "order.paid";
     private static final String SELECT = """
@@ -56,6 +58,7 @@ public class RobotQuestSnapshots {
     private final WeeklyQuestSnapshotMapper weekRules;
     private final WeeklyRegionPolicyService regions;
     private final StreakPerkBusinessAvailabilityFacade availability;
+    private final OpsReferralRewardService referralPolicy;
     @org.springframework.beans.factory.annotation.Value("${nexion.robot.phase2-second-enabled:false}")
     private boolean secondBatch;
 
@@ -71,7 +74,10 @@ public class RobotQuestSnapshots {
             var business = H3DayOneBusinessFactContract.forEventType(b.eventType());
             boolean supported = H3DayOnePageObservationContract.matches(b.producer(), b.eventType(), b.questCode(), b.userIdField())
                     || (business != null && business.matches(b.producer(), b.questCode(), b.userIdField()))
-                    || learningBinding(b.producer(), b.userIdField(), b.eventType());
+                    || learningBinding(b.producer(), b.userIdField(), b.eventType())
+                    || (secondBatch && "invite_friend".equals(b.questCode()) && "REFERRAL".equals(b.producer())
+                        && "inviter_user_id".equals(b.userIdField()) && REFERRAL_DAY.equals(b.eventType())
+                        && currentInviterRewardAvailable(created));
             if (supported) {
                 items.putIfAbsent(b.questCode(), new Item(b.questCode(), b.name(), "DAY_ONE", b.category(),
                         b.actionRoute(), BigDecimal.valueOf(b.rewardPoints()), b.eventType(),
@@ -194,6 +200,8 @@ public class RobotQuestSnapshots {
                         && (published != null || availability.exchangeAvailableForMissionPublication());
                 case GENESIS_MARKET -> "weekly_t2_genesis_browse".equals(item.code())
                         && (published != null || availability.genesisAvailableForMissionPublication());
+                case REFERRAL_WEEK -> secondBatch && "weekly_t2_invite_friend".equals(item.code())
+                        && (currentInviterRewardAvailable(at) || pendingInviterReward(user));
                 case LEARNING -> true;
                 case PURCHASE -> List.of("weekly_t1_buy_first_box", "weekly_t1_buy_additional_hw").contains(item.code());
                 default -> false;
@@ -205,6 +213,18 @@ public class RobotQuestSnapshots {
                 month, bonus, phase, null, null, List.copyOf(supported.values()), null, null);
         insert(user, instance);
         return instance;
+    }
+
+    private boolean currentInviterRewardAvailable(LocalDateTime at) {
+        var policy = referralPolicy.robotRegistrationPolicy(at);
+        return policy != null && policy.enabled() && policy.automatic() && policy.inviterUvt().signum() > 0;
+    }
+
+    private boolean pendingInviterReward(long sponsor) {
+        return Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM nx_robot_referral_reward r JOIN nx_robot_account a ON a.id=r.invited_id
+                    WHERE r.leg='INVITER' AND r.uvt>0 AND r.status='WAITING' AND a.sponsor_id=? AND a.enabled=1)
+                """, Boolean.class, sponsor));
     }
 
     private boolean weeklyBinding(String producer, String userField, String event) {
