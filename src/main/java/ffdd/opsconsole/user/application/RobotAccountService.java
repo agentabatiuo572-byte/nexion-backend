@@ -790,6 +790,12 @@ public class RobotAccountService {
         return new PageResult<>(total, pageNum, pageSize, records);
     }
 
+    private static final String APP_BILL_SELECT = """
+            SELECT e.*, (SELECT CONCAT(p.course_id,'@',p.course_version) FROM nx_robot_learning_progress p
+                         WHERE p.reward_bill_no=e.bill_no AND p.user_id=e.user_id) public_reference
+            FROM nx_robot_wallet_entry e
+            """;
+
     @Transactional(readOnly = true)
     public Map<String, Object> appBills(long userId, int page, int pageSize, String assetFilter, String direction,
                                         String category, String cursor) {
@@ -809,7 +815,7 @@ public class RobotAccountService {
         };
         if (category != null) {
             if (!"REWARD".equals(category)) throw new BizException(400, "WALLET_BILLS_FILTER_INVALID");
-            filter += " AND category IN ('earnings','commission','promotion','binary','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE','QUEST_REWARD')";
+            filter += " AND category IN ('earnings','commission','promotion','binary','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE','QUEST_REWARD','LEARNING_REWARD')";
         }
         long total = db.queryForObject("SELECT COUNT(*) FROM nx_robot_wallet_entry" + filter, Long.class, values.toArray());
         if (cursor != null && !"start".equals(cursor)) {
@@ -819,7 +825,7 @@ public class RobotAccountService {
         }
         values.add(pageSize + 1);
         values.add(cursor == null ? (page - 1L) * pageSize : 0L);
-        var entries = db.query("SELECT * FROM nx_robot_wallet_entry" + filter + " ORDER BY id DESC LIMIT ? OFFSET ?",
+        var entries = db.query(APP_BILL_SELECT + filter + " ORDER BY id DESC LIMIT ? OFFSET ?",
                 this::appBill, values.toArray());
         boolean hasMore = entries.size() > pageSize;
         var bills = hasMore ? entries.subList(0, pageSize) : entries;
@@ -843,17 +849,16 @@ public class RobotAccountService {
         var month = YearMonth.from(today);
         var summary = db.queryForMap("""
                 SELECT COALESCE(SUM(CASE WHEN category IN ('earnings','commission','binary','DAILY_MILESTONE') AND asset='USDT' THEN amount END),0) usd,
-                    COALESCE(SUM(CASE WHEN category IN ('earnings','commission','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE','QUEST_REWARD') AND asset='UVT' THEN amount END),0) uvt,
+                    COALESCE(SUM(CASE WHEN category IN ('earnings','commission','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE','QUEST_REWARD','LEARNING_REWARD') AND asset='UVT' THEN amount END),0) uvt,
                     COALESCE(SUM(CASE WHEN (? OR category IN ('earnings','commission')) AND asset='UVT'
                         AND created_at>=? AND created_at<? THEN amount END),0) today_uvt,
-                    MAX(CASE WHEN category IN ('earnings','commission','binary','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE','QUEST_REWARD') THEN created_at END) latest,
+                    MAX(CASE WHEN category IN ('earnings','commission','binary','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE','QUEST_REWARD','LEARNING_REWARD') THEN created_at END) latest,
                     COUNT(CASE WHEN created_at>=? AND created_at<? THEN 1 END) month_total
                 FROM nx_robot_wallet_entry WHERE user_id=?
                 """, phase2FirstEnabled, calendar.storageStart(today), calendar.storageStart(today.plusDays(1)),
                 calendar.storageStart(month), calendar.storageStart(month.plusMonths(1)), userId);
-        var recent = db.query("""
-                SELECT * FROM nx_robot_wallet_entry WHERE user_id=? AND asset='UVT' ORDER BY id DESC LIMIT 10
-                """, this::appBill, userId);
+        var recent = db.query(APP_BILL_SELECT + " WHERE user_id=? AND asset='UVT' ORDER BY id DESC LIMIT 10",
+                this::appBill, userId);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("source", "server");
         result.put("sourceEnvironment", "PRODUCTION");
@@ -884,7 +889,7 @@ public class RobotAccountService {
             case "purchase" -> "PRODUCT_PURCHASE";
             case "refund" -> "BALANCE_REFUND";
             case "clawback" -> "COMMISSION_CLAWBACK";
-            case "EXCHANGE_SWAP", "DAILY_CHECK_IN", "DAILY_MILESTONE", "EARNING_MILESTONE", "QUEST_REWARD" -> rs.getString("category");
+            case "EXCHANGE_SWAP", "DAILY_CHECK_IN", "DAILY_MILESTONE", "EARNING_MILESTONE", "QUEST_REWARD", "LEARNING_REWARD" -> rs.getString("category");
             default -> "ADMIN_BALANCE_ADJUSTMENT";
         };
         String category = switch (rs.getString("category")) {
@@ -896,14 +901,17 @@ public class RobotAccountService {
             case "refund" -> "refund";
             case "clawback" -> "clawback";
             case "EXCHANGE_SWAP" -> "swap";
-            case "DAILY_CHECK_IN" -> "bonus";
+            case "DAILY_CHECK_IN", "LEARNING_REWARD" -> "bonus";
             case "DAILY_MILESTONE", "EARNING_MILESTONE", "QUEST_REWARD" -> "achievement";
             default -> "other";
         };
-        return Map.of("id", rs.getString("id"), "bizNo", rs.getString("bill_no"), "bizType", type,
+        var bill = new LinkedHashMap<String, Object>(Map.of("id", rs.getString("id"), "bizNo", rs.getString("bill_no"), "bizType", type,
                 "asset", rs.getString("asset"), "direction", incoming ? "IN" : "OUT", "amount", decimal(amount.abs()),
                 "balanceAfter", decimal(rs.getBigDecimal("balance_after")), "status", "SUCCESS", "category", category,
-                "createdAt", at(rs.getTimestamp("created_at")));
+                "createdAt", at(rs.getTimestamp("created_at"))));
+        String reference = rs.getString("public_reference");
+        if (reference != null) bill.put("publicReference", reference);
+        return bill;
     }
 
     public PageResult<Map<String, Object>> logs(long userId, int pageNum, int pageSize) {

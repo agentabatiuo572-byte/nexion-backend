@@ -239,16 +239,7 @@ public class AppLearningService {
         }
         int maxAttempts = course.retryLimit() == null ? 1 : course.retryLimit() + 1;
         if (attempts >= maxAttempts) throw new BizException(409, "LEARNING_QUIZ_RETRY_LIMIT_REACHED");
-        int correct = 0;
-        for (int index = 0; index < questions.size(); index += 1) {
-            int answer = answers.get(index);
-            if (answer >= questions.get(index).optionsZh().size()) {
-                throw new BizException(422, "LEARNING_QUIZ_ANSWERS_INVALID");
-            }
-            if (answer == questions.get(index).correctOptionIndex()) correct += 1;
-        }
-        int score = BigDecimal.valueOf(correct * 100L)
-                .divide(BigDecimal.valueOf(questions.size()), 0, RoundingMode.HALF_UP).intValue();
+        int score = quizScore(questions, answers);
         boolean passed = score >= (course.passScore() == null ? 100 : course.passScore());
         recordQuiz(sourceEnvironment, userId, course, score, passed ? 100 : 50);
         if (passed) {
@@ -319,7 +310,20 @@ public class AppLearningService {
         return sourceEnvironment;
     }
 
-    private String sha256(String value) {
+    static int quizScore(List<LearningQuizQuestionView> questions, List<Integer> answers) {
+        int correct = 0;
+        for (int index = 0; index < questions.size(); index += 1) {
+            int answer = answers.get(index);
+            if (answer >= questions.get(index).optionsZh().size()) {
+                throw new BizException(422, "LEARNING_QUIZ_ANSWERS_INVALID");
+            }
+            if (answer == questions.get(index).correctOptionIndex()) correct += 1;
+        }
+        return BigDecimal.valueOf(correct * 100L)
+                .divide(BigDecimal.valueOf(questions.size()), 0, RoundingMode.HALF_UP).intValue();
+    }
+
+    static String sha256(String value) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(value.getBytes(StandardCharsets.UTF_8)));
@@ -422,9 +426,9 @@ public class AppLearningService {
         return locked != null ? locked : findProgress(sourceEnvironment, userId, course);
     }
 
-    private record LocalizedCourse(String title, String body, List<AppLearningCourseView.Question> questions) {}
+    record LocalizedCourse(String title, String body, List<AppLearningCourseView.Question> questions) {}
 
-    private LocalizedCourse localizedCourse(LearningCourseView course, String language) {
+    static LocalizedCourse localizedCourse(LearningCourseView course, String language) {
         String locale = normalizeLanguage(language);
         boolean requireReadableCopy = "en".equals(locale) || "vi".equals(locale) || InterfaceLanguages.isAdditional(locale);
         String title = localized(locale, course.titleZh(), course.titleVi(), course.titleEn(), course.titleTranslations());
@@ -447,22 +451,28 @@ public class AppLearningService {
 
     private AppLearningCourseView toAppCourse(Long userId, LearningCourseView course, LocalizedCourse copy,
                                                LearningProgressRow progress, String sourceEnvironment) {
-        int progressPct = progress == null ? 0 : progress.progressPct();
         boolean rewardGranted = progress != null && progress.progressPct() >= 100
                 && countGrantedReward(sandbox(sourceEnvironment), userId, course) > 0;
+        return courseView(course, copy, progress, rewardGranted, sourceEnvironment,
+                sandbox(sourceEnvironment) ? sandboxRunId() : "");
+    }
+
+    static AppLearningCourseView courseView(LearningCourseView course, LocalizedCourse copy, LearningProgressRow progress,
+            boolean rewardGranted, String sourceEnvironment, String runId) {
+        int progressPct = progress == null ? 0 : progress.progressPct();
+        boolean sandbox = "SANDBOX".equals(sourceEnvironment);
         return new AppLearningCourseView(course.id(),
                 copy.title(), copy.body(),
                 course.category(), course.format(), course.level(), course.duration(),
                 course.rewardNex() == null ? BigDecimal.ZERO : course.rewardNex(), course.featured(),
                 course.version(), progressPct, progressPct >= 100, progress == null ? 0 : progress.attempts(),
                 progress == null ? 0 : progress.lastScore(), rewardGranted,
-                true, sandbox(sourceEnvironment) ? "mock" : "provider", sourceEnvironment,
-                sandbox(sourceEnvironment) ? sandboxRunId() : "",
-                sandbox(sourceEnvironment) ? "ACCEPTANCE SANDBOX • NON-PRODUCTION" : "PRODUCTION LEARNING FACTS",
+                true, sandbox ? "mock" : "provider", sourceEnvironment, runId,
+                sandbox ? "ACCEPTANCE SANDBOX • NON-PRODUCTION" : "PRODUCTION LEARNING FACTS",
                 copy.questions());
     }
 
-    private List<String> localizedOptions(String locale, LearningQuizQuestionView question) {
+    private static List<String> localizedOptions(String locale, LearningQuizQuestionView question) {
         if (InterfaceLanguages.isAdditional(locale)) {
             List<String> translated = question.optionTranslations() == null ? null : question.optionTranslations().get(locale);
             return translated == null || translated.isEmpty() ? question.optionsEn() : translated;
@@ -476,7 +486,7 @@ public class AppLearningService {
         return values == null ? List.of() : values;
     }
 
-    private String localized(String locale, String zh, String vi, String en, Map<String, String> translations) {
+    static String localized(String locale, String zh, String vi, String en, Map<String, String> translations) {
         if (InterfaceLanguages.isAdditional(locale)) {
             String value = translations == null ? null : translations.get(locale);
             return StringUtils.hasText(value) ? value : en;
@@ -490,7 +500,7 @@ public class AppLearningService {
         return StringUtils.hasText(en) ? en : "";
     }
 
-    private String normalizeLanguage(String value) {
+    static String normalizeLanguage(String value) {
         if (!StringUtils.hasText(value)) return "vi";
         return InterfaceLanguages.baseCode(value);
     }

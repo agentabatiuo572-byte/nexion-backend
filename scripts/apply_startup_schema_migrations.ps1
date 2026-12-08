@@ -665,6 +665,7 @@ $migrations = @(
   (Join-Path $root "scripts\migrations\20261208_b256_robot_phase2_points.sql")
   (Join-Path $root "scripts\migrations\20261208_b256_robot_phase2_two_factor.sql")
   (Join-Path $root "scripts\migrations\20261208_b256_robot_phase2_quests.sql")
+  (Join-Path $root "scripts\migrations\20261208_b256_robot_phase2_learning.sql")
 )
 
 # Retirement invariant: the normal dev/prod startup chain can apply canonical

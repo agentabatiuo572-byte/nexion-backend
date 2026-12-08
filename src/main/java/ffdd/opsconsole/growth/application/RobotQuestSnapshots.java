@@ -39,6 +39,7 @@ public class RobotQuestSnapshots {
     static final String PAGE_STORE = "H3_STOREFRONT_THREE_PRODUCTS_VIEWED";
     static final String GENESIS_MARKET = "H3_GENESIS_SECONDARY_MARKET_VIEWED";
     static final String EXCHANGE = "H3_EXCHANGE_COMPLETED";
+    static final String LEARNING = "LEARNING_COURSE_COMPLETED";
     static final String PURCHASE = "order.paid";
     private static final String SELECT = """
             SELECT instance_key,kind,period_key,snapshot_status,eligible_from,eligible_until,business_timezone,
@@ -55,6 +56,8 @@ public class RobotQuestSnapshots {
     private final WeeklyQuestSnapshotMapper weekRules;
     private final WeeklyRegionPolicyService regions;
     private final StreakPerkBusinessAvailabilityFacade availability;
+    @org.springframework.beans.factory.annotation.Value("${nexion.robot.phase2-second-enabled:false}")
+    private boolean secondBatch;
 
     /** Called in C7's creation transaction; older accounts never gain a reconstructed Day One window. */
     public void captureRegistration(long user, Long sponsor, LocalDateTime created) {
@@ -67,7 +70,8 @@ public class RobotQuestSnapshots {
         for (var b : bindings) {
             var business = H3DayOneBusinessFactContract.forEventType(b.eventType());
             boolean supported = H3DayOnePageObservationContract.matches(b.producer(), b.eventType(), b.questCode(), b.userIdField())
-                    || (business != null && business.matches(b.producer(), b.questCode(), b.userIdField()));
+                    || (business != null && business.matches(b.producer(), b.questCode(), b.userIdField()))
+                    || learningBinding(b.producer(), b.userIdField(), b.eventType());
             if (supported) {
                 items.putIfAbsent(b.questCode(), new Item(b.questCode(), b.name(), "DAY_ONE", b.category(),
                         b.actionRoute(), BigDecimal.valueOf(b.rewardPoints()), b.eventType(),
@@ -160,7 +164,7 @@ public class RobotQuestSnapshots {
             }
             var localized = readJson(config.activeValue("growth.content.localized").orElse(null), "weekly quest translations");
             items = weekRules.lockDefinitions().stream()
-                    .filter(d -> "SYSTEM".equals(d.producer()) && "user_id".equals(d.userIdField()))
+                    .filter(d -> weeklyBinding(d.producer(), d.userIdField(), d.eventType()))
                     .map(d -> new Item(d.questCode(), d.name(), d.layer(),
                     d.category(), d.actionRoute(), BigDecimal.valueOf(d.rewardPoints()), d.eventType(),
                     names(localized.path("mission").path(d.questCode())))).toList();
@@ -169,16 +173,18 @@ public class RobotQuestSnapshots {
             bonus = published.questBonusMultiplier();
             phase = published.weeklyPhaseMultiplier();
             items = db.query("""
-                    SELECT i.quest_code,i.name,i.layer,i.category,i.action_route,i.reward_points,b.event_type,h.localized_content
+                    SELECT i.quest_code,i.name,i.layer,i.category,i.action_route,i.reward_points,b.event_type,h.localized_content,
+                           b.producer,b.user_id_field
                     FROM nx_growth_weekly_definition_item i
                     JOIN nx_growth_weekly_definition_binding b ON b.instance_key=i.instance_key AND b.source_mission_id=i.source_mission_id
                     JOIN nx_growth_weekly_definition h ON h.instance_key=i.instance_key
-                    WHERE i.instance_key=? AND b.producer='SYSTEM' AND b.user_id_field='user_id'
+                    WHERE i.instance_key=?
                     ORDER BY i.ordinal,b.source_binding_id
-                    """, (r, i) -> new Item(r.getString(1), r.getString(2), r.getString(3), r.getString(4),
+                    """, (r, i) -> !weeklyBinding(r.getString(9), r.getString(10), r.getString(7)) ? null
+                            : new Item(r.getString(1), r.getString(2), r.getString(3), r.getString(4),
                     r.getString(5), r.getBigDecimal(6), r.getString(7),
                     names(readJson(r.getString(8), "weekly quest translations").path("mission").path(r.getString(1)))),
-                    published.instanceKey());
+                    published.instanceKey()).stream().filter(java.util.Objects::nonNull).toList();
         }
         var supported = new LinkedHashMap<String, Item>();
         for (Item item : items) {
@@ -188,6 +194,7 @@ public class RobotQuestSnapshots {
                         && (published != null || availability.exchangeAvailableForMissionPublication());
                 case GENESIS_MARKET -> "weekly_t2_genesis_browse".equals(item.code())
                         && (published != null || availability.genesisAvailableForMissionPublication());
+                case LEARNING -> true;
                 case PURCHASE -> List.of("weekly_t1_buy_first_box", "weekly_t1_buy_additional_hw").contains(item.code());
                 default -> false;
             };
@@ -198,6 +205,15 @@ public class RobotQuestSnapshots {
                 month, bonus, phase, null, null, List.copyOf(supported.values()), null, null);
         insert(user, instance);
         return instance;
+    }
+
+    private boolean weeklyBinding(String producer, String userField, String event) {
+        return ("SYSTEM".equals(producer) && "user_id".equals(userField) && !LEARNING.equals(event))
+                || learningBinding(producer, userField, event);
+    }
+
+    private boolean learningBinding(String producer, String userField, String event) {
+        return secondBatch && "LEARNING".equals(producer) && "user_id".equals(userField) && LEARNING.equals(event);
     }
 
     private GrowthRhythmSnapshot requireRhythm() {

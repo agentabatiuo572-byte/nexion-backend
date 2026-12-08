@@ -96,6 +96,11 @@ public class RobotQuestService {
         return recordFact(user, instance, event, null, subject, at, 1);
     }
 
+    public void learningCompleted(long user, String course, String version) {
+        dayOneFact(user, RobotQuestSnapshots.LEARNING,
+                ffdd.opsconsole.promotion.domain.PromotionValues.sha256(course + "|" + version));
+    }
+
     @Transactional
     public ApiResult<Map<String, Object>> observeStoreDetail(long user, String productNo) {
         shared.requireCanonicalEngagementRuntime();
@@ -220,6 +225,12 @@ public class RobotQuestService {
                         JOIN nx_growth_weekly_exchange_referral_rollout r ON r.id=1 AND e.completed_at>=r.effective_at
                         WHERE e.user_id=? AND e.status='COMPLETED' AND e.completed_at>=? AND e.completed_at<?
                         ORDER BY e.completed_at,e.id LIMIT 1
+                        """, (r, i) -> new WeekFact(r.getString(1), r.getObject(2, LocalDateTime.class)),
+                        user, instance.from(), instance.until()).stream().findFirst().orElse(null);
+                case RobotQuestSnapshots.LEARNING -> db.query("""
+                        SELECT SHA2(CONCAT(course_id,'|',course_version),256),completed_at FROM nx_robot_learning_progress
+                        WHERE user_id=? AND completed_at>=? AND completed_at<?
+                        ORDER BY completed_at,course_id,course_version LIMIT 1
                         """, (r, i) -> new WeekFact(r.getString(1), r.getObject(2, LocalDateTime.class)),
                         user, instance.from(), instance.until()).stream().findFirst().orElse(null);
                 case RobotQuestSnapshots.PURCHASE -> db.query("""

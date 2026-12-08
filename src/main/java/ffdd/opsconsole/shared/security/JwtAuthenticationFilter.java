@@ -83,7 +83,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     }
                     String route = path.substring(context.length());
                     boolean phase2Allowed = environment.getProperty("nexion.robot.phase2-first-enabled", Boolean.class, false)
-                            && RobotAppSessionService.allowsPhase2FirstRequest(request.getMethod(), route);
+                            && (RobotAppSessionService.allowsPhase2FirstRequest(request.getMethod(), route)
+                                || (environment.getProperty("nexion.robot.phase2-second-enabled", Boolean.class, false)
+                                    && RobotAppSessionService.allowsPhase2SecondRequest(request.getMethod(), route)));
                     if (!RobotAppSessionService.allowsRequest(request.getMethod(), route) && !phase2Allowed) {
                         writeRobotDenied(response, 403, "ROBOT_OPERATION_FORBIDDEN");
                         return;

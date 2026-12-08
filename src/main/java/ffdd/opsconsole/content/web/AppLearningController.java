@@ -1,6 +1,9 @@
 package ffdd.opsconsole.content.web;
 
 import ffdd.opsconsole.content.application.AppLearningService;
+import ffdd.opsconsole.content.application.RobotLearningService;
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.content.domain.AppLearningCourseView;
 import ffdd.opsconsole.content.domain.AppLearningOverview;
 import ffdd.opsconsole.content.domain.AppLearningQuizResult;
@@ -26,15 +29,19 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class AppLearningController {
     private final AppLearningService service;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotLearningService robots;
 
     @GetMapping("/courses")
     public ApiResult<AppLearningOverview> courses(@RequestParam(defaultValue = "vi") String language, Authentication auth) {
+        if (RobotAppSessionService.isRobot(auth)) return robotService().overview(robotId(auth), language);
         return service.overview(userId(auth), language);
     }
 
     @GetMapping("/courses/{courseId}")
     public ApiResult<AppLearningCourseView> course(@PathVariable String courseId,
             @RequestParam(defaultValue = "vi") String language, Authentication auth) {
+        if (RobotAppSessionService.isRobot(auth)) return robotService().course(robotId(auth), courseId, language);
         return service.course(userId(auth), courseId, language);
     }
 
@@ -44,6 +51,7 @@ public class AppLearningController {
             @RequestParam(value = "version", required = false) String expectedVersion,
             Authentication auth) {
         if (!StringUtils.hasText(expectedVersion)) return ApiResult.fail(422, "LEARNING_COURSE_VERSION_REQUIRED");
+        if (RobotAppSessionService.isRobot(auth)) return robotService().start(robotId(auth), courseId, expectedVersion, language);
         return service.start(userId(auth), courseId, language, expectedVersion);
     }
 
@@ -52,6 +60,7 @@ public class AppLearningController {
             @RequestParam(value = "version", required = false) String expectedVersion,
             Authentication auth) {
         if (!StringUtils.hasText(expectedVersion)) return ApiResult.fail(422, "LEARNING_COURSE_VERSION_REQUIRED");
+        if (RobotAppSessionService.isRobot(auth)) return robotService().complete(robotId(auth), courseId, expectedVersion);
         return service.complete(userId(auth), courseId, expectedVersion);
     }
 
@@ -66,13 +75,24 @@ public class AppLearningController {
         if (canonicalRequest == null || !StringUtils.hasText(canonicalRequest.expectedVersion())) {
             return ApiResult.fail(422, "LEARNING_COURSE_VERSION_REQUIRED");
         }
+        if (RobotAppSessionService.isRobot(auth)) return robotService().quiz(robotId(auth), courseId, canonicalRequest);
         return service.submitQuiz(userId(auth), courseId, canonicalRequest);
     }
 
     @GetMapping("/courses/{courseId}/quiz/receipts/{idempotencyKey}")
     public ApiResult<LearningQuizReceipt> quizReceipt(@PathVariable String courseId, @PathVariable String idempotencyKey,
             @RequestParam("version") String expectedVersion, Authentication auth) {
+        if (RobotAppSessionService.isRobot(auth)) return robotService().receipt(robotId(auth), courseId, expectedVersion, idempotencyKey);
         return service.quizReceipt(userId(auth), courseId, expectedVersion, idempotencyKey);
+    }
+
+    private RobotLearningService robotService() {
+        if (robots == null) throw new BizException(403, "ROBOT_OPERATION_FORBIDDEN");
+        return robots;
+    }
+
+    private long robotId(Authentication auth) {
+        return Long.parseLong(auth.getName());
     }
 
     private Long userId(Authentication authentication) {
