@@ -311,26 +311,51 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         if (evidenceRef == null || evidenceRef.length() > 128) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "RECONCILIATION_EVIDENCE_REQUIRED");
         }
-        LocalDate reconcileDate = ffdd.opsconsole.shared.config.BusinessCalendar.legacy().today(clock);
-        if (depositOpsRepository.hasReconciliationWriteoff(channel.code(), reconcileDate)) {
-            return ApiResult.fail(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(), OpsErrorCode.INVALID_STATE_TRANSITION.name());
-        }
-        DepositReconciliationRowView row = reconciliationRows().stream()
-                .filter(candidate -> channel.id().equalsIgnoreCase(candidate.channel()))
-                .findFirst().orElse(null);
-        if (row == null || (safe(row.diffAmount()).compareTo(BigDecimal.ZERO) == 0
-                && java.util.Objects.equals(row.providerCount(), row.ledgerCount()))) {
-            return ApiResult.fail(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(), "RECONCILIATION_HAS_NO_DIFFERENCE");
+        String expected = trimToNull(request.expectedValue());
+        if ((request.expectedProviderCount() == null) != (request.expectedLedgerCount() == null)
+                || (request.expectedProviderCount() != null
+                        && (request.expectedProviderCount() < 0 || request.expectedLedgerCount() < 0))) {
+            return ApiResult.fail(400, "RECONCILIATION_COUNTS_INVALID");
         }
         String actor = AdminActorResolver.resolve(request.operator());
         return executeD1("D1_TOPUP_RECONCILIATION_" + channel.code().toUpperCase(Locale.ROOT), idempotencyKey, request, () -> {
+            if (expected == null) {
+                return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "EXPECTED_VALUE_REQUIRED");
+            }
+            LocalDate reconcileDate = ffdd.opsconsole.shared.config.BusinessCalendar.legacy().today(clock);
+            if (depositOpsRepository.hasReconciliationWriteoff(channel.code(), reconcileDate)) {
+                return ApiResult.fail(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(), OpsErrorCode.INVALID_STATE_TRANSITION.name());
+            }
+            DepositReconciliationRowView row = reconciliationRows().stream()
+                    .filter(candidate -> channel.id().equalsIgnoreCase(candidate.channel()))
+                    .findFirst().orElse(null);
+            if (row == null) {
+                return ApiResult.fail(409, "RECONCILIATION_HAS_NO_DIFFERENCE");
+            }
+            if (!sameDecimal(safe(row.diffAmount()).toPlainString(), expected)
+                    || (request.expectedProviderCount() != null
+                            && (!java.util.Objects.equals(request.expectedProviderCount(), row.providerCount())
+                                    || !java.util.Objects.equals(request.expectedLedgerCount(), row.ledgerCount())))) {
+                return ApiResult.fail(409, "RECONCILIATION_DIFF_CHANGED");
+            }
+            if (safe(row.diffAmount()).signum() == 0
+                    && java.util.Objects.equals(row.providerCount(), row.ledgerCount())) {
+                return ApiResult.fail(409, "RECONCILIATION_HAS_NO_DIFFERENCE");
+            }
             depositOpsRepository.writeoffReconciliation(
                     channel.code(), reconcileDate, method, evidenceRef, actor, request.reason().trim(), idempotencyKey.trim());
-            auditRequired("D1_TOPUP_RECONCILIATION_WRITEOFF", "TOPUP_RECONCILIATION", channel.id(), actor, Map.of(
+            var audit = new LinkedHashMap<String, Object>(Map.of(
                     "channel", channel.id(), "reconcileDate", reconcileDate.toString(), "method", method,
                     "evidenceRef", evidenceRef, "reason", request.reason().trim(),
-                    "idempotencyKey", idempotencyKey.trim()));
-            return topupOverview();
+                    "idempotencyKey", idempotencyKey.trim(), "expectedValue", expected));
+            if (request.expectedProviderCount() != null) {
+                audit.put("expectedProviderCount", request.expectedProviderCount());
+                audit.put("expectedLedgerCount", request.expectedLedgerCount());
+            }
+            auditRequired("D1_TOPUP_RECONCILIATION_WRITEOFF", "TOPUP_RECONCILIATION", channel.id(), actor, audit);
+            var result = topupOverview();
+            if (result.getCode() != 0) throw new BizException(result.getCode(), result.getMessage());
+            return result;
         });
     }
 
@@ -2215,6 +2240,10 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                 + "|" + String.valueOf(request.method()) + "|" + String.valueOf(request.evidenceRef())
                 + "|" + String.valueOf(request.evidenceConfirmed()) + "|" + String.valueOf(request.expectedValue())
                 + "|" + request.reason().trim();
+        if (scope.startsWith("D1_TOPUP_RECONCILIATION_") && request.expectedProviderCount() != null) {
+            canonical = "RECONCILIATION_COUNTS|" + request.expectedProviderCount() + "|"
+                    + request.expectedLedgerCount() + "|" + canonical;
+        }
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8));
             return java.util.HexFormat.of().formatHex(digest);
