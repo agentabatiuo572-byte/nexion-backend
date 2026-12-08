@@ -1,14 +1,23 @@
 package ffdd.opsconsole.user.application;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.finance.application.FinanceSensitiveDataCipher;
 import ffdd.opsconsole.finance.application.AppWithdrawalService;
+import ffdd.opsconsole.auth.application.AppOtpPolicy;
 import ffdd.opsconsole.finance.application.AppPayoutAddressService;
+import ffdd.opsconsole.finance.application.WithdrawalNetworkPolicy;
+import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.finance.application.AppWithdrawalService.ConfirmedQuote;
 import ffdd.opsconsole.finance.hdpay.HttpHdPayPayoutGateway;
 import ffdd.opsconsole.finance.hdpay.HdPayGatewayException;
+import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
+import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.api.HistorySnapshotId;
 import ffdd.opsconsole.shared.config.VietnamBusinessPeriod;
+import ffdd.opsconsole.shared.config.BusinessCalendar;
 import ffdd.opsconsole.shared.exception.BizException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -19,7 +28,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,6 +53,18 @@ import org.springframework.transaction.annotation.Transactional;
 public class RobotPayoutService {
     private static final String BANK = "BANK";
     private static final Set<String> ADDRESS_NETWORKS = Set.of("USDT-BEP20", "USDT-ERC20");
+    private static final String APP_ADDRESSES = """
+            SELECT d.network,d.account_ciphertext,d.effective_at,
+                   COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(o.after_value,'$.createdAt')) AS DATETIME(6)),d.effective_at) AS created_at,
+                   COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(o.after_value,'$.changeAllowedAt')) AS DATETIME(6)),d.effective_at) AS change_at
+            FROM nx_robot_payout_destination d LEFT JOIN nx_robot_operation o ON o.id=(
+                SELECT MAX(m.id) FROM nx_robot_operation m WHERE m.user_id=d.user_id
+                  AND m.action='APP_PAYOUT_ADDRESS_CHANGED'
+                  AND JSON_UNQUOTE(JSON_EXTRACT(m.after_value,'$.network'))=d.network
+                  AND CAST(JSON_UNQUOTE(JSON_EXTRACT(m.after_value,'$.effectiveAt')) AS DATETIME(6))=d.effective_at
+            )
+            WHERE d.user_id=?
+            """;
 
     private final JdbcTemplate db;
     private final Clock clock;
@@ -49,6 +72,11 @@ public class RobotPayoutService {
     private final FinanceSensitiveDataCipher secrets;
     private final AppWithdrawalService withdrawalPolicy;
     private final AppPayoutAddressService addressPolicy;
+    private final RobotAppOtpService otp;
+    private final AdminIdempotencyService commands;
+    private final WithdrawalNetworkPolicy networks;
+    private final PlatformConfigFacade config;
+    private final ObjectMapper json;
 
     public Map<String, Object> destinations(long userId) {
         requireAccount(userId);
@@ -138,28 +166,116 @@ public class RobotPayoutService {
         return withdrawalPolicy.robotPolicy();
     }
 
+    @Transactional
+    public ApiResult<Map<String, Object>> sendAddressOtp(long userId, String sessionId) {
+        accounts.lockActiveAccount(userId);
+        String phone = db.queryForObject("SELECT phone FROM nx_robot_account WHERE id=?", String.class, userId);
+        if (phone == null) throw new BizException(422, "PAYOUT_ADDRESS_PHONE_INVALID");
+        Instant now = clock.instant();
+        if (otp.issuedSince(userId, "ADDR", now.minusSeconds(60)) > 0) {
+            throw new BizException(429, "PAYOUT_ADDRESS_OTP_COOLDOWN");
+        }
+        var calendar = BusinessCalendar.legacy();
+        if (otp.issuedSince(userId, "ADDR", calendar.startOf(calendar.dateAt(now))) >= 10) {
+            throw new BizException(429, "PAYOUT_ADDRESS_OTP_DAILY_LIMIT");
+        }
+        String challenge = "PAYOUT-" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
+        otp.issue(userId, "ADDR", sessionId, challenge, now.plusSeconds(300));
+        return ApiResult.ok(Map.of("challengeNo", challenge, "expiresInSeconds", 300, "source", "server",
+                "sourceEnvironment", "PRODUCTION", "runId", "", "serverCanonical", true));
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public ApiResult<Map<String, Object>> changeOwnAddress(long userId, String sessionId,
+            AppPayoutAddressService.SaveRequest request, String key) {
+        if (request == null) throw new BizException(422, "PAYOUT_ADDRESS_REQUEST_REQUIRED");
+        String network = request.network() == null ? "" : request.network().trim().toUpperCase(Locale.ROOT);
+        if (!ADDRESS_NETWORKS.contains(network)) throw new BizException(422, "PAYOUT_ADDRESS_NETWORK_INVALID");
+        String address = request.address() == null ? "" : request.address().trim();
+        if (!address.matches("0x[0-9a-fA-F]{40}")) throw new BizException(422, "PAYOUT_ADDRESS_FORMAT_INVALID");
+        String challenge = request.challengeNo() == null ? "" : request.challengeNo().trim().toUpperCase(Locale.ROOT);
+        String code = request.code() == null ? "" : request.code().trim();
+        if (!challenge.matches("PAYOUT-[A-F0-9]{32}") || !code.matches("[0-9]{6}")) {
+            throw new BizException(422, "PAYOUT_ADDRESS_OTP_INVALID");
+        }
+        String fingerprint = secrets.robotCommandFingerprint("payout-address|" + sessionId + "|" + network + "|"
+                + address + "|" + challenge + "|" + code);
+        String receiptContext = "robot-address-command:" + userId + ":" + fingerprint;
+        var receipt = commands.executeRetained("ROBOT_ADDRESS:" + userId, key, fingerprint, ApiResult.class, () -> {
+            var result = changeOwnAddressOnce(userId, sessionId, network, address, challenge, code, key.trim());
+            if (result.getCode() != 0) return ApiResult.fail(result.getCode(), result.getMessage());
+            try {
+                return ApiResult.ok(secrets.encrypt(json.writeValueAsString(result.getData()), receiptContext));
+            } catch (JsonProcessingException failure) {
+                throw new IllegalStateException("Robot address receipt serialization failed", failure);
+            }
+        });
+        if (receipt.getCode() != 0) return ApiResult.fail(receipt.getCode(), receipt.getMessage());
+        try {
+            return ApiResult.ok(json.readValue(secrets.decrypt((String) receipt.getData(), receiptContext),
+                    new TypeReference<Map<String, Object>>() {}));
+        } catch (JsonProcessingException failure) {
+            throw new IllegalStateException("Robot address receipt deserialization failed", failure);
+        }
+    }
+
+    private ApiResult<Map<String, Object>> changeOwnAddressOnce(long userId, String sessionId, String network,
+            String address, String challenge, String code, String key) {
+        networks.requireSimulatedEnabledForWrite(network);
+        accounts.lockActiveAccount(userId);
+        if (Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM nx_robot_withdrawal WHERE user_id=? AND status='REVIEWING')
+                """, Boolean.class, userId))) {
+            return ApiResult.fail(409, "PAYOUT_ADDRESS_CHANGE_BLOCKED_BY_WITHDRAWAL");
+        }
+        var current = db.query(APP_ADDRESSES + " AND d.network=?", this::addressRow, userId, network)
+                .stream().findFirst().orElse(null);
+        var now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MICROS);
+        if (current != null && current.changeAllowedAt().toLocalDateTime().isAfter(now)) {
+            return ApiResult.fail(409, "PAYOUT_ADDRESS_CHANGE_COOLDOWN");
+        }
+        var protection = addressPolicy.addressPolicy();
+        if (!otp.verify(userId, "ADDR", sessionId, challenge, code, AppOtpPolicy.securityVerifyAttempts(config))) {
+            return ApiResult.fail(422, "PAYOUT_ADDRESS_OTP_INVALID");
+        }
+        if (current != null && address.equalsIgnoreCase(secrets.decrypt(current.ciphertext(), destinationKey(userId, network)))) {
+            return ApiResult.ok(appAddress(userId, current));
+        }
+        Timestamp createdAt = current == null ? Timestamp.valueOf(now) : current.createdAt();
+        Timestamp effectiveAt = Timestamp.valueOf(now.plusHours(protection.get("effectiveDelayHours")));
+        Timestamp changeAt = Timestamp.valueOf(now.plusDays(protection.get("changeCooldownDays")));
+        String ciphertext = save(userId, network, address, null, effectiveAt);
+        // The destination table predates App changes. Keep the timing facts alongside the encrypted log values.
+        String previous = current == null ? null : current.ciphertext();
+        db.update("""
+                INSERT INTO nx_robot_operation(user_id,actor,action,before_value,after_value,command_key)
+                VALUES (?,?,'APP_PAYOUT_ADDRESS_CHANGED',
+                        IF(? IS NULL,NULL,JSON_OBJECT('network',?,'addressCiphertext',?)),
+                        JSON_OBJECT('network',?,'addressCiphertext',?,'effectiveAt',?,'createdAt',?,'changeAllowedAt',?),?)
+                """, userId, "user:" + userId, previous, network, previous, network, ciphertext,
+                effectiveAt.toString(), createdAt.toString(), changeAt.toString(), key);
+        return ApiResult.ok(appAddress(userId, new AppAddress(network, ciphertext, effectiveAt, createdAt, changeAt)));
+    }
+
+    private AppAddress addressRow(ResultSet row, int index) throws SQLException {
+        return new AppAddress(row.getString("network"), row.getString("account_ciphertext"),
+                row.getTimestamp("effective_at"), row.getTimestamp("created_at"), row.getTimestamp("change_at"));
+    }
+
+    private Map<String, Object> appAddress(long userId, AppAddress row) {
+        String address = secrets.decrypt(row.ciphertext(), destinationKey(userId, row.network()));
+        return Map.ofEntries(Map.entry("network", row.network()), Map.entry("address", address), Map.entry("status", "ACTIVE"),
+                Map.entry("effectiveAt", accounts.at(row.effectiveAt())), Map.entry("createdAt", accounts.at(row.createdAt())),
+                Map.entry("nextChangeAllowedAt", accounts.at(row.changeAllowedAt())),
+                Map.entry("changePending", row.effectiveAt().toLocalDateTime().isAfter(LocalDateTime.now(clock))),
+                Map.entry("source", "server"), Map.entry("sourceEnvironment", "PRODUCTION"), Map.entry("runId", ""),
+                Map.entry("serverCanonical", true));
+    }
+
     public Map<String, Object> appAddresses(long userId) {
         Map<String, Object> view = new LinkedHashMap<>();
-        var addresses = db.query("""
-                SELECT network,account_ciphertext,effective_at FROM nx_robot_payout_destination
-                WHERE user_id=? AND network<>'BANK' ORDER BY network
-                """, (rs, index) -> {
-            String network = rs.getString(1);
-            String at = accounts.at(rs.getTimestamp(3));
-            Map<String, Object> address = new LinkedHashMap<>();
-            address.put("network", network);
-            address.put("address", secrets.decrypt(rs.getString(2), destinationKey(userId, network)));
-            address.put("status", "ACTIVE");
-            address.put("effectiveAt", at);
-            address.put("createdAt", at);
-            address.put("nextChangeAllowedAt", at);
-            address.put("changePending", false);
-            address.put("source", "server");
-            address.put("sourceEnvironment", "PRODUCTION");
-            address.put("runId", "");
-            address.put("serverCanonical", true);
-            return address;
-        }, userId);
+        var addresses = db.query(APP_ADDRESSES + " AND d.network<>'BANK' ORDER BY d.network", this::addressRow, userId)
+                .stream().map(row -> appAddress(userId, row)).toList();
         view.put("addresses", addresses);
         view.put("serverCanonical", true);
         view.put("serverNowEpochMs", clock.millis());
@@ -483,15 +599,20 @@ public class RobotPayoutService {
     }
 
     private void save(long userId, String network, String value, String name) {
+        save(userId, network, value, name, Timestamp.valueOf(LocalDateTime.now(clock)));
+    }
+
+    private String save(long userId, String network, String value, String name, Timestamp effectiveAt) {
         String associatedData = destinationKey(userId, network);
+        String ciphertext = secrets.encrypt(value, associatedData);
         db.update("""
                 INSERT INTO nx_robot_payout_destination(user_id,network,account_ciphertext,name_ciphertext,effective_at)
                 VALUES (?,?,?,?,?)
                 ON DUPLICATE KEY UPDATE account_ciphertext=VALUES(account_ciphertext),
                   name_ciphertext=VALUES(name_ciphertext), effective_at=VALUES(effective_at)
-                """, userId, network, secrets.encrypt(value, associatedData),
-                name == null ? null : secrets.encrypt(name, associatedData + ":name"),
-                Timestamp.valueOf(LocalDateTime.now(clock)));
+                """, userId, network, ciphertext, name == null ? null : secrets.encrypt(name, associatedData + ":name"),
+                effectiveAt);
+        return ciphertext;
     }
 
     static String destinationKey(long userId, String network) {
@@ -503,4 +624,6 @@ public class RobotPayoutService {
     }
 
     private record Destination(String network, String account, String name, Timestamp at, boolean inUse) {}
+    private record AppAddress(String network, String ciphertext, Timestamp effectiveAt, Timestamp createdAt,
+                              Timestamp changeAllowedAt) {}
 }

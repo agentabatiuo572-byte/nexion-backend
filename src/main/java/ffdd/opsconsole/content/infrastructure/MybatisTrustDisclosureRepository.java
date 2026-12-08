@@ -225,6 +225,19 @@ public class MybatisTrustDisclosureRepository implements TrustDisclosureReposito
     }
 
     @Override
+    public List<DisclosureJurisdictionView> listPublishedJurisdictionsForRead() {
+        return disclosureJurisdictionMapper.selectList(new LambdaQueryWrapper<DisclosureJurisdictionEntity>()
+                        .select(DisclosureJurisdictionEntity::getJurisdictionCode, DisclosureJurisdictionEntity::getCountryCodes,
+                                DisclosureJurisdictionEntity::getVersionLabel)
+                        .eq(DisclosureJurisdictionEntity::getIsDeleted, 0)
+                        .eq(DisclosureJurisdictionEntity::getStatus, "PUBLISHED")
+                        .orderByAsc(DisclosureJurisdictionEntity::getId))
+                .stream().map(row -> new DisclosureJurisdictionView(row.getJurisdictionCode(), null,
+                        countryCodes(row.getCountryCodes()), row.getVersionLabel(), "published", null, 0, 0, 0))
+                .toList();
+    }
+
+    @Override
     public List<DisclosureJurisdictionView> listJurisdictionsWithPublicationTimes() {
         return disclosureJurisdictionMapper.selectWithPublicationTimes().stream()
                 .map(this::toJurisdiction)

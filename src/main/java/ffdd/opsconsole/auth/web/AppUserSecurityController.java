@@ -42,6 +42,8 @@ public class AppUserSecurityController {
     private final AppUserSecurityService securityService;
     private final AppPhoneNumberChangeService phoneNumberChangeService;
     private RobotAppSessionService robotSessions;
+    @Autowired(required = false)
+    private ffdd.opsconsole.user.application.RobotAppTwoFactorService robotTwoFactor;
 
     @Autowired(required = false)
     void setRobotSessions(RobotAppSessionService robotSessions) {
@@ -68,6 +70,9 @@ public class AppUserSecurityController {
             Authentication authentication,
             @RequestHeader("Idempotency-Key") String commandKey,
             @RequestBody(required = false) AppPasswordChangeRequest request) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(requireRobotSessions().changePassword(authentication, commandKey, request));
+        }
         UserContext context = requireUser(authentication);
         return ApiResult.ok(securityService.changePassword(context.userId(), context.sessionId(), commandKey, request));
     }
@@ -114,6 +119,9 @@ public class AppUserSecurityController {
     @GetMapping("/password/commands/{commandKey}")
     public ApiResult<AppSecurityMutationResponse> passwordCommandReceipt(
             Authentication authentication, @PathVariable String commandKey) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(requireRobotSessions().passwordCommand(authentication, commandKey));
+        }
         UserContext context = requireUser(authentication);
         return ApiResult.ok(securityService.passwordCommandReceipt(context.userId(), context.sessionId(), commandKey));
     }
@@ -122,6 +130,10 @@ public class AppUserSecurityController {
     public ApiResult<AppSecurityMutationResponse> updateTwoFactor(
             Authentication authentication,
             @RequestBody(required = false) AppTwoFactorUpdateRequest request) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            if (robotTwoFactor == null) return ApiResult.fail(403, "ROBOT_OPERATION_FORBIDDEN");
+            return robotTwoFactor.update(authentication, request);
+        }
         UserContext context = requireUser(authentication);
         return ApiResult.ok(securityService.updateTwoFactor(context.userId(), request));
     }
@@ -130,6 +142,10 @@ public class AppUserSecurityController {
     public ApiResult<Map<String, Object>> sendTwoFactorChallenge(
             Authentication authentication,
             @RequestBody(required = false) AppTwoFactorChallengeRequest request) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            if (robotTwoFactor == null) return ApiResult.fail(403, "ROBOT_OPERATION_FORBIDDEN");
+            return ApiResult.ok(robotTwoFactor.challenge(authentication, request));
+        }
         UserContext context = requireUser(authentication);
         return ApiResult.ok(securityService.sendTwoFactorChallenge(context.userId(), request));
     }
@@ -145,14 +161,25 @@ public class AppUserSecurityController {
     public ApiResult<AppSecurityMutationResponse> revokeSession(
             Authentication authentication,
             @PathVariable String sessionId) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(requireRobotSessions().revokeSession(authentication, sessionId));
+        }
         UserContext context = requireUser(authentication);
         return ApiResult.ok(securityService.revokeSession(context.userId(), context.sessionId(), sessionId));
     }
 
     @PostMapping("/sessions/revoke-others")
     public ApiResult<AppSecurityMutationResponse> revokeOtherSessions(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(requireRobotSessions().revokeOthers(authentication));
+        }
         UserContext context = requireUser(authentication);
         return ApiResult.ok(securityService.revokeOtherSessions(context.userId(), context.sessionId()));
+    }
+
+    private RobotAppSessionService requireRobotSessions() {
+        if (robotSessions == null) throw new BizException(403, "ROBOT_OPERATION_FORBIDDEN");
+        return robotSessions;
     }
 
     @GetMapping("/account-deletion")

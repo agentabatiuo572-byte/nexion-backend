@@ -366,12 +366,17 @@ public class RobotSupportService {
 
     private ContentConversationDetail detail(Row row, Long before, boolean app, boolean includeProfile, int limit) {
         var messages = db.query("""
-                SELECT * FROM nx_robot_support_message WHERE conversation_id=? AND id<? ORDER BY id DESC LIMIT ?
+                SELECT m.*,avatar.avatar_asset_id,avatar.avatar_version
+                FROM nx_robot_support_message m
+                LEFT JOIN nx_admin_account_state avatar ON ? AND m.sender_type='agent' AND m.sender_id=?
+                    AND avatar.admin_id=m.sender_id AND avatar.is_deleted=0
+                WHERE m.conversation_id=? AND m.id<? ORDER BY m.id DESC LIMIT ?
                 """, (rs, i) -> new ContentConversationMessageView(rs.getLong("id"), row.id(), row.no(),
                 rs.getLong("sender_id"), rs.getString("sender_type"), rs.getString("sender_name"), rs.getString("body"),
                 "sent", rs.getObject("created_at", LocalDateTime.class), row.assignment(), rs.getString("attachment_id") == null ? "TEXT" : "IMAGE", null,
-                rs.getString("client_message_id"), rs.getString("attachment_id"), "VERIFIED", rs.getString("created_at")),
-                row.id(), before == null ? Long.MAX_VALUE : before, limit + 1);
+                rs.getString("client_message_id"), rs.getString("attachment_id"), "VERIFIED", rs.getString("created_at"),
+                null, null, null, rs.getString("avatar_asset_id"), rs.getObject("avatar_version", Long.class), null),
+                app, row.agent(), row.id(), before == null ? Long.MAX_VALUE : before, limit + 1);
         boolean truncated = messages.size() > limit;
         if (truncated) messages.remove(limit);
         Collections.reverse(messages);

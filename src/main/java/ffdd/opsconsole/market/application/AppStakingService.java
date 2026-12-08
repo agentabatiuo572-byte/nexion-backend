@@ -128,11 +128,41 @@ public class AppStakingService {
                 requestedPageNum, requestedPageSize);
     }
 
+    public ApiResult<Map<String, Object>> emptyPositions(BigDecimal balance, int pageNum, int pageSize, String snapshotId) {
+        long boundary = ffdd.opsconsole.shared.api.HistorySnapshotId.resolve(snapshotId, () -> 0);
+        var publicPools = pools();
+        if (publicPools.getCode() != 0) return publicPools;
+        Map<String, Object> response = new java.util.LinkedHashMap<>(publicPools.getData());
+        response.put("positions", List.of());
+        response.put("positionsPage", Map.of("total", 0, "pageNum", Math.max(1, pageNum),
+                "pageSize", Math.max(1, Math.min(pageSize, 100)), "snapshotId", Long.toString(boundary)));
+        response.put("walletBalanceUsdt", money(balance));
+        response.put("serverTime", LocalDateTime.now(clock));
+        return ApiResult.ok(response);
+    }
+
+    public ApiResult<Map<String, Object>> emptyOpenStatus(String key, String tierKey, String amountUsdt) {
+        validateOpenStatus(key, tierKey, amountUsdt);
+        var publicPools = pools();
+        if (publicPools.getCode() != 0) return publicPools;
+        Map<String, Object> response = new java.util.LinkedHashMap<>(publicPools.getData());
+        response.put("status", "NOT_FOUND");
+        response.put("stakingCommandProtocol", 1);
+        return ApiResult.ok(response);
+    }
+
     /** Original command state only: no risk gate, claim, maturity update or financial action. */
     @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
     public ApiResult<Map<String, Object>> openStatus(Long userId, String key, String tierKey, String amountUsdt) {
         requireCanonicalProductionRuntime();
         requireUser(userId);
+        OpenRequest normalized = validateOpenStatus(key, tierKey, amountUsdt);
+        return ApiResult.ok(linked("status", idempotency.recoveryStatus(
+                "APP:G1_STAKING_OPEN:USER:" + userId, key.trim(), sha256(String.valueOf(normalized))).name(),
+                "stakingCommandProtocol", 1, "sourceEnvironment", "PRODUCTION", "runId", ""));
+    }
+
+    private OpenRequest validateOpenStatus(String key, String tierKey, String amountUsdt) {
         if (!StringUtils.hasText(key)) throw new BizException(422, "IDEMPOTENCY_KEY_REQUIRED");
         key = key.trim();
         if (key.length() > 128) throw new BizException(422, "IDEMPOTENCY_KEY_INVALID");
@@ -155,9 +185,7 @@ public class AppStakingService {
                 || normalized.amountUsdt().compareTo(new BigDecimal("999999999999.999999")) > 0) {
             throw new BizException(422, "STAKING_AMOUNT_INVALID");
         }
-        return ApiResult.ok(linked("status", idempotency.recoveryStatus(
-                "APP:G1_STAKING_OPEN:USER:" + userId, key, sha256(String.valueOf(normalized))).name(),
-                "stakingCommandProtocol", 1, "sourceEnvironment", "PRODUCTION", "runId", ""));
+        return normalized;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)

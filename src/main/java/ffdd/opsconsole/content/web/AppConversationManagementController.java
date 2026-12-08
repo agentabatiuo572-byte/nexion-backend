@@ -1,5 +1,7 @@
 package ffdd.opsconsole.content.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+
 import ffdd.opsconsole.content.application.AppConversationManagementService;
 import ffdd.opsconsole.content.application.AppConversationManagementService.ClearRequest;
 import ffdd.opsconsole.content.application.AppConversationManagementService.Management;
@@ -20,6 +22,9 @@ public class AppConversationManagementController {
     @GetMapping("/conversation-management")
     public ApiResult<Management> management(Authentication authentication, HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(new Management(false, java.util.List.of()));
+        }
         return service.management(userId(authentication));
     }
 

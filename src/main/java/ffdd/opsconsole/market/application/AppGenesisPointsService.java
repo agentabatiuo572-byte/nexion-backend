@@ -25,13 +25,22 @@ public class AppGenesisPointsService {
     private final Environment environment;
 
     public ApiResult<Map<String, Object>> projection(Long userId) {
-        Scope scope = scope(userId);
+        return projection(scope(userId), userId);
+    }
+
+    public ApiResult<Map<String, Object>> publicProjection() {
+        return projection(runtimeScope(null), null);
+    }
+
+    private ApiResult<Map<String, Object>> projection(Scope scope, Long userId) {
         List<AppGenesisPointsMapper.PointsRow> source = scope.sandbox()==1
                 ? mapper.sandboxLeaderboard(scope.runId()) : mapper.leaderboard(0);
         if (source == null) source = List.of();
         List<Map<String, Object>> rows = new java.util.ArrayList<>();
-        AppGenesisPointsMapper.PointsRow currentSource = scope.sandbox()==1
-                ? mapper.sandboxCurrentUser(userId,scope.runId()) : mapper.currentUser(userId,0);
+        AppGenesisPointsMapper.PointsRow currentSource = null;
+        if (userId != null) {
+            currentSource = scope.sandbox()==1 ? mapper.sandboxCurrentUser(userId,scope.runId()) : mapper.currentUser(userId,0);
+        }
         int currentHoldings = currentSource == null ? 0 : Math.max(0, safeLong(currentSource.holdings()));
         int currentPoints = Math.multiplyExact(currentHoldings, POINTS_PER_HOLDING);
         Integer rankSource = currentSource == null ? null : scope.sandbox()==1
@@ -72,13 +81,17 @@ public class AppGenesisPointsService {
         if (userId == null || userId <= 0) throw new BizException(403, "USER_AUTH_REQUIRED");
         AppGenesisPointsMapper.UserScope user = mapper.userScope(userId);
         if (user == null || user.sandbox() == null) throw new BizException(403, "GENESIS_USER_REQUIRED");
+        return runtimeScope(user.sandbox());
+    }
+
+    private Scope runtimeScope(Integer sandboxUser) {
         Set<String> profiles = Arrays.stream(environment.getActiveProfiles()).map(String::trim)
                 .map(String::toLowerCase).filter(value -> !value.isBlank()).collect(Collectors.toSet());
         boolean isolated = profiles.size() == 1 && ISOLATED_PROFILES.contains(profiles.iterator().next());
         boolean production = profiles.isEmpty() || (profiles.size() == 1 && PRODUCTION_PROFILES.contains(profiles.iterator().next()));
         if (!isolated && !production) throw new BizException(503, "GENESIS_PROFILE_INVALID");
-        if (isolated && user.sandbox() != 1) throw new BizException(403, "GENESIS_SANDBOX_USER_REQUIRED");
-        if (production && user.sandbox() != 0) throw new BizException(403, "GENESIS_PRODUCTION_USER_REQUIRED");
+        if (isolated && !Integer.valueOf(1).equals(sandboxUser)) throw new BizException(403, "GENESIS_SANDBOX_USER_REQUIRED");
+        if (production && sandboxUser != null && sandboxUser != 0) throw new BizException(403, "GENESIS_PRODUCTION_USER_REQUIRED");
         if (isolated) {
             String runId = environment.getProperty("NEXION_ACCEPTANCE_RUN_ID", "").trim();
             if (!runId.matches("[A-Za-z0-9][A-Za-z0-9._-]{7,95}")) throw new BizException(503, "GENESIS_RUN_ID_REQUIRED");

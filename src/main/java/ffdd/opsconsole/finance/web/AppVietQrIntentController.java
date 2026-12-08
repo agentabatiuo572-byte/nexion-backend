@@ -71,6 +71,7 @@ public class AppVietQrIntentController {
             @RequestParam String fiat,
             @RequestParam String asset,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) return service.fxQuote(fiat, asset);
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.fxQuote(fiat, asset);
     }
@@ -114,6 +115,7 @@ public class AppVietQrIntentController {
     public ApiResult<Map<String, Object>> get(
             @PathVariable String intentNo,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) return ApiResult.fail(404, "VIETQR_INTENT_NOT_FOUND");
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.get(userId, intentNo);
     }
@@ -123,6 +125,12 @@ public class AppVietQrIntentController {
             @RequestParam(required = false) Integer limit,
             @RequestParam(required = false) Integer offset,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            Map<String, Object> page = new LinkedHashMap<>();
+            page.put("items", List.of());
+            page.put("nextOffset", null);
+            return ApiResult.ok(page);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.receipts(userId, limit, offset);
     }

@@ -4,19 +4,31 @@ import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.shared.exception.BizException;
 
 /** K2/C6 write the same App-wide OTP authority consumed by registration, login and reset. */
-record AppOtpPolicy(int ttlMinutes, int cooldownSeconds, int max24h, int maxVerifyAttempts) {
-    static AppOtpPolicy load(PlatformConfigFacade configs) {
+public record AppOtpPolicy(int ttlMinutes, int cooldownSeconds, int max24h, int maxVerifyAttempts) {
+    public static AppOtpPolicy load(PlatformConfigFacade configs) {
         return new AppOtpPolicy(read(configs, "auth.risk.otp_ttl_minutes", 5, 1, 15),
                 sendCooldownSeconds(configs),
                 read(configs, "auth.risk.otp_send_day_limit", 10, 5, 50),
                 read(configs, "auth.risk.otp_max_verify_attempts", 5, 1, 10));
     }
 
+    /** Effective verification limit used by the App payout-address and two-factor mappers. */
+    public static int securityVerifyAttempts(PlatformConfigFacade configs) {
+        String raw = configs.activeValue("auth.risk.otp_max_verify_attempts").orElse("");
+        if (!raw.matches("[0-9]+")) return 5;
+        try {
+            int value = Integer.parseInt(raw);
+            return value >= 1 && value <= 10 ? value : 5;
+        } catch (NumberFormatException invalid) {
+            return 5;
+        }
+    }
+
     static int sendCooldownSeconds(PlatformConfigFacade configs) {
         return read(configs, "auth.risk.otp_send_cooldown_seconds", 60, 30, 300);
     }
 
-    int ttlSeconds() {
+    public int ttlSeconds() {
         return ttlMinutes * 60;
     }
 

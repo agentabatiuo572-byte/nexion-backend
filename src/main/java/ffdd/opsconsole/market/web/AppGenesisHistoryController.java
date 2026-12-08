@@ -1,5 +1,7 @@
 package ffdd.opsconsole.market.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+
 import ffdd.opsconsole.market.application.AppGenesisHistoryService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import java.util.Map;
@@ -27,6 +29,7 @@ public class AppGenesisHistoryController {
             @RequestParam(required=false) String cursor, Authentication authentication) {
         if (!"orders".equals(history) && !"emissions".equals(history))
             return ApiResult.fail(422, "GENESIS_HISTORY_KIND_INVALID");
+        if (RobotAppSessionService.isRobot(authentication)) return service.emptyAccountPage(cursor);
         if (authentication == null || !authentication.isAuthenticated()
                 || !(authentication.getDetails() instanceof Map<?, ?> details)
                 || !"USER".equals(details.get("subjectType"))) return ApiResult.fail(403, "USER_SUBJECT_REQUIRED");

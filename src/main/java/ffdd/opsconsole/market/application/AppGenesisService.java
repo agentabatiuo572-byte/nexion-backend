@@ -135,6 +135,33 @@ public class AppGenesisService {
         return ApiResult.ok(series == null ? accountViewWithoutSeries(userId) : accountView(userId, series));
     }
 
+    public ApiResult<Map<String, Object>> accountWithoutHoldings(BigDecimal walletBalance) {
+        var series = mapper.activeSeries();
+        Map<String, Object> publicSeries = null;
+        Map<String, Object> sale = null;
+        Map<String, Object> eligibility = null;
+        if (series != null) {
+            Instant now = clock.instant();
+            SalePolicy policy = salePolicy(series);
+            publicSeries = seriesView(series, mapper.holdingCount(series.seriesCode()));
+            sale = policy.publicView(now);
+            String reason = "GENESIS_PRODUCTION_USER_REQUIRED";
+            eligibility = linked("eligible", false, "reasons", List.of(reason), "ownedCount", 0,
+                    "maxPerUser", policy.effectiveMaxPerUser(), "remainingCap", 0,
+                    "minAccountAgeDays", policy.eligibilityEnabled() ? policy.minAccountAgeDays() : 0,
+                    "accountAgeDays", 0, "halted", true, "serverCanonical", true, "sourceEnvironment", "PRODUCTION", "runId", "",
+                    "reservedAllocation", null, "reservedAllocationUnit", "UVT", "priorityRank", null, "priorityTier", "NONE",
+                    "qualificationReasonCodes", List.of(reason, "NO_ACTIVE_HOLDINGS"), "policyVersion", null,
+                    "effectiveAt", null, "asOf", now.toString(), "serverTime", now.toString(), "status", "NOT_ELIGIBLE",
+                    "provenance", linked("source", "nx_genesis_series", "environment", "PRODUCTION", "runId", ""));
+        }
+        return ApiResult.ok(linked("series", publicSeries, "holdings", List.of(), "emissions", List.of(),
+                "emissionTotals", Map.of("paidUsdt", BigDecimal.ZERO, "pendingUsdt", BigDecimal.ZERO), "orders", List.of(),
+                "walletBalanceUsdt", money(walletBalance), "marketEnabled", false,
+                "emissionOpen", emissionOpen(), "sale", sale, "eligibility", eligibility, "serverCanonical", true,
+                "sourceEnvironment", "PRODUCTION", "runId", ""));
+    }
+
     public ApiResult<Map<String, Object>> eligibility(Long userId) {
         if (runtimeMode() == RuntimeMode.SANDBOX) {
             if (sandbox.isPresent()) return sandbox.get().genesisEligibility(userId);

@@ -1,5 +1,7 @@
 package ffdd.opsconsole.content.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+
 import ffdd.opsconsole.content.application.AppRiskDisclosureService;
 import ffdd.opsconsole.content.domain.AppRiskDisclosureView;
 import ffdd.opsconsole.content.dto.AppRiskDisclosureAckRequest;
@@ -21,6 +23,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class AppRiskDisclosureController {
     private final AppRiskDisclosureService service;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ffdd.opsconsole.user.application.RobotDisclosureReadService robotReads;
 
     public ApiResult<AppRiskDisclosureView> current(Authentication authentication) {
         return service.current(authenticatedUserId(authentication));
@@ -28,6 +32,10 @@ public class AppRiskDisclosureController {
 
     @GetMapping("/current")
     public ApiResult<AppRiskDisclosureView> current(Authentication authentication, @RequestParam(required = false) String locale) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            if (robotReads == null) return ApiResult.fail(403, "ROBOT_OPERATION_FORBIDDEN");
+            return robotReads.current(locale);
+        }
         return locale == null ? current(authentication) : service.current(authenticatedUserId(authentication), locale);
     }
 

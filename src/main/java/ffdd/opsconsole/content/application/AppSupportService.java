@@ -350,6 +350,11 @@ public class AppSupportService {
                                                          Long pageNum, Long pageSize) {
         productionPathGuard.requireAllowed(userId);
         if (!validUser(userId)) return forbidden();
+        return publishedFaqPage(language, category, surface, pageNum, pageSize);
+    }
+
+    public ApiResult<PageResult<SupportFaqView>> publishedFaqPage(String language, String category, String surface,
+                                                                  Long pageNum, Long pageSize) {
         String normalizedLanguage = normalizeLanguage(language);
         String normalizedCategory = normalizeLower(category);
         String normalizedSurface = FAQ_SURFACES.stream()

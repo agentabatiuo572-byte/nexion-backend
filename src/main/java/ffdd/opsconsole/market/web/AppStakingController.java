@@ -1,5 +1,7 @@
 package ffdd.opsconsole.market.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+
 import ffdd.opsconsole.market.application.AppStakingService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import java.util.Map;
@@ -17,6 +19,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 @RequiredArgsConstructor
 public class AppStakingController {
     private final AppStakingService service;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ffdd.opsconsole.user.application.RobotAccountService robots;
 
     @GetMapping("/api/config/staking/pools")
     public ApiResult<Map<String, Object>> pools() {
@@ -29,6 +33,11 @@ public class AppStakingController {
             @RequestParam(defaultValue = "50") int pageSize,
             @RequestParam(required = false) String snapshotId,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            if (robots == null) return ApiResult.fail(403, "ROBOT_OPERATION_FORBIDDEN");
+            return service.emptyPositions(robots.appWalletBalanceUsdt(Long.parseLong(authentication.getName())),
+                    pageNum, pageSize, snapshotId);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.positionsSnapshot(userId, pageNum, pageSize, snapshotId);
     }
@@ -39,6 +48,7 @@ public class AppStakingController {
             @RequestParam String amountUsdt,
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) return service.emptyOpenStatus(idempotencyKey, tierKey, amountUsdt);
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.openStatus(userId, idempotencyKey, tierKey, amountUsdt);
     }

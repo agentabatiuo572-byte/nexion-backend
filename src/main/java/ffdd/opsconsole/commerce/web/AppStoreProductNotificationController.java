@@ -1,5 +1,7 @@
 package ffdd.opsconsole.commerce.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+
 import ffdd.opsconsole.commerce.application.AppStoreProductNotificationService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import java.util.Map;
@@ -28,6 +30,7 @@ public class AppStoreProductNotificationController {
     @GetMapping("/{productNo}")
     public ApiResult<AppStoreProductNotificationService.NotificationView> status(
             @PathVariable String productNo, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) return service.unsubscribedStatus(productNo);
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED") : service.status(userId, productNo);
     }

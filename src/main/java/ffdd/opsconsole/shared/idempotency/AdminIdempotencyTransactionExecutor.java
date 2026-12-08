@@ -52,7 +52,9 @@ public class AdminIdempotencyTransactionExecutor {
         return switch (String.valueOf(record.getStatus())) {
             case STATUS_SUCCEEDED -> StringUtils.hasText(record.getResponseJson())
                     ? AdminIdempotencyService.RecoveryStatus.SUCCEEDED : AdminIdempotencyService.RecoveryStatus.UNKNOWN;
-            case STATUS_FAILED -> AdminIdempotencyService.RecoveryStatus.FAILED;
+            case STATUS_FAILED -> AdminIdempotencyService.robotWalletPaymentReceiptScope(record.getScope())
+                    && "PAYMENT_PASSWORD_VERSION_CONFLICT".equals(record.getErrorMessage())
+                    ? AdminIdempotencyService.RecoveryStatus.NOT_FOUND : AdminIdempotencyService.RecoveryStatus.FAILED;
             case STATUS_PROCESSING -> AdminIdempotencyService.RecoveryStatus.PROCESSING;
             case "CONFIRMED_SUCCEEDED" -> StringUtils.hasText(record.getResponseJson())
                     ? AdminIdempotencyService.RecoveryStatus.SUCCEEDED : AdminIdempotencyService.RecoveryStatus.CONFIRMED_SUCCEEDED;
@@ -70,7 +72,8 @@ public class AdminIdempotencyTransactionExecutor {
         boolean failed = status == AdminIdempotencyService.RecoveryStatus.FAILED;
         boolean hasRecordedFailure = failed && (AdminIdempotencyService.eventFailureReceiptScope(scope)
                 || AdminIdempotencyService.salaryClaimReceiptScope(scope)
-                || AdminIdempotencyService.trialLifecycleReceiptScope(scope))
+                || AdminIdempotencyService.trialLifecycleReceiptScope(scope)
+                || AdminIdempotencyService.robotWalletPaymentReceiptScope(scope))
                 && StringUtils.hasText(record.getResponseJson());
         if (status != AdminIdempotencyService.RecoveryStatus.SUCCEEDED && !hasRecordedFailure) {
             return new AdminIdempotencyService.RecoveryResult<>(status, null);
@@ -400,7 +403,8 @@ public class AdminIdempotencyTransactionExecutor {
         }
         if ((conversationSendScope(record.getScope()) || AdminIdempotencyService.m3ChangeReceiptScope(record.getScope())
                 || AdminIdempotencyService.salaryClaimReceiptScope(record.getScope())
-                || AdminIdempotencyService.trialLifecycleReceiptScope(record.getScope()))
+                || AdminIdempotencyService.trialLifecycleReceiptScope(record.getScope())
+                || AdminIdempotencyService.robotWalletPaymentReceiptScope(record.getScope()))
                 && STATUS_FAILED.equals(record.getStatus())
                 && StringUtils.hasText(record.getResponseJson())) {
             if (!requestHash.equals(record.getRequestHash())) throw conflict("IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");

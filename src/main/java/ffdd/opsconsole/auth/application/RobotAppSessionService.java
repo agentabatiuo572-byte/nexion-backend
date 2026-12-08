@@ -1,11 +1,14 @@
 package ffdd.opsconsole.auth.application;
 
+import ffdd.opsconsole.auth.dto.AppPasswordChangeRequest;
+import ffdd.opsconsole.auth.dto.AppSecurityMutationResponse;
 import ffdd.opsconsole.auth.dto.UserLoginRequest;
 import ffdd.opsconsole.auth.dto.AppSecurityStateResponse;
 import ffdd.opsconsole.auth.dto.UserLoginResponse;
 import ffdd.opsconsole.auth.dto.UserRefreshRequest;
 import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.shared.api.ApiResult;
+import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.security.JwtTokenProvider;
 import ffdd.opsconsole.shared.security.SupportedUserPhonePolicy;
 import java.nio.charset.StandardCharsets;
@@ -113,6 +116,14 @@ public class RobotAppSessionService {
                 && authentication.getDetails() instanceof Map<?, ?> detail && SUBJECT.equals(detail.get("subjectType"));
     }
 
+    public static String sessionId(Authentication authentication) {
+        if (!isRobot(authentication) || !(authentication.getDetails() instanceof Map<?, ?> details)
+                || !(details.get("sessionId") instanceof String id) || id.isBlank()) {
+            throw new BizException(401, "USER_AUTH_REQUIRED");
+        }
+        return id;
+    }
+
     public static boolean allowsRequest(String method, String path) {
         return ("GET".equals(method) && List.of("/api/app/security", "/api/app/profile", "/api/deposits", "/api/deposits/policy",
                 "/api/app/payments/config", "/api/app/deposits/vietqr/intents",
@@ -162,20 +173,218 @@ public class RobotAppSessionService {
                         "/api/trial/start", "/api/trial/cancel", "/api/trial/convert",
                         "/api/withdrawals/bank/quotes", "/api/withdrawals/bank/orders", "/api/withdrawals/bank/beneficiary",
                         "/api/withdrawals/bank/beneficiary/otp", "/api/withdrawals/bank/beneficiary/verify",
-                        "/api/withdrawals", "/api/withdrawals/eligibility").contains(path));
+                        "/api/withdrawals", "/api/withdrawals/eligibility").contains(path))
+                || ("GET".equals(method) && List.of("/api/app/profile/nickname-candidates",
+                        "/api/genesis/account", "/api/genesis/points", "/api/genesis/eligibility",
+                        "/api/stakes", "/api/stakes/open-status", "/api/payment-methods",
+                        "/api/app/payments/fx-quote", "/api/app/deposits/vietqr/receipts", "/api/app/purchase-payment-intents",
+                        "/api/app/support/strong-reminder", "/api/app/support/conversation-management", "/api/app/support/faqs/page",
+                        "/api/legal/risk-disclosure/public/current", "/api/legal/terms/current", "/api/storefront/activity").contains(path))
+                || ("GET".equals(method) && path.matches("/api/app/security/(?:password|payment-password)/commands/(?:[A-Za-z0-9:_-]|%3[Aa]){8,128}"))
+                || ("GET".equals(method) && path.matches("/api/app/deposits/vietqr/intents/[^/]+"))
+                || ("GET".equals(method) && path.matches("/api/app/purchase-payment-intents/(?:(?:by-order|snapshots)/)?[^/]+"))
+                || ("GET".equals(method) && path.matches("/api/content/positions/[^/]+"))
+                || ("GET".equals(method) && path.matches("/api/app/support/advisor/avatar/[1-9][0-9]{0,18}"))
+                || ("GET".equals(method) && path.matches("/api/storefront/products/[^/]+/social-proof"))
+                || ("POST".equals(method) && List.of("/api/app/security/password", "/api/app/security/sessions/revoke-others",
+                        "/auth/users/session/discard", "/api/app/security/two-factor/challenge",
+                        "/api/payout-addresses/otp/send", "/api/genesis/purchase", "/api/app/analytics/events").contains(path))
+                || ("POST".equals(method) && path.matches("/api/app/security/sessions/[A-Za-z0-9_-]{1,128}/revoke"))
+                || ("POST".equals(method) && path.matches("/api/app/security/payment-password/(?:setup|change(?:/verify)?|reset(?:/challenge|/verify)?)"))
+                || ("POST".equals(method) && path.matches("/api/content/(?:experiments/[^/]+/convert|trust/sections/[^/]+/view)"))
+                || ("PUT".equals(method) && List.of("/api/app/profile", "/api/app/profile/language",
+                        "/api/app/security/two-factor", "/api/payout-addresses").contains(path))
+                || (("PUT".equals(method) || "DELETE".equals(method)) && path.matches("/api/me/push-installations/[^/]+"));
     }
 
     public AppSecurityStateResponse security(Authentication authentication) {
         long userId = Long.parseLong(authentication.getName());
-        String current = (String) ((Map<?, ?>) authentication.getDetails()).get("sessionId");
+        String current = sessionId(authentication);
         var sessions = db.query("""
                 SELECT session_id,device_name,last_active_at FROM nx_robot_session
                 WHERE user_id=? AND revoked=0 AND expires_at>? ORDER BY last_active_at DESC,session_id DESC
                 """, (rs, index) -> new AppSecurityStateResponse.Session(rs.getString(1),
                 rs.getString(2), "", rs.getObject(3, LocalDateTime.class), rs.getString(1).equals(current)),
                 userId, Timestamp.valueOf(now()));
-        return new AppSecurityStateResponse(false, null, sessions, null,
+        LocalDateTime changedAt = db.queryForObject("""
+                SELECT MAX(created_at) FROM nx_robot_operation WHERE user_id=? AND action='PASSWORDS'
+                  AND JSON_UNQUOTE(JSON_EXTRACT(after_value,'$.loginPasswordReset'))='true'
+                """, LocalDateTime.class, userId);
+        return new AppSecurityStateResponse(false, changedAt, sessions, null,
                 List.of("PHONE_CHANGE", "THIRD_PARTY_LINK", "ACCOUNT_DELETION"));
+    }
+
+    @Transactional(noRollbackFor = CurrentPasswordRejection.class)
+    public AppSecurityMutationResponse changePassword(Authentication auth, String key, AppPasswordChangeRequest request) {
+        long userId = Long.parseLong(auth.getName());
+        String session = sessionId(auth);
+        String receiptKey = passwordReceiptKey(session, key);
+        Account account = requireActiveAccount(userId);
+        var receipt = passwordReceipt(userId, receiptKey);
+        if (receipt != null) {
+            if (request == null || !matchesPassword(request.newPassword(), account.loginHash())) {
+                throw new BizException(409, "PASSWORD_COMMAND_INPUT_CHANGED");
+            }
+            return receipt;
+        }
+        if (request == null || !AppUserRegistrationService.validPassword(request.newPassword(), account.phone())) {
+            throw new BizException(422, "USER_NEW_PASSWORD_POLICY_REJECTED");
+        }
+        verifyCurrentPassword(account, request.currentPassword());
+        if (matchesPassword(request.newPassword(), account.loginHash())) {
+            throw new CurrentPasswordRejection(422, "USER_NEW_PASSWORD_MUST_DIFFER");
+        }
+        db.update("UPDATE nx_robot_account SET login_password_hash=? WHERE id=?",
+                passwords.encode(request.newPassword()), userId);
+        int revoked = db.update("UPDATE nx_robot_session SET revoked=1 WHERE user_id=? AND revoked=0 AND session_id<>?",
+                userId, session);
+        LocalDateTime changedAt = now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        db.update("""
+                INSERT INTO nx_robot_operation(user_id,actor,action,after_value,command_key,created_at)
+                VALUES (?,?,'PASSWORDS',JSON_OBJECT('loginPasswordReset',CAST('true' AS JSON),'revokedSessionCount',?),?,?)
+                """, userId, "user:" + userId, revoked, receiptKey, Timestamp.valueOf(changedAt));
+        return AppSecurityMutationResponse.password(changedAt, revoked);
+    }
+
+    public AppSecurityMutationResponse passwordCommand(Authentication auth, String key) {
+        return passwordReceipt(Long.parseLong(auth.getName()), passwordReceiptKey(sessionId(auth), key));
+    }
+
+    private AppSecurityMutationResponse passwordReceipt(long userId, String receiptKey) {
+        return db.query("""
+                SELECT created_at,JSON_UNQUOTE(JSON_EXTRACT(after_value,'$.revokedSessionCount'))
+                FROM nx_robot_operation WHERE user_id=? AND action='PASSWORDS' AND command_key=?
+                  AND JSON_CONTAINS_PATH(after_value,'one','$.revokedSessionCount')
+                ORDER BY id DESC LIMIT 1
+                """, (row, index) -> AppSecurityMutationResponse.password(
+                row.getObject(1, LocalDateTime.class), row.getInt(2)), userId, receiptKey).stream().findFirst().orElse(null);
+    }
+
+    private String passwordReceiptKey(String session, String key) {
+        if (key == null || !key.matches("[A-Za-z0-9:_-]{8,128}")) {
+            throw new BizException(422, "PASSWORD_COMMAND_KEY_INVALID");
+        }
+        return digest(session + "|" + key);
+    }
+
+    @Transactional(noRollbackFor = CurrentPasswordRejection.class)
+    public String requireCurrentPassword(long userId, String password) {
+        Account account = requireActiveAccount(userId);
+        verifyCurrentPassword(account, password);
+        return account.phone();
+    }
+
+    private Account requireActiveAccount(long userId) {
+        var accounts = db.query("""
+                SELECT id,phone,nickname,login_password_hash,enabled FROM nx_robot_account WHERE id=? FOR UPDATE
+                """, this::account, userId);
+        if (accounts.isEmpty() || !accounts.get(0).enabled()) throw new BizException(401, "USER_AUTH_REQUIRED");
+        return accounts.get(0);
+    }
+
+    private void verifyCurrentPassword(Account account, String password) {
+        // The account row is already locked. This window is independent of password login.
+        String key = "SECPASS-" + account.id();
+        LocalDateTime now = now();
+        var guard = db.query("""
+                SELECT attempts,consumed,expires_at FROM nx_robot_otp_challenge
+                WHERE challenge_no=? AND user_id=? AND expires_at>=?
+                """, (row, index) -> new SecurityPasswordWindow(row.getInt(1), row.getBoolean(2),
+                row.getObject(3, LocalDateTime.class)), key, account.id(), Timestamp.valueOf(now))
+                .stream().findFirst().orElse(null);
+        if (guard != null && guard.locked() && guard.until().isAfter(now)) {
+            throw new CurrentPasswordRejection(429, "USER_SECURITY_VERIFICATION_RATE_LIMITED");
+        }
+        if (matchesPassword(password, account.loginHash())) {
+            db.update("DELETE FROM nx_robot_otp_challenge WHERE challenge_no=? AND user_id=?", key, account.id());
+            return;
+        }
+        int attempts = guard == null || guard.locked() ? 1 : guard.attempts() + 1;
+        boolean locked = attempts >= AppUserSecurityVerificationGuard.MAX_FAILURES;
+        LocalDateTime until = guard == null || guard.locked() || locked
+                ? now.plusMinutes(AppUserSecurityVerificationGuard.WINDOW_MINUTES) : guard.until();
+        db.update("""
+                INSERT INTO nx_robot_otp_challenge(challenge_no,user_id,expires_at,attempts,consumed) VALUES (?,?,?,?,?)
+                ON DUPLICATE KEY UPDATE expires_at=VALUES(expires_at),attempts=VALUES(attempts),consumed=VALUES(consumed)
+                """, key, account.id(), Timestamp.valueOf(until), attempts, locked);
+        if (locked) throw new CurrentPasswordRejection(429, "USER_SECURITY_VERIFICATION_RATE_LIMITED");
+        throw new CurrentPasswordRejection(401, "CURRENT_PASSWORD_INVALID");
+    }
+
+    private boolean matchesPassword(String password, String hash) {
+        return password != null && !password.isBlank() && password.length() <= 64 && passwords.matches(password, hash);
+    }
+
+    private record SecurityPasswordWindow(int attempts, boolean locked, LocalDateTime until) {}
+
+    public static class CurrentPasswordRejection extends BizException {
+        CurrentPasswordRejection(int code, String message) { super(code, message); }
+    }
+
+    @Transactional
+    public AppSecurityMutationResponse revokeSession(Authentication auth, String target) {
+        long userId = Long.parseLong(auth.getName());
+        String currentId = sessionId(auth);
+        if (target == null || target.isBlank()) throw new BizException(422, "SESSION_ID_REQUIRED");
+        String targetId = target.trim();
+        if (!targetId.matches("[A-Za-z0-9_-]{1,128}")) throw new BizException(422, "SESSION_ID_INVALID");
+        requireActiveAccount(userId);
+        SessionGroup current = sessionGroup(userId, currentId);
+        SessionGroup selected = sessionGroup(userId, targetId);
+        if (selected == null) throw new BizException(404, "SESSION_NOT_ACTIVE_OR_NOT_OWNED");
+        if (targetId.equals(currentId) || (selected.hasInstallation() && selected.equals(current))) {
+            throw new BizException(409, "CURRENT_SESSION_REVOKE_FORBIDDEN");
+        }
+        int revoked = selected.hasInstallation()
+                ? db.update("""
+                        UPDATE nx_robot_session SET revoked=1
+                        WHERE user_id=? AND surface=? AND installation_id=? AND revoked=0 AND expires_at>?
+                        """, userId, selected.surface(), selected.installation(), Timestamp.valueOf(now()))
+                : revokeOwned(userId, targetId);
+        if (revoked == 0) throw new BizException(404, "SESSION_NOT_ACTIVE_OR_NOT_OWNED");
+        return AppSecurityMutationResponse.sessions(revoked);
+    }
+
+    @Transactional
+    public AppSecurityMutationResponse revokeOthers(Authentication auth) {
+        long userId = Long.parseLong(auth.getName());
+        String currentId = sessionId(auth);
+        requireActiveAccount(userId);
+        SessionGroup current = sessionGroup(userId, currentId);
+        if (current == null) throw new BizException(401, "USER_AUTH_REQUIRED");
+        String scope = """
+                UPDATE nx_robot_session SET revoked=1
+                WHERE user_id=? AND session_id<>? AND revoked=0 AND expires_at>?
+                """;
+        Timestamp now = Timestamp.valueOf(now());
+        int revoked = current.hasInstallation()
+                ? db.update(scope + " AND NOT (surface=? AND installation_id=?)",
+                        userId, currentId, now, current.surface(), current.installation())
+                : db.update(scope, userId, currentId, now);
+        return AppSecurityMutationResponse.sessions(revoked);
+    }
+
+    @Transactional
+    public ApiResult<Map<String, Object>> discard(Authentication auth) {
+        return ApiResult.ok(Map.of("revoked", revokeOwned(Long.parseLong(auth.getName()), sessionId(auth)) > 0));
+    }
+
+    private int revokeOwned(long userId, String id) {
+        return db.update("""
+                UPDATE nx_robot_session SET revoked=1 WHERE user_id=? AND session_id=? AND revoked=0 AND expires_at>?
+                """, userId, id, Timestamp.valueOf(now()));
+    }
+
+    private SessionGroup sessionGroup(long userId, String id) {
+        return db.query("""
+                SELECT surface,installation_id FROM nx_robot_session
+                WHERE user_id=? AND session_id=? AND revoked=0 AND expires_at>?
+                """, (row, index) -> new SessionGroup(row.getString(1), row.getString(2)),
+                userId, id, Timestamp.valueOf(now())).stream().findFirst().orElse(null);
+    }
+
+    private record SessionGroup(String surface, String installation) {
+        boolean hasInstallation() { return installation != null && !installation.isBlank(); }
     }
 
     public boolean active(long userId, String sessionId) {

@@ -257,13 +257,15 @@ public class AdminIdempotencyService {
                         // Replay only the exception's existing structured rejection payload.
                         businessResponse = ApiResult.fail(businessError.getCode(), businessError.getMessage(), errorData);
                     }
-                } else if (eventFailureReceiptScope(normalizedScope) || trialLifecycleReceiptScope(normalizedScope)) {
+                } else if (eventFailureReceiptScope(normalizedScope) || trialLifecycleReceiptScope(normalizedScope)
+                        || (robotWalletPaymentReceiptScope(normalizedScope)
+                            && !"PAYMENT_PASSWORD_VERSION_CONFLICT".equals(businessError.getMessage()))) {
                     int code = businessError.getCode();
                     String reason = businessError.getMessage();
                     if (code >= 400 && code < 500 && reason != null && reason.matches("[A-Z][A-Z0-9_]{0,127}")) {
                         // The original exception still rolls back the business action.
                         businessResponse = ApiResult.fail(code, reason,
-                                trialLifecycleReceiptScope(normalizedScope) ? businessError.errorData() : null);
+                                eventFailureReceiptScope(normalizedScope) ? null : businessError.errorData());
                     }
                 }
             }
@@ -283,7 +285,11 @@ public class AdminIdempotencyService {
                 throw ex;
             }
             try {
-                transactionExecutor.markFailed(claim.recordId(), errorSummary(ex), businessResponse);
+                String failure = robotWalletPaymentReceiptScope(normalizedScope)
+                        && ex instanceof BizException business
+                        && "PAYMENT_PASSWORD_VERSION_CONFLICT".equals(business.getMessage())
+                        ? "PAYMENT_PASSWORD_VERSION_CONFLICT" : errorSummary(ex);
+                transactionExecutor.markFailed(claim.recordId(), failure, businessResponse);
             } catch (RuntimeException markFailedError) {
                 // Preserve the business/SQL root cause; persistence of failure metadata must never mask it.
                 ex.addSuppressed(markFailedError);
@@ -308,6 +314,10 @@ public class AdminIdempotencyService {
 
     static boolean trialLifecycleReceiptScope(String scope) {
         return scope.startsWith("APP:TRIAL_START:USER:") || scope.startsWith("APP:TRIAL_CANCEL:USER:");
+    }
+
+    static boolean robotWalletPaymentReceiptScope(String scope) {
+        return scope.startsWith("ROBOT_ORDER_PAY:") || scope.startsWith("ROBOT_ORDER_TRIAL_CONVERT:");
     }
 
     private String errorSummary(RuntimeException ex) {

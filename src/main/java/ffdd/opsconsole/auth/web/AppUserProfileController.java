@@ -47,6 +47,9 @@ public class AppUserProfileController {
 
     @GetMapping("/nickname-candidates")
     public ApiResult<Map<String, List<String>>> nicknameCandidates(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(Map.of("candidates", requireRobots().nicknameCandidates(Long.parseLong(authentication.getName()))));
+        }
         return ApiResult.ok(Map.of("candidates", profileService.nicknameCandidates(requireUser(authentication))));
     }
 
@@ -55,6 +58,9 @@ public class AppUserProfileController {
             Authentication authentication,
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @RequestBody(required = false) UpdateNicknameRequest request) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(requireRobots().updateOwnNickname(Long.parseLong(authentication.getName()), idempotencyKey, request));
+        }
         return ApiResult.ok(profileService.updateNickname(requireUser(authentication), idempotencyKey, request));
     }
 
@@ -62,8 +68,17 @@ public class AppUserProfileController {
     public ApiResult<Map<String, Object>> updateLanguage(
             Authentication authentication,
             @RequestBody(required = false) UpdateLanguageRequest request) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(requireRobots().updateOwnLanguage(Long.parseLong(authentication.getName()),
+                    profileService.effectiveLanguage(request == null ? null : request.language())));
+        }
         return ApiResult.ok(profileService.updateLanguage(
                 requireUser(authentication), request == null ? null : request.language()));
+    }
+
+    private RobotAccountService requireRobots() {
+        if (robots == null) throw new BizException(403, "ROBOT_OPERATION_FORBIDDEN");
+        return robots;
     }
 
     @PostMapping(value = "/avatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

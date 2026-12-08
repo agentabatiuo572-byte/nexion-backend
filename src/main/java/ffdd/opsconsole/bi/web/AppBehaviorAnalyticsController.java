@@ -1,5 +1,7 @@
 package ffdd.opsconsole.bi.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+
 import ffdd.opsconsole.bi.application.BehaviorAnalyticsService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import java.util.Map;
@@ -18,6 +20,9 @@ public class AppBehaviorAnalyticsController {
 
     @PostMapping("/events")
     public ApiResult<Map<String, Object>> ingest(Authentication authentication, @RequestBody BehaviorEventRequest request) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return ApiResult.ok(Map.of("accepted", true, "duplicate", false, "sampledIn", false));
+        }
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_AUTH_REQUIRED") : service.ingest(userId, request);
     }

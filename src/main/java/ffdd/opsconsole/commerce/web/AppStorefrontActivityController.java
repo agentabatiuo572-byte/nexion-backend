@@ -1,5 +1,7 @@
 package ffdd.opsconsole.commerce.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+
 import ffdd.opsconsole.commerce.application.AppStorefrontActivityService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import java.util.Map;
@@ -22,6 +24,7 @@ public class AppStorefrontActivityController {
             @RequestParam(required = false) String cursor,
             @RequestParam(required = false) Integer limit,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) return service.publicActivity(cursor, limit);
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.activity(userId, cursor, limit);
     }
@@ -31,6 +34,7 @@ public class AppStorefrontActivityController {
             @PathVariable String productNo,
             @RequestParam(required = false) Integer windowDays,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) return service.publicSocialProof(productNo, windowDays);
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.socialProof(userId, productNo, windowDays);
     }

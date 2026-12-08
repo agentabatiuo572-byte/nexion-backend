@@ -1,5 +1,7 @@
 package ffdd.opsconsole.market.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+
 import ffdd.opsconsole.market.application.AppGenesisPointsService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import java.util.Map;
@@ -17,6 +19,7 @@ public class AppGenesisPointsController {
 
     @GetMapping
     public ApiResult<Map<String, Object>> projection(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) return service.publicProjection();
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED") : service.projection(userId);
     }

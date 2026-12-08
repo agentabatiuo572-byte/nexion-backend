@@ -11,7 +11,7 @@ public class RiskDisclosureAckProperties {
     private long tokenTtlMinutes = 10;
     private long minReadSeconds = 5;
 
-    long boundedTokenTtlMinutes() {
+    public long boundedTokenTtlMinutes() {
         return Math.max(1, Math.min(tokenTtlMinutes, 60));
     }
 

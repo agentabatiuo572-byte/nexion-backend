@@ -1,5 +1,7 @@
 package ffdd.opsconsole.content.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+
 import ffdd.opsconsole.content.application.OpsTrustDisclosureService;
 import ffdd.opsconsole.content.domain.AppTrustSectionsView;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -38,6 +40,7 @@ public class AppTrustSectionController {
             @PathVariable String sectionKey,
             @RequestBody(required = false) TrustSectionViewEventRequest request,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) return ApiResult.ok();
         if (!(authentication.getDetails() instanceof Map<?, ?> details)
                 || !"USER".equals(String.valueOf(details.get("subjectType")))) {
             return ApiResult.fail(403, "USER_SUBJECT_REQUIRED");

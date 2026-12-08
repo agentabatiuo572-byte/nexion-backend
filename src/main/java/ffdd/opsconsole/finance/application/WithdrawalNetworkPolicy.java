@@ -148,6 +148,14 @@ public class WithdrawalNetworkPolicy {
     public void lockBeforeUser() {
         if(cregis.getMode()==CregisProperties.Mode.PROVIDER)db.lockProvisionGate();
     }
+    public void requireSimulatedEnabledForWrite(String chain) {
+        if (!Set.of("USDT-BEP20", "USDT-ERC20").contains(chain)) throw new BizException(409, "WITHDRAWAL_NETWORK_DISABLED");
+        requireWithdrawalGate();
+        if (!Boolean.TRUE.equals(configured(db.lockWithdrawalNetworkPermission(networkKey(chain.substring(5)))))) {
+            throw new BizException(409, "WITHDRAWAL_NETWORK_DISABLED");
+        }
+    }
+
     public void requireEnabledForWrite(String chain) {
         if(!Set.of("USDT-TRC20","USDT-BEP20","USDT-ERC20").contains(chain))throw new BizException(409,"WITHDRAWAL_NETWORK_DISABLED");
         if(cregis.getMode()==CregisProperties.Mode.PROVIDER) {
@@ -155,11 +163,16 @@ public class WithdrawalNetworkPolicy {
             if(gate==null || !"IDLE".equals(gate.get("state")) || !(Boolean.TRUE.equals(gate.get("payoutEnabled"))
                     || gate.get("payoutEnabled") instanceof Number n && n.intValue()==1))throw new BizException(409,"WITHDRAWAL_NETWORK_DISABLED");
         }
-        String primary=db.lockWithdrawalEmergency("killswitch.withdraw");
-        if(!ffdd.opsconsole.emergency.domain.KillSwitchState.parse(primary==null?db.lockWithdrawalEmergency("emergency.killswitch.withdraw"):primary))
-            throw new BizException(409,"WITHDRAWAL_KILL_SWITCH_DISABLED");
+        requireWithdrawalGate();
         String value=db.lockWithdrawalNetworkPermission("withdrawal."+chain.substring(5).toLowerCase(Locale.ROOT)+".enabled");
         if(value==null || !Set.of("true","1","on").contains(value.trim().toLowerCase(Locale.ROOT)) || !enabledNetworks().contains(chain))
             throw new BizException(409,"WITHDRAWAL_NETWORK_DISABLED");
+    }
+
+    private void requireWithdrawalGate() {
+        String primary = db.lockWithdrawalEmergency("killswitch.withdraw");
+        if (!KillSwitchState.parse(primary == null ? db.lockWithdrawalEmergency("emergency.killswitch.withdraw") : primary)) {
+            throw new BizException(409, "WITHDRAWAL_KILL_SWITCH_DISABLED");
+        }
     }
 }

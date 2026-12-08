@@ -73,6 +73,26 @@ public class AppStorefrontActivityService {
             return ApiResult.fail(503, "STOREFRONT_ACTIVITY_UNAVAILABLE");
         }
 
+        return activityPage(decoded, limit);
+    }
+
+    @Transactional(readOnly = true)
+    public ApiResult<Map<String, Object>> publicActivity(String cursor, Integer requestedLimit) {
+        int limit = normalizeLimit(requestedLimit);
+        if (limit < 0) return ApiResult.fail(400, "STOREFRONT_ACTIVITY_LIMIT_INVALID");
+        Cursor decoded;
+        try {
+            decoded = Cursor.decode(cursor);
+        } catch (IllegalArgumentException ex) {
+            return ApiResult.fail(400, "STOREFRONT_ACTIVITY_CURSOR_INVALID");
+        }
+        if (profileGuard.isLocalSandboxEnabled() || !profileGuard.isStrictProductionRuntime()) {
+            return ApiResult.fail(503, "STOREFRONT_ACTIVITY_UNAVAILABLE");
+        }
+        return activityPage(decoded, limit);
+    }
+
+    private ApiResult<Map<String, Object>> activityPage(Cursor decoded, int limit) {
         List<AppStorefrontActivityMapper.ActivityRow> rows = mapper.recentActivities(
                 false, decoded.at(), decoded.id(), limit + 1);
         if (rows == null) return ApiResult.fail(503, "STOREFRONT_ACTIVITY_UNAVAILABLE");
@@ -108,6 +128,22 @@ public class AppStorefrontActivityService {
         if (!developmentRuntime && sandboxRuntime != environment.sandbox()) {
             return ApiResult.fail(503, "STOREFRONT_SOCIAL_PROOF_UNAVAILABLE");
         }
+        return socialProofView(productNo, windowDays, !developmentRuntime && environment.sandbox());
+    }
+
+    @Transactional(readOnly = true)
+    public ApiResult<Map<String, Object>> publicSocialProof(String productNo, Integer requestedWindowDays) {
+        int windowDays = normalizeWindow(requestedWindowDays);
+        if (windowDays < 0 || productNo == null || !productNo.matches("[A-Za-z0-9._-]{1,64}")) {
+            return ApiResult.fail(400, "STOREFRONT_SOCIAL_PROOF_REQUEST_INVALID");
+        }
+        if (profileGuard.isLocalSandboxEnabled() || !profileGuard.isStrictProductionRuntime()) {
+            return ApiResult.fail(503, "STOREFRONT_SOCIAL_PROOF_UNAVAILABLE");
+        }
+        return socialProofView(productNo, windowDays, false);
+    }
+
+    private ApiResult<Map<String, Object>> socialProofView(String productNo, int windowDays, boolean sandbox) {
         Instant now = clock.instant();
         LocalDateTime since = LocalDateTime.ofInstant(now, BUSINESS_ZONE).minusDays(windowDays);
         AppStorefrontActivityMapper.ProductRow product;
@@ -116,7 +152,7 @@ public class AppStorefrontActivityService {
         String runId;
         Long cumulativeSales;
         Long windowSales;
-        if (!developmentRuntime && environment.sandbox()) {
+        if (sandbox) {
             try {
                 runId = acceptanceRun.requireRunId();
             } catch (BizException ex) {
