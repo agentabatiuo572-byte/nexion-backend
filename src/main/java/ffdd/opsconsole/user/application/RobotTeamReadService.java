@@ -101,7 +101,7 @@ public class RobotTeamReadService {
         var earned = db.queryForObject("""
                 SELECT COALESCE(SUM(amount),0) FROM nx_robot_wallet_entry
                 WHERE user_id=? AND asset='USDT' AND amount>0
-                  AND category IN ('earnings','commission','trial','promotion','rank','binary','leadership','DAILY_MILESTONE','REFERRAL_REWARD','WHEEL_REWARD')
+                  AND category IN ('earnings','commission','trial','promotion','rank','binary','leadership','DAILY_MILESTONE','REFERRAL_REWARD','WHEEL_REWARD','EVENT_REWARD')
                 """, BigDecimal.class, userId);
         var now = clock.instant();
         var joined = account.joined().atZone(StorageTime.ZONE).toInstant();

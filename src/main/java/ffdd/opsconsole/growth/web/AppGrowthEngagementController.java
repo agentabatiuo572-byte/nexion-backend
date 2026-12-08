@@ -9,6 +9,7 @@ import ffdd.opsconsole.growth.application.AppReferralRewardService;
 import ffdd.opsconsole.growth.application.RobotPointsService;
 import ffdd.opsconsole.growth.application.RobotReferralRewardService;
 import ffdd.opsconsole.growth.application.RobotWheelService;
+import ffdd.opsconsole.growth.application.RobotEventService;
 import ffdd.opsconsole.growth.application.RobotQuestService;
 import ffdd.opsconsole.growth.application.RobotShareService;
 import ffdd.opsconsole.growth.domain.AppReferralRewardView;
@@ -41,6 +42,8 @@ public class AppGrowthEngagementController {
     private RobotReferralRewardService robotReferrals;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private RobotWheelService robotWheel;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotEventService robotEvents;
 
     @GetMapping("/api/app/referral-rewards")
     public ApiResult<AppReferralRewardView> referralRewards(
@@ -76,6 +79,7 @@ public class AppGrowthEngagementController {
     @GetMapping("/api/events")
     public ApiResult<Map<String, Object>> eventState(
             @RequestParam(required = false) String locale, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotEvents != null) return robotEvents.state(Long.parseLong(authentication.getName()), locale);
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.eventState(userId, locale);
     }
@@ -147,6 +151,7 @@ public class AppGrowthEngagementController {
             @PathVariable String eventCode,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotEvents != null) return robotEvents.command(Long.parseLong(authentication.getName()), eventCode, "join", idempotencyKey);
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.joinEvent(userId, eventCode, idempotencyKey);
     }
@@ -156,6 +161,7 @@ public class AppGrowthEngagementController {
             @PathVariable String eventCode,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotEvents != null) return robotEvents.command(Long.parseLong(authentication.getName()), eventCode, "claim", idempotencyKey);
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.claimEvent(userId, eventCode, idempotencyKey);
     }
@@ -166,6 +172,7 @@ public class AppGrowthEngagementController {
             @PathVariable String operation,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotEvents != null) return robotEvents.receipt(Long.parseLong(authentication.getName()), eventCode, operation, idempotencyKey);
         Long userId = userId(authentication);
         return userId == null ? forbidden()
                 : service.eventCommandReceipt(userId, eventCode, operation, idempotencyKey);

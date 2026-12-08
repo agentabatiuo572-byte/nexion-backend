@@ -1,6 +1,8 @@
 package ffdd.opsconsole.growth.web;
 
 import ffdd.opsconsole.growth.application.GenesisRaffleService;
+import ffdd.opsconsole.growth.application.RobotRaffleService;
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
 import ffdd.opsconsole.growth.application.OpsGrowthCommandBoundary;
 import ffdd.opsconsole.growth.dto.GenesisRaffleRequest;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -16,9 +18,14 @@ import org.springframework.web.bind.annotation.*;
 public class GenesisRaffleController {
     private final GenesisRaffleService service;
     private final OpsGrowthCommandBoundary commands;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotRaffleService robotRaffle;
     @GetMapping("/api/events/genesis-raffle")
     @PreAuthorize("isAuthenticated()")
     public ApiResult<Map<String,Object>> state(Authentication auth, @RequestParam(required=false) String locale){
+        if (RobotAppSessionService.isRobot(auth) && robotRaffle != null) {
+            return robotRaffle.state(Long.parseLong(auth.getName()), locale);
+        }
         return service.state(user(auth), locale);
     }
     @PostMapping("/api/events/genesis-raffle/{id}/enter")
@@ -26,6 +33,9 @@ public class GenesisRaffleController {
     public ApiResult<Map<String,Object>> enter(@PathVariable String id,@RequestBody Entry request,
             @RequestHeader(name="Idempotency-Key",required=false) String key,Authentication auth){
         if(request==null||request.tickets()==null)throw new BizException(422,"RAFFLE_TICKETS_INVALID");
+        if (RobotAppSessionService.isRobot(auth) && robotRaffle != null) {
+            return robotRaffle.enter(Long.parseLong(auth.getName()), id, request.tickets(), key);
+        }
         return service.enter(user(auth),id,request.tickets(),key);
     }
     @GetMapping("/api/admin/growth/genesis-raffle")

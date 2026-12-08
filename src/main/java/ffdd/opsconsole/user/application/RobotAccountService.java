@@ -832,7 +832,7 @@ public class RobotAccountService {
         };
         if (category != null) {
             if (!"REWARD".equals(category)) throw new BizException(400, "WALLET_BILLS_FILTER_INVALID");
-            filter += " AND category IN ('earnings','commission','promotion','binary','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE','QUEST_REWARD','LEARNING_REWARD','REFERRAL_REWARD','WHEEL_REWARD')";
+            filter += " AND category IN ('earnings','commission','promotion','binary','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE','QUEST_REWARD','LEARNING_REWARD','REFERRAL_REWARD','WHEEL_REWARD','EVENT_REWARD')";
         }
         long total = db.queryForObject(VISIBLE_BILLS + "SELECT COUNT(*) FROM visible" + filter, Long.class, values.toArray());
         if (cursor != null && !"start".equals(cursor)) {
@@ -881,11 +881,11 @@ public class RobotAccountService {
         var today = calendar.dateAt(at);
         var month = YearMonth.from(today);
         var summary = db.queryForMap(VISIBLE_BILLS + """
-                SELECT COALESCE(SUM(CASE WHEN bill_status='SUCCESS' AND category IN ('earnings','commission','binary','DAILY_MILESTONE','REFERRAL_REWARD','WHEEL_REWARD') AND asset='USDT' THEN amount END),0) usd,
-                    COALESCE(SUM(CASE WHEN bill_status='SUCCESS' AND category IN ('earnings','commission','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE','QUEST_REWARD','LEARNING_REWARD','REFERRAL_REWARD','WHEEL_REWARD') AND asset='UVT' THEN amount END),0) uvt,
+                SELECT COALESCE(SUM(CASE WHEN bill_status='SUCCESS' AND category IN ('earnings','commission','binary','DAILY_MILESTONE','REFERRAL_REWARD','WHEEL_REWARD','EVENT_REWARD') AND asset='USDT' THEN amount END),0) usd,
+                    COALESCE(SUM(CASE WHEN bill_status='SUCCESS' AND category IN ('earnings','commission','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE','QUEST_REWARD','LEARNING_REWARD','REFERRAL_REWARD','WHEEL_REWARD','EVENT_REWARD') AND asset='UVT' THEN amount END),0) uvt,
                     COALESCE(SUM(CASE WHEN (? OR category IN ('earnings','commission')) AND asset='UVT'
                         AND created_at>=? AND created_at<? THEN amount END),0) today_uvt,
-                    MAX(CASE WHEN bill_status='SUCCESS' AND category IN ('earnings','commission','binary','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE','QUEST_REWARD','LEARNING_REWARD','REFERRAL_REWARD','WHEEL_REWARD') THEN created_at END) latest,
+                    MAX(CASE WHEN bill_status='SUCCESS' AND category IN ('earnings','commission','binary','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE','QUEST_REWARD','LEARNING_REWARD','REFERRAL_REWARD','WHEEL_REWARD','EVENT_REWARD') THEN created_at END) latest,
                     COALESCE(SUM(CASE WHEN bill_status='PENDING' AND asset='UVT' THEN amount END),0) pending_uvt,
                     COUNT(CASE WHEN created_at>=? AND created_at<? THEN 1 END) month_total
                 FROM visible
@@ -923,7 +923,7 @@ public class RobotAccountService {
             case "purchase" -> "PRODUCT_PURCHASE";
             case "refund" -> "BALANCE_REFUND";
             case "clawback" -> "COMMISSION_CLAWBACK";
-            case "EXCHANGE_SWAP", "DAILY_CHECK_IN", "DAILY_MILESTONE", "EARNING_MILESTONE", "QUEST_REWARD", "LEARNING_REWARD", "REFERRAL_REWARD", "REGISTRATION_GIFT_HOLD", "WHEEL_REWARD" -> rs.getString("category");
+            case "EXCHANGE_SWAP", "DAILY_CHECK_IN", "DAILY_MILESTONE", "EARNING_MILESTONE", "QUEST_REWARD", "LEARNING_REWARD", "REFERRAL_REWARD", "REGISTRATION_GIFT_HOLD", "WHEEL_REWARD", "EVENT_REWARD" -> rs.getString("category");
             default -> "ADMIN_BALANCE_ADJUSTMENT";
         };
         String category = switch (rs.getString("category")) {
@@ -935,7 +935,7 @@ public class RobotAccountService {
             case "refund" -> "refund";
             case "clawback" -> "clawback";
             case "EXCHANGE_SWAP" -> "swap";
-            case "DAILY_CHECK_IN", "LEARNING_REWARD", "REFERRAL_REWARD", "WHEEL_REWARD" -> "bonus";
+            case "DAILY_CHECK_IN", "LEARNING_REWARD", "REFERRAL_REWARD", "WHEEL_REWARD", "EVENT_REWARD" -> "bonus";
             case "DAILY_MILESTONE", "EARNING_MILESTONE", "QUEST_REWARD" -> "achievement";
             default -> "other";
         };

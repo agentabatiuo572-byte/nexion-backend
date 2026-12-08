@@ -215,6 +215,38 @@ public class RobotDeviceService {
         return deliver(userId, orderNo, products.get(0), quantity, bundle ? sku : null);
     }
 
+    /** H4 gifts require finite public stock and enough active slots; delivery only writes robot rows. */
+    public Map<String, Object> grantEventGift(long user, String source, String sku, int quantity) {
+        if (source == null || source.isBlank()) throw new BizException(409, "H4_EVENT_GIFT_SOURCE_REQUIRED");
+        if (quantity <= 0 || quantity > 100) throw new BizException(409, "H4_EVENT_GIFT_QUANTITY_INVALID");
+        if (sku == null || sku.isBlank()) throw new BizException(409, "H4_EVENT_GIFT_PRODUCT_UNAVAILABLE");
+        var published = db.queryForList("""
+                SELECT p.*, p.product_no AS sku_id FROM nx_product p WHERE p.product_no=? AND p.is_deleted=0 FOR UPDATE
+                """, sku);
+        var stocked = db.queryForList("SELECT * FROM nx_admin_device_sku WHERE sku_id=? AND is_deleted=0 FOR UPDATE", sku);
+        if (published.isEmpty() || stocked.isEmpty()) throw new BizException(409, "H4_EVENT_GIFT_PRODUCT_UNAVAILABLE");
+        String failure = ffdd.opsconsole.growth.application.EventDeviceGiftService.readinessFailure(
+                published.get(0), stocked.get(0), quantity);
+        if (failure != null) throw new BizException(409, failure);
+        var products = db.query(PRODUCT + " AND product_no=?", this::product, sku);
+        if (products.isEmpty()) throw new BizException(409, "H4_EVENT_GIFT_PRODUCT_UNAVAILABLE");
+        var product = products.get(0);
+        SlotUsage slots = slotUsage(user);
+        if (slots.used() + quantity > ACTIVE_SLOTS || (product.phone() && !slots.phoneAllowed())) {
+            throw new BizException(409, "H4_EVENT_DEVICE_CAPACITY_UNAVAILABLE");
+        }
+        String receipt = "EVG-" + ffdd.opsconsole.promotion.domain.PromotionValues.sha256(source + ":" + user).substring(0, 48);
+        String order = "RO-" + UUID.nameUUIDFromBytes(receipt.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                .toString().toUpperCase(java.util.Locale.ROOT);
+        db.update("""
+                INSERT INTO nx_robot_order(order_no,user_id,sku_id,product_name,quantity,amount_usdt,source,purchase_day,status)
+                VALUES (?,?,?,?,?,0,'PROMOTION_GIFT',?,'PAID')
+                """, order, user, sku, product.name(), quantity, today());
+        var granted = deliver(user, order, product, quantity);
+        return map("rewardType", "DEVICE", "quantity", quantity, "receiptId", receipt, "productNo", sku,
+                "instances", granted.stream().map(id -> "RD-" + id).toList(), "orderNo", order);
+    }
+
     String grantPromotionGift(long userId, String sku, int quantity) {
         String order = "RO-" + UUID.randomUUID().toString().toUpperCase(java.util.Locale.ROOT);
         var products = db.query(PRODUCT + " AND product_no=?", this::product, sku);

@@ -46,6 +46,8 @@ public class RobotPointsService {
     private final AppGrowthEngagementMapper publications;
     private final AppEarningGoalMapper earnings;
     private final Clock clock;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotEventService events;
 
     @Transactional(readOnly = true)
     public ApiResult<Map<String, Object>> state(long user) {
@@ -125,6 +127,7 @@ public class RobotPointsService {
                     """, BigDecimal.class, user);
             var reward = BigDecimal.valueOf(Math.addExact(luckyReward, bonus)).multiply(boost)
                     .setScale(0, RoundingMode.DOWN).setScale(6);
+            if (events != null) reward = events.checkInReward(user, day, reward);
             db.update("""
                     INSERT INTO nx_robot_checkin(user_id,business_day,mission_id,streak_days,base_uvt,
                         lucky_multiplier,streak_bonus_uvt,power_up_multiplier,reward_uvt)

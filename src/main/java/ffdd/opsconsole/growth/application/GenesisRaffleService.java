@@ -50,7 +50,7 @@ public class GenesisRaffleService {
     @Autowired @Lazy
     private PlatformExperienceConfigService experience;
     private final SecureRandom random = new SecureRandom();
-    private static final String DRAW_WITH_TRANSLATIONS = "SELECT d.*, t.title_translations_json FROM nx_genesis_raffle_draw d "
+    static final String DRAW_WITH_TRANSLATIONS = "SELECT d.*, t.title_translations_json FROM nx_genesis_raffle_draw d "
             + "LEFT JOIN nx_genesis_raffle_translation t ON t.draw_id=d.draw_id ";
     // A position-backed ticket remains valid only while its originating entitlement survives.
     static final String VALID_TICKET = """
@@ -98,7 +98,7 @@ public class GenesisRaffleService {
     }
     private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
     private String iso(Object value){return date(value).toInstant(ZoneOffset.UTC).toString();}
-    private List<Prize> prizes(Map<String,Object> draw){
+    List<Prize> prizes(Map<String,Object> draw){
         try{return json.readValue(text(draw.get("prizes_json")),new TypeReference<List<Prize>>(){});}
         catch(Exception ex){throw new BizException(503,"RAFFLE_CONFIG_INVALID");}
     }
@@ -112,13 +112,19 @@ public class GenesisRaffleService {
             try{Map<String,Object> item=json.readValue(text(result.get("receipt_json")),new TypeReference<>(){});item.put("prizeId",result.get("prize_id"));item.put("status",result.get("status"));results.add(item);}
             catch(Exception ex){throw new BizException(503,"RAFFLE_RECEIPT_INVALID");}
         }
+        return drawView(row, userId != null, locale, mine, total, results);
+    }
+
+    Map<String,Object> drawView(Map<String,Object> row, boolean localized, String locale, long mine, long total,
+            List<Map<String,Object>> results) {
+        String id=text(row.get("draw_id"));
         var titles=MessageTranslations.read(text(row.get("title_translations_json")));
         var prizeList=prizes(row);
         var result=values("id",id,"titleZh",row.get("title_zh"),"titleEn",row.get("title_en"),"titleVi",row.get("title_vi"),
                 "titleTranslations", titles,
                 "revision",row.get("revision"),"startsAt",iso(row.get("starts_at")),"drawAt",iso(row.get("draw_at")),
                 "status",row.get("status"),"prizes",prizeList,"myEntries",mine,"totalEntries",total,"myResults",results);
-        if(userId != null) {
+        if(localized) {
             String code=InterfaceLanguages.baseCode(locale);
             result.put("title", selected(code, titles, text(row.get("title_zh")), text(row.get("title_vi")), text(row.get("title_en"))));
             result.put("prizes", prizeList.stream().map(prize -> {
@@ -197,7 +203,7 @@ public class GenesisRaffleService {
             throw new BizException(422, "RAFFLE_TRANSLATION_INVALID");
     }
 
-    private void covered(boolean approvalReplay){
+    void covered(boolean approvalReplay){
         var snapshot=coverage.snapshot();
         if(snapshot==null||!snapshot.reliable()||snapshot.coverageRatio()==null||snapshot.redlinePct()==null)
             throw new BizException(409,"COVERAGE_REDLINE");

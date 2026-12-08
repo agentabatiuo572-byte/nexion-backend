@@ -76,6 +76,8 @@ public class RobotOrderService {
     private RobotPromotionCommands promotionCommands;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ffdd.opsconsole.growth.application.RobotReferralRewardService referralRewards;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ffdd.opsconsole.growth.application.RobotEventService events;
 
     public ApiResult<Map<String, Object>> quote(long userId, Map<String, Object> request, String key) {
         var selections = PromotionQuoteService.selections(request);
@@ -289,6 +291,7 @@ public class RobotOrderService {
                 devices.deliverPurchase(userId, no, item.productNo(), item.quantity(), !bundle.isEmpty());
             }
             promotions.issue(no, selections);
+            if (events != null) events.purchaseCompleted(userId, no, paidAt, amount);
             sales.record(userId, no, amount, purchaseDay, paidAt, true);
             if (referralRewards != null && amount.signum() > 0) referralRewards.releasePurchased(userId);
             return ApiResult.ok(receipt(userId, no, order, false));

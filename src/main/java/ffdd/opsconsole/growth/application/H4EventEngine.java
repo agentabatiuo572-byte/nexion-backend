@@ -67,7 +67,7 @@ public class H4EventEngine {
             projected.add(value);
         }return projected;
     }
-    private Map<String,Object> legacyRewardDisplay(Map<String,Object> source){
+    Map<String,Object> legacyRewardDisplay(Map<String,Object> source){
         var row=new LinkedHashMap<>(source);
         if(!usesAuthoredRewardName(text(row.get("kind")),false,row.get("rewardType"),row.get("rewardAmount"))){
             // App and Lite prepend rewardAmount to the cash reward label.
@@ -238,7 +238,7 @@ public class H4EventEngine {
         }
         return values("current",0,"target",1,"eligible",false);
     }
-    private static List<Map<String,Object>> rewards(Map<String,Object> r){
+    static List<Map<String,Object>> rewards(Map<String,Object> r){
         List<Map<String,Object>> result=new ArrayList<>();
         if(number(r.get("rewardNex")).signum()>0)result.add(values("type","UVT","amount",r.get("rewardNex")));
         if(number(r.get("streakSavers")).signum()>0)result.add(values("type","STREAK_SAVER","amount",0,"quantity",r.get("streakSavers")));
