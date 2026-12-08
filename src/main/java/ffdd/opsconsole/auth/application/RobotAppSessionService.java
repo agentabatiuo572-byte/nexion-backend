@@ -350,6 +350,7 @@ public class RobotAppSessionService {
                         "/api/trial/start", "/api/trial/cancel", "/api/trial/convert",
                         "/api/withdrawals/bank/quotes", "/api/withdrawals/bank/orders", "/api/withdrawals/bank/beneficiary",
                         "/api/withdrawals/bank/beneficiary/otp", "/api/withdrawals/bank/beneficiary/verify",
+                        "/api/withdrawals/bank/beneficiary/bank",
                         "/api/withdrawals", "/api/withdrawals/eligibility").contains(path))
                 || ("GET".equals(method) && List.of("/api/app/profile/nickname-candidates",
                         "/api/genesis/account", "/api/genesis/points", "/api/genesis/eligibility",

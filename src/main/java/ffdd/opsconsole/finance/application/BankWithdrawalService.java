@@ -50,7 +50,7 @@ public class BankWithdrawalService {
                               Boolean accountRoutingConfirmed) {
         @Override public String toString() { return "BindBankRequest[REDACTED]"; }
     }
-    // Historical bank labels only. New bindings and BANK payout requests use an empty bank code.
+    // Labels for bindings created before AllPay bank selection.
     public static final Map<String, String> BANKS = Map.ofEntries(
             Map.entry("VCB", "Vietcombank"), Map.entry("BIDV", "BIDV"), Map.entry("VTB", "VietinBank"),
             Map.entry("TCB", "Techcombank"), Map.entry("ACB", "ACB"), Map.entry("MB", "MB Bank"),
@@ -67,21 +67,19 @@ public class BankWithdrawalService {
         ApiResult<Map<String, Object>> response = d7.overview();
         Map<String, Object> data = response.getCode() == 0 ? response.getData() : Map.of();
         boolean routingVerified = accountRouting.contractConfirmed();
-        String channelReason = channelReason(response, routingVerified);
+        boolean userSelected = payoutReadiness.userSelectedBank();
+        String channelReason = channelReason(response, routingVerified || userSelected);
         boolean enabled = channelReason.isEmpty();
         Map<String, Object> capacity = null;
         try { capacity = withdrawals.bankCapacity(userId); }
         catch (BizException unavailable) { /* New quotes fail closed; original intents remain recoverable. */ }
         String provider = payoutReadiness.source().toUpperCase(Locale.ROOT);
-        return ApiResult.ok(map("enabled", enabled, "provider", provider, "currency", "VND", "banks", List.of(),
-                // Existing App versions use BANKQR as their direct-binding capability token, not a provider request field.
-                "bankCodeRequired", false, "bindingOtpRequired", current != null, "payType", "BANKQR",
-                // The provider takes no client-selected bank code: it routes by the receiving account
-                // number at payout time. Expose that contract so the App states the truth instead of
-                // rendering a bank picker whose selection the server would have to reject.
-                "bankSelection", "ACCOUNT_ROUTED", "bankSelectionNotice", "BANK_ACCOUNT_ROUTED_BY_NUMBER",
-                "bankRoutingVerified", routingVerified,
-                "bankNameSource", "NONE",
+        return ApiResult.ok(map("enabled", enabled, "provider", provider, "currency", "VND",
+                "banks", userSelected ? AllPayPayoutBank.OPTIONS : List.of(),
+                "bankCodeRequired", userSelected, "bindingOtpRequired", current != null, "payType", "BANKQR",
+                "bankSelection", userSelected ? "USER_SELECTED" : "ACCOUNT_ROUTED",
+                "bankSelectionNotice", userSelected ? null : "BANK_ACCOUNT_ROUTED_BY_NUMBER",
+                "bankRoutingVerified", routingVerified, "bankNameSource", userSelected ? "USER_SELECTED" : "NONE",
                 "reason", channelReason, "beneficiary", beneficiaryView(current),
                 "policy", data, "capacity", capacity, "source", "D7+" + provider, "bindingDelayHours", 0, "changeCooldownDays", 0,
                 "unresolvedIntent", intent, "bindingAllowed", bindingBlockedReason == null,
@@ -104,7 +102,8 @@ public class BankWithdrawalService {
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public ApiResult<Map<String, Object>> sendOtp(long userId) {
         requireUser(userId, true);
-        if (!accountRouting.contractConfirmed()) throw error(409, "BANK_ROUTING_IDENTITY_UNVERIFIED");
+        if (!payoutReadiness.userSelectedBank() && !accountRouting.contractConfirmed())
+            throw error(409, "BANK_ROUTING_IDENTITY_UNVERIFIED");
         if (bank.lockBeneficiary(userId) == null) throw error(409, "BANK_CHANGE_OTP_NOT_REQUIRED");
         requireNoPendingWithdrawal(userId);
         var contact = addresses.userContact(userId);
@@ -137,21 +136,31 @@ public class BankWithdrawalService {
     @SuppressWarnings({"unchecked", "rawtypes"})
     public ApiResult<Map<String, Object>> bind(long userId, BindRequest request, String key) {
         requireUser(userId, false);
-        // Accept legacy codes here solely so retained successful requests can still replay.
-        if (request == null || request.bankCode() == null
-                || (!request.bankCode().isEmpty() && !BANKS.containsKey(request.bankCode()))) throw error(422, "BANK_CODE_INVALID");
-        try { HttpHdPayPayoutGateway.account(request.account()); HttpHdPayPayoutGateway.holder(request.holder()); }
-        catch (HdPayGatewayException invalidRecipient) { throw error(422, "BANK_BENEFICIARY_INVALID"); }
+        if (request == null) throw error(422, "BANK_CODE_INVALID");
         // Keep the retained request hash stable so pre-upgrade successes replay without another confirmation or OTP.
         String hash = HdPayPayoutDigest.sha(userId + "|" + request.bankCode() + "|" + request.account() + "|"
                 + request.holder() + "|" + request.challengeNo() + "|" + request.code());
         return (ApiResult) idempotency.executeRetained("BANK_BIND:" + userId, key, hash, ApiResult.class, () -> {
             requireUser(userId, true);
-            if (!accountRouting.contractConfirmed()) throw error(409, "BANK_ROUTING_IDENTITY_UNVERIFIED");
-            if (!Boolean.TRUE.equals(request.accountRoutingConfirmed()))
-                throw error(422, "BANK_ACCOUNT_ROUTING_CONFIRMATION_REQUIRED");
-            // BANK payout uses an explicitly empty bnkCode; no client-selected bank routing.
-            if (!request.bankCode().isEmpty()) throw error(422, "BANK_CODE_MUST_BE_EMPTY");
+            boolean userSelected = payoutReadiness.userSelectedBank();
+            if (userSelected) {
+                AllPayPayoutBank.requireCode(request.bankCode());
+            } else {
+                if (request.bankCode() == null || (!request.bankCode().isEmpty() && !BANKS.containsKey(request.bankCode())))
+                    throw error(422, "BANK_CODE_INVALID");
+                if (!accountRouting.contractConfirmed()) throw error(409, "BANK_ROUTING_IDENTITY_UNVERIFIED");
+                if (!Boolean.TRUE.equals(request.accountRoutingConfirmed()))
+                    throw error(422, "BANK_ACCOUNT_ROUTING_CONFIRMATION_REQUIRED");
+                if (!request.bankCode().isEmpty()) throw error(422, "BANK_CODE_MUST_BE_EMPTY");
+            }
+            String holder = userSelected ? AllPayPayoutBank.normalizeHolder(request.holder()) : request.holder();
+            try {
+                HttpHdPayPayoutGateway.account(request.account());
+                if (!userSelected) HttpHdPayPayoutGateway.holder(holder);
+            } catch (HdPayGatewayException invalidRecipient) {
+                throw error(422, "BANK_BENEFICIARY_INVALID");
+            }
+            if (userSelected && !AllPayPayoutBank.validHolder(holder)) throw error(422, "BANK_BENEFICIARY_INVALID");
             LocalDateTime now = LocalDateTime.now(clock);
             Beneficiary before = bank.lockBeneficiary(userId);
             requireNoPendingWithdrawal(userId);
@@ -166,7 +175,7 @@ public class BankWithdrawalService {
             }
             String no = "BNK-" + UUID.randomUUID().toString().replace("-", "");
             long version = before == null ? 0 : before.version() + 1;
-            String recipient = cipher.encrypt(request.account() + "\n" + request.holder(), beneficiaryAad(userId, no));
+            String recipient = cipher.encrypt(request.account() + "\n" + holder, beneficiaryAad(userId, no));
             String masked = "****" + request.account().substring(request.account().length() - 4);
             if (bank.saveBeneficiary(userId, no, request.bankCode(), masked, recipient, now, now, version, now) < 1)
                 throw error(409, "BANK_BIND_CONFLICT");
@@ -180,6 +189,32 @@ public class BankWithdrawalService {
         });
     }
 
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public ApiResult<Map<String, Object>> supplementBank(long userId, String bankCode, String key) {
+        requireUser(userId, false);
+        return (ApiResult) idempotency.executeRetained("BANK_BENEFICIARY_BANK:" + userId, key,
+                HdPayPayoutDigest.sha(bankCode == null ? "missing" : "bank:" + bankCode), ApiResult.class, () -> {
+                    requireUser(userId, true);
+                    if (!AllPayPayoutBank.supported(bankCode)) return ApiResult.fail(422, "BANK_CODE_INVALID");
+                    if (!payoutReadiness.userSelectedBank()) return ApiResult.fail(409, "BANK_SELECTION_NOT_AVAILABLE");
+                    Beneficiary recipient = bank.lockBeneficiary(userId);
+                    String blocker = BankWithdrawalEligibility.beneficiaryBlock(recipient, userId);
+                    if (blocker != null) return ApiResult.fail(409, blocker);
+                    if (!recipient.bankCode().isEmpty()) return ApiResult.fail(409, "BANK_CODE_ALREADY_SET");
+                    if (bank.supplementBank(userId, recipient.beneficiaryNo(), bankCode) != 1)
+                        throw error(409, "BANK_BIND_CONFLICT");
+                    bank.sealExpiredQuotes(userId, LocalDateTime.now(clock));
+                    bank.activeQuotes(userId).stream().filter(quote -> quote.bankCode().isEmpty())
+                            .forEach(quote -> bank.cancelQuote(quote.quoteNo()));
+                    audit.recordRequired(AuditLogWriteRequest.builder().action("BANK_PAYOUT_BENEFICIARY_BANK_SET")
+                            .resourceType("BANK_BENEFICIARY").resourceId(recipient.beneficiaryNo())
+                            .userId(userId).actorId(userId).actorType("USER").actorUsername("user:" + userId)
+                            .riskLevel("CRITICAL").result("SUCCESS")
+                            .detail(map("bankCode", bankCode, "idempotencyKey", key)).build());
+                    return ApiResult.ok(map("beneficiary", beneficiaryView(bank.beneficiary(userId))));
+                });
+    }
+
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public ApiResult<Map<String, Object>> quote(long userId, BigDecimal requested) {
         requireUser(userId, true);
@@ -189,12 +224,15 @@ public class BankWithdrawalService {
         LocalDateTime now = LocalDateTime.now(clock);
         if (bank.recentQuotes(userId, now) >= 10) throw error(429, "BANK_QUOTE_RATE_LIMIT");
         Beneficiary recipient = requireBeneficiary(userId);
+        boolean userSelected = payoutReadiness.userSelectedBank();
+        String bankCode = userSelected ? AllPayPayoutBank.fromStoredCode(recipient.bankCode()) : recipient.bankCode();
+        if (userSelected && !AllPayPayoutBank.supported(bankCode)) throw error(409, "BANK_CODE_REQUIRED");
         var price = BankWithdrawalPricing.calculate(requested, config);
         var policy = withdrawals.policy(userId);
         if (policy.getCode() != 0 || !Boolean.TRUE.equals(policy.getData().get("withdrawalEnabled"))) throw error(409, "WITHDRAWAL_KILL_SWITCH_DISABLED");
         String quoteNo = "BQ-" + UUID.randomUUID().toString().replace("-", "");
         String snapshot = cipher.encrypt(cipher.decrypt(recipient.recipientCipher(), beneficiaryAad(userId, recipient.beneficiaryNo())), quoteAad(userId, quoteNo));
-        Quote quote = new Quote(quoteNo, userId, recipient.beneficiaryNo(), recipient.version(), recipient.bankCode(), recipient.maskedAccount(),
+        Quote quote = new Quote(quoteNo, userId, recipient.beneficiaryNo(), recipient.version(), bankCode, recipient.maskedAccount(),
                 snapshot, price.amount(), price.fee(), price.net(), price.rate(), price.vnd(),
                 Long.parseLong(config.get("version").toString()), withdrawals.bankPolicyVersion(), now,
                 now.plusMinutes(Long.parseLong(config.get("quoteTtlMinWithdraw").toString())), null);
@@ -212,6 +250,9 @@ public class BankWithdrawalService {
                     Quote quote = bank.lockQuote(quoteNo, userId);
                     if (quote == null) throw error(404, "BANK_QUOTE_NOT_FOUND");
                     if (quote.withdrawalNo() != null) return orderView(userId, quote.withdrawalNo());
+                    if (payoutReadiness.userSelectedBank()
+                            && !AllPayPayoutBank.supported(AllPayPayoutBank.fromStoredCode(quote.bankCode())))
+                        return ApiResult.fail(409, "BANK_CODE_REQUIRED");
                     LocalDateTime now = LocalDateTime.now(clock);
                     if (bank.cancelled(quoteNo) > 0) throw error(409, "BANK_QUOTE_ABANDONED");
                     bank.sealExpiredQuotes(userId, now);
@@ -301,7 +342,8 @@ public class BankWithdrawalService {
     }
 
     private Map<String, Object> requireChannel() {
-        if (!accountRouting.contractConfirmed()) throw error(409, "BANK_ROUTING_IDENTITY_UNVERIFIED");
+        if (!payoutReadiness.userSelectedBank() && !accountRouting.contractConfirmed())
+            throw error(409, "BANK_ROUTING_IDENTITY_UNVERIFIED");
         var result = d7.overview();
         if (result.getCode() != 0
                 || !Boolean.TRUE.equals(result.getData().get("providerReady")))
@@ -321,14 +363,22 @@ public class BankWithdrawalService {
     }
     public static String beneficiaryAad(long userId, String no) { return "BANK-BENEFICIARY:" + userId + ":" + no; }
     public static String quoteAad(long userId, String no) { return "BANK-QUOTE:" + userId + ":" + no; }
-    // Nonempty token for legacy clients; it is not a bank name or provider-verified identity.
-    private static String bankName(String code) { return "".equals(code) ? "ACCOUNT_ROUTED" : BANKS.getOrDefault(code, code); }
+    // Legacy clients require the account-routing token on records without a bank.
+    public static String bankName(String code, boolean userSelected) {
+        if (code == null || code.isEmpty()) return userSelected ? null : "ACCOUNT_ROUTED";
+        String name = AllPayPayoutBank.nameOf(AllPayPayoutBank.fromStoredCode(code));
+        return name != null ? name : BANKS.getOrDefault(code, code);
+    }
     private Map<String, Object> beneficiaryView(Beneficiary b) {
         if (b == null) return null;
-        return map("beneficiaryNo", b.beneficiaryNo(), "bankCode", b.bankCode(), "bankName", bankName(b.bankCode()),
+        boolean userSelected = payoutReadiness.userSelectedBank();
+        String bankCode = userSelected ? AllPayPayoutBank.fromStoredCode(b.bankCode()) : b.bankCode();
+        boolean bankRequired = userSelected && bankCode.isEmpty();
+        return map("beneficiaryNo", b.beneficiaryNo(), "bankCode", bankCode,
+                "bankName", bankName(bankCode, userSelected), "bankRequired", bankRequired,
                 "bankRoutingVerified", accountRouting.contractConfirmed(),
                 "maskedAccount", b.maskedAccount(), "effectiveAt", b.effectiveAt(), "nextChangeAt", b.effectiveAt(),
-                "version", b.version(), "canWithdraw", true);
+                "version", b.version(), "canWithdraw", !userSelected || AllPayPayoutBank.supported(bankCode));
     }
 
     private Map<String, Object> currentIntent(long userId) {
@@ -358,8 +408,14 @@ public class BankWithdrawalService {
                 "amountUsdt", evidence == null ? null : evidence.amountUsdt());
     }
     public Map<String, Object> quoteView(Quote q) {
+        boolean userSelected = payoutReadiness.userSelectedBank();
+        return quoteView(q, q.bankCode(), userSelected);
+    }
+
+    public Map<String, Object> quoteView(Quote q, String bankCode, boolean userSelected) {
         return map("quoteNo", q.quoteNo(), "amountUsdt", q.amountUsdt(), "feeUsdt", q.feeUsdt(), "netUsdt", q.netUsdt(),
-                "rateVnd", q.rateVnd(), "amountVnd", q.amountVnd(), "bankCode", q.bankCode(), "bankName", bankName(q.bankCode()),
+                "rateVnd", q.rateVnd(), "amountVnd", q.amountVnd(), "bankCode", userSelected ? AllPayPayoutBank.fromStoredCode(bankCode) : bankCode,
+                "bankName", bankName(bankCode, userSelected),
                 "bankRoutingVerified", accountRouting.contractConfirmed(),
                 "maskedAccount", q.maskedAccount(), "expiresAt", q.expiresAt(), "d7Version", q.d7Version());
     }

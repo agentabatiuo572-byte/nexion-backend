@@ -34,6 +34,7 @@ import ffdd.opsconsole.finance.dto.WithdrawalBatchReviewRequest;
 import ffdd.opsconsole.finance.dto.WithdrawalConfirmationRequest;
 import ffdd.opsconsole.finance.mapper.AppWithdrawalMapper;
 import ffdd.opsconsole.finance.mapper.BankWithdrawalMapper;
+import ffdd.opsconsole.finance.hdpay.HdPayPayoutReadiness;
 import ffdd.opsconsole.finance.mapper.D1BankOrderMapper;
 import ffdd.opsconsole.finance.mapper.AppWithdrawalMapper.WithdrawalRiskFacts;
 import ffdd.opsconsole.finance.mapper.WithdrawalPayoutMapper.PayoutAttemptNumber;
@@ -152,6 +153,7 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
     private final ffdd.opsconsole.finance.cregis.CregisDepositPolicyService depositPolicies;
     private final WithdrawalNetworkPolicy networkPolicy;
     @Autowired private WithdrawalRetryFundingService retryFunding;
+    @Autowired private HdPayPayoutReadiness payoutReadiness;
     @Autowired private ffdd.opsconsole.finance.mapper.D2LateConflictMapper lateConflicts;
 
     public ApiResult<Map<String, Object>> topupOverview() {
@@ -906,18 +908,26 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         var actionable = orders.stream().filter(D2WithdrawalActions::needsPayoutFacts).toList();
         var payouts = withdrawalPayoutFinalizer.payoutReviewFacts(actionable.stream().map(WithdrawalOrderView::withdrawalNo).toList())
                 .stream().collect(Collectors.toMap(PayoutReviewFacts::withdrawalNo, payout -> payout));
-        var bankNos = actionable.stream().filter(order -> "BANK-VND".equals(order.chain())).map(WithdrawalOrderView::withdrawalNo).toList();
+        var bankNos = orders.stream().filter(order -> "BANK-VND".equals(order.chain()))
+                .map(WithdrawalOrderView::withdrawalNo).toList();
         var bankOrders = bankNos.isEmpty() ? Map.<String, BankWithdrawalMapper.Order>of()
                 : bankWithdrawalMapper.ordersByWithdrawalNos(bankNos).stream()
                         .collect(Collectors.toMap(BankWithdrawalMapper.Order::withdrawalNo, bank -> bank));
         var frozen = actionable.stream().filter(order -> D2WithdrawalStateMachine.FROZEN.equals(
                 D2WithdrawalStateMachine.canonical(order.status()))).toList();
-        var quoteNos = frozen.stream().map(order -> bankOrders.get(order.withdrawalNo()))
-                .filter(bank -> bank != null && "READY".equals(bank.state()) && bank.quoteNo() != null)
-                .map(BankWithdrawalMapper.Order::quoteNo).distinct().toList();
+        var quoteNos = bankOrders.values().stream().map(BankWithdrawalMapper.Order::quoteNo).distinct().toList();
         var quotes = quoteNos.isEmpty() ? Map.<String, BankWithdrawalMapper.Quote>of()
                 : bankWithdrawalMapper.quotesByNos(quoteNos).stream()
                         .collect(Collectors.toMap(BankWithdrawalMapper.Quote::quoteNo, quote -> quote));
+        var legacyRecipients = bankOrders.values().stream()
+                .filter(bank -> "READY".equals(bank.state()) && payoutReadiness.userSelectedBank(bank.provider()))
+                .filter(bank -> {
+                    var quote = quotes.get(bank.quoteNo());
+                    return quote != null && quote.bankCode().isEmpty();
+                }).map(BankWithdrawalMapper.Order::userId).distinct().toList();
+        var beneficiaries = legacyRecipients.isEmpty() ? Map.<Long, BankWithdrawalMapper.Beneficiary>of()
+                : bankWithdrawalMapper.beneficiariesByUserIds(legacyRecipients).stream()
+                        .collect(Collectors.toMap(BankWithdrawalMapper.Beneficiary::userId, recipient -> recipient));
         var frozenBlocks = withdrawalFunds.refundCloseBlockedReasons(frozen, bankOrders, quotes);
         var cashProofs = withdrawalFunds.cashReservationProofs(actionable.stream()
                 .filter(order -> !returned.contains(order.withdrawalNo()))
@@ -965,9 +975,27 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                     ? null : D2WithdrawalReviewThreshold.applies(threshold, order.amount());
             var retry = previewRetryPayout(order, attemptNo, threshold);
             if (retry.candidate()) actions = actions.withRetryPayout();
-            return new WithdrawalReviewView(order, threshold, verificationRequired, returned.contains(no),
+            var bank = bankOrders.get(no);
+            var quote = bank == null ? null : quotes.get(bank.quoteNo());
+            String bankCode = null;
+            if (quote != null) {
+                bankCode = quote.bankCode();
+                if (payoutReadiness.userSelectedBank(bank.provider())
+                        && BankWithdrawalEligibility.awaitingDispatch(bank, order.status())) {
+                    bankCode = BankWithdrawalEligibility.dispatchBank(beneficiaries.get(bank.userId()), quote);
+                    if (!ffdd.opsconsole.finance.hdpay.AllPayPayoutBank.supported(bankCode)
+                            && actions.allowedActions().contains("APPROVE")) {
+                        actions = new D2WithdrawalActions(actions.allowedActions().stream()
+                                .filter(action -> !"APPROVE".equals(action)).toList(), "BANK_CODE_MISSING");
+                    }
+                }
+            }
+            var view = new WithdrawalReviewView(order, threshold, verificationRequired, returned.contains(no),
                     attemptNo, actions.allowedActions(), actions.blockedReason(), retry.blockedReason())
                     .withLateConflict(conflicts.get(no));
+            return "BANK-VND".equals(order.chain())
+                    ? view.withBank(bankCode == null ? "" : bankCode, BankWithdrawalService.bankName(bankCode, true))
+                    : view;
         }).toList();
     }
 
@@ -1341,7 +1369,8 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
             var payout = bankWithdrawalMapper.lockOrder(withdrawalNo);
             var quote = payout == null ? null : bankWithdrawalMapper.quote(payout.quoteNo());
             var beneficiary = bankWithdrawalMapper.lockBeneficiary(order.userId());
-            String recipientBlock = BankWithdrawalEligibility.quoteBlock(beneficiary, quote);
+            String recipientBlock = BankWithdrawalEligibility.quoteBlock(beneficiary, quote,
+                    payout != null && payoutReadiness.userSelectedBank(payout.provider()));
             if (recipientBlock != null) return ApiResult.fail(409, recipientBlock);
         }
         if ("APPROVE".equals(action)) {
@@ -2533,7 +2562,8 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
             var payout = bankWithdrawalMapper.lockOrder(order.withdrawalNo());
             var quote = payout == null ? null : bankWithdrawalMapper.quote(payout.quoteNo());
             var recipient = bankWithdrawalMapper.lockBeneficiary(order.userId());
-            String recipientBlock = BankWithdrawalEligibility.quoteBlock(recipient, quote);
+            String recipientBlock = BankWithdrawalEligibility.quoteBlock(recipient, quote,
+                    payout != null && payoutReadiness.userSelectedBank(payout.provider()));
             if (payout == null || !"READY".equals(payout.state()) || recipientBlock != null)
                 return new D2ExpiryDecision(D2WithdrawalStateMachine.REVIEW_PENDING,
                         recipientBlock == null ? "BANK_PAYOUT_REVIEW_REQUIRED" : recipientBlock, "withdraw.review_due", null);

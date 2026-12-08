@@ -1233,6 +1233,11 @@ public class RobotAccountService {
         recordAs("ADMIN", AdminActorResolver.resolve(null), userId, action, before, after, note, key);
     }
 
+    void recordBankSupplement(long userId, String bankCode, String key) {
+        recordAs("USER", "user:" + userId, userId, "APP_BANK_BENEFICIARY_BANK_SET", Map.of("bankCode", ""),
+                Map.of("bankCode", bankCode, "beneficiaryNo", "BANK:" + userId), null, key);
+    }
+
     void recordBackfill(long userId, RobotDeviceEarningsService.BackfillOutcome outcome, String note, String key) {
         var rejection = outcome.rejection();
         var result = new LinkedHashMap<>(outcome.summary());

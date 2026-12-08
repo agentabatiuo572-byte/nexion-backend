@@ -86,7 +86,8 @@ public class AllPayPayoutGateway {
         var fields = requestFields(payout.merchantOrderId());
         fields.put("transfer_amount", payout.amount().toBigIntegerExact().toString());
         fields.put("apply_date", APPLY_DATE.format(clock.instant()));
-        fields.put("bank_code", BANK_CODE);
+        if (!AllPayPayoutBank.supported(payout.bankCode())) throw failure("ALLPAY_PAYOUT_BANK_CODE_INVALID");
+        fields.put("bank_code", payout.bankCode());
         fields.put("receive_name", payout.holder());
         fields.put("receive_account", payout.account());
         fields.put("back_url", callbackUrl);

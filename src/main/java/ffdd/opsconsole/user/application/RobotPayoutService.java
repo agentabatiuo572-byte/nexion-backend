@@ -11,6 +11,8 @@ import ffdd.opsconsole.finance.application.WithdrawalNetworkPolicy;
 import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.finance.application.AppWithdrawalService.ConfirmedQuote;
 import ffdd.opsconsole.finance.hdpay.HttpHdPayPayoutGateway;
+import ffdd.opsconsole.finance.hdpay.AllPayPayoutBank;
+import ffdd.opsconsole.finance.hdpay.HdPayPayoutReadiness;
 import ffdd.opsconsole.finance.hdpay.HdPayGatewayException;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
@@ -77,24 +79,32 @@ public class RobotPayoutService {
     private final WithdrawalNetworkPolicy networks;
     private final PlatformConfigFacade config;
     private final ObjectMapper json;
+    private final HdPayPayoutReadiness payoutReadiness;
+
+    public Map<String, Object> bankOptions() {
+        boolean userSelected = payoutReadiness.userSelectedBank();
+        return Map.of("banks", userSelected ? AllPayPayoutBank.OPTIONS : List.of(), "bankCodeRequired", userSelected);
+    }
 
     public Map<String, Object> destinations(long userId) {
         requireAccount(userId);
         List<Destination> entries = db.query("""
-                SELECT d.network,d.account_ciphertext,d.name_ciphertext,d.effective_at,
+                SELECT d.network,d.account_ciphertext,d.name_ciphertext,d.effective_at,d.bank_code,
                     EXISTS(SELECT 1 FROM nx_robot_withdrawal w
                            WHERE w.user_id=d.user_id AND w.network=d.network AND w.status='REVIEWING') AS in_use
                 FROM nx_robot_payout_destination d WHERE d.user_id=? ORDER BY d.network
                 """, (row, index) -> new Destination(row.getString(1), row.getString(2), row.getString(3),
-                row.getTimestamp(4), row.getBoolean(5)), userId);
+                row.getTimestamp(4), row.getString(5), row.getBoolean(6)), userId);
         List<Map<String, Object>> addresses = new ArrayList<>();
         Map<String, Object> bank = null;
         for (Destination entry : entries) {
             String associatedData = destinationKey(userId, entry.network());
             String account = secrets.decrypt(entry.account(), associatedData);
             if (BANK.equals(entry.network())) {
-                bank = Map.of("accountName", secrets.decrypt(entry.name(), associatedData + ":name"),
-                        "accountNo", account, "effectiveAt", accounts.at(entry.at()), "inUse", entry.inUse());
+                bank = ffdd.opsconsole.finance.application.BankWithdrawalService.map(
+                        "accountName", secrets.decrypt(entry.name(), associatedData + ":name"),
+                        "accountNo", account, "effectiveAt", accounts.at(entry.at()), "inUse", entry.inUse(),
+                        "bankCode", entry.bankCode(), "bankName", AllPayPayoutBank.nameOf(entry.bankCode()));
             } else {
                 addresses.add(Map.of("network", entry.network(), "address", account,
                         "effectiveAt", accounts.at(entry.at()), "inUse", entry.inUse()));
@@ -103,6 +113,7 @@ public class RobotPayoutService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("addresses", addresses);
         result.put("bankCard", bank);
+        result.putAll(bankOptions());
         return result;
     }
 
@@ -122,34 +133,42 @@ public class RobotPayoutService {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public Map<String, Object> prebindBank(long userId, String rawName, String rawNumber, String note, String key) {
+    public Map<String, Object> prebindBank(long userId, String rawName, String rawNumber, String bankCode, String note, String key) {
         note = RobotAccountService.optional(note, 200);
         accounts.lockAccount(userId);
         Map<String, String> before = payoutLogValues(userId, BANK);
-        bindBank(userId, rawName, rawNumber);
-        accounts.record(userId, "PAYOUT_BANK_CARD", before, bankLogValues(rawName.trim(), rawNumber.trim()), note, key);
+        bindBank(userId, rawName, rawNumber, bankCode);
+        accounts.record(userId, "PAYOUT_BANK_CARD", before, payoutLogValues(userId, BANK), note, key);
         return destinations(userId);
     }
 
     private Map<String, String> payoutLogValues(long userId, String network) {
         var existing = db.query("""
-                SELECT account_ciphertext,name_ciphertext FROM nx_robot_payout_destination
+                SELECT account_ciphertext,name_ciphertext,bank_code FROM nx_robot_payout_destination
                 WHERE user_id=? AND network=?
                 """, (rs, index) -> {
             String key = destinationKey(userId, network);
             String account = secrets.decrypt(rs.getString(1), key);
-            if (BANK.equals(network)) return bankLogValues(secrets.decrypt(rs.getString(2), key + ":name"), account);
+            if (BANK.equals(network)) return bankLogValues(secrets.decrypt(rs.getString(2), key + ":name"), account, rs.getString(3));
             return Map.of("network", network, "address", account);
         }, userId, network);
         return existing.isEmpty() ? null : existing.get(0);
     }
 
-    private static Map<String, String> bankLogValues(String accountName, String accountNo) {
-        return Map.of("accountName", accountName, "accountNoTail", accountNo.substring(accountNo.length() - 4));
+    private static Map<String, String> bankLogValues(String accountName, String accountNo, String bankCode) {
+        return Map.of("accountName", accountName, "accountNoTail", accountNo.substring(accountNo.length() - 4),
+                "bankCode", bankCode);
     }
 
-    void bindBank(long userId, String rawName, String rawNumber) {
-        String accountName = rawName == null ? "" : rawName.trim();
+    void bindBank(long userId, String rawName, String rawNumber, String bankCode) {
+        boolean userSelected = payoutReadiness.userSelectedBank();
+        String accountName = userSelected ? AllPayPayoutBank.normalizeHolder(rawName) : rawName == null ? "" : rawName.trim();
+        if (userSelected) {
+            AllPayPayoutBank.requireCode(bankCode);
+            if (!AllPayPayoutBank.validHolder(accountName)) throw invalidDestination();
+        } else if (bankCode != null && !bankCode.isEmpty()) {
+            throw new BizException(422, "BANK_CODE_MUST_BE_EMPTY");
+        }
         String accountNo = rawNumber == null ? "" : rawNumber.trim();
         try {
             HttpHdPayPayoutGateway.account(accountNo);
@@ -159,7 +178,8 @@ public class RobotPayoutService {
         }
         accounts.lockAccount(userId);
         requireUnused(userId, BANK);
-        save(userId, BANK, accountNo, accountName);
+        save(userId, BANK, accountNo, accountName, Timestamp.valueOf(LocalDateTime.now(clock)),
+                userSelected ? bankCode : "");
     }
 
     public Map<String, Object> appPolicy() {
@@ -515,7 +535,9 @@ public class RobotPayoutService {
         params.add(pageSize);
         params.add((pageNum - 1L) * pageSize);
         List<Map<String, Object>> result = db.query("""
-                SELECT w.*,r.nickname FROM nx_robot_withdrawal w JOIN nx_robot_account r ON r.id=w.user_id
+                SELECT w.*,r.nickname,COALESCE(q.bank_code,'') AS bank_code
+                FROM nx_robot_withdrawal w JOIN nx_robot_account r ON r.id=w.user_id
+                LEFT JOIN nx_robot_bank_quote q ON q.withdrawal_no=w.withdrawal_no AND q.user_id=w.user_id
                 """ + condition + " ORDER BY w.id DESC LIMIT ? OFFSET ?", this::withdrawal, params.toArray());
         return new PageResult<>(total, pageNum, pageSize, result);
     }
@@ -540,6 +562,24 @@ public class RobotPayoutService {
                 WHERE withdrawal_no=? AND user_id=? FOR UPDATE
                 """, withdrawalNo, userId);
         if (!"REVIEWING".equals(row.get("status"))) throw new BizException(409, "ROBOT_PENDING_ALREADY_DECIDED");
+        if (arrive && payoutReadiness.userSelectedBank()) {
+            var quotes = db.queryForList("""
+                    SELECT q.bank_code AS snapshot_bank, d.bank_code AS binding_bank
+                    FROM nx_robot_bank_quote q
+                    LEFT JOIN nx_robot_payout_destination d ON d.user_id=q.user_id AND d.network='BANK'
+                        AND d.account_ciphertext=q.account_ciphertext AND d.name_ciphertext=q.name_ciphertext
+                    WHERE q.withdrawal_no=? AND q.user_id=?
+                    """, withdrawalNo, userId);
+            if (!quotes.isEmpty()) {
+                var quote = quotes.get(0);
+                if ("".equals(quote.get("snapshot_bank"))) {
+                    String bankCode = (String) quote.get("binding_bank");
+                    if (!AllPayPayoutBank.supported(bankCode)) throw new BizException(409, "BANK_CODE_MISSING");
+                    db.update("UPDATE nx_robot_bank_quote SET bank_code=? WHERE withdrawal_no=? AND user_id=?",
+                            bankCode, withdrawalNo, userId);
+                }
+            }
+        }
         if (!arrive) {
             accounts.returnWithdrawal(userId, withdrawalNo, (java.math.BigDecimal) row.get("amount_usdt"),
                     (java.math.BigDecimal) row.get("fee_uvt"));
@@ -550,7 +590,9 @@ public class RobotPayoutService {
         accounts.record(userId, arrive ? "WITHDRAWAL_ARRIVE" : "WITHDRAWAL_RETURN", Map.of("status", "REVIEWING"),
                 Map.of("status", next, "withdrawalNo", withdrawalNo), note, key);
         return db.queryForObject("""
-                SELECT w.*,r.nickname FROM nx_robot_withdrawal w JOIN nx_robot_account r ON r.id=w.user_id
+                SELECT w.*,r.nickname,COALESCE(q.bank_code,'') AS bank_code
+                FROM nx_robot_withdrawal w JOIN nx_robot_account r ON r.id=w.user_id
+                LEFT JOIN nx_robot_bank_quote q ON q.withdrawal_no=w.withdrawal_no AND q.user_id=w.user_id
                 WHERE w.withdrawal_no=? AND w.user_id=?
                 """, this::withdrawal, withdrawalNo, userId);
     }
@@ -567,6 +609,9 @@ public class RobotPayoutService {
         result.put("nickname", row.getString("nickname"));
         result.put("rail", bank ? BANK : "USDT");
         if (bank) {
+            String bankCode = row.getString("bank_code");
+            result.put("bankCode", bankCode);
+            result.put("bankName", AllPayPayoutBank.nameOf(bankCode));
             result.put("accountName", secrets.decrypt(row.getString("name_ciphertext"), associatedData + ":name"));
             result.put("accountNo", secrets.decrypt(row.getString("account_ciphertext"), associatedData));
         } else {
@@ -603,15 +648,19 @@ public class RobotPayoutService {
     }
 
     private String save(long userId, String network, String value, String name, Timestamp effectiveAt) {
+        return save(userId, network, value, name, effectiveAt, "");
+    }
+
+    private String save(long userId, String network, String value, String name, Timestamp effectiveAt, String bankCode) {
         String associatedData = destinationKey(userId, network);
         String ciphertext = secrets.encrypt(value, associatedData);
         db.update("""
-                INSERT INTO nx_robot_payout_destination(user_id,network,account_ciphertext,name_ciphertext,effective_at)
-                VALUES (?,?,?,?,?)
+                INSERT INTO nx_robot_payout_destination(user_id,network,account_ciphertext,name_ciphertext,effective_at,bank_code)
+                VALUES (?,?,?,?,?,?)
                 ON DUPLICATE KEY UPDATE account_ciphertext=VALUES(account_ciphertext),
-                  name_ciphertext=VALUES(name_ciphertext), effective_at=VALUES(effective_at)
+                  name_ciphertext=VALUES(name_ciphertext), effective_at=VALUES(effective_at),bank_code=VALUES(bank_code)
                 """, userId, network, ciphertext, name == null ? null : secrets.encrypt(name, associatedData + ":name"),
-                effectiveAt);
+                effectiveAt, bankCode);
         return ciphertext;
     }
 
@@ -623,7 +672,7 @@ public class RobotPayoutService {
         return new BizException(422, "ROBOT_PAYOUT_ACCOUNT_INVALID");
     }
 
-    private record Destination(String network, String account, String name, Timestamp at, boolean inUse) {}
+    private record Destination(String network, String account, String name, Timestamp at, String bankCode, boolean inUse) {}
     private record AppAddress(String network, String ciphertext, Timestamp effectiveAt, Timestamp createdAt,
                               Timestamp changeAllowedAt) {}
 }

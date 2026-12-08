@@ -41,12 +41,7 @@ public class HdPayPayoutTransactions {
         var order = bank.lockOrder(orderNo);
         if (order == null || !"READY".equals(order.state()) || !readiness.source().equals(order.provider())
                 || !operators.withdrawalForAdmission().enabled()) return null;
-        if (!accountRouting.contractConfirmed()) {
-            String reason = "BANK_ROUTING_IDENTITY_UNVERIFIED";
-            if (bank.returnForReview(orderNo, LocalDateTime.now(clock), reason) == 1)
-                record(order, "BANK_PAYOUT_ROUTING_IDENTITY_UNVERIFIED", Map.of("reason", reason));
-            return null;
-        }
+        boolean userSelected = readiness.userSelectedBank(order.provider());
         var gate = config.overview();
         if (gate.getCode() != 0
                 || !Boolean.TRUE.equals(gate.getData().get("providerReady"))) return null;
@@ -63,12 +58,34 @@ public class HdPayPayoutTransactions {
             throw new BizException(409, "BANK_PAYOUT_SNAPSHOT_MISMATCH");
         var beneficiary = bank.lockBeneficiary(order.userId());
         LocalDateTime now = LocalDateTime.now(clock);
-        if (BankWithdrawalEligibility.quoteBlock(beneficiary, quote) != null) return null;
-        String[] recipient = recipient(quote);
-        // The gateway uses deployment-owned egress IP; client_ip remains original user audit evidence.
+        String recipientBlock = BankWithdrawalEligibility.quoteBlock(beneficiary, quote, userSelected);
+        if (recipientBlock != null) {
+            if ("BANK_CODE_MISSING".equals(recipientBlock) && bank.returnForReview(orderNo, now, recipientBlock) == 1)
+                record(order, "BANK_PAYOUT_BANK_CODE_MISSING", Map.of("reason", recipientBlock));
+            return null;
+        }
         boolean allPay = AllPayPayoutGateway.SOURCE.equals(order.provider());
-        String bankCode = allPay ? AllPayPayoutGateway.BANK_CODE : "";
-        var request = new HdPayPayoutGateway.Request(orderNo, quote.amountVnd(), bankCode, recipient[0], recipient[1]);
+        String selected = allPay ? BankWithdrawalEligibility.dispatchBank(beneficiary, quote) : "";
+        boolean hasSelectedBank = AllPayPayoutBank.supported(selected);
+        if (!userSelected && !hasSelectedBank && !accountRouting.contractConfirmed()) {
+            String reason = "BANK_ROUTING_IDENTITY_UNVERIFIED";
+            if (bank.returnForReview(orderNo, now, reason) == 1)
+                record(order, "BANK_PAYOUT_ROUTING_IDENTITY_UNVERIFIED", Map.of("reason", reason));
+            return null;
+        }
+        String[] recipient = recipient(quote);
+        String holder = hasSelectedBank ? AllPayPayoutBank.normalizeHolder(recipient[1]) : recipient[1];
+        if (hasSelectedBank && !AllPayPayoutBank.validHolder(holder)) {
+            String reason = "BANK_BENEFICIARY_INVALID";
+            if (bank.returnForReview(orderNo, now, reason) == 1)
+                record(order, "BANK_PAYOUT_RECIPIENT_INVALID", Map.of("reason", reason));
+            return null;
+        }
+        // The gateway uses deployment-owned egress IP; client_ip remains original user audit evidence.
+        String bankCode = hasSelectedBank ? selected : allPay ? AllPayPayoutGateway.BANK_CODE : "";
+        if (hasSelectedBank && quote.bankCode().isEmpty() && bank.recordDispatchBank(quote.quoteNo(), bankCode) != 1)
+            throw new BizException(409, "BANK_PAYOUT_CLAIM_CONFLICT");
+        var request = new HdPayPayoutGateway.Request(orderNo, quote.amountVnd(), bankCode, recipient[0], holder);
         if (bank.processing(orderNo, now, order.provider()) != 1 || bank.dispatch(orderNo, now) != 1)
             throw new BizException(409, "BANK_PAYOUT_CLAIM_CONFLICT");
         record(order, "BANK_PAYOUT_DISPATCH_INTENT", allPay

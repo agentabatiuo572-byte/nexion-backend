@@ -48,6 +48,11 @@ public class BankWithdrawalController {
         if (RobotAppSessionService.isRobot(auth)) return robots.bind(robotId(auth), request, key);
         return service.bind(user(auth), request, key);
     }
+    @PostMapping("/beneficiary/bank") public ApiResult<Map<String, Object>> supplementBank(Authentication auth,
+            @RequestHeader("Idempotency-Key") String key, @RequestBody BankSelectionRequest request) {
+        if (RobotAppSessionService.isRobot(auth)) return robots.supplementBank(robotId(auth), request.bankCode(), key);
+        return service.supplementBank(user(auth), request.bankCode(), key);
+    }
     @PostMapping("/quotes") public ApiResult<Map<String, Object>> quote(Authentication auth, @RequestBody QuoteRequest request) {
         if (RobotAppSessionService.isRobot(auth)) return ApiResult.ok(robots.quote(robotId(auth), request.amountUsdt()));
         return service.quote(user(auth), request.amountUsdt());
@@ -81,6 +86,7 @@ public class BankWithdrawalController {
         catch (NumberFormatException ignored) { }
         throw new BizException(401, "USER_AUTH_REQUIRED");
     }
+    public record BankSelectionRequest(String bankCode) {}
     public record QuoteRequest(BigDecimal amountUsdt) {}
     public record SubmitRequest(String quoteNo) {}
 }

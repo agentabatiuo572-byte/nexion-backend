@@ -4,6 +4,9 @@ import ffdd.opsconsole.finance.application.BankWithdrawalPricing;
 import ffdd.opsconsole.finance.application.BankWithdrawalService.BindRequest;
 import ffdd.opsconsole.finance.application.FinanceSensitiveDataCipher;
 import ffdd.opsconsole.finance.application.PayoutVndConfigService;
+import ffdd.opsconsole.finance.application.BankWithdrawalService;
+import ffdd.opsconsole.finance.hdpay.AllPayPayoutBank;
+import ffdd.opsconsole.finance.hdpay.HdPayPayoutReadiness;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.config.VietnamBusinessPeriod;
 import ffdd.opsconsole.shared.exception.BizException;
@@ -41,6 +44,7 @@ public class RobotBankWithdrawalService {
     private final PayoutVndConfigService pricing;
     private final FinanceSensitiveDataCipher cipher;
     private final AdminIdempotencyService idempotency;
+    private final HdPayPayoutReadiness payoutReadiness;
 
     @Transactional(readOnly = true)
     public Map<String, Object> config(long userId) {
@@ -64,10 +68,14 @@ public class RobotBankWithdrawalService {
                 "dailyLimitCount", limit, "withdrawalEnabled", enabled,
                 "dailyCountResetAt", VietnamBusinessPeriod.storageBoundary(
                         VietnamBusinessPeriod.dateAt(clock.instant()).plusDays(1)).atZone(clock.getZone()).toOffsetDateTime());
-        return map("enabled", reason.isEmpty(), "reason", reason, "currency", "VND", "banks", List.of(),
-                "bankCodeRequired", false, "bindingOtpRequired", card != null, "payType", "BANKQR",
-                "bankSelection", "ACCOUNT_ROUTED", "bankSelectionNotice", "BANK_ACCOUNT_ROUTED_BY_NUMBER",
-                "bankRoutingVerified", true, "bankNameSource", "NONE", "beneficiary", beneficiary(userId, card),
+        boolean userSelected = payoutReadiness.userSelectedBank();
+        return map("enabled", reason.isEmpty(), "reason", reason, "currency", "VND",
+                "banks", userSelected ? AllPayPayoutBank.OPTIONS : List.of(),
+                "bankCodeRequired", userSelected, "bindingOtpRequired", card != null, "payType", "BANKQR",
+                "bankSelection", userSelected ? "USER_SELECTED" : "ACCOUNT_ROUTED",
+                "bankSelectionNotice", userSelected ? null : "BANK_ACCOUNT_ROUTED_BY_NUMBER",
+                "bankRoutingVerified", true, "bankNameSource", userSelected ? "USER_SELECTED" : "NONE",
+                "beneficiary", beneficiary(userId, card),
                 "policy", bankPolicy, "capacity", capacity, "unresolvedIntent", intent,
                 "bindingAllowed", intent == null, "bindingBlockedReason",
                 intent == null ? null : "BANK_WITHDRAWAL_UNRESOLVED_INTENT");
@@ -108,18 +116,25 @@ public class RobotBankWithdrawalService {
     @SuppressWarnings({"rawtypes", "unchecked"})
     public ApiResult<Map<String, Object>> bind(long userId, BindRequest request, String key) {
         if (key == null || key.isBlank() || key.length() > 128) throw new BizException(400, "IDEMPOTENCY_KEY_REQUIRED");
-        if (!"".equals(request.bankCode())) throw new BizException(422, "BANK_CODE_MUST_BE_EMPTY");
-        if (!Boolean.TRUE.equals(request.accountRoutingConfirmed())) {
-            throw new BizException(422, "BANK_ACCOUNT_ROUTING_CONFIRMATION_REQUIRED");
-        }
-        var hash = sha(userId + "|" + request.account() + "|" + request.holder() + "|" + request.challengeNo()
-                + "|" + request.code());
+        if (request == null) throw new BizException(422, "BANK_CODE_INVALID");
+        String detail = userId + "|" + request.account() + "|" + request.holder() + "|" + request.challengeNo()
+                + "|" + request.code();
+        if (!"".equals(request.bankCode())) detail += "|" + request.bankCode();
+        var hash = sha(detail);
         return (ApiResult) idempotency.executeRetained("ROBOT_BANK_BIND:" + userId, key, hash,
                 ApiResult.class, () -> bindRecipient(userId, request));
     }
 
     private ApiResult<Map<String, Object>> bindRecipient(long userId, BindRequest request) {
         accounts.lockActiveAccount(userId);
+        boolean userSelected = payoutReadiness.userSelectedBank();
+        if (userSelected) {
+            AllPayPayoutBank.requireCode(request.bankCode());
+        } else {
+            if (!"".equals(request.bankCode())) throw new BizException(422, "BANK_CODE_MUST_BE_EMPTY");
+            if (!Boolean.TRUE.equals(request.accountRoutingConfirmed()))
+                throw new BizException(422, "BANK_ACCOUNT_ROUTING_CONFIRMATION_REQUIRED");
+        }
         requireIdle(userId);
         Recipient current = recipient(userId);
         if (current != null) {
@@ -140,10 +155,33 @@ public class RobotBankWithdrawalService {
             }
             db.update("UPDATE nx_robot_otp_challenge SET consumed=1 WHERE challenge_no=? AND user_id=?", challenge, userId);
         }
-        payouts.bindBank(userId, request.holder(), request.account());
+        payouts.bindBank(userId, request.holder(), request.account(), request.bankCode());
         if (robotQuests != null) robotQuests.dayOneFact(userId,
                 ffdd.opsconsole.growth.application.H3DayOneBusinessFactContract.CARD_BOUND.eventType(), "bank-card");
         return ApiResult.ok(Map.of("beneficiary", beneficiary(userId, recipient(userId))));
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public ApiResult<Map<String, Object>> supplementBank(long userId, String bankCode, String key) {
+        return (ApiResult) idempotency.executeRetained("ROBOT_BANK_BENEFICIARY_BANK:" + userId, key,
+                sha(bankCode == null ? "missing" : "bank:" + bankCode), ApiResult.class, () -> {
+                    accounts.lockActiveAccount(userId);
+                    if (!AllPayPayoutBank.supported(bankCode)) return ApiResult.fail(422, "BANK_CODE_INVALID");
+                    if (!payoutReadiness.userSelectedBank()) return ApiResult.fail(409, "BANK_SELECTION_NOT_AVAILABLE");
+                    Recipient current = recipient(userId);
+                    if (current == null) return ApiResult.fail(409, "BANK_BENEFICIARY_REQUIRED");
+                    if (!current.bankCode().isEmpty()) return ApiResult.fail(409, "BANK_CODE_ALREADY_SET");
+                    if (db.update("""
+                            UPDATE nx_robot_payout_destination SET bank_code=?
+                            WHERE user_id=? AND network='BANK' AND bank_code=''
+                            """, bankCode, userId) != 1) throw new BizException(409, "BANK_BIND_CONFLICT");
+                    db.update("""
+                            UPDATE nx_robot_bank_quote SET abandoned=1 WHERE user_id=? AND withdrawal_no IS NULL
+                                AND bank_code='' AND abandoned=0 AND expires_at>?
+                            """, userId, now());
+                    accounts.recordBankSupplement(userId, bankCode, key);
+                    return ApiResult.ok(Map.of("beneficiary", beneficiary(userId, recipient(userId))));
+                });
     }
 
     @Transactional
@@ -152,16 +190,19 @@ public class RobotBankWithdrawalService {
         requireIdle(userId);
         Recipient card = recipient(userId);
         if (card == null) throw new BizException(409, "BANK_BENEFICIARY_REQUIRED");
+        if (payoutReadiness.userSelectedBank() && !AllPayPayoutBank.supported(card.bankCode()))
+            throw new BizException(409, "BANK_CODE_REQUIRED");
         Map<String, Object> terms = pricing.robotPricing();
         var price = BankWithdrawalPricing.calculate(requested, terms);
         requireCapacity(userId, price.amount());
         String no = "BQ-" + number();
         db.update("""
                 INSERT INTO nx_robot_bank_quote(quote_no,user_id,account_ciphertext,name_ciphertext,amount_usdt,
-                    fee_usdt,rate_vnd,amount_vnd,d7_version,expires_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?)
+                    fee_usdt,rate_vnd,amount_vnd,d7_version,expires_at,bank_code)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)
                 """, no, userId, card.account(), card.holder(), price.amount(), price.fee(), price.rate(), price.vnd(),
-                terms.get("version"), now().plusMinutes(Long.parseLong(terms.get("quoteTtlMinWithdraw").toString())));
+                terms.get("version"), now().plusMinutes(Long.parseLong(terms.get("quoteTtlMinWithdraw").toString())),
+                card.bankCode());
         return quoteView(userId, requireQuote(userId, no));
     }
 
@@ -176,6 +217,8 @@ public class RobotBankWithdrawalService {
             throw new BizException(409, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
         }
         if (quote.get("withdrawal_no") != null) return order(userId, quote.get("withdrawal_no").toString());
+        if (payoutReadiness.userSelectedBank() && !AllPayPayoutBank.supported((String) quote.get("bank_code")))
+            throw new BizException(409, "BANK_CODE_REQUIRED");
         if (Boolean.TRUE.equals(quote.get("abandoned"))) throw new BizException(409, "BANK_QUOTE_ABANDONED");
         if (!expiresAt(quote).isAfter(now())) throw new BizException(409, "BANK_QUOTE_EXPIRED");
         var terms = pricing.robotPricing();
@@ -187,7 +230,8 @@ public class RobotBankWithdrawalService {
         }
         Recipient current = recipient(userId);
         if (current == null || !current.account().equals(quote.get("account_ciphertext"))
-                || !current.holder().equals(quote.get("name_ciphertext"))) {
+                || !current.holder().equals(quote.get("name_ciphertext"))
+                || (payoutReadiness.userSelectedBank() && !current.bankCode().equals(quote.get("bank_code")))) {
             throw new BizException(409, "BANK_BENEFICIARY_CHANGED");
         }
         requireCapacity(userId, amount);
@@ -246,18 +290,22 @@ public class RobotBankWithdrawalService {
     private Map<String, Object> quoteView(long userId, Map<String, Object> row) {
         var amount = (BigDecimal) row.get("amount_usdt");
         var fee = (BigDecimal) row.get("fee_usdt");
+        String bankCode = (String) row.get("bank_code");
         return map("quoteNo", row.get("quote_no"), "amountUsdt", amount, "feeUsdt", fee, "netUsdt", amount.subtract(fee),
-                "rateVnd", row.get("rate_vnd"), "amountVnd", row.get("amount_vnd"), "bankCode", "",
-                "bankName", "ACCOUNT_ROUTED", "maskedAccount", mask(userId, row.get("account_ciphertext").toString()),
+                "rateVnd", row.get("rate_vnd"), "amountVnd", row.get("amount_vnd"), "bankCode", bankCode,
+                "bankName", BankWithdrawalService.bankName(bankCode, payoutReadiness.userSelectedBank()), "maskedAccount", mask(userId, row.get("account_ciphertext").toString()),
                 "bankRoutingVerified", true, "expiresAt", accounts.at(timestamp(row.get("expires_at"))),
                 "d7Version", row.get("d7_version"));
     }
 
     private Map<String, Object> beneficiary(long userId, Recipient card) {
         if (card == null) return null;
-        return map("bankCode", "", "bankName", "ACCOUNT_ROUTED", "bankRoutingVerified", true,
+        boolean userSelected = payoutReadiness.userSelectedBank();
+        boolean bankRequired = userSelected && !AllPayPayoutBank.supported(card.bankCode());
+        return map("bankCode", card.bankCode(), "bankName", BankWithdrawalService.bankName(card.bankCode(), userSelected),
+                "bankRoutingVerified", true, "bankRequired", bankRequired,
                 "maskedAccount", mask(userId, card.account()), "effectiveAt", card.effectiveAt(),
-                "nextChangeAt", card.effectiveAt(), "canWithdraw", true);
+                "nextChangeAt", card.effectiveAt(), "canWithdraw", !bankRequired);
     }
 
     private String mask(long userId, String ciphertext) {
@@ -267,9 +315,9 @@ public class RobotBankWithdrawalService {
 
     private Recipient recipient(long userId) {
         var rows = db.query("""
-                SELECT account_ciphertext,name_ciphertext,effective_at FROM nx_robot_payout_destination
+                SELECT account_ciphertext,name_ciphertext,effective_at,bank_code FROM nx_robot_payout_destination
                 WHERE user_id=? AND network='BANK'
-                """, (rs, index) -> new Recipient(rs.getString(1), rs.getString(2), accounts.at(rs.getTimestamp(3))), userId);
+                """, (rs, index) -> new Recipient(rs.getString(1), rs.getString(2), accounts.at(rs.getTimestamp(3)), rs.getString(4)), userId);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
@@ -304,5 +352,5 @@ public class RobotBankWithdrawalService {
         return UUID.randomUUID().toString().replace("-", "");
     }
 
-    private record Recipient(String account, String holder, String effectiveAt) {}
+    private record Recipient(String account, String holder, String effectiveAt, String bankCode) {}
 }

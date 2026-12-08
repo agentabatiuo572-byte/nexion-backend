@@ -20,6 +20,15 @@ public class HdPayPayoutReadiness {
         return allPay.selected() ? AllPayPayoutGateway.SOURCE : "hdpay";
     }
 
+    public boolean userSelectedBank() {
+        return userSelectedBank(source());
+    }
+
+    public boolean userSelectedBank(String provider) {
+        return AllPayPayoutGateway.SOURCE.equals(provider)
+                && environment.getProperty("nexion.finance.allpay-payout.user-bank-selection-enabled", Boolean.class, false);
+    }
+
     public boolean ready() {
         try {
             return read();

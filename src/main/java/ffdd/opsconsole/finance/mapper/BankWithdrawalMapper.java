@@ -20,6 +20,19 @@ public interface BankWithdrawalMapper {
             + "recipient_cipher recipientCipher,updated_at effectiveAt,next_change_at nextChangeAt,version FROM nx_bank_payout_beneficiary ";
     @Select(BENEFICIARY + "WHERE user_id=#{userId}") Beneficiary beneficiary(Long userId);
     @Select(BENEFICIARY + "WHERE user_id=#{userId} FOR UPDATE") Beneficiary lockBeneficiary(Long userId);
+    @Select("<script>" + BENEFICIARY + "WHERE user_id IN "
+            + "<foreach collection='users' item='id' open='(' separator=',' close=')'>#{id}</foreach></script>")
+    List<Beneficiary> beneficiariesByUserIds(@Param("users") List<Long> users);
+    @Update("""
+            UPDATE nx_bank_payout_beneficiary SET bank_code=#{bankCode}
+            WHERE user_id=#{userId} AND beneficiary_no=#{beneficiaryNo} AND bank_code=''
+            """)
+    int supplementBank(@Param("userId") long userId, @Param("beneficiaryNo") String beneficiaryNo,
+                       @Param("bankCode") String bankCode);
+
+    @Update("UPDATE nx_bank_payout_quote SET bank_code=#{bankCode} WHERE quote_no=#{quoteNo} AND bank_code=''")
+    int recordDispatchBank(@Param("quoteNo") String quoteNo, @Param("bankCode") String bankCode);
+
     @Insert("""
             INSERT INTO nx_bank_payout_beneficiary(user_id,beneficiary_no,bank_code,masked_account,recipient_cipher,
               effective_at,next_change_at,version,updated_at)
@@ -171,6 +184,11 @@ public interface BankWithdrawalMapper {
                                          @Param("successHash") String successHash);
 
     record LatePayoutConflict(String evidenceRef, LocalDateTime checkedAt) {}
+
+    @Select("""
+            SELECT status FROM nx_withdrawal_order
+            WHERE withdrawal_no=#{order} AND chain='BANK-VND' AND is_deleted=0
+            """) String withdrawalStatus(String order);
 
     @Select("SELECT version FROM nx_hdpay_payout WHERE withdrawal_no=#{order}") Long version(String order);
     @Select("SELECT approved_risk_hash FROM nx_hdpay_payout WHERE withdrawal_no=#{order}") String approvedRiskHash(String order);

@@ -78,7 +78,9 @@ public class RobotAccountController {
     public record SupportAgent(Long supportAgentId, String operationNote) {}
     public record Leg(long memberUserId, String leg, String operationNote) {}
     public record Address(String address, String operationNote) {}
-    public record BankCard(String accountName, String accountNo, String operationNote) {
+    public record BankCard(String accountName, String accountNo, String operationNote,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            String bankCode) {
         @Override public String toString() { return "BankCard[account redacted]"; }
     }
 
@@ -117,7 +119,9 @@ public class RobotAccountController {
     @GetMapping("/options")
     @PreAuthorize(READ)
     public ApiResult<Map<String, Object>> options() {
-        return ApiResult.ok(devices.options());
+        var options = new java.util.LinkedHashMap<>(devices.options());
+        options.putAll(payouts.bankOptions());
+        return ApiResult.ok(options);
     }
 
     @GetMapping("/pending/counts")
@@ -356,7 +360,7 @@ public class RobotAccountController {
     @PreAuthorize(WRITE)
     public ApiResult<?> payoutBankCard(@PathVariable long userId, @RequestHeader(KEY) String key, @RequestBody BankCard request) {
         return privateCommand("PAYOUT_BANK_CARD", userId, key, request,
-                () -> payouts.prebindBank(userId, request.accountName(), request.accountNo(), request.operationNote(), key));
+                () -> payouts.prebindBank(userId, request.accountName(), request.accountNo(), request.bankCode(), request.operationNote(), key));
     }
 
     @GetMapping("/{userId}/withdrawals")

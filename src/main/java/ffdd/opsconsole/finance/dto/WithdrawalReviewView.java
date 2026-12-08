@@ -18,25 +18,33 @@ public record WithdrawalReviewView(
         @JsonInclude(JsonInclude.Include.ALWAYS) String retryPayoutBlockedReason,
         @JsonInclude(JsonInclude.Include.ALWAYS) D2LateConflict lateConflict,
         @JsonInclude(JsonInclude.Include.ALWAYS) String supportAdvisorName,
-        @JsonInclude(JsonInclude.Include.ALWAYS) String supportAdvisorAccount) {
+        @JsonInclude(JsonInclude.Include.ALWAYS) String supportAdvisorAccount,
+        String bankCode,
+        @JsonInclude(JsonInclude.Include.ALWAYS) String bankName) {
 
     public WithdrawalReviewView(WithdrawalOrderView order, BigDecimal strongReviewThresholdUsdt,
                                 Boolean addressVerificationRequired, boolean fundsReturned,
                                 int payoutAttemptNo, List<String> allowedActions, String actionBlockedReason,
                                 String retryPayoutBlockedReason) {
         this(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned, payoutAttemptNo,
-                allowedActions, actionBlockedReason, retryPayoutBlockedReason, null, null, null);
+                allowedActions, actionBlockedReason, retryPayoutBlockedReason, null, null, null, null, null);
     }
 
     public WithdrawalReviewView withLateConflict(D2LateConflict conflict) {
         return new WithdrawalReviewView(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned,
                 payoutAttemptNo, allowedActions, actionBlockedReason, retryPayoutBlockedReason, conflict,
-                supportAdvisorName, supportAdvisorAccount);
+                supportAdvisorName, supportAdvisorAccount, bankCode, bankName);
     }
 
     public WithdrawalReviewView withAdvisor(String name, String account) {
         return new WithdrawalReviewView(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned, payoutAttemptNo,
-                allowedActions, actionBlockedReason, retryPayoutBlockedReason, lateConflict, name, account);
+                allowedActions, actionBlockedReason, retryPayoutBlockedReason, lateConflict, name, account, bankCode, bankName);
+    }
+
+    public WithdrawalReviewView withBank(String code, String name) {
+        return new WithdrawalReviewView(order, strongReviewThresholdUsdt, addressVerificationRequired, fundsReturned,
+                payoutAttemptNo, allowedActions, actionBlockedReason, retryPayoutBlockedReason, lateConflict,
+                supportAdvisorName, supportAdvisorAccount, code, name);
     }
 
     @JsonProperty
