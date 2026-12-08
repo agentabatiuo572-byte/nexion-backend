@@ -89,16 +89,20 @@ public class AppExchangeService {
     public ApiResult<Map<String, Object>> caps() {
         if (isStrictIsolatedRuntime() && !isDevelopmentRuntime()) return ApiResult.ok(sandboxCaps());
         requireCanonicalReadRuntime();
+        return ApiResult.ok(caps(true));
+    }
+
+    Map<String, Object> caps(boolean includeQueue) {
         BigDecimal price = requirePublicPrice();
-        return ApiResult.ok(linked(
+        return linked(
                 "asset", "UVT", "currency", "USDT", "currentPrice", price,
                 "userDailyCapUsdt", number(USER_CAP, "50"),
                 "platformDailyCapUsdt", number(PLATFORM_CAP, "20000"),
                 "feePct", number(FEE_PCT, "0"), "feeMinUsdt", number(FEE_MIN, "0.50"),
                 "minUsdt", number(MIN_USDT, "1"), "minNex", number(MIN_NEX, "10"),
-                "queueMode", text(QUEUE_MODE, "QUEUE"), "queueEstimate", queueEstimate(),
+                "queueMode", text(QUEUE_MODE, "QUEUE"), "queueEstimate", includeQueue ? queueEstimate() : null,
                 "swapEnabled", swapEnabled(), "serverCanonical", true,
-                "source", "G2/G3 server configuration", "sourceEnvironment", "PRODUCTION", "runId", ""));
+                "source", "G2/G3 server configuration", "sourceEnvironment", "PRODUCTION", "runId", "");
     }
 
     public ApiResult<Map<String, Object>> market() {
@@ -258,26 +262,14 @@ public class AppExchangeService {
         if (!swapEnabled()) throw new BizException(409, "EXCHANGE_SWAP_PAUSED");
 
         BigDecimal price = requirePrice();
-        BigDecimal minimum = "USDT".equals(request.fromAsset()) ? number(MIN_USDT, "1") : number(MIN_NEX, "10");
-        if (request.fromAmount().compareTo(minimum) < 0) {
-            throw new BizException(422, "EXCHANGE_AMOUNT_BELOW_MINIMUM");
-        }
-        BigDecimal grossUsdt = "USDT".equals(request.fromAsset())
-                ? request.fromAmount() : request.fromAmount().multiply(price);
-        grossUsdt = money(grossUsdt);
+        BigDecimal grossUsdt = grossUsdt(request, price);
         String gate = gate(userId, wallet, grossUsdt);
         if (gate != null) return gatedOrder(userId, userNo, idempotencyKey, request, price, grossUsdt,
                 gate);
 
-        BigDecimal feeRate = number(FEE_PCT, "0");
-        BigDecimal fee = feeRate.compareTo(BigDecimal.ZERO) == 0 ? BigDecimal.ZERO : money(grossUsdt.multiply(feeRate)
-                .divide(BigDecimal.valueOf(100), 12, RoundingMode.HALF_UP))
-                .max(money(number(FEE_MIN, "0.50")));
-        if (fee.compareTo(grossUsdt) >= 0) throw new BizException(422, "EXCHANGE_AMOUNT_BELOW_FEE");
-        BigDecimal netUsdt = money(grossUsdt.subtract(fee));
-        BigDecimal toAmount = "USDT".equals(request.fromAsset())
-                ? netUsdt.divide(price, 6, RoundingMode.DOWN) : netUsdt;
-        String toAsset = "USDT".equals(request.fromAsset()) ? "UVT" : "USDT";
+        BigDecimal fee = swapFee(grossUsdt);
+        BigDecimal toAmount = request.toAmount(money(grossUsdt.subtract(fee)), price);
+        String toAsset = request.toAsset();
         BigDecimal usdtDelta = "USDT".equals(request.fromAsset()) ? request.fromAmount().negate() : toAmount;
         BigDecimal nexDelta = "UVT".equals(request.fromAsset()) ? request.fromAmount().negate() : toAmount;
         var fundBefore=exchangeFunds.begin(userId);
@@ -347,11 +339,10 @@ public class AppExchangeService {
         boolean queueable = ("USER_CAP".equals(gate) || "PLATFORM_CAP".equals(gate))
                 && "QUEUE".equalsIgnoreCase(text(QUEUE_MODE, "QUEUE")) && request.queueIfCapped();
         String status = queueable ? "QUEUED" : gate;
-        BigDecimal toAmount = "USDT".equals(request.fromAsset())
-                ? grossUsdt.divide(price, 6, RoundingMode.DOWN) : grossUsdt;
+        BigDecimal toAmount = request.toAmount(grossUsdt, price);
         String exchangeNo = exchangeNo();
         AppExchangeMapper.ExchangeWrite write = new AppExchangeMapper.ExchangeWrite(userId, exchangeNo,
-                request.fromAsset(), "USDT".equals(request.fromAsset()) ? "UVT" : "USDT",
+                request.fromAsset(), request.toAsset(),
                 request.fromAmount(), toAmount, price, status);
         var fundBefore=queueable?exchangeFunds.begin(userId):null;
         if (queueable) {
@@ -514,7 +505,7 @@ public class AppExchangeService {
         return org.springframework.context.i18n.LocaleContextHolder.getLocale().toLanguageTag();
     }
 
-    private NormalizedSwap normalize(SwapRequest request) {
+    static NormalizedSwap normalize(SwapRequest request) {
         if (request == null || !StringUtils.hasText(request.direction()) || request.fromAmount() == null
                 || request.fromAmount().compareTo(BigDecimal.ZERO) <= 0) throw new BizException(422, "EXCHANGE_REQUEST_INVALID");
         String direction = request.direction().trim().toUpperCase(Locale.ROOT).replace("-", "_");
@@ -525,6 +516,23 @@ public class AppExchangeService {
         };
         BigDecimal amount = request.fromAmount().setScale(6, RoundingMode.DOWN);
         return new NormalizedSwap(from, amount, Boolean.TRUE.equals(request.queueIfCapped()));
+    }
+
+    BigDecimal grossUsdt(NormalizedSwap request, BigDecimal price) {
+        boolean fromUsdt = "USDT".equals(request.fromAsset());
+        if (request.fromAmount().compareTo(fromUsdt ? number(MIN_USDT, "1") : number(MIN_NEX, "10")) < 0) {
+            throw new BizException(422, "EXCHANGE_AMOUNT_BELOW_MINIMUM");
+        }
+        return money(fromUsdt ? request.fromAmount() : request.fromAmount().multiply(price));
+    }
+
+    BigDecimal swapFee(BigDecimal grossUsdt) {
+        BigDecimal feeRate = number(FEE_PCT, "0");
+        BigDecimal fee = feeRate.compareTo(BigDecimal.ZERO) == 0 ? BigDecimal.ZERO : money(grossUsdt.multiply(feeRate)
+                .divide(BigDecimal.valueOf(100), 12, RoundingMode.HALF_UP))
+                .max(money(number(FEE_MIN, "0.50")));
+        if (fee.compareTo(grossUsdt) >= 0) throw new BizException(422, "EXCHANGE_AMOUNT_BELOW_FEE");
+        return fee;
     }
 
     private List<NexMarketCurveFrame> curveFrames() {
@@ -545,7 +553,7 @@ public class AppExchangeService {
         }
     }
 
-    private BigDecimal requirePrice() {
+    BigDecimal requirePrice() {
         BigDecimal value = mapper.currentPrice();
         if (value == null || value.compareTo(BigDecimal.ZERO) <= 0) throw new BizException(503, "G3_PRICE_UNAVAILABLE");
         return value.stripTrailingZeros();
@@ -569,7 +577,7 @@ public class AppExchangeService {
         throw new BizException(503, "G3_PRICE_UNAVAILABLE");
     }
 
-    private boolean swapEnabled() {
+    boolean swapEnabled() {
         String current = mapper.emergencyValue(EXCHANGE_KILL);
         String legacy = mapper.emergencyValue(EXCHANGE_KILL_LEGACY);
         return !disclosureGateActive() && KillSwitchState.enabled(
@@ -597,8 +605,8 @@ public class AppExchangeService {
     }
 
     private String text(String key, String fallback) { return config.activeValue(key).orElse(fallback).trim(); }
-    private BigDecimal money(BigDecimal value) { return nz(value).setScale(6, RoundingMode.HALF_UP); }
-    private BigDecimal usdtBalance(BigDecimal value) {
+    BigDecimal money(BigDecimal value) { return nz(value).setScale(6, RoundingMode.HALF_UP); }
+    BigDecimal usdtBalance(BigDecimal value) {
         BigDecimal raw = nz(value);
         int scale = Math.max(6, raw.stripTrailingZeros().scale());
         return scale <= 8 ? raw.setScale(scale, RoundingMode.UNNECESSARY) : raw.setScale(8, RoundingMode.HALF_UP);
@@ -607,7 +615,7 @@ public class AppExchangeService {
         return "USDT".equals(asset) ? usdtBalance(value) : money(value);
     }
     private BigDecimal nz(BigDecimal value) { return value == null ? BigDecimal.ZERO : value; }
-    private String exchangeNo() { return "EX-" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT); }
+    static String exchangeNo() { return "EX-" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT); }
     private void requireExchangeSubject(Long userId) {
         requireUser(userId);
         requireProductionRuntime();
@@ -784,7 +792,15 @@ public class AppExchangeService {
     }
 
     public record SwapRequest(String direction,BigDecimal fromAmount,Boolean queueIfCapped) {}
-    private record NormalizedSwap(String fromAsset,BigDecimal fromAmount,boolean queueIfCapped) {
+    record NormalizedSwap(String fromAsset,BigDecimal fromAmount,boolean queueIfCapped) {
+        String toAsset() {
+            return "USDT".equals(fromAsset) ? "UVT" : "USDT";
+        }
+
+        BigDecimal toAmount(BigDecimal netUsdt, BigDecimal price) {
+            return "USDT".equals(fromAsset) ? netUsdt.divide(price, 6, RoundingMode.DOWN) : netUsdt;
+        }
+
         // Keep retained request hashes stable across the token rename; request validation accepts UVT only.
         String retainedFingerprint() {
             return "NormalizedSwap[fromAsset=" + ("UVT".equals(fromAsset) ? "NEX" : fromAsset)

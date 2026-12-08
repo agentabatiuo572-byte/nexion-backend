@@ -6,13 +6,16 @@ import ffdd.opsconsole.content.domain.ContentConversationMessageView;
 import ffdd.opsconsole.content.domain.ContentConversationView;
 import ffdd.opsconsole.content.domain.ConversationCustomerProfile;
 import ffdd.opsconsole.content.domain.ConversationCustomerProfile.CustomerNote;
+import ffdd.opsconsole.content.domain.ConversationUserClear;
 import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadMode;
 import ffdd.opsconsole.content.dto.ConversationQueryRequest;
 import ffdd.opsconsole.content.dto.ConversationReplyRequest;
+import ffdd.opsconsole.content.mapper.AppConversationInboxMapper.Dismissal;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.config.StorageTime;
 import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.user.application.RobotAppCommandStore;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Clock;
@@ -23,6 +26,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.TreeMap;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -39,17 +44,20 @@ public class RobotSupportService {
     private static final String SELECT = """
             SELECT r.id AS user_id,r.nickname,r.rank_code,r.registered_at,r.support_agent_id,r.support_assignment_version,
                 COALESCE(NULLIF(a.nickname,''),a.username) AS adviser,
-                c.id,c.conversation_no,c.last_message_id,c.user_read_through,
+                c.id,c.conversation_no,c.last_message_id,c.user_read_through,c.cleared_peer_key,c.clear_through,c.dismissed_through,
                 m.body,m.created_at,m.attachment_id
             FROM nx_robot_account r JOIN nx_admin a ON a.id=r.support_agent_id
             LEFT JOIN nx_robot_conversation c ON r.id=c.user_id
             LEFT JOIN nx_robot_support_message m ON m.id=c.last_message_id
             """;
     private static final int HISTORY = 50;
+    private static final String CLEAR_SCOPE = "CONVERSATION_USER_CLEAR";
     private final JdbcTemplate db;
     private final RobotSupportAttachmentService attachments;
     private final Clock clock;
     private final org.springframework.context.ApplicationEventPublisher events;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotAppCommandStore commands;
 
     public record RobotMessage(long customer, ConversationMessageEvent message) {}
 
@@ -87,13 +95,88 @@ public class RobotSupportService {
                 new AppSupportService.ConversationCategoryAvailability("ai", false));
     }
 
+    @Transactional(readOnly = true)
     public PageResult<ContentConversationView> appList(long user, String status, Long page, Long size, Long before) {
         var row = customer(user);
         var found = row.id() != null && (before == null || row.id() < before)
+                && row.hasVisibleHistory()
                 && (status == null || status.isBlank() || "OPEN".equalsIgnoreCase(status));
         long p = page == null ? 1 : page;
         long s = size == null ? 20 : size;
         return new PageResult<>(found ? 1 : 0, p, s, found && p == 1 ? List.of(view(row, true)) : List.of());
+    }
+
+    public ApiResult<AppConversationManagementService.Management> management(long user) {
+        if (commands == null) return ApiResult.ok(new AppConversationManagementService.Management(false, List.of()));
+        var row = customer(user);
+        var cleared = row.clearThrough() == null ? List.<ConversationUserClear>of()
+                : List.of(new ConversationUserClear(row.clearedPeer(), row.clearThrough(), List.of(row.no())));
+        return ApiResult.ok(new AppConversationManagementService.Management(true, cleared));
+    }
+
+    @Transactional
+    public ApiResult<ConversationUserClear> clear(long user, String no, String key,
+            AppConversationManagementService.ClearRequest request) {
+        if (commands == null) return ApiResult.fail(403, "USER_SUBJECT_REQUIRED");
+        if (key == null || !key.trim().matches("[A-Za-z0-9._:-]{8,128}")) {
+            return ApiResult.fail(400, "IDEMPOTENCY_KEY_REQUIRED");
+        }
+        if (!AppConversationManagementService.valid(no, request)) {
+            return ApiResult.fail(422, "CONVERSATION_USER_CLEAR_INVALID");
+        }
+        String commandKey = key.trim();
+        String fingerprint = List.of(no, request.scope(), request.peerKey(), new TreeMap<>(request.expectedVersions())).toString();
+        var row = lockCustomer(user);
+        var replay = commands.replay(user, CLEAR_SCOPE, commandKey, fingerprint, ConversationUserClear.class);
+        if (replay != null) return replay;
+        if (db.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM nx_robot_support_message
+                WHERE conversation_id=? AND sender_id=? AND sender_type='user' AND command_key=?)
+                """, Boolean.class, row.id(), user, commandKey)) {
+            return ApiResult.fail(409, "SUPPORT_COMMAND_AMBIGUOUS");
+        }
+        ApiResult<ConversationUserClear> result;
+        if (!no.equals(row.no()) || !("agent:" + row.agent()).equals(request.peerKey())
+                || !request.conversationIds().equals(List.of(no))) {
+            result = ApiResult.fail(404, "CONVERSATION_NOT_FOUND");
+        } else if (!Objects.equals(row.lastId(), request.expectedVersions().get(no))) {
+            result = ApiResult.fail(409, "CONVERSATION_USER_CLEAR_CONFLICT");
+        } else {
+            long through = Math.max(row.lastId(), row.clearBoundary());
+            db.update("UPDATE nx_robot_conversation SET cleared_peer_key=?,clear_through=? WHERE id=?",
+                    request.peerKey(), through, row.id());
+            result = ApiResult.ok(new ConversationUserClear(request.peerKey(), through, List.of(no)));
+        }
+        commands.record(user, CLEAR_SCOPE, commandKey, fingerprint, result);
+        return result;
+    }
+
+    public ApiResult<List<Dismissal>> dismissals(long user) {
+        if (commands == null) return ApiResult.fail(404, "RESOURCE_NOT_FOUND");
+        var row = customer(user);
+        return ApiResult.ok(row.dismissedThrough() == null
+                ? List.of() : List.of(new Dismissal(row.no(), row.dismissedThrough())));
+    }
+
+    @Transactional
+    public ApiResult<Dismissal> dismiss(long user, String no, Long through) {
+        if (commands == null) return ApiResult.fail(403, "USER_SUBJECT_REQUIRED");
+        if (no == null || no.isBlank() || no.length() > 40 || through == null || through <= 0) {
+            return ApiResult.fail(400, "CONVERSATION_DISMISSAL_INVALID");
+        }
+        var row = lockCustomer(user);
+        if (!no.equals(row.no()) || !visibleMessage(row, through)) {
+            return ApiResult.fail(404, "CONVERSATION_MESSAGE_NOT_FOUND");
+        }
+        long updated = row.dismissedThrough() == null ? through : Math.max(row.dismissedThrough(), through);
+        db.update("UPDATE nx_robot_conversation SET dismissed_through=? WHERE id=?", updated, row.id());
+        return ApiResult.ok(new Dismissal(no, updated));
+    }
+
+    private boolean visibleMessage(Row row, long id) {
+        return id > row.clearBoundary() && db.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM nx_robot_support_message WHERE conversation_id=? AND id=?)",
+                Boolean.class, row.id(), id);
     }
 
     public PageResult<ContentConversationView> inbox(ConversationQueryRequest q,
@@ -121,6 +204,7 @@ public class RobotSupportService {
                 rows.stream().skip((page - 1) * size).limit(size).toList());
     }
 
+    @Transactional(readOnly = true)
     public ContentConversationDetail appDetail(long user, String no, Long before) {
         var row = customer(user);
         if (!no.equals(row.no())) throw missing();
@@ -183,9 +267,7 @@ public class RobotSupportService {
     public ContentConversationDetail markRead(long user, String no, Long through) {
         var row = lockCustomer(user);
         if (!no.equals(row.no())) throw missing();
-        if (through != null && through > 0 && db.queryForObject(
-                "SELECT EXISTS(SELECT 1 FROM nx_robot_support_message WHERE conversation_id=? AND id=?)",
-                Boolean.class, row.id(), through)) {
+        if (through != null && visibleMessage(row, through)) {
             db.update("UPDATE nx_robot_conversation SET user_read_through=GREATEST(user_read_through,?) WHERE id=?", through, row.id());
         }
         return appDetail(user, no, null);
@@ -304,6 +386,9 @@ public class RobotSupportService {
         }
         String body = image && (value == null || value.isBlank()) ? "" : required(value, 4000, "MESSAGE_REQUIRED");
         String command = required(key, 128, "IDEMPOTENCY_KEY_REQUIRED");
+        if (app && commands != null && commands.result(row.user(), CLEAR_SCOPE, command, ConversationUserClear.class) != null) {
+            throw new BizException(409, "SUPPORT_COMMAND_AMBIGUOUS");
+        }
         long sender = app ? row.user() : row.agent();
         var old = db.query("SELECT id,body,client_message_id,attachment_id FROM nx_robot_support_message WHERE conversation_id=? AND sender_id=? AND command_key=?",
                 (rs, i) -> map("id", rs.getLong(1), "body", rs.getString(2), "client", rs.getString(3), "attachment", rs.getString(4)), row.id(), sender, command);
@@ -338,6 +423,13 @@ public class RobotSupportService {
     }
 
     public Map<String, Object> command(long actor, String key, boolean admin) {
+        if (!admin && commands != null && key.length() >= 8 && key.length() <= 128) {
+            var cleared = commands.result(actor, CLEAR_SCOPE, key, ConversationUserClear.class);
+            if (cleared != null) {
+                if (cleared.getCode() != 0) throw new BizException(cleared.getCode(), cleared.getMessage());
+                return map("resultType", CLEAR_SCOPE, "result", cleared.getData());
+            }
+        }
         SupportAttachmentService.token(key);
         var replies = db.query("""
                 SELECT c.conversation_no,m.id,m.client_message_id
@@ -370,13 +462,13 @@ public class RobotSupportService {
                 FROM nx_robot_support_message m
                 LEFT JOIN nx_admin_account_state avatar ON ? AND m.sender_type='agent' AND m.sender_id=?
                     AND avatar.admin_id=m.sender_id AND avatar.is_deleted=0
-                WHERE m.conversation_id=? AND m.id<? ORDER BY m.id DESC LIMIT ?
+                WHERE m.conversation_id=? AND m.id>? AND m.id<? ORDER BY m.id DESC LIMIT ?
                 """, (rs, i) -> new ContentConversationMessageView(rs.getLong("id"), row.id(), row.no(),
                 rs.getLong("sender_id"), rs.getString("sender_type"), rs.getString("sender_name"), rs.getString("body"),
                 "sent", rs.getObject("created_at", LocalDateTime.class), row.assignment(), rs.getString("attachment_id") == null ? "TEXT" : "IMAGE", null,
                 rs.getString("client_message_id"), rs.getString("attachment_id"), "VERIFIED", rs.getString("created_at"),
                 null, null, null, rs.getString("avatar_asset_id"), rs.getObject("avatar_version", Long.class), null),
-                app, row.agent(), row.id(), before == null ? Long.MAX_VALUE : before, limit + 1);
+                app, row.agent(), row.id(), app ? row.clearBoundary() : 0, before == null ? Long.MAX_VALUE : before, limit + 1);
         boolean truncated = messages.size() > limit;
         if (truncated) messages.remove(limit);
         Collections.reverse(messages);
@@ -390,11 +482,14 @@ public class RobotSupportService {
     private ContentConversationView view(Row row, boolean app) {
         int unread = app ? db.queryForObject("""
                 SELECT COUNT(*) FROM nx_robot_support_message WHERE conversation_id=? AND sender_type='agent' AND id>?
-                """, Integer.class, row.id(), row.readThrough()) : 0;
+                """, Integer.class, row.id(), Math.max(row.readThrough(), row.clearBoundary())) : 0;
+        boolean showLast = !app || row.hasVisibleHistory();
+        LocalDateTime lastAt = showLast ? row.lastAt() : null;
         return new ContentConversationView(row.id(), row.no(), row.user(), "advisor", "OPEN",
-                Long.toString(row.agent()), row.adviser(), unread, row.lastBody(), row.lastAt(),
-                null, null, null, null, null, null, null, row.lastAt(), row.lastId(),
-                row.lastId(), row.lastAttachment() == null ? "TEXT" : "IMAGE", false, 0L, null, row.lastAt(), row.nickname(), null);
+                Long.toString(row.agent()), row.adviser(), unread, showLast ? row.lastBody() : null, lastAt,
+                null, null, null, null, null, null, null, app && lastAt == null ? row.registeredAt() : lastAt, row.lastId(),
+                showLast ? row.lastId() : null, showLast ? (row.lastAttachment() == null ? "TEXT" : "IMAGE") : null,
+                false, 0L, null, app ? row.clearThrough() : null, lastAt, row.nickname(), null);
     }
 
     private ConversationCustomerProfile profile(Row row) {
@@ -461,7 +556,8 @@ public class RobotSupportService {
                 rs.getLong("support_assignment_version"),
                 rs.getObject("id", Long.class), rs.getString("conversation_no"), rs.getLong("last_message_id"),
                 rs.getLong("user_read_through"), rs.getString("body"), rs.getObject("created_at", LocalDateTime.class),
-                rs.getString("attachment_id"));
+                rs.getString("attachment_id"), rs.getString("cleared_peer_key"),
+                rs.getObject("clear_through", Long.class), rs.getObject("dismissed_through", Long.class));
     }
 
     private String required(String value, int max, String error) {
@@ -472,5 +568,9 @@ public class RobotSupportService {
     private static BizException missing() { return new BizException(404, "CONVERSATION_NOT_FOUND"); }
 
     private record Row(Long user, String nickname, String rank, LocalDateTime registeredAt, long agent, String adviser, Long assignment,
-                       Long id, String no, Long lastId, long readThrough, String lastBody, LocalDateTime lastAt, String lastAttachment) {}
+                       Long id, String no, Long lastId, long readThrough, String lastBody, LocalDateTime lastAt,
+                       String lastAttachment, String clearedPeer, Long clearThrough, Long dismissedThrough) {
+        long clearBoundary() { return clearThrough == null ? 0 : clearThrough; }
+        boolean hasVisibleHistory() { return clearThrough == null || lastId > clearThrough; }
+    }
 }

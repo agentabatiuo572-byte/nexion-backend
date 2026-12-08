@@ -832,7 +832,7 @@ public class RobotAccountService {
         var summary = db.queryForMap("""
                 SELECT COALESCE(SUM(CASE WHEN category IN ('earnings','commission','binary') AND asset='USDT' THEN amount END),0) usd,
                     COALESCE(SUM(CASE WHEN category IN ('earnings','commission') AND asset='UVT' THEN amount END),0) uvt,
-                    COALESCE(SUM(CASE WHEN category IN ('earnings','commission') AND asset='UVT'
+                    COALESCE(SUM(CASE WHEN category IN ('earnings','commission','EXCHANGE_SWAP') AND asset='UVT'
                         AND created_at>=? AND created_at<? THEN amount END),0) today_uvt,
                     MAX(CASE WHEN category IN ('earnings','commission','binary') THEN created_at END) latest,
                     COUNT(CASE WHEN created_at>=? AND created_at<? THEN 1 END) month_total
@@ -872,6 +872,7 @@ public class RobotAccountService {
             case "purchase" -> "PRODUCT_PURCHASE";
             case "refund" -> "BALANCE_REFUND";
             case "clawback" -> "COMMISSION_CLAWBACK";
+            case "EXCHANGE_SWAP" -> "EXCHANGE_SWAP";
             default -> "ADMIN_BALANCE_ADJUSTMENT";
         };
         String category = switch (rs.getString("category")) {
@@ -882,6 +883,7 @@ public class RobotAccountService {
             case "purchase" -> "purchase";
             case "refund" -> "refund";
             case "clawback" -> "clawback";
+            case "EXCHANGE_SWAP" -> "swap";
             default -> "other";
         };
         return Map.of("id", rs.getString("id"), "bizNo", rs.getString("bill_no"), "bizType", type,

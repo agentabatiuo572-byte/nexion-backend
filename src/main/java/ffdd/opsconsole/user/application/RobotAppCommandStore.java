@@ -19,13 +19,21 @@ public class RobotAppCommandStore {
     private final ObjectMapper json;
 
     public <T> ApiResult<T> replay(long user, String scope, String key, String fingerprint, Class<T> dataType) {
+        return read(user, scope, key, RobotAppOtpService.digest(fingerprint), dataType);
+    }
+
+    public <T> ApiResult<T> result(long user, String scope, String key, Class<T> dataType) {
+        return read(user, scope, key, null, dataType);
+    }
+
+    private <T> ApiResult<T> read(long user, String scope, String key, String expectedHash, Class<T> dataType) {
         var receipt = db.query("""
                 SELECT LOWER(HEX(request_hash)), COALESCE(result_json,error_json) FROM nx_robot_app_command
                 WHERE user_id=? AND scope=? AND command_key=?
                 """, (row, index) -> new Receipt(row.getString(1), row.getString(2)), user, scope, key)
                 .stream().findFirst().orElse(null);
         if (receipt == null) return null;
-        if (!RobotAppOtpService.digest(fingerprint).equals(receipt.hash())) {
+        if (expectedHash != null && !expectedHash.equals(receipt.hash())) {
             throw new BizException(409, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
         }
         if (receipt.body() == null) throw new BizException(409, "IDEMPOTENCY_RESULT_UNKNOWN");

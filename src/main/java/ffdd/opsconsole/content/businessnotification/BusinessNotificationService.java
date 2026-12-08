@@ -129,17 +129,33 @@ public class BusinessNotificationService {
         catch(NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
     }
 
-    record Text(String zh, String en, String vi) { }
+    record Text(String zh, String en, String vi) {
+        String localized(String language) {
+            return switch (language) {
+                case "zh" -> zh;
+                case "vi" -> vi;
+                default -> en;
+            };
+        }
+    }
 
-    record LocalizedCopy(String zh, String en, String vi, Text body) {
+    record LocalizedCopy(String zh, String en, String vi, Text title, Text body) {
         LocalizedCopy(Text title, Text body) {
-            this(fallback(title.zh(), body.zh()), fallback(title.en(), body.en()), fallback(title.vi(), body.vi()), body);
+            this(fallback(title.zh(), body.zh()), fallback(title.en(), body.en()), fallback(title.vi(), body.vi()), title, body);
         }
 
         private static String fallback(String title, String body) {
             return com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
                     .put("title", title).put("body", body).toString();
         }
+    }
+
+    public record StationCopy(String title, String body, String details) {}
+
+    public static StationCopy stationFallback(String key, String language) {
+        LocalizedCopy copy = copy(key);
+        return new StationCopy(copy.title().localized(language), copy.body().localized(language),
+                new Text("查看详情", "View details", "Xem chi tiết").localized(language));
     }
 
     static Text text(String key) {

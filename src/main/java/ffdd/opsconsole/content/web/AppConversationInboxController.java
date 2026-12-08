@@ -1,6 +1,8 @@
 package ffdd.opsconsole.content.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
 import ffdd.opsconsole.content.application.AppConversationInboxService;
+import ffdd.opsconsole.content.application.RobotSupportService;
 import ffdd.opsconsole.content.mapper.AppConversationInboxMapper.Dismissal;
 import ffdd.opsconsole.shared.api.ApiResult;
 import java.util.List;
@@ -14,11 +16,14 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class AppConversationInboxController {
     private final AppConversationInboxService service;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotSupportService robots;
 
     @GetMapping("/conversation-dismissals")
     public ApiResult<List<Dismissal>> list(Authentication authentication) {
-        if (ffdd.opsconsole.auth.application.RobotAppSessionService.isRobot(authentication)) {
-            return ApiResult.fail(404, "RESOURCE_NOT_FOUND");
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return robots == null ? ApiResult.fail(404, "RESOURCE_NOT_FOUND")
+                    : robots.dismissals(Long.parseLong(authentication.getName()));
         }
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED") : service.list(userId);
@@ -28,6 +33,11 @@ public class AppConversationInboxController {
     public ApiResult<Dismissal> dismiss(@PathVariable String conversationNo,
             @RequestBody DismissRequest request, Authentication authentication) {
         Long userId = userId(authentication);
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return robots == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED")
+                    : robots.dismiss(Long.parseLong(authentication.getName()), conversationNo,
+                            request == null ? null : request.throughMessageId());
+        }
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED")
                 : service.dismiss(userId, conversationNo, request == null ? null : request.throughMessageId());
     }

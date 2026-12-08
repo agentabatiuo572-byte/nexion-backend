@@ -188,7 +188,14 @@ public class RobotSupportAttachmentService {
 
     private void requireReadable(SupportAttachment row, Seat seat, long actor, boolean admin) {
         requireParticipant(seat, row.customerId(), actor, admin);
-        if ("ATTACHED".equals(row.state())) return;
+        if ("ATTACHED".equals(row.state())) {
+            if (!admin && !db.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM nx_robot_conversation c
+                    JOIN nx_robot_support_message m ON m.conversation_id=c.id
+                    WHERE c.user_id=? AND m.id=? AND m.id>COALESCE(c.clear_through,0))
+                    """, Boolean.class, row.customerId(), row.messageId())) throw missing();
+            return;
+        }
         if (!uploader(row, actor, admin) || (admin && !Objects.equals(row.assignmentId(), seat.version()))) throw missing();
         ready(row);
     }

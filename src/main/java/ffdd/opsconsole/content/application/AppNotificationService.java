@@ -38,12 +38,18 @@ public class AppNotificationService {
     private final EventOutboxService eventOutboxService;
     private final NovaSocialRuntimeRepository novaRuntimeRepository;
     private final ObjectProvider<BusinessNotificationService> businessNotifications;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotNotificationService robotNotifications;
 
     public ApiResult<AppNotificationPage> page(Long userId, String cursor, String priority, Integer limit) {
         return page(userId, cursor, priority, limit, null);
     }
 
     public ApiResult<AppNotificationPage> page(Long userId, String cursor, String priority, Integer limit, String category) {
+        return page(userId, cursor, priority, limit, category, false);
+    }
+
+    public ApiResult<AppNotificationPage> page(Long userId, String cursor, String priority, Integer limit, String category, boolean robot) {
         if (userId == null || userId <= 0) {
             return ApiResult.fail(403, "USER_AUTH_REQUIRED");
         }
@@ -60,6 +66,10 @@ public class AppNotificationService {
             return ApiResult.fail(400, "NOTIFICATION_CATEGORY_INVALID");
         }
         int normalizedLimit = Math.max(1, Math.min(limit == null ? 30 : limit, 100));
+        if (robot) {
+            return robotNotifications == null ? ApiResult.fail(403, "USER_AUTH_REQUIRED")
+                    : robotNotifications.page(userId, cursorId, normalizedPriority, normalizedLimit, normalizedCategory);
+        }
         // Projection commits first. Retention releases each expired row before touching the next.
         businessNotifications.ifAvailable(service -> service.collectWithdrawalAttention(userId));
         repository.applyRetentionForUser(userId);
@@ -70,11 +80,20 @@ public class AppNotificationService {
 
     @Transactional
     public ApiResult<Void> markRead(Long userId, Long notificationId) {
+        return markRead(userId, notificationId, false);
+    }
+
+    @Transactional
+    public ApiResult<Void> markRead(Long userId, Long notificationId, boolean robot) {
         if (userId == null || userId <= 0) {
             return ApiResult.fail(403, "USER_AUTH_REQUIRED");
         }
         if (notificationId == null || notificationId <= 0) {
             return ApiResult.fail(400, "NOTIFICATION_ID_INVALID");
+        }
+        if (robot) {
+            return robotNotifications == null ? ApiResult.fail(403, "USER_AUTH_REQUIRED")
+                    : robotNotifications.markRead(userId, notificationId);
         }
         NotificationEventFact fact = repository.lockNotificationEventFact(userId, notificationId).orElse(null);
         if (fact == null) {
@@ -95,8 +114,16 @@ public class AppNotificationService {
 
     @Transactional
     public ApiResult<Integer> markAllRead(Long userId) {
+        return markAllRead(userId, false);
+    }
+
+    @Transactional
+    public ApiResult<Integer> markAllRead(Long userId, boolean robot) {
         if (userId == null || userId <= 0) {
             return ApiResult.fail(403, "USER_AUTH_REQUIRED");
+        }
+        if (robot) {
+            return robotNotifications == null ? ApiResult.fail(403, "USER_AUTH_REQUIRED") : robotNotifications.markAllRead(userId);
         }
         var facts = repository.lockUnreadNotificationEventFacts(userId);
         if (facts.isEmpty()) return ApiResult.ok(0);
@@ -118,6 +145,12 @@ public class AppNotificationService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public ApiResult<NotificationActionResult> recordAction(
             Long userId, Long notificationId, String action, String idempotencyKey) {
+        return recordAction(userId, notificationId, action, idempotencyKey, false);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public ApiResult<NotificationActionResult> recordAction(
+            Long userId, Long notificationId, String action, String idempotencyKey, boolean robot) {
         if (userId == null || userId <= 0) {
             return ApiResult.fail(403, "USER_AUTH_REQUIRED");
         }
@@ -134,6 +167,10 @@ public class AppNotificationService {
             return ApiResult.fail(422, "NOTIFICATION_ACTION_INVALID");
         }
         String key = idempotencyKey.trim();
+        if (robot) {
+            return robotNotifications == null ? ApiResult.fail(403, "USER_AUTH_REQUIRED")
+                    : robotNotifications.recordAction(userId, notificationId, normalizedAction, key);
+        }
         NotificationActionReceipt replay = repository.findNotificationActionReceipt(key).orElse(null);
         if (replay != null) {
             return matchesRequest(replay, userId, notificationId, normalizedAction)
@@ -145,7 +182,7 @@ public class AppNotificationService {
         if (fact == null) {
             return ApiResult.fail(404, "NOTIFICATION_NOT_FOUND");
         }
-        String route = canonicalRoute(fact);
+        String route = canonicalRoute(fact.kind(), fact.ctaHref());
         if (!StringUtils.hasText(route)
                 || ("swipe_conversion".equals(normalizedAction) && "system".equalsIgnoreCase(fact.kind()))) {
             return ApiResult.fail(422, "NOTIFICATION_ACTION_NOT_ALLOWED");
@@ -187,6 +224,15 @@ public class AppNotificationService {
 
     @Transactional
     public ApiResult<Integer> clearRead(Long userId) {
+        return clearRead(userId, false);
+    }
+
+    @Transactional
+    public ApiResult<Integer> clearRead(Long userId, boolean robot) {
+        if (robot) {
+            return robotNotifications == null || userId == null || userId <= 0
+                    ? ApiResult.fail(403, "USER_AUTH_REQUIRED") : robotNotifications.clearRead(userId);
+        }
         return userId == null || userId <= 0
                 ? ApiResult.fail(403, "USER_AUTH_REQUIRED")
                 : ApiResult.ok(repository.clearReadNotifications(userId));
@@ -237,12 +283,12 @@ public class AppNotificationService {
                 fact.userId(), fact.phase(), fact.accountAgeMonths(), fact.cohort(), payload);
     }
 
-    private String canonicalRoute(NotificationEventFact fact) {
-        if (StringUtils.hasText(fact.ctaHref())) {
-            return AppNotificationView.withoutRetiredStakingHref(fact.ctaHref().trim());
+    static String canonicalRoute(String kind, String href) {
+        if (StringUtils.hasText(href)) {
+            return AppNotificationView.withoutRetiredStakingHref(href.trim());
         }
         return SWIPE_ROUTE_BY_KIND.getOrDefault(
-                fact.kind() == null ? "" : fact.kind().trim().toLowerCase(Locale.ROOT), "");
+                kind == null ? "" : kind.trim().toLowerCase(Locale.ROOT), "");
     }
 
     private boolean isNova(NotificationEventFact fact) {

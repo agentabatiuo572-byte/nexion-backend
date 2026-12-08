@@ -130,6 +130,10 @@ public class RobotAppSessionService {
                     || path.matches("/api/legal/risk-disclosure/gates/[^/]+/check")
                     || path.equals("/api/legal/terms/acknowledgment")
                     || path.equals("/api/share/event")
+                    || path.equals("/api/exchange")
+                    || path.equals("/api/notifications/read-all")
+                    || path.matches("/api/notifications/[^/]+/(?:read|actions)")
+                    || path.matches("/api/app/support/conversations/RC-[A-F0-9-]{36}/dismiss")
                     || path.equals("/api/goals")
                     || path.matches("/api/goals/[^/]+/status")
                     || path.matches("/api/store/notifications(?:/[^/]+)?");
@@ -138,6 +142,8 @@ public class RobotAppSessionService {
             return path.equals("/api/legal/risk-disclosure/current")
                     || path.equals("/api/goals")
                     || path.equals("/api/goals/recommendation")
+                    || path.equals("/api/notifications")
+                    || path.equals("/api/exchange") || path.equals("/api/exchange/recovery")
                     || path.equals("/api/me/notification-preferences")
                     || path.equals("/api/notifications/preferences")
                     || path.matches("/api/store/notifications(?:/[^/]+)?");
@@ -146,7 +152,8 @@ public class RobotAppSessionService {
             return path.equals("/api/me/notification-preferences") || path.equals("/api/notifications/preferences");
         }
         return "DELETE".equals(method) && (path.matches("/api/store/notifications/[^/]+")
-                || path.matches("/api/goals/[^/]+"));
+                || path.matches("/api/goals/[^/]+") || path.equals("/api/notifications/read")
+                || path.matches("/api/app/support/conversations/RC-[A-F0-9-]{36}"));
     }
 
     public static boolean allowsRequest(String method, String path) {

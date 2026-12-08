@@ -429,7 +429,7 @@ public class MybatisNotificationCampaignRepository implements NotificationCampai
 
     private NotificationCapRuleView toCapView(NotificationCapRuleEntity entity) {
         String tier = entity.getTier().toLowerCase(Locale.ROOT);
-        String cap = String.valueOf(numericCap(entity.getCapLabel(), defaultCap(tier)));
+        String cap = String.valueOf(NotificationCapRuleView.parseCap(tier, entity.getCapLabel()));
         // The retention query keeps the newest rows; legacy database policy text may still say LIFO.
         String policy = switch (tier) {
             case "high" -> "每用户保留最新 " + cap + " 条高优通知，超出部分淘汰最旧记录（按创建时间从早到晚）";
@@ -527,32 +527,10 @@ public class MybatisNotificationCampaignRepository implements NotificationCampai
         // Independent from every priority cap and from I3 locked/configured values.
         campaignMapper.pruneEarningOverCap(30, userId);
         for (NotificationCapRuleView rule : listCapRules()) {
-            if (rule.locked() || "critical".equalsIgnoreCase(rule.tier())) {
-                continue;
-            }
-            int cap = numericCap(rule.cap(), defaultCap(rule.tier()));
-            campaignMapper.pruneNotificationsOverCap(rule.tier().toLowerCase(Locale.ROOT), cap, userId);
+            Integer cap = rule.retentionLimit();
+            if (cap != null) campaignMapper.pruneNotificationsOverCap(rule.tier().toLowerCase(Locale.ROOT), cap, userId);
         }
         campaignMapper.expireLowPriorityNotifications(now.minusHours(48), userId);
-    }
-
-    private int numericCap(String value, int fallback) {
-        if (!StringUtils.hasText(value)) return fallback;
-        String digits = value.replaceFirst("^\\D*(\\d+).*$", "$1");
-        if (!StringUtils.hasText(digits)) return fallback;
-        try {
-            return Math.max(1, Math.min(Integer.parseInt(digits), 10000));
-        } catch (NumberFormatException ex) {
-            return fallback;
-        }
-    }
-
-    private int defaultCap(String tier) {
-        return switch (tier.toLowerCase(Locale.ROOT)) {
-            case "high" -> 50;
-            case "low" -> 30;
-            default -> 200;
-        };
     }
 
     private String text(String value) {

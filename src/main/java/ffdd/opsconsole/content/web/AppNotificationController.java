@@ -1,5 +1,6 @@
 package ffdd.opsconsole.content.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
 import ffdd.opsconsole.content.application.AppNotificationService;
 import ffdd.opsconsole.content.domain.AppNotificationPage;
 import ffdd.opsconsole.content.domain.NotificationActionResult;
@@ -31,12 +32,16 @@ public class AppNotificationController {
             @RequestParam(required = false) String priority,
             @RequestParam(required = false) String category,
             Authentication authentication) {
-        return service.page(authenticatedUserId(authentication), cursor, priority, limit, category);
+        return RobotAppSessionService.isRobot(authentication)
+                ? service.page(Long.valueOf(authentication.getName()), cursor, priority, limit, category, true)
+                : service.page(authenticatedUserId(authentication), cursor, priority, limit, category);
     }
 
     @PostMapping("/{notificationId}/read")
     public ApiResult<Void> markRead(@PathVariable Long notificationId, Authentication authentication) {
-        return service.markRead(authenticatedUserId(authentication), notificationId);
+        return RobotAppSessionService.isRobot(authentication)
+                ? service.markRead(Long.valueOf(authentication.getName()), notificationId, true)
+                : service.markRead(authenticatedUserId(authentication), notificationId);
     }
 
     @PostMapping("/{notificationId}/actions")
@@ -45,19 +50,24 @@ public class AppNotificationController {
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @RequestBody NotificationActionRequest request,
             Authentication authentication) {
-        return service.recordAction(
-                authenticatedUserId(authentication), notificationId,
-                request == null ? null : request.action(), idempotencyKey);
+        String action = request == null ? null : request.action();
+        return RobotAppSessionService.isRobot(authentication)
+                ? service.recordAction(Long.valueOf(authentication.getName()), notificationId, action, idempotencyKey, true)
+                : service.recordAction(authenticatedUserId(authentication), notificationId, action, idempotencyKey);
     }
 
     @PostMapping("/read-all")
     public ApiResult<Integer> markAllRead(Authentication authentication) {
-        return service.markAllRead(authenticatedUserId(authentication));
+        return RobotAppSessionService.isRobot(authentication)
+                ? service.markAllRead(Long.valueOf(authentication.getName()), true)
+                : service.markAllRead(authenticatedUserId(authentication));
     }
 
     @DeleteMapping("/read")
     public ApiResult<Integer> clearRead(Authentication authentication) {
-        return service.clearRead(authenticatedUserId(authentication));
+        return RobotAppSessionService.isRobot(authentication)
+                ? service.clearRead(Long.valueOf(authentication.getName()), true)
+                : service.clearRead(authenticatedUserId(authentication));
     }
 
     private Long authenticatedUserId(Authentication authentication) {

@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS nx_robot_exchange_order (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  user_id BIGINT NOT NULL,
+  exchange_no VARCHAR(96) NOT NULL,
+  execution_key VARCHAR(128) COLLATE utf8mb4_0900_bin NOT NULL,
+  from_asset VARCHAR(4) NOT NULL,
+  to_asset VARCHAR(4) NOT NULL,
+  from_amount DECIMAL(24,8) NOT NULL,
+  to_amount DECIMAL(24,8) NOT NULL,
+  rate DECIMAL(24,8) NOT NULL,
+  gross_usdt DECIMAL(24,8) NOT NULL,
+  fee_usdt DECIMAL(24,8) NOT NULL,
+  status VARCHAR(16) NOT NULL,
+  created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  completed_at DATETIME(6) NULL,
+  UNIQUE KEY uk_robot_exchange_no (exchange_no),
+  UNIQUE KEY uk_robot_exchange_key (user_id,execution_key),
+  KEY ix_robot_exchange_page (user_id,id),
+  KEY ix_robot_exchange_usage (user_id,status,completed_at,id),
+  CONSTRAINT fk_robot_exchange_wallet FOREIGN KEY (user_id) REFERENCES nx_robot_wallet(user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

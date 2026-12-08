@@ -91,7 +91,7 @@ public class AppConversationManagementService {
         return ApiResult.ok(receipt);
     }
 
-    private boolean valid(String no, ClearRequest request) {
+    static boolean valid(String no, ClearRequest request) {
         if (no == null || no.isBlank() || no.length() > 40 || request == null || !"USER_VIEW".equals(request.scope())
                 || request.peerKey() == null || !request.peerKey().matches("(?:agent:[1-9][0-9]{0,18}|conversation:[A-Za-z0-9_-]{1,40})")
                 || request.conversationIds() == null || request.conversationIds().isEmpty()
