@@ -148,6 +148,13 @@ public class RobotAccountService {
         return db.queryForObject("SELECT COUNT(*) FROM nx_robot_account WHERE phone_changed_at IS NOT NULL", Long.class);
     }
 
+    public Map<String, Object> readDetail(long userId) {
+        var result = detail(userId, true);
+        result.put("inventoryCount", db.queryForObject(
+                "SELECT COUNT(*) FROM nx_robot_device WHERE user_id=? AND slot_state='INVENTORY'", Long.class, userId));
+        return result;
+    }
+
     public Map<String, Object> detail(long userId, boolean includeOtp) {
         Map<String, Object> result = requireRow(userId);
         result.put("slots", Map.of("used", slotUsage(userId).used(), "cap", RobotDeviceService.ACTIVE_SLOTS));

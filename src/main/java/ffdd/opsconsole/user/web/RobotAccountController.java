@@ -110,7 +110,7 @@ public class RobotAccountController {
     public ApiResult<Map<String, Object>> detail(@PathVariable String userKey) {
         if (!userKey.matches("[Uu]?0*[1-9][0-9]{0,17}")) throw new BizException(404, "ROBOT_NOT_FOUND");
         long userId = Long.parseLong(userKey.replaceFirst("^[Uu]", ""));
-        return ApiResult.ok(robots.detail(userId, true));
+        return ApiResult.ok(robots.readDetail(userId));
     }
 
     @GetMapping("/options")
