@@ -9,9 +9,11 @@ import ffdd.opsconsole.content.terms.domain.LegalTermsVersionView;
 import ffdd.opsconsole.content.terms.dto.LegalTermsAckRequest;
 import ffdd.opsconsole.content.terms.dto.LegalTermsDraftRequest;
 import ffdd.opsconsole.shared.api.ApiResult;
+import ffdd.opsconsole.user.application.RobotLegalTermsService;
 import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataAccessException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,6 +30,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class LegalTermsController {
     private final LegalTermsService service;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotLegalTermsService robotTerms;
 
     @GetMapping("/api/legal/terms/current")
     public ApiResult<LegalTermsCurrentView> current(
@@ -35,7 +39,14 @@ public class LegalTermsController {
             @RequestParam(defaultValue = "GLOBAL") String jurisdiction,
             Authentication authentication,
             @RequestHeader(value = "Authorization", required = false) String authorization) {
-        if (RobotAppSessionService.isRobot(authentication)) return service.current(locale, jurisdiction, null);
+        if (RobotAppSessionService.isRobot(authentication)) {
+            if (robotTerms == null) return service.current(locale, jurisdiction, null);
+            try {
+                return robotTerms.current(Long.parseLong(authentication.getName()), locale, jurisdiction);
+            } catch (DataAccessException ex) {
+                return ApiResult.fail(503, "LEGAL_TERMS_UNAVAILABLE");
+            }
+        }
         Long userId = userId(authentication);
         // Public registration reads have no credential; an invalid supplied identity must not become anonymous consent state.
         if (userId == null && (authorization != null || (authentication != null
@@ -47,6 +58,14 @@ public class LegalTermsController {
 
     @PostMapping("/api/legal/terms/acknowledgment")
     public ApiResult<LegalTermsCurrentView> acknowledge(@RequestBody(required = false) LegalTermsAckRequest request, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            if (robotTerms == null) return ApiResult.fail(403, "ROBOT_OPERATION_FORBIDDEN");
+            try {
+                return robotTerms.acknowledge(Long.parseLong(authentication.getName()), request);
+            } catch (DataAccessException ex) {
+                return ApiResult.fail(503, "LEGAL_TERMS_UNAVAILABLE");
+            }
+        }
         return service.acknowledge(userId(authentication), request);
     }
 

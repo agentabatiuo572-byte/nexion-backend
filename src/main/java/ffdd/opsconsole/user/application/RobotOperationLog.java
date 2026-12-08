@@ -11,6 +11,7 @@ record RobotOperationLog(String action, Object before, Object after) {
         return switch (action) {
             case "CREATE" -> new RobotOperationLog(action, null, fields(after, "nickname", "language"));
             case "PROFILE" -> changed("PROFILE_UPDATE", before, after, "nickname", "language", "tags", "remark", "registeredAt");
+            case "PROFILE_SAVED" -> changed("PROFILE_UPDATE", before, after, "nickname");
             case "AVATAR" -> new RobotOperationLog("AVATAR_UPDATE", fields(before, "hasAvatar"),
                     fields(after, "contentType", "sizeBytes"));
             case "PASSWORDS" -> new RobotOperationLog("PASSWORDS_RESET", null,

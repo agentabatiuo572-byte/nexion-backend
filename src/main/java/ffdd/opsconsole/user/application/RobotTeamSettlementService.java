@@ -267,8 +267,10 @@ public class RobotTeamSettlementService {
 
     private void insertPeriod(String kind, LocalDate start, LocalDate end, BigDecimal sales, BigDecimal payout) {
         db.update("""
-                INSERT INTO nx_robot_pool_period(kind,end_day,start_day,sale_usdt,payout_usdt,settled_on) VALUES (?,?,?,?,?,?)
-                """, kind, end, start, sales, payout, VietnamBusinessPeriod.dateAt(clock.instant()));
+                INSERT INTO nx_robot_pool_period(kind,end_day,start_day,sale_usdt,payout_usdt,settled_on,settled_at)
+                VALUES (?,?,?,?,?,?,?)
+                """, kind, end, start, sales, payout, VietnamBusinessPeriod.dateAt(clock.instant()),
+                "BINARY".equals(kind) ? LocalDateTime.now(clock) : null);
     }
 
     private void insertAward(String kind, LocalDate end, long userId, BigDecimal basis, BigDecimal raw, BigDecimal amount,

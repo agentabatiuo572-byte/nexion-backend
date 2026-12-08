@@ -48,6 +48,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 @ConditionalOnProperty(prefix = "nexion.robot", name = "enabled", havingValue = "true")
@@ -84,6 +85,9 @@ public class RobotAccountService {
     private final AppUserAvatarImageService avatarImages;
     private final ObjectStorageService objectStorage;
     private final AdminIdempotencyService commands;
+    private final TransactionTemplate transaction;
+    @org.springframework.beans.factory.annotation.Value("${nexion.robot.phase2-first-enabled:false}")
+    private boolean phase2FirstEnabled;
 
     public record CreateAccount(String nickname, String language, String loginPassword, String paymentPin,
                                 Long supportAgentId, Long sponsorUserId, List<String> tags,
@@ -172,7 +176,7 @@ public class RobotAccountService {
     }
 
     public Map<String, Object> appProfile(long userId) {
-        var profiles = db.query("SELECT nickname,language,avatar_url,avatar_changed_at FROM nx_robot_account WHERE id=? AND enabled=1",
+        var profiles = db.query("SELECT nickname,language,avatar_url,avatar_changed_at,nickname_changed_at FROM nx_robot_account WHERE id=? AND enabled=1",
                 (row, index) -> {
                     String key = row.getString("avatar_url");
                     Map<String, Object> profile = new LinkedHashMap<>();
@@ -181,7 +185,8 @@ public class RobotAccountService {
                     profile.put("avatarUrl", key == null ? "" : avatarImages.issueRobotUrl(userId, key));
                     profile.put("avatarRevision", key == null ? "" : AppUserAvatarImageService.revision(key));
                     profile.put("profileChangeIntervalDays", AppUserProfileService.CHANGE_INTERVAL.toDays());
-                    profile.put("nicknameChangeAvailableAt", null);
+                    profile.put("nicknameChangeAvailableAt", phase2FirstEnabled ? AppUserProfileService.nextChangeAt(
+                            row.getObject("nickname_changed_at", LocalDateTime.class)) : null);
                     profile.put("avatarChangeAvailableAt", AppUserProfileService.nextChangeAt(
                             row.getObject("avatar_changed_at", LocalDateTime.class)));
                     return profile;
@@ -208,18 +213,82 @@ public class RobotAccountService {
         }
         String expected = request.expectedNickname().trim();
         String nickname = request.nickname().trim();
-        return commands.execute("APP:PROFILE:NICKNAME:ROBOT:" + userId, key, RobotAppOtpService.digest(expected + "|" + nickname),
-                Map.class, () -> {
-                    lockActiveAccount(userId);
-                    String current = db.queryForObject("SELECT nickname FROM nx_robot_account WHERE id=?",
-                            String.class, userId);
-                    if (nickname.equals(current)) return Map.of("nickname", current, "status", "UNCHANGED");
-                    if (!expected.equals(current)) throw new BizException(409, "USER_PROFILE_VERSION_CONFLICT");
-                    if (nicknameTaken(userId, nickname)) throw new BizException(409, "USER_NICKNAME_TAKEN");
-                    db.update("UPDATE nx_robot_account SET nickname=? WHERE id=?", nickname, userId);
-                    return Map.of("nickname", nickname, "status", "UPDATED");
-                });
+        String legacyScope = "APP:PROFILE:NICKNAME:ROBOT:" + userId;
+        String hash = RobotAppOtpService.digest(expected + "|" + nickname);
+        if (!phase2FirstEnabled) {
+            return commands.execute(legacyScope, key, hash, Map.class, () -> {
+                lockActiveAccount(userId);
+                return changeNickname(userId, expected, nickname, key);
+            });
+        }
+        if (key == null || key.isBlank()) throw new BizException(400, "IDEMPOTENCY_KEY_REQUIRED");
+        String commandKey = key.trim();
+        if (commandKey.length() > 128) throw new BizException(400, "IDEMPOTENCY_KEY_INVALID");
+        var receipt = transaction.execute(status -> {
+            lockActiveAccount(userId);
+            var previous = db.query("""
+                    SELECT LOWER(HEX(request_hash)),result_json,error_json FROM nx_robot_app_command
+                    WHERE user_id=? AND scope='PROFILE_NICKNAME' AND command_key=?
+                    """, (row, index) -> new NicknameReceipt(row.getString(1), row.getString(2), row.getString(3)),
+                    userId, commandKey).stream().findFirst().orElse(null);
+            if (previous != null) {
+                if (!hash.equals(previous.hash())) throw new BizException(409, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
+                return previous;
+            }
+            var legacy = commands.recoveryResult(legacyScope, commandKey, hash, Map.class);
+            switch (legacy.status()) {
+                case SUCCEEDED -> { return new NicknameReceipt(hash, encode(legacy.response()), null); }
+                case NOT_FOUND -> { }
+                case MISMATCH -> throw new BizException(409, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
+                case PROCESSING -> throw new BizException(409, "IDEMPOTENCY_REQUEST_IN_PROGRESS");
+                default -> throw new BizException(409, "IDEMPOTENCY_RESULT_UNKNOWN");
+            }
+            String result = null;
+            String error = null;
+            try {
+                result = encode(changeNickname(userId, expected, nickname, commandKey));
+            } catch (BizException businessError) {
+                error = encode(new NicknameRejection(businessError.getCode(), businessError.getMessage()));
+            }
+            db.update("""
+                    INSERT INTO nx_robot_app_command(user_id,scope,command_key,request_hash,result_status,result_json,error_json)
+                    VALUES (?,'PROFILE_NICKNAME',?,UNHEX(?),?,?,?)
+                    """, userId, commandKey, hash, error == null ? "SUCCEEDED" : "REJECTED", result, error);
+            return new NicknameReceipt(hash, result, error);
+        });
+        if (receipt.error() != null) {
+            var rejection = decode(receipt.error(), NicknameRejection.class);
+            throw new BizException(rejection.code(), rejection.message());
+        }
+        return decode(receipt.result(), Map.class);
     }
+
+    private Map<String, Object> changeNickname(long userId, String expected, String nickname, String key) {
+        var account = db.queryForObject("SELECT nickname,nickname_changed_at FROM nx_robot_account WHERE id=?",
+                (row, index) -> new NicknameState(row.getString(1), row.getObject(2, LocalDateTime.class)), userId);
+        String current = account.nickname();
+        if (nickname.equals(current)) return Map.of("nickname", current, "status", "UNCHANGED");
+        if (!expected.equals(current)) throw new BizException(409, "USER_PROFILE_VERSION_CONFLICT");
+        if (phase2FirstEnabled && AppUserProfileService.nextChangeAt(account.changedAt()) != null) {
+            throw new BizException(409, "USER_NICKNAME_CHANGE_TOO_SOON");
+        }
+        if (nicknameTaken(userId, nickname)) throw new BizException(409, "USER_NICKNAME_TAKEN");
+        if (phase2FirstEnabled) {
+            var now = LocalDateTime.now(clock);
+            db.update("UPDATE nx_robot_account SET nickname=?,nickname_changed_at=? WHERE id=?", nickname, now, userId);
+            db.update("""
+                    INSERT INTO nx_robot_operation(user_id,actor,action,before_value,after_value,command_key,created_at)
+                    VALUES (?,?,'PROFILE_SAVED',JSON_OBJECT('nickname',?),JSON_OBJECT('nickname',?),?,?)
+                    """, userId, "user:" + userId, current, nickname, key, now);
+        } else {
+            db.update("UPDATE nx_robot_account SET nickname=? WHERE id=?", nickname, userId);
+        }
+        return Map.of("nickname", nickname, "status", "UPDATED");
+    }
+
+    private record NicknameState(String nickname, LocalDateTime changedAt) {}
+    private record NicknameReceipt(String hash, String result, String error) {}
+    private record NicknameRejection(int code, String message) {}
 
     public BigDecimal appWalletBalanceUsdt(long userId) {
         return db.queryForObject("SELECT usdt FROM nx_robot_wallet WHERE user_id=?", BigDecimal.class, userId);

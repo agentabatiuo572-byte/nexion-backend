@@ -34,7 +34,8 @@ public class AppRiskDisclosureController {
     public ApiResult<AppRiskDisclosureView> current(Authentication authentication, @RequestParam(required = false) String locale) {
         if (RobotAppSessionService.isRobot(authentication)) {
             if (robotReads == null) return ApiResult.fail(403, "ROBOT_OPERATION_FORBIDDEN");
-            return robotReads.current(locale);
+            return robotReads.current(Long.parseLong(authentication.getName()),
+                    RobotAppSessionService.sessionId(authentication), locale);
         }
         return locale == null ? current(authentication) : service.current(authenticatedUserId(authentication), locale);
     }
@@ -52,6 +53,10 @@ public class AppRiskDisclosureController {
     @PostMapping("/acknowledgment")
     public ApiResult<AppRiskDisclosureView> acknowledge(
             @RequestBody AppRiskDisclosureAckRequest request, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return robotReads.acknowledge(Long.parseLong(authentication.getName()),
+                    RobotAppSessionService.sessionId(authentication), request);
+        }
         return service.acknowledge(authenticatedUserId(authentication), request);
     }
 
@@ -60,6 +65,10 @@ public class AppRiskDisclosureController {
             @PathVariable String actionKey,
             @RequestBody(required = false) AppRiskDisclosureGateCheckRequest request,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return robotReads.checkGate(Long.parseLong(authentication.getName()), actionKey,
+                    request == null ? null : request.operationId());
+        }
         return service.checkGate(authenticatedUserId(authentication), actionKey,
                 request == null ? null : request.operationId());
     }

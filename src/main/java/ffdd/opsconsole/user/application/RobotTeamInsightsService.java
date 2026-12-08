@@ -81,13 +81,11 @@ public class RobotTeamInsightsService {
     private static final String POOLS = """
             SELECT CONCAT('RPOOL-',a.read_id),LOWER(a.kind),
                    CASE WHEN a.credited THEN 'unlocked' WHEN %s THEN 'rejected' ELSE 'cooling' END,NULL,NULL,'System',
-                   CAST(a.end_day AS CHAR),NULL,NULL,p.settled_on,IF(a.kind='BINARY',w.created_at,a.unlock_at),
+                   CAST(a.end_day AS CHAR),NULL,NULL,p.settled_on,IF(a.kind='BINARY',p.settled_at,a.unlock_at),
                    IF(a.kind='LEADERSHIP',a.unlock_at,NULL),a.unlock_at,a.payout_usdt,0,
                    NULL,NULL,NULL,NULL,NULL,NULL,NULL,0,0
             FROM requested r JOIN nx_robot_pool_award a ON a.user_id=r.user_id
             JOIN nx_robot_pool_period p ON p.kind=a.kind AND p.end_day=a.end_day
-            LEFT JOIN nx_robot_wallet_entry w ON a.kind='BINARY' AND w.user_id=a.user_id AND w.category='binary'
-                AND w.bill_no=CONCAT('R-F3:',a.end_day,':',a.user_id,':USDT')
             WHERE a.payout_usdt>0
             """.formatted(RobotAccountService.forfeitedRewardSql("a.user_id", "a.unlock_at"));
     private static final String SALARIES = """
@@ -118,9 +116,8 @@ public class RobotTeamInsightsService {
             FROM events e WHERE ((e.kind<>'binary' AND e.snapshot_at<=?)
                 OR ((e.kind='binary' OR e.snapshot_at IS NULL) AND e.event_day<=?))
             """;
-    // Temporary F3 membership rule until nx_robot_pool_period has a settled_at column.
     private static final String COMMISSION_MEMBERS = AS_OF + """
-             AND (e.kind<>'binary' OR e.event_day<? OR e.snapshot_at<=?)
+             AND (e.kind<>'binary' OR e.snapshot_at<=? OR (e.snapshot_at IS NULL AND e.event_day<?))
             """;
     private static final String WITHIN_PERIOD = """
              AND (? IS NULL OR e.event_day BETWEEN ? AND ?)
@@ -140,9 +137,9 @@ public class RobotTeamInsightsService {
         String events = events(ALL_REWARDS);
         requireSnapshotTime(events, userId, time, null, false);
         long totalRows = db.queryForObject(events + "SELECT COUNT(*) " + COMMISSION_MEMBERS, Long.class,
-                userId, time.boundary(), time.day(), time.day(), time.boundary());
+                userId, time.boundary(), time.day(), time.boundary(), time.day());
         List<Map<String, Object>> rows = db.query(events + "SELECT e.* " + COMMISSION_MEMBERS + PAGE,
-                (rs, i) -> reward(rs).view(), userId, time.boundary(), time.day(), time.day(), time.boundary(),
+                (rs, i) -> reward(rs).view(), userId, time.boundary(), time.day(), time.boundary(), time.day(),
                 size, offset(page, size));
         var kinds = new LinkedHashMap<String, Map<String, Object>>();
         KINDS.forEach(kind -> kinds.put(kind, Map.of("usdt", ZERO, "nex", ZERO, "count", 0L)));

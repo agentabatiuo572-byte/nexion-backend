@@ -81,7 +81,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         writeRobotDenied(response, 401, "USER_AUTH_REQUIRED");
                         return;
                     }
-                    if (!RobotAppSessionService.allowsRequest(request.getMethod(), path.substring(context.length()))) {
+                    String route = path.substring(context.length());
+                    boolean phase2Allowed = environment.getProperty("nexion.robot.phase2-first-enabled", Boolean.class, false)
+                            && RobotAppSessionService.allowsPhase2FirstRequest(request.getMethod(), route);
+                    if (!RobotAppSessionService.allowsRequest(request.getMethod(), route) && !phase2Allowed) {
                         writeRobotDenied(response, 403, "ROBOT_OPERATION_FORBIDDEN");
                         return;
                     }
@@ -238,14 +241,19 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
      * revokes anything, or sets the SecurityContext. Anonymous, admin, impersonation, stale or
      * malformed credentials return null; no header/body identity is consulted.
      */
-    public String readOnlyUserNo(HttpServletRequest request) {
+    public record EdgeSubject(boolean robot, String userNo) {}
+
+    public EdgeSubject readOnlyEdgeSubject(HttpServletRequest request) {
         String token = resolveToken(request);
         if (token == null) return null;
         try {
             Claims claims = tokenProvider.parse(token);
+            if (RobotAppSessionService.SUBJECT.equals(claims.get("subjectType"))) {
+                return activeRobot(claims) ? new EdgeSubject(true, null) : null;
+            }
             if (!"USER".equals(String.valueOf(claims.getOrDefault("subjectType", "USER")))) return null;
             if (!isSessionActive(claims, false)) return null;
-            return userMapper.activeUserNo(Long.valueOf(claims.getSubject()));
+            return new EdgeSubject(false, userMapper.activeUserNo(Long.valueOf(claims.getSubject())));
         } catch (RuntimeException ignored) {
             return null;
         }

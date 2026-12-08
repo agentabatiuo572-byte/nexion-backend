@@ -4,6 +4,7 @@ import ffdd.opsconsole.auth.application.RobotAppSessionService;
 
 import ffdd.opsconsole.commerce.application.AppStoreProductNotificationService;
 import ffdd.opsconsole.shared.api.ApiResult;
+import ffdd.opsconsole.user.application.RobotProductSubscriptionService;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
@@ -20,9 +21,14 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class AppStoreProductNotificationController {
     private final AppStoreProductNotificationService service;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotProductSubscriptionService robotSubscriptions;
 
     @GetMapping
     public ApiResult<AppStoreProductNotificationService.NotificationListView> list(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotSubscriptions != null) {
+            return robotSubscriptions.list(Long.parseLong(authentication.getName()));
+        }
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED") : service.list(userId);
     }
@@ -30,7 +36,10 @@ public class AppStoreProductNotificationController {
     @GetMapping("/{productNo}")
     public ApiResult<AppStoreProductNotificationService.NotificationView> status(
             @PathVariable String productNo, Authentication authentication) {
-        if (RobotAppSessionService.isRobot(authentication)) return service.unsubscribedStatus(productNo);
+        if (RobotAppSessionService.isRobot(authentication)) {
+            return robotSubscriptions == null ? service.unsubscribedStatus(productNo)
+                    : robotSubscriptions.status(Long.parseLong(authentication.getName()), productNo);
+        }
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED") : service.status(userId, productNo);
     }
@@ -38,6 +47,9 @@ public class AppStoreProductNotificationController {
     @PostMapping("/{productNo}")
     public ApiResult<AppStoreProductNotificationService.NotificationView> subscribe(
             @PathVariable String productNo, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotSubscriptions != null) {
+            return robotSubscriptions.subscribe(Long.parseLong(authentication.getName()), productNo);
+        }
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED") : service.subscribe(userId, productNo);
     }
@@ -45,14 +57,16 @@ public class AppStoreProductNotificationController {
     @PostMapping
     public ApiResult<AppStoreProductNotificationService.NotificationView> subscribeBody(
             @RequestBody(required = false) ProductNotificationRequest request, Authentication authentication) {
-        Long userId = userId(authentication);
         String productNo = request == null ? null : request.value();
-        return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED") : service.subscribe(userId, productNo);
+        return subscribe(productNo, authentication);
     }
 
     @DeleteMapping("/{productNo}")
     public ApiResult<AppStoreProductNotificationService.NotificationView> unsubscribe(
             @PathVariable String productNo, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotSubscriptions != null) {
+            return robotSubscriptions.unsubscribe(Long.parseLong(authentication.getName()), productNo);
+        }
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED") : service.unsubscribe(userId, productNo);
     }

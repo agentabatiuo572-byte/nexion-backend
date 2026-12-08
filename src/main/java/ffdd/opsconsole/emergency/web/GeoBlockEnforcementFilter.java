@@ -181,7 +181,12 @@ public class GeoBlockEnforcementFilter extends OncePerRequestFilter {
             filterChain.doFilter(request, response);
             return;
         }
-        String userNo = trustedUserNo(request);
+        var subject = trustedSubject(request);
+        if (subject != null && subject.robot()) {
+            reject(response, 403, decision.code());
+            return;
+        }
+        String userNo = subject == null ? null : subject.userNo();
         if (userNo == null) {
             repository.recordGeoBlockEvent(
                     countryCode,
@@ -199,10 +204,10 @@ public class GeoBlockEnforcementFilter extends OncePerRequestFilter {
         reject(response, 403, decision.code());
     }
 
-    private String trustedUserNo(HttpServletRequest request) {
+    private JwtAuthenticationFilter.EdgeSubject trustedSubject(HttpServletRequest request) {
         if (trustedIdentity == null) return null;
         try {
-            return trustedIdentity.readOnlyUserNo(request);
+            return trustedIdentity.readOnlyEdgeSubject(request);
         } catch (RuntimeException ignored) {
             // A denied request must keep its same 403 even if identity resolution fails.
             return null;

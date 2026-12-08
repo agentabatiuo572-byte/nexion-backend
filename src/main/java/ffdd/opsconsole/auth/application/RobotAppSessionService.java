@@ -124,6 +124,20 @@ public class RobotAppSessionService {
         return id;
     }
 
+    public static boolean allowsPhase2FirstRequest(String method, String path) {
+        if ("POST".equals(method)) {
+            return path.equals("/api/legal/risk-disclosure/acknowledgment")
+                    || path.matches("/api/legal/risk-disclosure/gates/[^/]+/check")
+                    || path.equals("/api/legal/terms/acknowledgment")
+                    || path.matches("/api/store/notifications(?:/[^/]+)?");
+        }
+        if ("GET".equals(method)) {
+            return path.equals("/api/legal/risk-disclosure/current")
+                    || path.matches("/api/store/notifications(?:/[^/]+)?");
+        }
+        return "DELETE".equals(method) && path.matches("/api/store/notifications/[^/]+");
+    }
+
     public static boolean allowsRequest(String method, String path) {
         return ("GET".equals(method) && List.of("/api/app/security", "/api/app/profile", "/api/deposits", "/api/deposits/policy",
                 "/api/app/payments/config", "/api/app/deposits/vietqr/intents",
