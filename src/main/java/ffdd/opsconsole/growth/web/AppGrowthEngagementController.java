@@ -7,6 +7,7 @@ import ffdd.opsconsole.growth.application.AppGrowthEngagementService;
 import ffdd.opsconsole.growth.application.AppGrowthWheelService;
 import ffdd.opsconsole.growth.application.AppReferralRewardService;
 import ffdd.opsconsole.growth.application.RobotPointsService;
+import ffdd.opsconsole.growth.application.RobotQuestService;
 import ffdd.opsconsole.growth.application.RobotShareService;
 import ffdd.opsconsole.growth.domain.AppReferralRewardView;
 import ffdd.opsconsole.growth.domain.WelcomeGiftStatus;
@@ -32,6 +33,8 @@ public class AppGrowthEngagementController {
     private RobotShareService robotShares;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private RobotPointsService robotPoints;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotQuestService robotQuests;
 
     @GetMapping("/api/app/referral-rewards")
     public ApiResult<AppReferralRewardView> referralRewards(
@@ -51,6 +54,9 @@ public class AppGrowthEngagementController {
     @GetMapping("/api/quests/state")
     public ApiResult<Map<String, Object>> questState(
             @RequestParam(required = false) String locale, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotQuests != null) {
+            return robotQuests.state(Long.parseLong(authentication.getName()), locale);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.questState(userId, locale);
     }
@@ -100,6 +106,10 @@ public class AppGrowthEngagementController {
             @RequestBody QuestClaimRequest request,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotQuests != null) {
+            return robotQuests.claim(Long.parseLong(authentication.getName()), questCode,
+                    request == null ? null : request.instanceKey(), idempotencyKey);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.claimQuest(
                 userId, questCode, request == null ? null : request.instanceKey(), idempotencyKey);

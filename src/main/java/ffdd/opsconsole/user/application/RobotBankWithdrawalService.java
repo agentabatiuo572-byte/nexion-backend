@@ -32,6 +32,8 @@ import static ffdd.opsconsole.finance.application.BankWithdrawalService.map;
 @ConditionalOnProperty(prefix = "nexion.robot", name = "enabled", havingValue = "true")
 @RequiredArgsConstructor
 public class RobotBankWithdrawalService {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ffdd.opsconsole.growth.application.RobotQuestService robotQuests;
     private final JdbcTemplate db;
     private final Clock clock;
     private final RobotAccountService accounts;
@@ -139,6 +141,8 @@ public class RobotBankWithdrawalService {
             db.update("UPDATE nx_robot_otp_challenge SET consumed=1 WHERE challenge_no=? AND user_id=?", challenge, userId);
         }
         payouts.bindBank(userId, request.holder(), request.account());
+        if (robotQuests != null) robotQuests.dayOneFact(userId,
+                ffdd.opsconsole.growth.application.H3DayOneBusinessFactContract.CARD_BOUND.eventType(), "bank-card");
         return ApiResult.ok(Map.of("beneficiary", beneficiary(userId, recipient(userId))));
     }
 

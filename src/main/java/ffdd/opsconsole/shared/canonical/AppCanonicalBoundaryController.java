@@ -42,6 +42,8 @@ public class AppCanonicalBoundaryController {
     private final FundsSandboxProfileGuard profileGuard;
     private RobotOrderService robotOrders;
     private RobotDeviceService robotDevices;
+    @Autowired(required = false)
+    private ffdd.opsconsole.growth.application.RobotQuestService robotQuests;
 
     @Autowired(required = false)
     void setRobotTrials(RobotTrialService robotTrials) {
@@ -71,6 +73,9 @@ public class AppCanonicalBoundaryController {
     @PostMapping("/api/store/products/{productNo}/detail-observation")
     public ApiResult<Map<String, Object>> observeStorefrontProductDetail(
             @PathVariable String productNo, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotQuests != null) {
+            return robotQuests.observeStoreDetail(Long.parseLong(authentication.getName()), productNo);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden()
                 : h3WeeklyParticipationObservationService.observeStorefrontProductDetail(userId, productNo);

@@ -365,7 +365,7 @@ public class AppGrowthEngagementService {
         };
     }
 
-    private Map<String, Object> projectPromoBanner(Map<String, Object> promo) {
+    Map<String, Object> projectPromoBanner(Map<String, Object> promo) {
         if (promo == null || promo.isEmpty()) return Map.of();
         Map<String, Object> projected = new LinkedHashMap<>(promo);
         String productType = promo.get("productType") == null ? "" : String.valueOf(promo.get("productType"));

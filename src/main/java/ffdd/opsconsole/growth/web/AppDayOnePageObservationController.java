@@ -1,6 +1,8 @@
 package ffdd.opsconsole.growth.web;
 
 import ffdd.opsconsole.growth.application.H3DayOnePageObservationService;
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
+import ffdd.opsconsole.growth.application.RobotQuestService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
@@ -15,6 +17,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class AppDayOnePageObservationController {
     private final H3DayOnePageObservationService service;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotQuestService robotQuests;
 
     @PostMapping("/api/growth/day-one/page-observations/{surface}")
     public ApiResult<Map<String, Object>> observe(@PathVariable String surface,
@@ -22,6 +26,9 @@ public class AppDayOnePageObservationController {
         Long userId = userId(authentication);
         // Older App and Lite builds report the original S1 detail without a request body.
         String productNo = observation == null ? "stellarbox-s1" : observation.productNo();
+        if (RobotAppSessionService.isRobot(authentication) && robotQuests != null) {
+            return robotQuests.observeDayOne(Long.parseLong(authentication.getName()), surface, productNo);
+        }
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED") : service.observe(userId, surface, productNo);
     }
 

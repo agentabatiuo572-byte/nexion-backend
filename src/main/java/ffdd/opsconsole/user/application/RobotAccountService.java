@@ -88,6 +88,10 @@ public class RobotAccountService {
     private final TransactionTemplate transaction;
     @org.springframework.beans.factory.annotation.Value("${nexion.robot.phase2-first-enabled:false}")
     private boolean phase2FirstEnabled;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ffdd.opsconsole.growth.application.RobotQuestSnapshots questSnapshots;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<ffdd.opsconsole.growth.application.RobotQuestService> questService;
 
     public record CreateAccount(String nickname, String language, String loginPassword, String paymentPin,
                                 Long supportAgentId, Long sponsorUserId, List<String> tags,
@@ -280,6 +284,7 @@ public class RobotAccountService {
                     INSERT INTO nx_robot_operation(user_id,actor,action,before_value,after_value,command_key,created_at)
                     VALUES (?,?,'PROFILE_SAVED',JSON_OBJECT('nickname',?),JSON_OBJECT('nickname',?),?,?)
                     """, userId, "user:" + userId, current, nickname, key, now);
+            recordProfileTask(userId);
         } else {
             db.update("UPDATE nx_robot_account SET nickname=? WHERE id=?", nickname, userId);
         }
@@ -360,6 +365,11 @@ public class RobotAccountService {
         return secrets.decrypt(sealed.substring(separator + 1), "robot-otp:" + sealed.substring(0, separator));
     }
 
+    private void recordProfileTask(long userId) {
+        if (questService != null) questService.ifAvailable(service -> service.dayOneFact(userId,
+                ffdd.opsconsole.growth.application.H3DayOneBusinessFactContract.PROFILE_SAVED.eventType(), "profile"));
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     public Map<String, Object> create(CreateAccount request, String key) {
         String nickname = required(request.nickname(), 64);
@@ -404,6 +414,7 @@ public class RobotAccountService {
             throw new IllegalStateException("Robot number overlaps a real account");
         }
         db.update("INSERT INTO nx_robot_wallet(user_id) VALUES (?)", userId);
+        if (questSnapshots != null) questSnapshots.captureRegistration(userId, request.sponsorUserId(), LocalDateTime.now(clock));
         db.update("INSERT INTO nx_robot_status_history(user_id,enabled,changed_at) VALUES (?,1,?)", userId,
                 Timestamp.valueOf(at));
         record(userId, "CREATE", null, Map.of("nickname", nickname, "language", language), note, key);
@@ -798,7 +809,7 @@ public class RobotAccountService {
         };
         if (category != null) {
             if (!"REWARD".equals(category)) throw new BizException(400, "WALLET_BILLS_FILTER_INVALID");
-            filter += " AND category IN ('earnings','commission','promotion','binary','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE')";
+            filter += " AND category IN ('earnings','commission','promotion','binary','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE','QUEST_REWARD')";
         }
         long total = db.queryForObject("SELECT COUNT(*) FROM nx_robot_wallet_entry" + filter, Long.class, values.toArray());
         if (cursor != null && !"start".equals(cursor)) {
@@ -832,10 +843,10 @@ public class RobotAccountService {
         var month = YearMonth.from(today);
         var summary = db.queryForMap("""
                 SELECT COALESCE(SUM(CASE WHEN category IN ('earnings','commission','binary','DAILY_MILESTONE') AND asset='USDT' THEN amount END),0) usd,
-                    COALESCE(SUM(CASE WHEN category IN ('earnings','commission','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE') AND asset='UVT' THEN amount END),0) uvt,
+                    COALESCE(SUM(CASE WHEN category IN ('earnings','commission','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE','QUEST_REWARD') AND asset='UVT' THEN amount END),0) uvt,
                     COALESCE(SUM(CASE WHEN (? OR category IN ('earnings','commission')) AND asset='UVT'
                         AND created_at>=? AND created_at<? THEN amount END),0) today_uvt,
-                    MAX(CASE WHEN category IN ('earnings','commission','binary','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE') THEN created_at END) latest,
+                    MAX(CASE WHEN category IN ('earnings','commission','binary','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE','QUEST_REWARD') THEN created_at END) latest,
                     COUNT(CASE WHEN created_at>=? AND created_at<? THEN 1 END) month_total
                 FROM nx_robot_wallet_entry WHERE user_id=?
                 """, phase2FirstEnabled, calendar.storageStart(today), calendar.storageStart(today.plusDays(1)),
@@ -873,7 +884,7 @@ public class RobotAccountService {
             case "purchase" -> "PRODUCT_PURCHASE";
             case "refund" -> "BALANCE_REFUND";
             case "clawback" -> "COMMISSION_CLAWBACK";
-            case "EXCHANGE_SWAP", "DAILY_CHECK_IN", "DAILY_MILESTONE", "EARNING_MILESTONE" -> rs.getString("category");
+            case "EXCHANGE_SWAP", "DAILY_CHECK_IN", "DAILY_MILESTONE", "EARNING_MILESTONE", "QUEST_REWARD" -> rs.getString("category");
             default -> "ADMIN_BALANCE_ADJUSTMENT";
         };
         String category = switch (rs.getString("category")) {
@@ -886,7 +897,7 @@ public class RobotAccountService {
             case "clawback" -> "clawback";
             case "EXCHANGE_SWAP" -> "swap";
             case "DAILY_CHECK_IN" -> "bonus";
-            case "DAILY_MILESTONE", "EARNING_MILESTONE" -> "achievement";
+            case "DAILY_MILESTONE", "EARNING_MILESTONE", "QUEST_REWARD" -> "achievement";
             default -> "other";
         };
         return Map.of("id", rs.getString("id"), "bizNo", rs.getString("bill_no"), "bizType", type,

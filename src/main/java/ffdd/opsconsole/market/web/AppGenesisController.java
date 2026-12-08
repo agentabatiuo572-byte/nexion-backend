@@ -24,6 +24,8 @@ public class AppGenesisController {
     private final AppGenesisService service;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ffdd.opsconsole.user.application.RobotAccountService robots;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ffdd.opsconsole.growth.application.RobotQuestService robotQuests;
     private final H3WeeklyParticipationObservationService h3WeeklyParticipationObservationService;
 
     @GetMapping("/api/genesis/state")
@@ -50,6 +52,9 @@ public class AppGenesisController {
 
     @PostMapping("/api/genesis/secondary-market/observation")
     public ApiResult<Map<String, Object>> observeSecondaryMarket(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotQuests != null) {
+            return robotQuests.observeGenesis(Long.parseLong(authentication.getName()));
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden()
                 : h3WeeklyParticipationObservationService.observeGenesisSecondaryMarket(userId);
