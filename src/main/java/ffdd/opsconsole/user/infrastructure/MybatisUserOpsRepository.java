@@ -19,6 +19,7 @@ import ffdd.opsconsole.user.domain.UserTeamMemberView;
 import ffdd.opsconsole.user.dto.UserAssetAdjustmentQueryRequest;
 import ffdd.opsconsole.user.dto.UserQueryRequest;
 import ffdd.opsconsole.user.mapper.UserOpsMapper;
+import ffdd.opsconsole.shared.security.ClientIpMask;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
@@ -259,7 +260,9 @@ public class MybatisUserOpsRepository implements UserOpsRepository {
 
     @Override
     public List<UserSessionView> sessions(Long userId, int limit, int idleDays) {
-        return mapper.sessions(userId, limit, Math.max(1, Math.min(idleDays, 90)));
+        return mapper.sessions(userId, limit, Math.max(1, Math.min(idleDays, 90))).stream()
+                .map(MybatisUserOpsRepository::sessionView)
+                .toList();
     }
 
     @Override
@@ -320,7 +323,9 @@ public class MybatisUserOpsRepository implements UserOpsRepository {
         List<UserSessionView> records = total == 0
                 ? List.of()
                 : mapper.pageSessions(userId, (normalizedPageNum - 1) * normalizedPageSize, normalizedPageSize,
-                        Math.max(1, Math.min(idleDays, 90)));
+                        Math.max(1, Math.min(idleDays, 90))).stream()
+                        .map(MybatisUserOpsRepository::sessionView)
+                        .toList();
         return new PageResult<>(total, normalizedPageNum, normalizedPageSize, records);
     }
 
@@ -460,7 +465,12 @@ public class MybatisUserOpsRepository implements UserOpsRepository {
 
     @Override
     public Optional<UserSessionView> findSession(String refreshTokenId) {
-        return Optional.ofNullable(mapper.findSession(refreshTokenId));
+        return Optional.ofNullable(mapper.findSession(refreshTokenId)).map(MybatisUserOpsRepository::sessionView);
+    }
+
+    private static UserSessionView sessionView(UserOpsMapper.SessionRow row) {
+        return new UserSessionView(row.userId(), row.refreshTokenId(), row.deviceName(), ClientIpMask.mask(row.clientIp()),
+                row.status(), row.issuedAt(), row.lastActiveAt(), row.expiresAt(), row.revokedAt());
     }
 
     @Override

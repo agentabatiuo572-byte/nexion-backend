@@ -18,6 +18,7 @@ import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
 import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.shared.security.ClientIpMask;
 import ffdd.opsconsole.shared.security.SupportedUserPhonePolicy;
 import ffdd.opsconsole.shared.security.UserSessionRevocationService;
 import ffdd.opsconsole.shared.security.UserAuthEnvironment;
@@ -456,19 +457,9 @@ public class AppUserSecurityService {
         return new AppSecurityStateResponse.Session(
                 row.getRefreshTokenId(),
                 StringUtils.hasText(row.getDeviceName()) ? row.getDeviceName().trim() : "UVEL App / H5",
-                maskIp(row.getClientIp()),
+                java.util.Objects.toString(ClientIpMask.mask(row.getClientIp()), ""),
                 lastActiveAt,
                 current);
-    }
-
-    private String maskIp(String value) {
-        if (!StringUtils.hasText(value)) return "";
-        String ip = value.trim();
-        int lastDot = ip.lastIndexOf('.');
-        if (lastDot > 0) return ip.substring(0, lastDot) + ".*";
-        String[] parts = ip.split(":");
-        if (parts.length > 2) return String.join(":", java.util.Arrays.copyOf(parts, Math.min(4, parts.length))) + ":*";
-        return "";
     }
 
     private String maskPhone(String value) {

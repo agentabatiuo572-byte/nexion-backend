@@ -11,7 +11,6 @@ import ffdd.opsconsole.user.domain.UserNotificationView;
 import ffdd.opsconsole.user.domain.UserReadonlyDeviceView;
 import ffdd.opsconsole.user.domain.UserSecurityStatusView;
 import ffdd.opsconsole.user.domain.UserSecurityUserRow;
-import ffdd.opsconsole.user.domain.UserSessionView;
 import ffdd.opsconsole.user.domain.UserTeamMemberView;
 import ffdd.opsconsole.user.dto.UserQueryRequest;
 import ffdd.opsconsole.user.infrastructure.UserEntity;
@@ -792,16 +791,16 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
             """)
     long countActiveSessionsByUser(@Param("userId") Long userId, @Param("idleDays") int idleDays);
 
+    record SessionRow(
+            Long userId, String refreshTokenId, String deviceName, String clientIp, String status,
+            LocalDateTime issuedAt, LocalDateTime lastActiveAt, LocalDateTime expiresAt, LocalDateTime revokedAt) {}
+
     @Select("""
             <script>
             SELECT user_id AS userId,
                    refresh_token_id AS refreshTokenId,
                    device_name AS deviceName,
-                   CASE
-                     WHEN client_ip IS NULL OR client_ip = '' THEN client_ip
-                     WHEN LOCATE('.', REVERSE(client_ip)) > 0 THEN CONCAT(SUBSTRING(client_ip, 1, LENGTH(client_ip) - LOCATE('.', REVERSE(client_ip))), '.*')
-                     ELSE client_ip
-                   END AS clientIpMasked,
+                   client_ip AS clientIp,
                    CASE
                      WHEN revoked_at IS NOT NULL THEN 'REVOKED'
                      WHEN expires_at &lt;= NOW() THEN 'EXPIRED'
@@ -818,7 +817,7 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
              ORDER BY created_at DESC, id DESC LIMIT #{limit}
             </script>
             """)
-    List<UserSessionView> sessions(
+    List<SessionRow> sessions(
             @Param("userId") Long userId,
             @Param("limit") int limit,
             @Param("idleDays") int idleDays);
@@ -828,11 +827,7 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
             SELECT user_id AS userId,
                    refresh_token_id AS refreshTokenId,
                    device_name AS deviceName,
-                   CASE
-                     WHEN client_ip IS NULL OR client_ip = '' THEN client_ip
-                     WHEN LOCATE('.', REVERSE(client_ip)) > 0 THEN CONCAT(SUBSTRING(client_ip, 1, LENGTH(client_ip) - LOCATE('.', REVERSE(client_ip))), '.*')
-                     ELSE client_ip
-                   END AS clientIpMasked,
+                   client_ip AS clientIp,
                    CASE
                      WHEN revoked_at IS NOT NULL THEN 'REVOKED'
                      WHEN expires_at &lt;= NOW() THEN 'EXPIRED'
@@ -849,7 +844,7 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
              ORDER BY created_at DESC, id DESC LIMIT #{offset}, #{pageSize}
             </script>
             """)
-    List<UserSessionView> pageSessions(
+    List<SessionRow> pageSessions(
             @Param("userId") Long userId,
             @Param("offset") int offset,
             @Param("pageSize") int pageSize,
@@ -1311,11 +1306,7 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
             SELECT user_id AS userId,
                    refresh_token_id AS refreshTokenId,
                    device_name AS deviceName,
-                   CASE
-                     WHEN client_ip IS NULL OR client_ip = '' THEN client_ip
-                     WHEN LOCATE('.', REVERSE(client_ip)) > 0 THEN CONCAT(SUBSTRING(client_ip, 1, LENGTH(client_ip) - LOCATE('.', REVERSE(client_ip))), '.*')
-                     ELSE client_ip
-                   END AS clientIpMasked,
+                   client_ip AS clientIp,
                    CASE
                      WHEN revoked_at IS NOT NULL THEN 'REVOKED'
                     WHEN expires_at &lt;= NOW() THEN 'EXPIRED'
@@ -1330,7 +1321,7 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
             LIMIT 1
             </script>
             """)
-    UserSessionView findSession(@Param("refreshTokenId") String refreshTokenId);
+    SessionRow findSession(@Param("refreshTokenId") String refreshTokenId);
 
     @Update("""
             UPDATE nx_user_session

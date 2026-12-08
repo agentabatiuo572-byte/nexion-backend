@@ -78,6 +78,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import ffdd.opsconsole.shared.security.ClientIpMask;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -1874,6 +1875,7 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
     }
 
     @Transactional(rollbackFor = Exception.class)
+    @SuppressWarnings("unchecked")
     public ApiResult<UserSessionView> revokeSession(
             String refreshTokenId, String idempotencyKey, UserSessionRevokeRequest request) {
         if (!StringUtils.hasText(refreshTokenId)) {
@@ -1889,11 +1891,18 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
         String normalizedRefreshTokenId = refreshTokenId.trim();
         String subject = AdminActorResolver.subjectId();
         String identity = StringUtils.hasText(subject) ? subject : operator(request.operator());
-        return idempotentC2(
+        ApiResult<?> result = idempotentC2(
                 "C5_SESSION_REVOKE_ONE:" + normalizedRefreshTokenId,
                 idempotencyKey,
                 normalizedRefreshTokenId + "|" + identity + "|" + request.reason().trim(),
                 () -> doRevokeSession(normalizedRefreshTokenId, idempotencyKey.trim(), request));
+        // A historical receipt was serialized before the IP projection changed.
+        if (result.getData() instanceof Map<?, ?> data && data.get("clientIpMasked") instanceof String ip) {
+            Map<Object, Object> safe = new LinkedHashMap<>(data);
+            safe.put("clientIpMasked", ClientIpMask.maskReceipt(ip));
+            result = new ApiResult<>(result.getCode(), result.getMessage(), safe);
+        }
+        return (ApiResult<UserSessionView>) result;
     }
 
     private ApiResult<UserSessionView> doRevokeSession(
