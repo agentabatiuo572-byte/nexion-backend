@@ -37,6 +37,8 @@ public class RobotTeamReadService {
     private final Clock clock;
     private final RobotOrderService orders;
     private final RobotDeviceService devices;
+    @org.springframework.beans.factory.annotation.Value("${nexion.robot.phase2-first-enabled:false}")
+    private boolean phase2FirstEnabled;
     private final RobotRankService ranks;
     private final AppTeamQuotaService publishedQuota;
 
@@ -94,7 +96,7 @@ public class RobotTeamReadService {
         var earned = db.queryForObject("""
                 SELECT COALESCE(SUM(amount),0) FROM nx_robot_wallet_entry
                 WHERE user_id=? AND asset='USDT' AND amount>0
-                  AND category IN ('earnings','commission','trial','promotion','rank','binary','leadership')
+                  AND category IN ('earnings','commission','trial','promotion','rank','binary','leadership','DAILY_MILESTONE')
                 """, BigDecimal.class, userId);
         var now = clock.instant();
         var joined = account.joined().atZone(StorageTime.ZONE).toInstant();
@@ -104,8 +106,14 @@ public class RobotTeamReadService {
                 "joinedAt", joined.toString(), "activeDays", Math.max(0L, Duration.between(joined, now).toDays())));
         result.put("onlineDevices", online);
         result.put("earningsTotalUsdt", earned);
-        result.put("currentStreak", null);
-        result.put("longestStreak", null);
+        var proofDay = now.atZone(PROOF_ZONE).toLocalDate();
+        var streak = phase2FirstEnabled ? db.query("""
+                SELECT IF(effective_last_checkin_day BETWEEN ? AND ?,current_streak,0),longest_streak
+                FROM nx_robot_streak WHERE user_id=?
+                """, (rs, i) -> new ProofStreak(rs.getInt(1), rs.getInt(2)), proofDay.minusDays(1), proofDay, userId)
+                .stream().findFirst().orElse(null) : null;
+        result.put("currentStreak", streak == null ? null : streak.current());
+        result.put("longestStreak", streak == null ? null : streak.longest());
         result.put("topPercentile", null);
         result.put("provenance", Map.of("source", "server", "environment", "PRODUCTION", "runId", "",
                 "timeZone", PROOF_ZONE.getId(), "businessDateBoundary", "Vietnam business date at Asia/Ho_Chi_Minh (UTC+07:00)",
@@ -114,11 +122,14 @@ public class RobotTeamReadService {
         result.put("referralCode", account.referralCode());
         result.put("referral", Map.of("invitedCount", invited, "lifetimeInviterNex", BigDecimal.ZERO));
         result.put("team", Map.of("totalMembers", members, "activeMembers", members));
-        result.put("availability", Map.of("status", "PARTIAL", "streak", "UNAVAILABLE", "percentile", "UNAVAILABLE"));
+        result.put("availability", streak == null
+                ? Map.of("status", "PARTIAL", "streak", "UNAVAILABLE", "percentile", "UNAVAILABLE")
+                : Map.of("status", "PARTIAL", "percentile", "UNAVAILABLE"));
         return ApiResult.ok(result);
     }
 
     private record ProofAccount(LocalDateTime joined, String referralCode) {}
+    private record ProofStreak(int current, int longest) {}
 
     private record Member(long id, int layer, String leg, String nickname, String avatar, LocalDateTime joined,
                           int rank, long monthPoints, long totalPoints, long deviceCount) {

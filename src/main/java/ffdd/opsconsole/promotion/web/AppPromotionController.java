@@ -86,10 +86,18 @@ public class AppPromotionController {
         return ApiResult.ok(rewards.get(subject(auth,true),obligationId,false));
     }
     @GetMapping("/api/promotions/{activityId}/referral-progress")
-    public ApiResult<Map<String,Object>> referral(Authentication auth,@PathVariable String activityId){return ApiResult.ok(promotions.referral(subject(auth,true),activityId));}
+    public ApiResult<Map<String,Object>> referral(Authentication auth,@PathVariable String activityId){
+        if (ffdd.opsconsole.auth.application.RobotAppSessionService.isRobot(auth)) {
+            return ApiResult.ok(robotPromotions.getObject().referral(Long.parseLong(auth.getName()),activityId));
+        }
+        return ApiResult.ok(promotions.referral(subject(auth,true),activityId));
+    }
     @GetMapping("/api/promotion-commands/{idempotencyKey}")
     @PromotionItemImages("order")
     public ApiResult<Map<String,Object>> command(Authentication auth,@PathVariable String idempotencyKey,@RequestParam String operation,@RequestParam String targetId){
+        if (ffdd.opsconsole.auth.application.RobotAppSessionService.isRobot(auth)) {
+            return ApiResult.ok(robotOrders.getObject().promotionCommand(Long.parseLong(auth.getName()),operation,targetId,idempotencyKey));
+        }
         return ApiResult.ok(commands.own(subject(auth,true),operation,targetId,idempotencyKey));
     }
     public static Long subject(Authentication authentication,boolean required){

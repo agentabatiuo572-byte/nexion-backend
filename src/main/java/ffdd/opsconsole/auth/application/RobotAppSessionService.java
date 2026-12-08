@@ -6,11 +6,13 @@ import ffdd.opsconsole.auth.dto.UserLoginRequest;
 import ffdd.opsconsole.auth.dto.AppSecurityStateResponse;
 import ffdd.opsconsole.auth.dto.UserLoginResponse;
 import ffdd.opsconsole.auth.dto.UserRefreshRequest;
+import ffdd.opsconsole.auth.dto.UserTwoFactorLoginRequest;
 import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.security.JwtTokenProvider;
 import ffdd.opsconsole.shared.security.SupportedUserPhonePolicy;
+import ffdd.opsconsole.user.application.RobotAppOtpService;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -32,6 +34,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /** App credentials for a synthetic account never make a real USER session. */
@@ -41,6 +44,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class RobotAppSessionService {
     public static final String SUBJECT = "ROBOT";
     private static final String REFRESH_PREFIX = "NXROBOT1_";
+    private static final String LOGIN_OTP_PURPOSE = "LOGIN2FA";
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final int OTP_ATTEMPTS = 5;
     private static final String UNCOLLIDED = """
@@ -55,6 +59,12 @@ public class RobotAppSessionService {
     private final PasswordEncoder passwords;
     private final JwtTokenProvider tokens;
     private final PlatformConfigFacade config;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotLoginAttemptStore loginAttempts;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotAppOtpService loginOtp;
+    @org.springframework.beans.factory.annotation.Value("${nexion.robot.phase2-first-enabled:false}")
+    private boolean phase2FirstEnabled;
 
     public boolean handlesPhone(String country, String phone) {
         return find(country, phone, false) != null;
@@ -62,16 +72,130 @@ public class RobotAppSessionService {
 
     @Transactional
     public ApiResult<UserLoginResponse> passwordLogin(UserLoginRequest request, AppLoginContext context) {
-        Account account = find(request.countryCode(), request.phone(), true);
-        if (account == null || !account.enabled() || locked(account.id())) {
-            return ApiResult.fail(401, "USER_LOGIN_INVALID_CREDENTIALS");
+        Account account = passwordAccount(request.countryCode(), request.phone(), request.password());
+        if (account == null) return ApiResult.fail(401, "USER_LOGIN_INVALID_CREDENTIALS");
+        if (!phase2FirstEnabled && !account.twoFactorEnabled() && !handlesLoginAttempt(context.loginAttemptId())) {
+            return issue(account, context, refreshSecret());
         }
-        if (request.password() == null || request.password().length() > 64
-                || !passwords.matches(request.password(), account.loginHash())) {
+        if (loginAttempts == null || loginOtp == null) return ApiResult.fail(403, "ROBOT_OPERATION_FORBIDDEN");
+        context.validate();
+        var previous = loginAttempts.find(context.loginAttemptId());
+        if (previous != null) return loginReceipt(account, previous, context);
+        String challenge = null;
+        if (account.twoFactorEnabled()) {
+            var policy = AppOtpPolicy.load(config);
+            var now = clock.instant();
+            if (loginOtp.issuedSince(account.id(), LOGIN_OTP_PURPOSE, now.minusSeconds(policy.cooldownSeconds())) > 0) {
+                return ApiResult.fail(429, "USER_OTP_SEND_RATE_LIMITED");
+            }
+            challenge = "R2FA-" + UUID.randomUUID().toString().replace("-", "");
+            loginOtp.invalidate(account.id(), LOGIN_OTP_PURPOSE);
+            loginOtp.issue(account.id(), LOGIN_OTP_PURPOSE, context.loginAttemptId(), challenge,
+                    now.plusSeconds(policy.ttlMinutes() * 60L));
+        }
+        loginAttempts.start(account.id(), context, account.phone(), challenge);
+        return challenge == null ? completeAttempt(account, context) : challenge(account, challenge);
+    }
+
+    public boolean handlesLoginAttempt(String id) {
+        return loginAttempts != null && loginAttempts.handles(id);
+    }
+
+    public boolean handlesTwoFactorChallenge(UserTwoFactorLoginRequest request) {
+        return loginAttempts != null && request != null && (handlesPhone(request.countryCode(), request.phone())
+                || (request.challengeNo() != null && request.challengeNo().trim().startsWith("R2FA-")));
+    }
+
+    @Transactional
+    public ApiResult<UserLoginResponse> completeTwoFactorLogin(UserTwoFactorLoginRequest request, AppLoginContext context) {
+        if (request.challengeNo() == null || !request.challengeNo().trim().matches("R2FA-[a-f0-9]{32}")
+                || request.code() == null || !request.code().trim().matches("[0-9]{6}")) {
+            return ApiResult.fail(422, "USER_TWO_FACTOR_CHALLENGE_INVALID");
+        }
+        context.validate();
+        Account account = passwordAccount(request.countryCode(), request.phone(), request.password());
+        if (account == null) return ApiResult.fail(401, "USER_LOGIN_INVALID_CREDENTIALS");
+        var attempt = loginAttempts.find(context.loginAttemptId());
+        loginAttempts.validate(attempt, context);
+        requireAttemptOwner(account, attempt);
+        if (attempt.session() != null) return loginReceipt(account, attempt, context);
+        if (!account.twoFactorEnabled()) return ApiResult.fail(409, "USER_TWO_FACTOR_NOT_REQUIRED");
+        if (loginOtp.openExpiry(account.id(), LOGIN_OTP_PURPOSE, attempt.id(), attempt.challenge()) == null) {
+            return ApiResult.fail(401, "USER_TWO_FACTOR_OTP_INVALID_OR_EXPIRED");
+        }
+        if (!loginOtp.verify(account.id(), LOGIN_OTP_PURPOSE, attempt.id(), attempt.challenge(), request.code().trim(),
+                AppOtpPolicy.securityVerifyAttempts(config))) {
             failed(account.id());
-            return ApiResult.fail(401, "USER_LOGIN_INVALID_CREDENTIALS");
+            return ApiResult.fail(422, "USER_TWO_FACTOR_CHALLENGE_INVALID");
         }
-        return issue(account, context);
+        return completeAttempt(account, context);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public ApiResult<UserLoginResponse> recoverLogin(AppLoginContext context) {
+        context.validate();
+        var attempt = loginAttempts.find(context.loginAttemptId());
+        loginAttempts.validate(attempt, context);
+        var account = account(attempt.user(), true);
+        if (account == null || !account.enabled()) return ApiResult.fail(403, "USER_REFRESH_NOT_ALLOWED");
+        return loginReceipt(account, loginAttempts.find(context.loginAttemptId()), context);
+    }
+
+    private Account passwordAccount(String country, String phone, String password) {
+        Account account = find(country, phone, true);
+        if (account == null || !account.enabled() || locked(account.id())) return null;
+        if (password == null || password.length() > 64 || !passwords.matches(password, account.loginHash())) {
+            failed(account.id());
+            return null;
+        }
+        return account;
+    }
+
+    private ApiResult<UserLoginResponse> completeAttempt(Account account, AppLoginContext context) {
+        var result = issue(account, context, attemptRefresh(account.id(), context));
+        loginAttempts.committed(account.id(), context, result.getData().sessionChainId());
+        return result;
+    }
+
+    private ApiResult<UserLoginResponse> loginReceipt(Account account, RobotLoginAttemptStore.Attempt attempt,
+            AppLoginContext context) {
+        loginAttempts.validate(attempt, context);
+        requireAttemptOwner(account, attempt);
+        if (attempt.session() == null) {
+            return account.twoFactorEnabled() && attempt.challenge() != null
+                    && loginOtp.openExpiry(account.id(), LOGIN_OTP_PURPOSE, attempt.id(), attempt.challenge()) != null
+                    ? challenge(account, attempt.challenge()) : ApiResult.fail(401, "USER_TWO_FACTOR_OTP_INVALID_OR_EXPIRED");
+        }
+        var receipt = db.query("""
+                SELECT session_id,surface,installation_id,execution_supported,login_attempt_id,device_name,refresh_hash,revoked,expires_at
+                FROM nx_robot_session WHERE user_id=? AND session_id=? AND login_attempt_id=?
+                """, (rs, i) -> new SessionReceipt(session(rs, i), rs.getString(7), rs.getBoolean(8),
+                rs.getObject(9, LocalDateTime.class)), account.id(), attempt.session(), attempt.id())
+                .stream().findFirst().orElse(null);
+        String refresh = attemptRefresh(account.id(), context);
+        String ended = receipt == null || receipt.revoked() ? "SESSION_REPLACED"
+                : !receipt.expires().isAfter(now()) ? "SESSION_EXPIRED"
+                : !digest(refresh).equals(receipt.refreshHash()) ? "SESSION_ROTATED" : null;
+        return ended == null ? response(account, receipt.session(), refresh)
+                : ApiResult.ok(UserLoginResponse.ended(ended));
+    }
+
+    private void requireAttemptOwner(Account account, RobotLoginAttemptStore.Attempt attempt) {
+        if (account.id() != attempt.user() || account.phone() == null
+                || !digest(account.phone()).equals(attempt.phoneHash())) {
+            throw new BizException(409, "LOGIN_ATTEMPT_CONTEXT_MISMATCH");
+        }
+    }
+
+    private String attemptRefresh(long user, AppLoginContext context) {
+        return REFRESH_PREFIX + tokens.refreshSuccessor(context.recoveryProof(),
+                "ROBOT_LOGIN_ATTEMPT_V1:" + user + ":" + context.loginAttemptId());
+    }
+
+    private ApiResult<UserLoginResponse> challenge(Account account, String challenge) {
+        String masked = "****" + account.phone().substring(account.phone().length() - 4);
+        return ApiResult.fail(428, "USER_TWO_FACTOR_VERIFICATION_REQUIRED", UserLoginResponse.challenge(
+                new UserLoginResponse.UserSession(account.id(), "+84", masked, account.nickname(), true), challenge, masked));
     }
 
     public boolean handlesRefresh(UserRefreshRequest request) {
@@ -131,6 +255,9 @@ public class RobotAppSessionService {
                     || path.equals("/api/legal/terms/acknowledgment")
                     || path.equals("/api/share/event")
                     || path.equals("/api/exchange")
+                    || path.equals("/api/points/sign-in") || path.equals("/api/points/streak-saver/use")
+                    || path.matches("/api/points/(?:power-ups/[^/]+/activate|milestones/[^/]+/claim)")
+                    || path.equals("/api/earnings/milestones/evaluate")
                     || path.equals("/api/notifications/read-all")
                     || path.matches("/api/notifications/[^/]+/(?:read|actions)")
                     || path.matches("/api/app/support/conversations/RC-[A-F0-9-]{36}/dismiss")
@@ -144,6 +271,9 @@ public class RobotAppSessionService {
                     || path.equals("/api/goals/recommendation")
                     || path.equals("/api/notifications")
                     || path.equals("/api/exchange") || path.equals("/api/exchange/recovery")
+                    || path.equals("/api/points/state")
+                    || path.matches("/api/promotions/[A-Za-z0-9][A-Za-z0-9._-]{0,127}/referral-progress")
+                    || path.matches("/api/promotion-commands/[^/]+")
                     || path.equals("/api/me/notification-preferences")
                     || path.equals("/api/notifications/preferences")
                     || path.matches("/api/store/notifications(?:/[^/]+)?");
@@ -242,8 +372,25 @@ public class RobotAppSessionService {
                 SELECT MAX(created_at) FROM nx_robot_operation WHERE user_id=? AND action='PASSWORDS'
                   AND JSON_UNQUOTE(JSON_EXTRACT(after_value,'$.loginPasswordReset'))='true'
                 """, LocalDateTime.class, userId);
-        return new AppSecurityStateResponse(false, changedAt, sessions, null,
+        boolean twoFactor = Boolean.TRUE.equals(db.queryForObject(
+                "SELECT two_factor_enabled FROM nx_robot_account WHERE id=?", Boolean.class, userId));
+        return new AppSecurityStateResponse(twoFactor, changedAt, sessions, null,
                 List.of("PHONE_CHANGE", "THIRD_PARTY_LINK", "ACCOUNT_DELETION"));
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void changeTwoFactor(long user, boolean enabled) {
+        db.update("UPDATE nx_robot_account SET two_factor_enabled=? WHERE id=?", enabled, user);
+        if (!enabled) loginOtp.invalidate(user, LOGIN_OTP_PURPOSE);
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void requireActiveSession(long user, String sessionId) {
+        var sessions = db.queryForList("""
+                SELECT session_id FROM nx_robot_session
+                WHERE user_id=? AND session_id=? AND revoked=0 AND expires_at>? FOR UPDATE
+                """, String.class, user, sessionId, Timestamp.valueOf(now()));
+        if (sessions.isEmpty()) throw new BizException(401, "USER_AUTH_REQUIRED");
     }
 
     @Transactional(noRollbackFor = CurrentPasswordRejection.class)
@@ -308,7 +455,7 @@ public class RobotAppSessionService {
 
     private Account requireActiveAccount(long userId) {
         var accounts = db.query("""
-                SELECT id,phone,nickname,login_password_hash,enabled FROM nx_robot_account WHERE id=? FOR UPDATE
+                SELECT id,phone,nickname,login_password_hash,enabled,two_factor_enabled FROM nx_robot_account WHERE id=? FOR UPDATE
                 """, this::account, userId);
         if (accounts.isEmpty() || !accounts.get(0).enabled()) throw new BizException(401, "USER_AUTH_REQUIRED");
         return accounts.get(0);
@@ -427,7 +574,7 @@ public class RobotAppSessionService {
                 """ + UNCOLLIDED + ")", Boolean.class, userId, sessionId, Timestamp.valueOf(now()));
     }
 
-    private ApiResult<UserLoginResponse> issue(Account account, AppLoginContext context) {
+    private ApiResult<UserLoginResponse> issue(Account account, AppLoginContext context, String refresh) {
         context.validate();
         db.update("DELETE FROM nx_robot_auth_guard WHERE user_id=?", account.id());
         Session session = new Session(UUID.randomUUID().toString(), context.group(), context.installationId(),
@@ -439,7 +586,6 @@ public class RobotAppSessionService {
             db.update("UPDATE nx_robot_session SET revoked=1 WHERE user_id=? AND revoked=0 AND surface='APP'", account.id());
             releasePhoneSlots(account.id());
         }
-        String refresh = refreshSecret();
         db.update("""
                 INSERT INTO nx_robot_session(session_id,user_id,surface,installation_id,login_attempt_id,execution_supported,
                   device_name,refresh_hash,expires_at,last_active_at)
@@ -484,20 +630,20 @@ public class RobotAppSessionService {
             return null;
         }
         var accounts = db.query("""
-                SELECT r.id,r.phone,r.nickname,r.login_password_hash,r.enabled FROM nx_robot_account r WHERE r.phone=?
+                SELECT r.id,r.phone,r.nickname,r.login_password_hash,r.enabled,r.two_factor_enabled FROM nx_robot_account r WHERE r.phone=?
                 """ + UNCOLLIDED + (lock ? " FOR UPDATE" : ""), this::account, phone);
         return accounts.isEmpty() ? null : accounts.get(0);
     }
 
     private Account account(long id, boolean lock) {
         var accounts = db.query("""
-                SELECT r.id,r.phone,r.nickname,r.login_password_hash,r.enabled FROM nx_robot_account r WHERE r.id=?
+                SELECT r.id,r.phone,r.nickname,r.login_password_hash,r.enabled,r.two_factor_enabled FROM nx_robot_account r WHERE r.id=?
                 """ + UNCOLLIDED + (lock ? " FOR UPDATE" : ""), this::account, id);
         return accounts.isEmpty() ? null : accounts.get(0);
     }
 
     private Account account(ResultSet row, int index) throws SQLException {
-        return new Account(row.getLong(1), row.getString(2), row.getString(3), row.getString(4), row.getBoolean(5));
+        return new Account(row.getLong(1), row.getString(2), row.getString(3), row.getString(4), row.getBoolean(5), row.getBoolean(6));
     }
 
     private Session session(ResultSet row, int index) throws SQLException {
@@ -536,7 +682,7 @@ public class RobotAppSessionService {
         return REFRESH_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(value);
     }
 
-    private static String digest(String value) {
+    static String digest(String value) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException failure) {
@@ -544,7 +690,8 @@ public class RobotAppSessionService {
         }
     }
 
-    private record Account(long id, String phone, String nickname, String loginHash, boolean enabled) {}
+    private record Account(long id, String phone, String nickname, String loginHash, boolean enabled, boolean twoFactorEnabled) {}
+    private record SessionReceipt(Session session, String refreshHash, boolean revoked, LocalDateTime expires) {}
     private record Session(String id, AppSessionSurface surface, String installation, boolean execution,
                            String attemptId, String device) {}
 }

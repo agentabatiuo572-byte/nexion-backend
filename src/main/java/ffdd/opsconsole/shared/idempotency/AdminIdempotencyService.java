@@ -320,6 +320,11 @@ public class AdminIdempotencyService {
         return scope.startsWith("ROBOT_ORDER_PAY:") || scope.startsWith("ROBOT_ORDER_TRIAL_CONVERT:");
     }
 
+    static boolean robotPromotionReceiptScope(String scope) {
+        return scope.startsWith("ROBOT_ORDER_QUOTE:") || scope.startsWith("ROBOT_ORDER_CREATE:")
+                || scope.startsWith("ROBOT_ORDER_CANCEL:");
+    }
+
     private String errorSummary(RuntimeException ex) {
         // Exception text can contain request parameters, SQL fragments or an
         // upstream response. Durable idempotency metadata must be useful for

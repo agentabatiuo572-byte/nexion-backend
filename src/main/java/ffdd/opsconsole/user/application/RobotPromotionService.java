@@ -40,6 +40,26 @@ public class RobotPromotionService {
     private final Clock clock;
     private final ffdd.opsconsole.platform.facade.PlatformConfigFacade config;
 
+    @Transactional(readOnly = true)
+    public Map<String, Object> referral(long owner, String activity) {
+        var root = live.activity(activity, false);
+        if (root.get("deleted_at") != null) throw new BizException(404, "PROMOTION_RESOURCE_NOT_FOUND");
+        require("DIRECT_REFERRAL".equals(root.get("template")), "PROMOTION_NOT_REFERRAL");
+        long orders = db.queryForObject("""
+                SELECT COUNT(DISTINCT q.order_no) FROM nx_robot_promotion_quote q
+                JOIN nx_robot_order o ON o.order_no=q.order_no
+                JOIN nx_robot_purchase p ON p.order_no=o.order_no
+                JOIN JSON_TABLE(q.snapshot,'$.awards[*]' COLUMNS (
+                    beneficiary_id BIGINT PATH '$.beneficiaryId',beneficiary_role VARCHAR(32) PATH '$.beneficiaryRole'
+                )) award ON award.beneficiary_id=? AND award.beneficiary_role='DIRECT_INVITER'
+                WHERE q.activity_id=? AND q.status='ISSUED' AND o.status='PAID'
+                  AND p.paid_at IS NOT NULL AND p.refunded_at IS NULL
+                """, Long.class, owner, activity);
+        return values("activityId", activity, "qualifyingOrders", orders,
+                "ownRewards", rewardPage(owner, null, 100, activity, null, null).get("items"),
+                "serverTime", clock.instant().toString());
+    }
+
     private static final String REWARD_ROWS = """
             WITH robot_rewards AS (
                 SELECT CONCAT('R',q.quote_id,'-',LPAD(a.position,6,'0')) AS obligation_id,

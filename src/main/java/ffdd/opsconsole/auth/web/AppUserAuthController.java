@@ -149,8 +149,13 @@ public class AppUserAuthController {
             @RequestBody(required = false) UserTwoFactorLoginRequest request,
             HttpServletRequest servletRequest,
             HttpServletResponse servletResponse) {
+        var login = context(servletRequest, "TWO_FACTOR", request == null ? null : request.challengeNo(),
+                request == null ? null : request.deviceName());
+        if (robotSessions != null && robotSessions.handlesTwoFactorChallenge(request)) {
+            return refreshCookieService.issue(robotSessions.completeTwoFactorLogin(request, login), servletRequest, servletResponse);
+        }
         return refreshCookieService.issue(
-                authService.completeTwoFactorLogin(request, servletRequest.getRemoteAddr(), context(servletRequest, "TWO_FACTOR", request == null ? null : request.challengeNo(), request == null ? null : request.deviceName())),
+                authService.completeTwoFactorLogin(request, servletRequest.getRemoteAddr(), login),
                 servletRequest, servletResponse);
     }
 
@@ -217,9 +222,12 @@ public class AppUserAuthController {
             HttpServletResponse servletResponse) {
         AppSessionSurface group = surface(servletRequest);
         if (request.executionSupported() == null) throw new BizException(422, "LOGIN_EXECUTION_CONTEXT_INVALID");
-        return refreshCookieService.issue(authService.recoverLogin(new AppLoginContext(group, request.installationId(),
+        var login = new AppLoginContext(group, request.installationId(),
                 request.executionSupported(), loginAttemptId, request.recoveryProof(), request.authMethod(),
-                request.authReference(), request.deviceName())), servletRequest, servletResponse);
+                request.authReference(), request.deviceName());
+        var result = robotSessions != null && robotSessions.handlesLoginAttempt(loginAttemptId)
+                ? robotSessions.recoverLogin(login) : authService.recoverLogin(login);
+        return refreshCookieService.issue(result, servletRequest, servletResponse);
     }
 
     private AppLoginContext context(HttpServletRequest request, String method, String reference, String deviceName) {

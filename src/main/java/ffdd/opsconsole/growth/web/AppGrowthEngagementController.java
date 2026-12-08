@@ -6,6 +6,7 @@ import ffdd.opsconsole.user.application.RobotVoucherService;
 import ffdd.opsconsole.growth.application.AppGrowthEngagementService;
 import ffdd.opsconsole.growth.application.AppGrowthWheelService;
 import ffdd.opsconsole.growth.application.AppReferralRewardService;
+import ffdd.opsconsole.growth.application.RobotPointsService;
 import ffdd.opsconsole.growth.application.RobotShareService;
 import ffdd.opsconsole.growth.domain.AppReferralRewardView;
 import ffdd.opsconsole.growth.domain.WelcomeGiftStatus;
@@ -29,6 +30,8 @@ public class AppGrowthEngagementController {
     private final AppReferralRewardService referralRewardService;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private RobotShareService robotShares;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotPointsService robotPoints;
 
     @GetMapping("/api/app/referral-rewards")
     public ApiResult<AppReferralRewardView> referralRewards(
@@ -68,6 +71,9 @@ public class AppGrowthEngagementController {
 
     @GetMapping("/api/points/state")
     public ApiResult<Map<String, Object>> pointState(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotPoints != null) {
+            return robotPoints.state(Long.parseLong(authentication.getName()));
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.pointState(userId);
     }
@@ -153,6 +159,9 @@ public class AppGrowthEngagementController {
     public ApiResult<Map<String, Object>> checkIn(
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotPoints != null) {
+            return robotPoints.checkIn(Long.parseLong(authentication.getName()), idempotencyKey);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.checkIn(userId, idempotencyKey);
     }
@@ -162,6 +171,9 @@ public class AppGrowthEngagementController {
             @PathVariable Long milestoneId,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotPoints != null) {
+            return robotPoints.claim(Long.parseLong(authentication.getName()), milestoneId, idempotencyKey);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden()
                 : service.claimDailyMilestone(userId, milestoneId, idempotencyKey);
@@ -171,6 +183,9 @@ public class AppGrowthEngagementController {
     public ApiResult<Map<String, Object>> useStreakSaver(
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotPoints != null) {
+            return robotPoints.useSaver(Long.parseLong(authentication.getName()), idempotencyKey);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.useStreakSaver(userId, idempotencyKey);
     }
@@ -180,6 +195,9 @@ public class AppGrowthEngagementController {
             @PathVariable Long powerUpId,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotPoints != null) {
+            return robotPoints.activate(Long.parseLong(authentication.getName()), powerUpId, idempotencyKey);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden()
                 : service.activateStreakPowerUp(userId, powerUpId, idempotencyKey);
@@ -190,6 +208,10 @@ public class AppGrowthEngagementController {
             @RequestBody(required = false) EarningMilestoneClaimRequest request,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotPoints != null) {
+            return robotPoints.evaluate(Long.parseLong(authentication.getName()),
+                    request == null ? null : request.milestoneId(), idempotencyKey);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.evaluateEarningMilestones(userId, idempotencyKey, request == null ? null : request.milestoneId());
     }

@@ -17,12 +17,12 @@ import org.springframework.stereotype.Service;
 @Service
 @ConditionalOnProperty(prefix = "nexion.robot", name = "enabled", havingValue = "true")
 @RequiredArgsConstructor
-class RobotAppOtpService {
+public class RobotAppOtpService {
     private final JdbcTemplate db;
     private final Clock clock;
     private final RobotAccountService accounts;
 
-    void issue(long userId, String purpose, String binding, String token, Instant expiresAt) {
+    public void issue(long userId, String purpose, String binding, String token, Instant expiresAt) {
         String key = storedKey(purpose, binding, token);
         Instant now = clock.instant();
         db.update("DELETE FROM nx_robot_otp_challenge WHERE user_id=? AND challenge_no LIKE ? AND expires_at<=?",
@@ -33,20 +33,20 @@ class RobotAppOtpService {
                 """, key, dbTime(expiresAt), dbTime(now), userId);
     }
 
-    int issuedSince(long userId, String purpose, Instant since) {
+    public int issuedSince(long userId, String purpose, Instant since) {
         return db.queryForObject("""
                 SELECT COUNT(*) FROM nx_robot_otp_challenge WHERE user_id=? AND challenge_no LIKE ? AND issued_at>=?
                 """, Integer.class, userId, purpose + "-%", dbTime(since));
     }
 
-    void invalidate(long userId, String purpose) {
+    public void invalidate(long userId, String purpose) {
         db.update("""
                 UPDATE nx_robot_otp_challenge SET consumed=1
                 WHERE user_id=? AND challenge_no LIKE ? AND consumed=0 AND expires_at>?
                 """, userId, purpose + "-%", dbTime(clock.instant()));
     }
 
-    boolean verify(long userId, String purpose, String binding, String token, String code, int maxAttempts) {
+    public boolean verify(long userId, String purpose, String binding, String token, String code, int maxAttempts) {
         String key = storedKey(purpose, binding, token);
         int updated = db.update("""
                 UPDATE nx_robot_otp_challenge c JOIN nx_robot_account r ON r.id=c.user_id AND r.phone<=>c.credential_phone
@@ -59,7 +59,7 @@ class RobotAppOtpService {
         return true;
     }
 
-    Instant openExpiry(long userId, String purpose, String binding, String token) {
+    public Instant openExpiry(long userId, String purpose, String binding, String token) {
         return db.query("""
                 SELECT c.expires_at FROM nx_robot_otp_challenge c
                 JOIN nx_robot_account r ON r.id=c.user_id AND r.phone<=>c.credential_phone

@@ -669,7 +669,8 @@ public class RobotAccountService {
         credit(userId, usdt, uvt, "withdrawal", withdrawalNo + ":R");
     }
 
-    void credit(long userId, BigDecimal usdt, BigDecimal uvt, String category, String reference) {
+    /** Called in the business transaction with the robot account already locked. */
+    public void credit(long userId, BigDecimal usdt, BigDecimal uvt, String category, String reference) {
         Map<String, Object> wallet = lockedWallet(userId);
         if (usdt.signum() > 0) {
             creditAsset(userId, "USDT", usdt, (BigDecimal) wallet.get("USDT"), category, reference);
@@ -797,7 +798,7 @@ public class RobotAccountService {
         };
         if (category != null) {
             if (!"REWARD".equals(category)) throw new BizException(400, "WALLET_BILLS_FILTER_INVALID");
-            filter += " AND category IN ('earnings','commission','promotion','binary')";
+            filter += " AND category IN ('earnings','commission','promotion','binary','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE')";
         }
         long total = db.queryForObject("SELECT COUNT(*) FROM nx_robot_wallet_entry" + filter, Long.class, values.toArray());
         if (cursor != null && !"start".equals(cursor)) {
@@ -830,14 +831,14 @@ public class RobotAccountService {
         var today = calendar.dateAt(at);
         var month = YearMonth.from(today);
         var summary = db.queryForMap("""
-                SELECT COALESCE(SUM(CASE WHEN category IN ('earnings','commission','binary') AND asset='USDT' THEN amount END),0) usd,
-                    COALESCE(SUM(CASE WHEN category IN ('earnings','commission') AND asset='UVT' THEN amount END),0) uvt,
-                    COALESCE(SUM(CASE WHEN category IN ('earnings','commission','EXCHANGE_SWAP') AND asset='UVT'
+                SELECT COALESCE(SUM(CASE WHEN category IN ('earnings','commission','binary','DAILY_MILESTONE') AND asset='USDT' THEN amount END),0) usd,
+                    COALESCE(SUM(CASE WHEN category IN ('earnings','commission','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE') AND asset='UVT' THEN amount END),0) uvt,
+                    COALESCE(SUM(CASE WHEN (? OR category IN ('earnings','commission')) AND asset='UVT'
                         AND created_at>=? AND created_at<? THEN amount END),0) today_uvt,
-                    MAX(CASE WHEN category IN ('earnings','commission','binary') THEN created_at END) latest,
+                    MAX(CASE WHEN category IN ('earnings','commission','binary','DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE') THEN created_at END) latest,
                     COUNT(CASE WHEN created_at>=? AND created_at<? THEN 1 END) month_total
                 FROM nx_robot_wallet_entry WHERE user_id=?
-                """, calendar.storageStart(today), calendar.storageStart(today.plusDays(1)),
+                """, phase2FirstEnabled, calendar.storageStart(today), calendar.storageStart(today.plusDays(1)),
                 calendar.storageStart(month), calendar.storageStart(month.plusMonths(1)), userId);
         var recent = db.query("""
                 SELECT * FROM nx_robot_wallet_entry WHERE user_id=? AND asset='UVT' ORDER BY id DESC LIMIT 10
@@ -872,7 +873,7 @@ public class RobotAccountService {
             case "purchase" -> "PRODUCT_PURCHASE";
             case "refund" -> "BALANCE_REFUND";
             case "clawback" -> "COMMISSION_CLAWBACK";
-            case "EXCHANGE_SWAP" -> "EXCHANGE_SWAP";
+            case "EXCHANGE_SWAP", "DAILY_CHECK_IN", "DAILY_MILESTONE", "EARNING_MILESTONE" -> rs.getString("category");
             default -> "ADMIN_BALANCE_ADJUSTMENT";
         };
         String category = switch (rs.getString("category")) {
@@ -884,6 +885,8 @@ public class RobotAccountService {
             case "refund" -> "refund";
             case "clawback" -> "clawback";
             case "EXCHANGE_SWAP" -> "swap";
+            case "DAILY_CHECK_IN" -> "bonus";
+            case "DAILY_MILESTONE", "EARNING_MILESTONE" -> "achievement";
             default -> "other";
         };
         return Map.of("id", rs.getString("id"), "bizNo", rs.getString("bill_no"), "bizType", type,

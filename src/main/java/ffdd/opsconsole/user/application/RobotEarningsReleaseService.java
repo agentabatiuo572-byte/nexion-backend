@@ -19,7 +19,8 @@ public class RobotEarningsReleaseService {
                 SELECT LEAST(w.usdt,GREATEST(0,COALESCE(SUM(CASE WHEN e.asset='USDT' THEN e.amount END),0))) usdt,
                        LEAST(w.uvt,GREATEST(0,COALESCE(SUM(CASE WHEN e.asset='UVT' THEN e.amount END),0))) uvt
                 FROM nx_robot_wallet w LEFT JOIN nx_robot_wallet_entry e ON e.user_id=w.user_id
-                    AND e.category IN ('earnings','commission','trial','promotion','rank','binary','leadership','clawback')
+                    AND e.category IN ('earnings','commission','trial','promotion','rank','binary','leadership','clawback',
+                        'DAILY_CHECK_IN','DAILY_MILESTONE','EARNING_MILESTONE')
                 WHERE w.user_id=? GROUP BY w.user_id,w.usdt,w.uvt
                 """, (rs, index) -> Map.of("USDT", bucket(rs.getBigDecimal("usdt")), "UVT", bucket(rs.getBigDecimal("uvt"))), userId);
         return ApiResult.ok(Map.of("buckets", assets.get("USDT"), "assets", assets, "releaseMode", "manual_only",

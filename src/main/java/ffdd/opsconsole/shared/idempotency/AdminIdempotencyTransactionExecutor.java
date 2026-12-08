@@ -73,6 +73,7 @@ public class AdminIdempotencyTransactionExecutor {
         boolean hasRecordedFailure = failed && (AdminIdempotencyService.eventFailureReceiptScope(scope)
                 || AdminIdempotencyService.salaryClaimReceiptScope(scope)
                 || AdminIdempotencyService.trialLifecycleReceiptScope(scope)
+                || AdminIdempotencyService.robotPromotionReceiptScope(scope)
                 || AdminIdempotencyService.robotWalletPaymentReceiptScope(scope))
                 && StringUtils.hasText(record.getResponseJson());
         if (status != AdminIdempotencyService.RecoveryStatus.SUCCEEDED && !hasRecordedFailure) {
@@ -404,6 +405,7 @@ public class AdminIdempotencyTransactionExecutor {
         if ((conversationSendScope(record.getScope()) || AdminIdempotencyService.m3ChangeReceiptScope(record.getScope())
                 || AdminIdempotencyService.salaryClaimReceiptScope(record.getScope())
                 || AdminIdempotencyService.trialLifecycleReceiptScope(record.getScope())
+                || AdminIdempotencyService.robotPromotionReceiptScope(record.getScope())
                 || AdminIdempotencyService.robotWalletPaymentReceiptScope(record.getScope()))
                 && STATUS_FAILED.equals(record.getStatus())
                 && StringUtils.hasText(record.getResponseJson())) {

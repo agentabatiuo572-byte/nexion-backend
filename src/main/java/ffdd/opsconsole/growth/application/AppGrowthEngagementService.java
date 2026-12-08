@@ -446,7 +446,10 @@ public class AppGrowthEngagementService {
      * 与「业务停了」混成一件事。</p>
      */
     private List<Map<String, Object>> streakPowerUpsWithAvailability(Long userId) {
-        List<Map<String, Object>> rows = safeList(mapper.streakPowerUpState(userId));
+        return withPowerUpAvailability(safeList(mapper.streakPowerUpState(userId)));
+    }
+
+    List<Map<String, Object>> withPowerUpAvailability(List<Map<String, Object>> rows) {
         if (rows.isEmpty()) return rows;
         // 只在真的存在受管权益时才去读市场态,避免每次签到页都多打两枪无关查询。
         boolean needsStaking = rows.stream()
@@ -1046,10 +1049,7 @@ public class AppGrowthEngagementService {
         return executeOnce("DAILY_POWER_UP_ACTIVATE", userId, idempotencyKey, powerUpId, () -> {
             StreakPowerUp row = mapper.lockActivatablePowerUp(userId, powerUpId);
             if (row == null) return ApiResult.fail(409, "DAILY_POWER_UP_NOT_ACTIVATABLE");
-            if ((STAKING_PERK_PATHS.contains(row.targetPath())
-                    && !Boolean.TRUE.equals(streakPerkAvailability.stakingAvailable()))
-                    || (GENESIS_PERK_PATHS.contains(row.targetPath())
-                    && !Boolean.TRUE.equals(streakPerkAvailability.genesisPrimaryAvailable()))) {
+            if (!powerUpAvailable(row.targetPath())) {
                 // A temporary closure must remain retryable with the same idempotency key.
                 throw conflict("DAILY_POWER_UP_BUSINESS_UNAVAILABLE");
             }
@@ -1245,7 +1245,13 @@ public class AppGrowthEngagementService {
      * sandbox implementation.  They must never silently fall back to those
      * tables when a sandbox or mixed runtime is active.
      */
-    private void requireCanonicalEngagementRuntime() {
+    boolean powerUpAvailable(String target) {
+        return target == null
+                || (!(STAKING_PERK_PATHS.contains(target) && !Boolean.TRUE.equals(streakPerkAvailability.stakingAvailable()))
+                    && !(GENESIS_PERK_PATHS.contains(target) && !Boolean.TRUE.equals(streakPerkAvailability.genesisPrimaryAvailable())));
+    }
+
+    void requireCanonicalEngagementRuntime() {
         if (sandboxService == null) return;
         if (sandboxService.enabled()) throw new BizException(503, "GROWTH_SANDBOX_SCOPE_UNAVAILABLE");
         if (sandboxService.unknownProfile()) throw new BizException(503, "WHEEL_RUNTIME_PROFILE_UNSUPPORTED");
@@ -1417,7 +1423,7 @@ public class AppGrowthEngagementService {
         }
     }
 
-    private BigDecimal drawLuckyMultiplier() {
+    BigDecimal drawLuckyMultiplier() {
         double p2 = boundedProbability(mapper.checkInRule("p2"));
         double p15 = boundedProbability(mapper.checkInRule("p15"));
         if (p2 + p15 > 100d) throw new BizException(409, "DAILY_LUCKY_PROBABILITY_INVALID");
@@ -1437,7 +1443,7 @@ public class AppGrowthEngagementService {
         }
     }
 
-    private int positiveInt(String value, int fallback) {
+    int positiveInt(String value, int fallback) {
         try {
             int parsed = StringUtils.hasText(value) ? Integer.parseInt(value.trim()) : fallback;
             if (parsed <= 0) throw new NumberFormatException();
@@ -1447,7 +1453,7 @@ public class AppGrowthEngagementService {
         }
     }
 
-    private BigDecimal positive(BigDecimal value) {
+    BigDecimal positive(BigDecimal value) {
         if (value == null || value.signum() <= 0) throw conflict("REWARD_AMOUNT_INVALID");
         return value;
     }
@@ -1456,7 +1462,7 @@ public class AppGrowthEngagementService {
         return value == null || value.signum() <= 0 ? BigDecimal.ONE : value;
     }
 
-    private int positiveWholeNumber(BigDecimal value) {
+    int positiveWholeNumber(BigDecimal value) {
         BigDecimal amount = positive(value).stripTrailingZeros();
         if (amount.scale() > 0) throw conflict("REWARD_AMOUNT_MUST_BE_WHOLE_NUMBER");
         try {
@@ -1466,7 +1472,7 @@ public class AppGrowthEngagementService {
         }
     }
 
-    private String normalizeDailyRewardType(String rewardType) {
+    String normalizeDailyRewardType(String rewardType) {
         String normalized = StringUtils.hasText(rewardType)
                 ? rewardType.trim().toUpperCase(Locale.ROOT) : "";
         if (!Set.of("USDT", "UVT", "SPIN", "BADGE").contains(normalized)) {
@@ -1556,7 +1562,7 @@ public class AppGrowthEngagementService {
         return result;
     }
 
-    private Map<String, Object> productionResponse(Map<String, Object> payload) {
+    Map<String, Object> productionResponse(Map<String, Object> payload) {
         Map<String, Object> response = new LinkedHashMap<>(payload);
         response.put("serverCanonical", true);
         response.put("sourceEnvironment", "PRODUCTION");

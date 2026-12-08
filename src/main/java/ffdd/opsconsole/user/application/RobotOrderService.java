@@ -70,6 +70,8 @@ public class RobotOrderService {
     private final AdminIdempotencyService idempotency;
     private final RobotVoucherService vouchers;
     private final RobotPromotionService promotions;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotPromotionCommands promotionCommands;
 
     public ApiResult<Map<String, Object>> quote(long userId, Map<String, Object> request, String key) {
         var selections = PromotionQuoteService.selections(request);
@@ -79,7 +81,9 @@ public class RobotOrderService {
         if (selections.size() > 1 && voucherId != null && !voucherId.isBlank()) {
             throw new BizException(422, "BUNDLE_VOUCHER_UNSUPPORTED");
         }
-        return command(userId, "QUOTE", key, ffdd.opsconsole.promotion.domain.PromotionValues.hash(request), () -> {
+        String body = ffdd.opsconsole.promotion.domain.PromotionValues.hash(request);
+        bindPromotion(userId, "quote", key, null, body);
+        return command(userId, "QUOTE", key, body, () -> {
             accounts.lockActiveAccount(userId);
             var items = basket(userId, selections);
             BigDecimal discount = voucherId == null || voucherId.isBlank() ? BigDecimal.ZERO
@@ -100,7 +104,9 @@ public class RobotOrderService {
     public ApiResult<Map<String, Object>> create(long userId, OrderCreateRequest request, String key) {
         int quantity = request.quantity() == null ? 1 : request.quantity();
         if (quantity < 1 || quantity > 100) throw new BizException(422, "ORDER_QUANTITY_INVALID");
-        return command(userId, "CREATE", key, String.valueOf(request), () -> {
+        String body = String.valueOf(request);
+        bindPromotion(userId, "createOrder", key, request.promotionQuoteId(), body);
+        return command(userId, "CREATE", key, body, () -> {
             accounts.lockTopology();
             accounts.lockActiveAccount(userId);
             var product = product(request.productId(), request.productNo(), false);
@@ -129,7 +135,9 @@ public class RobotOrderService {
         if (request.expectedAmountUsdt().signum() < 0 || request.expectedAmountUsdt().scale() > 6) {
             throw new BizException(422, "BUNDLE_QUOTE_INVALID");
         }
-        return command(userId, "CREATE", key, String.valueOf(request), () -> {
+        String body = String.valueOf(request);
+        bindPromotion(userId, "createBundle", key, request.promotionQuoteId(), body);
+        return command(userId, "CREATE", key, body, () -> {
             accounts.lockTopology();
             accounts.lockActiveAccount(userId);
             return createPurchase(userId, basket(userId, normalized), null, request.promotionQuoteId(),
@@ -226,6 +234,7 @@ public class RobotOrderService {
     }
 
     public ApiResult<Map<String, Object>> pay(long userId, String no, String key, Authorization authorization) {
+        bindPromotion(userId, "payOrder", key, no, no);
         return walletCommand(userId, "PAY", key, no, authorization, () -> {
             var order = owned(userId, no);
             boolean requiresPin = "PENDING".equals(effectiveStatus(order)) && ((BigDecimal) order.get("amount_usdt")).signum() > 0;
@@ -381,6 +390,7 @@ public class RobotOrderService {
     }
 
     public ApiResult<Map<String, Object>> close(long userId, String no, String key, boolean hide) {
+        if (!hide) bindPromotion(userId, "cancelOrder", key, no, no);
         return command(userId, hide ? "HIDE" : "CANCEL", key, no, () -> {
             accounts.lockActiveAccount(userId);
             var order = owned(userId, no);
@@ -726,8 +736,37 @@ public class RobotOrderService {
     @SuppressWarnings({"rawtypes", "unchecked"})
     ApiResult<Map<String, Object>> command(long user, String operation, String key, String body,
                                                    Supplier<ApiResult<Map<String, Object>>> callback) {
-        return (ApiResult) idempotency.executeRetained("ROBOT_ORDER_" + operation + ":" + user, requireOrderKey(key),
-                HdPayPayoutDigest.sha(body), ApiResult.class, callback::get);
+        String commandKey = requireOrderKey(key);
+        boolean retainFailure = promotionCommands != null && promotionCommands.retainsRejection(user, operation, commandKey);
+        ApiResult<Map<String, Object>> result = (ApiResult) idempotency.executeRetained("ROBOT_ORDER_" + operation + ":" + user, commandKey,
+                HdPayPayoutDigest.sha(body), ApiResult.class, () -> {
+                    try {
+                        var response = callback.get();
+                        if (promotionCommands != null) promotionCommands.completed(user, operation, commandKey, response);
+                        return response;
+                    } catch (BizException rejection) {
+                        String reason = rejection.getMessage();
+                        if (retainFailure && rejection.getCode() >= 400 && rejection.getCode() < 500
+                                && reason != null && reason.matches("[A-Z][A-Z0-9_]{0,127}")) {
+                            throw new ffdd.opsconsole.shared.idempotency.AdminCommandBusinessRejection(
+                                    rejection.getCode(), reason, RobotPromotionCommands.rejected(rejection));
+                        }
+                        throw rejection;
+                    }
+                });
+        if (RobotPromotionCommands.retainedRejection(result)) {
+            throw new BizException(result.getCode(), result.getMessage());
+        }
+        return result;
+    }
+
+    private void bindPromotion(long user, String operation, String key, String target, String body) {
+        if (promotionCommands != null) promotionCommands.bind(user, operation, requireOrderKey(key), target, body);
+    }
+
+    public Map<String, Object> promotionCommand(long user, String operation, String target, String key) {
+        if (promotionCommands == null) throw new BizException(403, "ROBOT_OPERATION_FORBIDDEN");
+        return promotionCommands.own(user, operation, target, key, no -> history(user, owned(user, no)));
     }
 
     private String requireOrderKey(String key) {

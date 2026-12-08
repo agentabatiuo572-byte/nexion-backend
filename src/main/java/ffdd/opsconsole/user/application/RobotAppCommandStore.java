@@ -30,6 +30,7 @@ public class RobotAppCommandStore {
         var receipt = db.query("""
                 SELECT LOWER(HEX(request_hash)), COALESCE(result_json,error_json) FROM nx_robot_app_command
                 WHERE user_id=? AND scope=? AND command_key=?
+                  AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP(6))
                 """, (row, index) -> new Receipt(row.getString(1), row.getString(2)), user, scope, key)
                 .stream().findFirst().orElse(null);
         if (receipt == null) return null;
@@ -48,6 +49,19 @@ public class RobotAppCommandStore {
     }
 
     public void record(long user, String scope, String key, String fingerprint, ApiResult<?> response) {
+        record(user, scope, key, fingerprint, response, null);
+    }
+
+    public void recordReplacingExpired(long user, String scope, String key, String fingerprint,
+            ApiResult<?> response, boolean temporary) {
+        db.update("""
+                DELETE FROM nx_robot_app_command WHERE user_id=? AND scope=? AND command_key=?
+                  AND expires_at<=CURRENT_TIMESTAMP(6)
+                """, user, scope, key);
+        record(user, scope, key, fingerprint, response, temporary ? 24 : null);
+    }
+
+    private void record(long user, String scope, String key, String fingerprint, ApiResult<?> response, Integer hours) {
         boolean success = response.getCode() == 0;
         String body;
         try {
@@ -57,10 +71,10 @@ public class RobotAppCommandStore {
         }
         db.update("""
                 INSERT INTO nx_robot_app_command
-                  (user_id,scope,command_key,request_hash,result_status,result_json,error_json)
-                VALUES (?,?,?,UNHEX(?),?,?,?)
+                  (user_id,scope,command_key,request_hash,result_status,result_json,error_json,expires_at)
+                VALUES (?,?,?,UNHEX(?),?,?,?,TIMESTAMPADD(HOUR,?,CURRENT_TIMESTAMP(6)))
                 """, user, scope, key, RobotAppOtpService.digest(fingerprint), success ? "SUCCEEDED" : "REJECTED",
-                success ? body : null, success ? null : body);
+                success ? body : null, success ? null : body, hours);
     }
 
     private record Receipt(String hash, String body) {}
