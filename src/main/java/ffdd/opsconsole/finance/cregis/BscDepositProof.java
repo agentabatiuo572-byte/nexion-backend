@@ -3,6 +3,7 @@ package ffdd.opsconsole.finance.cregis;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.shared.audit.AuditTraceContext;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
@@ -13,6 +14,7 @@ import java.net.URI;
 import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
@@ -29,6 +31,7 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
+import java.util.zip.GZIPInputStream;
 import javax.net.ssl.SSLException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,6 +45,7 @@ public final class BscDepositProof {
     private static final String TRANSFER_TOPIC =
             "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
     private static final int HISTORY_REQUESTS_PER_ATTEMPT = 32;
+    private static final int MAX_RPC_RESPONSE_BYTES = 1_048_576;
     private final Map<HistoryKey, HistoryProgress> historyProgress = java.util.Collections.synchronizedMap(
             new LinkedHashMap<>(64, 0.75f, true) {
                 @Override protected boolean removeEldestEntry(Map.Entry<HistoryKey, HistoryProgress> eldest) {
@@ -554,10 +558,12 @@ public final class BscDepositProof {
                 + "\",\"params\":" + params + "}";
         Duration timeout = deadline == 0 ? Duration.ofSeconds(8) : Duration.ofNanos(deadline - System.nanoTime());
         if (timeout.isNegative() || timeout.isZero()) throw invalid();
-        HttpRequest request = HttpRequest.newBuilder(uri).timeout(timeout)
+        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(uri).timeout(timeout)
                 .header("Content-Type", "application/json")
                 .header("User-Agent", "NexGrid-Cregis-ReadOnly/1.0")
-                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+                .POST(HttpRequest.BodyPublishers.ofString(body));
+        if (network == CregisNetwork.ERC20) requestBuilder.header("Accept-Encoding", "gzip");
+        HttpRequest request = requestBuilder.build();
         String traceId = AuditTraceContext.currentTraceId();
         long started = System.nanoTime();
         String lastCause = "UNKNOWN";
@@ -573,26 +579,33 @@ public final class BscDepositProof {
             boolean rpcError = false;
             try {
                 byte[] bytes;
-                if (deadline == 0) {
+                HttpHeaders headers;
+                if (deadline == 0 && network != CregisNetwork.ERC20) {
                     HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
                     httpStatus.set(response.statusCode());
+                    headers = response.headers();
                     try (InputStream stream = response.body()) {
                         if (response.statusCode() != 200) throw invalid();
-                        bytes = stream.readNBytes(1_048_577);
+                        bytes = stream.readNBytes(MAX_RPC_RESPONSE_BYTES + 1);
                     }
                 } else {
-                    HttpResponse<byte[]> response = http.send(request, headers -> {
-                        httpStatus.set(headers.statusCode());
+                    long responseDeadline = deadline == 0 ? attemptStarted + timeout.toNanos() : deadline;
+                    HttpResponse<byte[]> response = http.send(request, info -> {
+                        httpStatus.set(info.statusCode());
                         return new HttpCregisGateway.BoundedBodySubscriber(
-                                1_048_576, (int) Math.max(1, Duration.ofNanos(deadline - System.nanoTime()).toMillis()));
+                                MAX_RPC_RESPONSE_BYTES, (int) Math.max(1, Duration.ofNanos(responseDeadline - System.nanoTime()).toMillis()));
                     });
                     httpStatus.set(response.statusCode());
-                    if (response.statusCode() == 413 && "eth_getLogs".equals(method)) throw new LogRangeRejected();
+                    if (deadline != 0 && response.statusCode() == 413 && "eth_getLogs".equals(method)) throw new LogRangeRejected();
+                    headers = response.headers();
                     bytes = response.body();
                 }
                 bodyRead = true;
                 int status = httpStatus.get();
-                if (bytes.length > 1_048_576) {
+                if (network == CregisNetwork.ERC20 && bytes.length <= MAX_RPC_RESPONSE_BYTES) {
+                    bytes = decodeRpcBody(bytes, headers);
+                }
+                if (bytes.length > MAX_RPC_RESPONSE_BYTES) {
                     if (deadline != 0 && status == 200 && "eth_getLogs".equals(method)) throw new LogRangeRejected();
                     throw invalid();
                 }
@@ -629,6 +642,15 @@ public final class BscDepositProof {
         log.warn("BSC RPC read unavailable method={} cause={} traceId={} network={} node={} stage={} httpStatus={} attempts={} elapsedMs={}",
                 method,lastCause,traceId,network,node,lastStage,lastStatus,attemptsMade,elapsedMs(started));
         throw new IllegalStateException("CREGIS_BSC_PROOF_UNAVAILABLE");
+    }
+
+    private static byte[] decodeRpcBody(byte[] bytes, HttpHeaders headers) throws IOException {
+        String encoding = headers.firstValue("Content-Encoding").orElse("identity");
+        if ("identity".equalsIgnoreCase(encoding)) return bytes;
+        if (!"gzip".equalsIgnoreCase(encoding)) throw new IOException("Unsupported RPC content encoding");
+        try (GZIPInputStream decoded = new GZIPInputStream(new ByteArrayInputStream(bytes))) {
+            return decoded.readNBytes(MAX_RPC_RESPONSE_BYTES + 1);
+        }
     }
 
     private static String failureStage(Exception failure,int httpStatus,boolean bodyRead) {
