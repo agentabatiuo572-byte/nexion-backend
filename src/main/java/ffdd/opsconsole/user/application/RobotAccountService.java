@@ -68,7 +68,6 @@ public class RobotAccountService {
                    (SELECT c.conversation_no FROM nx_robot_conversation c WHERE c.user_id=r.id) AS conversation_no,
                    (SELECT COUNT(*) FROM nx_robot_account d WHERE d.sponsor_id=r.id) AS direct_count,
                    (SELECT COUNT(*) FROM nx_robot_device d WHERE d.user_id=r.id AND d.slot_state<>'STOPPED') AS device_count,
-                   (SELECT COUNT(*) FROM nx_robot_device d WHERE d.user_id=r.id AND d.slot_state='ACTIVE') AS active_slots,
                    (SELECT MIN(o.purchase_day) FROM nx_robot_order o WHERE o.user_id=r.id) AS earliest_purchase,
                    (SELECT COUNT(*) FROM nx_robot_withdrawal z WHERE z.user_id=r.id AND z.status='REVIEWING') AS pending_payouts,
                    (SELECT COUNT(*) FROM nx_robot_ambassador_application aa WHERE aa.user_id=r.id AND aa.status='PENDING') AS pending_ambassadors
@@ -151,6 +150,7 @@ public class RobotAccountService {
 
     public Map<String, Object> detail(long userId, boolean includeOtp) {
         Map<String, Object> result = requireRow(userId);
+        result.put("slots", Map.of("used", slotUsage(userId).used(), "cap", RobotDeviceService.ACTIVE_SLOTS));
         if (includeOtp) {
             result.put("fixedOtp", fixedOtp(userId));
         }
@@ -774,7 +774,7 @@ public class RobotAccountService {
         long total = db.queryForObject("SELECT COUNT(*) FROM nx_robot_operation WHERE user_id=?", Long.class, userId);
         var records = db.query("""
                 SELECT l.created_at,l.actor,l.action,l.before_value,l.after_value,l.note,l.command_key,
-                       o.sku_id,o.quantity
+                       o.sku_id,o.quantity,o.product_name
                 FROM nx_robot_operation l
                 LEFT JOIN nx_robot_order o ON l.action='DEVICES_GRANT' AND o.user_id=l.user_id
                     AND o.order_no=JSON_UNQUOTE(JSON_EXTRACT(l.after_value,'$.orderNo'))
@@ -789,6 +789,7 @@ public class RobotAccountService {
                 var grant = (com.fasterxml.jackson.databind.node.ObjectNode) after;
                 grant.put("skuId", sku);
                 grant.put("quantity", rs.getInt(9));
+                grant.put("productName", rs.getString(10));
             }
             RobotOperationLog log = RobotOperationLog.project(action, before, after);
             row.put("at", at(rs.getTimestamp(1)));
@@ -807,6 +808,27 @@ public class RobotAccountService {
         var rows = db.query(COLUMNS + ACCOUNTS + " WHERE r.id=?", (rs, i) -> profile(rs, true), userId);
         if (rows.isEmpty()) throw unknown();
         return rows.get(0);
+    }
+
+    SlotUsage slotUsage(long userId) {
+        var now = LocalDateTime.now(clock);
+        return db.queryForObject("""
+                SELECT (SELECT COUNT(*) FROM nx_robot_device d WHERE d.user_id=? AND d.slot_state='ACTIVE'
+                        AND (d.phone_device=0 OR phone.allowed)),
+                       EXISTS(SELECT 1 FROM nx_robot_trial WHERE user_id=? AND status='ACTIVE'
+                              AND TIMESTAMPADD(DAY,grace_days,expires_at)>?),
+                       phone.allowed
+                FROM (SELECT NOT EXISTS(
+                    SELECT 1 FROM nx_robot_session WHERE user_id=? AND surface<>'APP' AND revoked=0 AND expires_at>?
+                ) allowed) phone
+                """, (rs, i) -> new SlotUsage(rs.getLong(1), rs.getInt(2), rs.getBoolean(3)),
+                userId, userId, now, userId, now);
+    }
+
+    record SlotUsage(long active, int trials, boolean phoneAllowed) {
+        // A robot order reserves nothing before payment. Balance payment delivers in the same transaction.
+        int reservedOrders() { return 0; }
+        long used() { return active + trials; }
     }
 
     private Map<String, Object> profile(ResultSet rs, boolean full) throws SQLException {
@@ -838,7 +860,6 @@ public class RobotAccountService {
             row.put("remark", rs.getString("remark"));
             java.sql.Date firstPurchase = rs.getDate("earliest_purchase");
             row.put("earliestPurchasedAt", firstPurchase == null ? null : firstPurchase.toString());
-            row.put("slots", Map.of("used", rs.getLong("active_slots"), "cap", RobotDeviceService.ACTIVE_SLOTS));
             row.put("pendingWithdrawals", rs.getLong("pending_payouts"));
             row.put("pendingAmbassadorApplications", rs.getLong("pending_ambassadors"));
             row.put("conversationNo", rs.getString("conversation_no"));

@@ -28,7 +28,7 @@ record RobotOperationLog(String action, Object before, Object after) {
             case "SUPPORT_AGENT" -> new RobotOperationLog("SUPPORT_AGENT_CHANGE",
                     renamed(before, "name", "supportAgentName"), renamed(after, "name", "supportAgentName"));
             case "F3_LEG" -> new RobotOperationLog("F3_LEG_ASSIGN", null, fields(after, "memberUserId", "leg"));
-            case "DEVICES_GRANT" -> new RobotOperationLog(action, null, fields(after, "orderNo", "skuId", "quantity"));
+            case "DEVICES_GRANT" -> new RobotOperationLog(action, null, fields(after, "orderNo", "skuId", "quantity", "productName"));
             case "DEVICE_DAILY_EARNING" -> changed(action, before, after, "dailyUsdt", "dailyUvt");
             case "EARNINGS_BACKFILL" -> new RobotOperationLog(action, null,
                     fields(after, "creditedDays", "skippedDays", "usdt", "uvt", "referralUsdt", "referralUvt"));

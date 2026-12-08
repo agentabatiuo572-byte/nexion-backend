@@ -8,6 +8,7 @@ import ffdd.opsconsole.shared.capacity.E3DeviceCapacityPolicy;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.team.application.DirectReferralPolicyService;
 import ffdd.opsconsole.team.domain.DirectReferralPolicy;
+import ffdd.opsconsole.user.application.RobotAccountService.SlotUsage;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -37,6 +38,7 @@ public class RobotDeviceService {
             SELECT product_no,name,product_type,price_usdt,estimated_daily_usdt,daily_nex
             FROM nx_product WHERE is_deleted=0 AND status IN ('ACTIVE','ON_SALE')
             """;
+    private static final String GRANT_PRODUCT = PRODUCT + " AND product_type IN ('DEVICE','SERVER','SHARE')";
     private static final String DEVICES = """
             SELECT d.id,d.phone_device,d.slot_state,d.daily_usdt,d.daily_uvt,
               COALESCE(i.sku_id,o.sku_id) AS sku_id,COALESCE(i.product_name,o.product_name) AS product_name,o.purchase_day,
@@ -64,7 +66,7 @@ public class RobotDeviceService {
                 .filter(agent -> support.eligibleAgent(agent.adminId()) == 1)
                 .map(agent -> Map.of("id", agent.adminId().toString(), "name", agent.name())).toList();
         return Map.of("supportAgents", agents, "tags", List.of("DEMO", "TRAINING", "TEST"),
-                "products", db.query(PRODUCT + " ORDER BY product_no", this::product).stream().map(p -> Map.of(
+                "products", db.query(GRANT_PRODUCT + " ORDER BY product_no", this::product).stream().map(p -> Map.of(
                         "skuId", p.sku(), "name", p.name(), "phoneDevice", p.phone(),
                         "priceUsdt", money(p.price()), "dailyUsdt", money(p.usdt()), "dailyUvt", money(p.uvt()))).toList(),
                 "payoutNetworks", List.of("USDT-BEP20", "USDT-ERC20"));
@@ -110,6 +112,7 @@ public class RobotDeviceService {
                     return map("id", rs.getLong("id"), "rowVersion", 0, "instanceNo", "RD-" + rs.getLong("id"),
                             "name", rs.getString("product_name"), "deviceType", rs.getBoolean("phone_device") ? "PHONE" : "DEVICE",
                             "productCode", rs.getString("sku_id"), "imageUrl", rs.getString("cover_url"), "status", status,
+                            "runtimeStatus", "ACTIVE".equals(status) ? "ONLINE" : "OFFLINE",
                             "pendingDeactivate", false, "activatedAt", "ACTIVE".equals(status) ? purchased : null,
                             "deactivatedAt", null, "purchasedAt", purchased, "dailyUsdt", rs.getBigDecimal("daily_usdt"),
                             "dailyNex", rs.getBigDecimal("daily_uvt"), "todayEarningsUsdt", rs.getBigDecimal("today_usdt"),
@@ -183,7 +186,7 @@ public class RobotDeviceService {
         if (bought.isBefore(VietnamBusinessPeriod.dateAt(registered.atZone(clock.getZone()).toInstant()))) {
             throw new BizException(422, "ROBOT_PURCHASE_BEFORE_REGISTERED");
         }
-        var products = db.query(PRODUCT + " AND product_no=?", this::product, request.skuId());
+        var products = db.query(GRANT_PRODUCT + " AND product_no=?", this::product, request.skuId());
         if (products.isEmpty()) throw new BizException(422, "ROBOT_PRODUCT_INVALID");
         Product product = products.get(0);
         String order = "RO-" + UUID.randomUUID().toString().toUpperCase(java.util.Locale.ROOT);
@@ -397,24 +400,7 @@ public class RobotDeviceService {
     }
 
     SlotUsage slotUsage(long userId) {
-        var now = LocalDateTime.now(clock);
-        return db.queryForObject("""
-                SELECT (SELECT COUNT(*) FROM nx_robot_device d WHERE d.user_id=? AND d.slot_state='ACTIVE'
-                        AND (d.phone_device=0 OR phone.allowed)),
-                       EXISTS(SELECT 1 FROM nx_robot_trial WHERE user_id=? AND status='ACTIVE'
-                              AND TIMESTAMPADD(DAY,grace_days,expires_at)>?),
-                       phone.allowed
-                FROM (SELECT NOT EXISTS(
-                    SELECT 1 FROM nx_robot_session WHERE user_id=? AND surface<>'APP' AND revoked=0 AND expires_at>?
-                ) allowed) phone
-                """, (rs, i) -> new SlotUsage(rs.getLong(1), rs.getInt(2), rs.getBoolean(3)),
-                userId, userId, now, userId, now);
-    }
-
-    record SlotUsage(long active, int trials, boolean phoneAllowed) {
-        // A robot order reserves nothing before payment. Balance payment delivers in the same transaction.
-        int reservedOrders() { return 0; }
-        long used() { return active + trials; }
+        return accounts.slotUsage(userId);
     }
 
     private void requireAccount(long userId) {
