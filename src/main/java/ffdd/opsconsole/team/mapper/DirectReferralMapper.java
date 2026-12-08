@@ -47,6 +47,20 @@ public interface DirectReferralMapper extends BaseMapper<Object> {
     String POLICY_AT_SQL = "SELECT policy_version policyVersion,effective_at effectiveAt,purchase_json purchaseJson,device_earning_json deviceEarningJson FROM nx_direct_referral_policy WHERE effective_at<=#{at} ORDER BY effective_at DESC,policy_version DESC LIMIT 1";
     @Select(POLICY_AT_SQL)
     PolicyRow policyAt(LocalDateTime at);
+    @Select("""
+        SELECT policy_version policyVersion,effective_at effectiveAt,purchase_json purchaseJson,device_earning_json deviceEarningJson
+        FROM nx_direct_referral_policy
+        WHERE (effective_at>#{from} AND effective_at<=#{through})
+           OR policy_version=(SELECT policy_version FROM nx_direct_referral_policy WHERE effective_at<=#{from}
+                              ORDER BY effective_at DESC,policy_version DESC LIMIT 1)
+        ORDER BY effective_at,policy_version
+        """)
+    List<PolicyRow> policiesDuring(@Param("from") LocalDateTime from, @Param("through") LocalDateTime through);
+    @Select("""
+        SELECT policy_version policyVersion,effective_at effectiveAt,purchase_json purchaseJson,device_earning_json deviceEarningJson
+        FROM nx_direct_referral_policy WHERE policy_version=#{version}
+        """)
+    PolicyRow policyByVersion(@Param("version") long version);
     @Select(POLICY_AT_SQL + " FOR SHARE")
     PolicyRow policyAtForShare(LocalDateTime at);
     @Select(POLICY_AT_SQL + " FOR UPDATE")

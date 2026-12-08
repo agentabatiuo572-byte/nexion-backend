@@ -23,6 +23,7 @@ import ffdd.opsconsole.user.application.RobotPayoutService;
 import ffdd.opsconsole.user.application.RobotDeviceService;
 import ffdd.opsconsole.user.application.RobotOrderService;
 import ffdd.opsconsole.user.application.RobotRankService;
+import jakarta.servlet.http.HttpServletResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.util.HexFormat;
@@ -214,8 +215,12 @@ public class RobotAccountController {
     @PostMapping("/{userId}/earnings/backfill")
     @PreAuthorize(WRITE)
     public ApiResult<?> backfill(@PathVariable long userId, @RequestHeader(KEY) String key,
-                                 @RequestBody RobotDeviceService.Backfill request) {
-        return command("EARNINGS_BACKFILL", userId, key, request, () -> devices.backfill(userId, request, key));
+                                 @RequestBody RobotDeviceService.Backfill request, HttpServletResponse response) {
+        String scope = "C7_ROBOT_EARNINGS_BACKFILL:" + userId;
+        ApiResult<?> result = idempotency.executeRobotBackfill(userId, key, fingerprint(scope, request),
+                ApiResult.class, () -> devices.backfill(userId, request, key));
+        if (result.getCode() >= 400) response.setStatus(result.getCode());
+        return result;
     }
 
     @PostMapping

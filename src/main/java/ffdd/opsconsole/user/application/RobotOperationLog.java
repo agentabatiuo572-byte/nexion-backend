@@ -31,7 +31,8 @@ record RobotOperationLog(String action, Object before, Object after) {
             case "DEVICES_GRANT" -> new RobotOperationLog(action, null, fields(after, "orderNo", "skuId", "quantity", "productName"));
             case "DEVICE_DAILY_EARNING" -> changed(action, before, after, "dailyUsdt", "dailyUvt");
             case "EARNINGS_BACKFILL" -> new RobotOperationLog(action, null,
-                    fields(after, "creditedDays", "skippedDays", "usdt", "uvt", "referralUsdt", "referralUvt"));
+                    fields(after, "creditedDays", "skippedDays", "usdt", "uvt", "referralUsdt", "referralUvt",
+                            "businessCode", "businessMessage"));
             case "ORDER_REFUND" -> new RobotOperationLog(action, null, fields(after, "orderNo"));
             case "WITHDRAWAL_ARRIVE", "WITHDRAWAL_RETURN" -> new RobotOperationLog(action, null, fields(after, "withdrawalNo"));
             case "AMBASSADOR_APPROVE", "AMBASSADOR_REJECT" -> new RobotOperationLog(action, null, fields(after, "applicationId"));

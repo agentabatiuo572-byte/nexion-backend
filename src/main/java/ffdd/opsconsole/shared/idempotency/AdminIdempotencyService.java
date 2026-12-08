@@ -68,6 +68,19 @@ public class AdminIdempotencyService {
                 AdminCommandOrigin.current(scope, readAuthority, target));
     }
 
+    public <T> T executeRobotBackfill(long owner, String key, String requestHash, Class<T> responseType,
+                                     Supplier<T> action) {
+        String scope = "C7_ROBOT_EARNINGS_BACKFILL:" + owner;
+        String normalizedKey = normalizeIdempotencyKey(key);
+        var origin = AdminCommandOrigin.current(scope, "user_c7_read", Long.toString(owner));
+        var expiresAt = LocalDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS).plus(DEFAULT_TTL);
+        var claim = transactionExecutor.claimRobotBackfill(scope, normalizedKey, requestHash, expiresAt,
+                responseType, origin);
+        return claim.executeAction()
+                ? transactionExecutor.runRobotBackfill(claim.recordId(), requestHash, expiresAt, responseType, origin, action)
+                : claim.replayResponse();
+    }
+
     public <T> T executeBoundTargets(String scope, String key, String requestHash, Class<T> responseType,
                                      String readAuthority, java.util.List<AdminCommandOrigin.Target> targets,
                                      Supplier<T> action) {

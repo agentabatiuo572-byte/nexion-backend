@@ -63,9 +63,11 @@ public class AdminCommandInvestigationService {
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
             Integer businessCode,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-            String businessMessage) {
+            String businessMessage,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            com.fasterxml.jackson.databind.JsonNode data) {
         public ReceiptStatus(String state) {
-            this(state, null, null);
+            this(state, null, null, null);
         }
     }
 
@@ -940,9 +942,20 @@ public class AdminCommandInvestigationService {
         }
         if ("REJECTED".equals(state)) {
             return new ReceiptStatus(state, businessCode(original.getResponseJson()),
-                    businessMessage(original.getResponseJson()));
+                    businessMessage(original.getResponseJson()), robotBackfillReceiptData(original));
         }
         return new ReceiptStatus(state);
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode robotBackfillReceiptData(AdminIdempotencyRecordEntity original) {
+        if (!original.getScope().startsWith("C7_ROBOT_EARNINGS_BACKFILL:")
+                || !StringUtils.hasText(original.getResponseJson())) return null;
+        try {
+            var data = json.readTree(original.getResponseJson()).path("data");
+            return data.isObject() ? data : null;
+        } catch (JsonProcessingException invalid) {
+            return null;
+        }
     }
 
     /** A ticket command carries a proposal or decision origin target; non-ticket A2 writes do not. */

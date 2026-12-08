@@ -146,13 +146,15 @@ public class RobotTeamSettlementService {
                 """, (rs, i) -> new BinaryMembers(rs.getInt(1), rs.getInt(2), rs.getLong(3), rs.getLong(4)), userId, userId, userId);
         int directMembers = db.queryForObject("SELECT COUNT(*) FROM nx_robot_account WHERE sponsor_id=?", Integer.class, userId);
         var matches = db.query("""
-                SELECT a.read_id,a.payout_usdt,a.credited,p.settled_on,a.unlock_at
+                SELECT a.read_id,a.payout_usdt,
+                       CASE WHEN a.credited THEN 'UNLOCKED' WHEN %s THEN 'REJECTED' ELSE 'COOLING' END,
+                       p.settled_on,a.unlock_at
                 FROM nx_robot_pool_award a
                 JOIN nx_robot_pool_period p ON p.kind=a.kind AND p.end_day=a.end_day
                 WHERE a.kind='BINARY' AND a.user_id=?
                 ORDER BY a.end_day DESC LIMIT 20
-                """, (rs, i) -> map("id", rs.getLong(1), "amountUsdt", rs.getBigDecimal(2),
-                "status", rs.getBoolean(3) ? "UNLOCKED" : "COOLING",
+                """.formatted(RobotAccountService.forfeitedRewardSql("a.user_id", "a.unlock_at")),
+                (rs, i) -> map("id", rs.getLong(1), "amountUsdt", rs.getBigDecimal(2), "status", rs.getString(3),
                 "createdAt", VietnamBusinessPeriod.storageBoundary(rs.getObject(4, LocalDate.class))
                         .atZone(clock.getZone()).toOffsetDateTime().toString(),
                 "unlockAt", accounts.at(rs.getTimestamp(5))), userId);
@@ -168,8 +170,10 @@ public class RobotTeamSettlementService {
         for (var award : db.query("""
                 SELECT a.user_id,a.end_day,a.payout_usdt FROM nx_robot_pool_award a
                 JOIN nx_robot_account r ON r.id=a.user_id AND r.enabled=1
-                WHERE a.kind='BINARY' AND a.credited=0 AND a.unlock_at<=? ORDER BY a.end_day,a.user_id LIMIT 500
-                """, (rs, index) -> new PoolCredit(rs.getLong(1), rs.getObject(2, LocalDate.class), rs.getBigDecimal(3)),
+                WHERE a.kind='BINARY' AND a.credited=0 AND a.unlock_at<=? AND %s
+                ORDER BY a.unlock_at,a.user_id LIMIT 500
+                """.formatted(RobotAccountService.enabledAtSql("a.user_id", "a.unlock_at")),
+                (rs, index) -> new PoolCredit(rs.getLong(1), rs.getObject(2, LocalDate.class), rs.getBigDecimal(3)),
                 LocalDateTime.now(clock))) {
             accounts.credit(award.userId(), award.amount(), ZERO, "binary", "R-F3:" + award.day() + ":" + award.userId());
             db.update("UPDATE nx_robot_pool_award SET credited=1 WHERE kind='BINARY' AND end_day=? AND user_id=?",

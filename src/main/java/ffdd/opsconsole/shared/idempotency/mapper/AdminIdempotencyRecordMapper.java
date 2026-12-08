@@ -1,5 +1,6 @@
 package ffdd.opsconsole.shared.idempotency.mapper;
 
+import java.time.LocalDateTime;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyRecordEntity;
 import java.util.List;
@@ -18,6 +19,15 @@ public interface AdminIdempotencyRecordMapper extends BaseMapper<AdminIdempotenc
              LIMIT 1 FOR UPDATE
             """)
     AdminIdempotencyRecordEntity selectCurrentByIdForUpdate(@Param("id") Long id);
+
+    @Select("SELECT * FROM nx_admin_idempotency_record WHERE id=#{id} AND is_deleted=0 FOR UPDATE NOWAIT")
+    AdminIdempotencyRecordEntity selectCurrentByIdForUpdateNowait(@Param("id") Long id);
+
+    @Update("""
+            UPDATE nx_admin_idempotency_record SET status='PROCESSING',expires_at=#{expiresAt},error_message=NULL
+            WHERE id=#{id} AND status='UNKNOWN' AND scope LIKE 'C7_ROBOT_EARNINGS_BACKFILL:%' AND is_deleted=0
+            """)
+    int reopenRobotBackfill(@Param("id") Long id, @Param("expiresAt") LocalDateTime expiresAt);
 
     @Select("""
             SELECT id,

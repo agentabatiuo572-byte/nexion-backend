@@ -17,6 +17,7 @@ import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
 import ffdd.opsconsole.shared.config.VietnamBusinessPeriod;
+import ffdd.opsconsole.shared.config.BusinessPeriodSql;
 import ffdd.opsconsole.shared.config.BusinessCalendar;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.i18n.InterfaceLanguages;
@@ -683,7 +684,7 @@ public class RobotAccountService {
         };
         if (category != null) {
             if (!"REWARD".equals(category)) throw new BizException(400, "WALLET_BILLS_FILTER_INVALID");
-            filter += " AND category IN ('earnings','commission','promotion')";
+            filter += " AND category IN ('earnings','commission','promotion','binary')";
         }
         long total = db.queryForObject("SELECT COUNT(*) FROM nx_robot_wallet_entry" + filter, Long.class, values.toArray());
         if (cursor != null && !"start".equals(cursor)) {
@@ -716,11 +717,11 @@ public class RobotAccountService {
         var today = calendar.dateAt(at);
         var month = YearMonth.from(today);
         var summary = db.queryForMap("""
-                SELECT COALESCE(SUM(CASE WHEN category IN ('earnings','commission') AND asset='USDT' THEN amount END),0) usd,
+                SELECT COALESCE(SUM(CASE WHEN category IN ('earnings','commission','binary') AND asset='USDT' THEN amount END),0) usd,
                     COALESCE(SUM(CASE WHEN category IN ('earnings','commission') AND asset='UVT' THEN amount END),0) uvt,
                     COALESCE(SUM(CASE WHEN category IN ('earnings','commission') AND asset='UVT'
                         AND created_at>=? AND created_at<? THEN amount END),0) today_uvt,
-                    MAX(CASE WHEN category IN ('earnings','commission') THEN created_at END) latest,
+                    MAX(CASE WHEN category IN ('earnings','commission','binary') THEN created_at END) latest,
                     COUNT(CASE WHEN created_at>=? AND created_at<? THEN 1 END) month_total
                 FROM nx_robot_wallet_entry WHERE user_id=?
                 """, calendar.storageStart(today), calendar.storageStart(today.plusDays(1)),
@@ -753,6 +754,7 @@ public class RobotAccountService {
             case "withdrawal" -> incoming ? "WITHDRAWAL_REFUND" : "WITHDRAWAL";
             case "earnings" -> "DEVICE_EARNING";
             case "commission" -> "DEVICE_REFERRAL";
+            case "binary" -> "TEAM_COMMISSION";
             case "promotion" -> "PROMOTION_REWARD";
             case "purchase" -> "PRODUCT_PURCHASE";
             case "refund" -> "BALANCE_REFUND";
@@ -762,7 +764,7 @@ public class RobotAccountService {
         String category = switch (rs.getString("category")) {
             case "withdrawal" -> "withdraw";
             case "earnings" -> "earn";
-            case "commission" -> "refer";
+            case "commission", "binary" -> "refer";
             case "promotion" -> "bonus";
             case "purchase" -> "purchase";
             case "refund" -> "refund";
@@ -898,6 +900,42 @@ public class RobotAccountService {
         db.queryForObject("SELECT id FROM nx_robot_control WHERE id=1 FOR UPDATE", Long.class);
     }
 
+    static String enabledAtSql(String userId, String at) {
+        return """
+                COALESCE((SELECT h.enabled FROM nx_robot_status_history h
+                  WHERE h.user_id=%s AND h.changed_at<=%s ORDER BY h.changed_at DESC,h.id DESC LIMIT 1),1)=1
+                """.formatted(userId, at).strip();
+    }
+
+    // The recorded maturity and status history also identify unpaid rewards forfeited during suspension.
+    public static String forfeitedRewardSql(String userId, String dueAt) {
+        return "(" + dueAt + "<=CURRENT_TIMESTAMP(6) AND NOT (" + enabledAtSql(userId, dueAt) + "))";
+    }
+
+    public static String deviceRewardForfeitureSql(String ownerId, String beneficiaryId, String businessDay, String dueAt) {
+        String start = BusinessPeriodSql.storageStart(BusinessCalendar.GROWTH_TEAM, businessDay);
+        String end = BusinessPeriodSql.storageStart(BusinessCalendar.GROWTH_TEAM, "DATE_ADD(" + businessDay + ",INTERVAL 1 DAY)");
+        return """
+                CASE WHEN %s THEN 'OWNER_DISABLED_ON_SOURCE_DAY'
+                     WHEN %s THEN 'BENEFICIARY_DISABLED_ON_SOURCE_DAY'
+                     WHEN %s THEN 'BENEFICIARY_DISABLED_AT_MATURITY'
+                END
+                """.formatted(disabledDuringSql(ownerId, start, end), disabledDuringSql(beneficiaryId, start, end),
+                forfeitedRewardSql(beneficiaryId, dueAt)).strip();
+    }
+
+    public static String deviceRewardReasonSql(String ownerId) {
+        return "COALESCE(e.forfeiture_reason,"
+                + deviceRewardForfeitureSql(ownerId, "e.beneficiary_id", "e.business_day", "e.release_at") + ")";
+    }
+
+    private static String disabledDuringSql(String userId, String start, String end) {
+        return """
+                (NOT (%s) OR EXISTS(SELECT 1 FROM nx_robot_status_history h
+                    WHERE h.user_id=%s AND h.enabled=0 AND h.changed_at>=%s AND h.changed_at<%s))
+                """.formatted(enabledAtSql(userId, start), userId, start, end).strip();
+    }
+
     private Map<String, Object> lockedWallet(long userId) {
         var rows = db.query("SELECT usdt,uvt FROM nx_robot_wallet WHERE user_id=? FOR UPDATE", (rs, i) -> {
             Map<String, Object> wallet = new LinkedHashMap<>();
@@ -1017,8 +1055,24 @@ public class RobotAccountService {
         recordAs("ADMIN", AdminActorResolver.resolve(null), userId, action, before, after, note, key);
     }
 
+    void recordBackfill(long userId, RobotDeviceEarningsService.BackfillOutcome outcome, String note, String key) {
+        var rejection = outcome.rejection();
+        var result = new LinkedHashMap<>(outcome.summary());
+        if (rejection != null) {
+            result.put("businessCode", rejection.getCode());
+            result.put("businessMessage", rejection.getMessage());
+        }
+        recordAs("ADMIN", AdminActorResolver.resolve(null), userId, "EARNINGS_BACKFILL", null, result,
+                note, key, rejection == null ? "SUCCESS" : "REJECTED");
+    }
+
     private void recordAs(String actorType, String actor, long userId, String action, Object before, Object after,
                           String note, String key) {
+        recordAs(actorType, actor, userId, action, before, after, note, key, "SUCCESS");
+    }
+
+    private void recordAs(String actorType, String actor, long userId, String action, Object before, Object after,
+                          String note, String key, String result) {
         String payoutNetwork = switch (action) {
             case "PAYOUT_BANK_CARD" -> "BANK";
             case "PAYOUT_ADDRESS" -> (String) ((Map<?, ?>) after).get("network");
@@ -1044,7 +1098,7 @@ public class RobotAccountService {
         details.put("commandKey", key);
         audit.recordRequired(AuditLogWriteRequest.builder().action("C7_ROBOT_" + action)
                 .resourceType("ROBOT_ACCOUNT").resourceId(Long.toString(userId)).actorType(actorType)
-                .actorUsername(actor).result("SUCCESS").detail(details).build());
+                .actorUsername(actor).result(result).detail(details).build());
     }
 
     private JsonNode readLogValue(long userId, String action, String stored) {

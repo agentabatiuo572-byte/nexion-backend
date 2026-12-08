@@ -1,18 +1,17 @@
 package ffdd.opsconsole.user.application;
 
 import ffdd.opsconsole.content.mapper.SupportBindingMapper;
+import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.canonical.mapper.CanonicalStateMapper;
 import ffdd.opsconsole.shared.config.VietnamBusinessPeriod;
 import ffdd.opsconsole.shared.capacity.E3DeviceCapacityPolicy;
 import ffdd.opsconsole.shared.exception.BizException;
-import ffdd.opsconsole.team.application.DirectReferralPolicyService;
-import ffdd.opsconsole.team.domain.DirectReferralPolicy;
+import ffdd.opsconsole.shared.idempotency.AdminIdempotencyExecutionContext;
 import ffdd.opsconsole.user.application.RobotAccountService.SlotUsage;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -52,7 +51,7 @@ public class RobotDeviceService {
     private final Clock clock;
     private final RobotAccountService accounts;
     private final SupportBindingMapper support;
-    private final DirectReferralPolicyService referralPolicy;
+    private final RobotDeviceEarningsService earnings;
     private final RobotSalesService sales;
     private final CanonicalStateMapper canonical;
 
@@ -198,7 +197,8 @@ public class RobotDeviceService {
         List<String> devices = deliver(userId, order, product, request.quantity());
         if (!Boolean.FALSE.equals(request.settleUpline())
                 && db.queryForObject("SELECT sponsor_id FROM nx_robot_account WHERE id=?", Long.class, userId) != null) {
-            sales.record(userId, order, amount, bought);
+            sales.record(userId, order, amount, bought,
+                    VietnamBusinessPeriod.storageBoundary(bought));
         }
         var result = Map.<String, Object>of("orderNo", order, "deviceIds", devices);
         accounts.record(userId, "DEVICES_GRANT", null, result, note, key);
@@ -276,119 +276,57 @@ public class RobotDeviceService {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public Map<String, Object> dailyEarning(long deviceId, DailyEarning request, String key) {
-        var owners = db.query("SELECT user_id FROM nx_robot_device WHERE id=?", (rs, i) -> rs.getLong(1), deviceId);
-        if (owners.isEmpty()) throw new BizException(404, "ROBOT_NOT_FOUND");
-        long owner = owners.get(0);
-        accounts.lockAccount(owner);
+        LocalDate businessDay = today();
         String note = RobotAccountService.optional(request.operationNote(), 200);
         BigDecimal usdt = RobotAccountService.amount(request.dailyUsdt());
         BigDecimal uvt = RobotAccountService.amount(request.dailyUvt());
+        accounts.lockTopology();
+        var owners = db.queryForList("SELECT user_id FROM nx_robot_device WHERE id=? FOR UPDATE", Long.class, deviceId);
+        if (owners.isEmpty()) throw new BizException(404, "ROBOT_NOT_FOUND");
+        long owner = owners.get(0);
+        accounts.lockAccount(owner);
+        requireSameBusinessDay(businessDay);
         Map<String, Object> before = db.queryForObject(DEVICES + " WHERE d.id=?", this::device, deviceId);
+        earnings.settleBeforeRateChange(owner, deviceId, businessDay);
+        // Preserve the prior rate even when today's slot is still inactive or previously missed.
+        db.update("""
+                INSERT INTO nx_robot_device_rate_change(device_id,effective_day,prior_usdt,prior_uvt)
+                SELECT id,?,daily_usdt,daily_uvt FROM nx_robot_device WHERE id=?
+                ON DUPLICATE KEY UPDATE effective_day=nx_robot_device_rate_change.effective_day
+                """, businessDay.plusDays(1), deviceId);
         db.update("UPDATE nx_robot_device SET daily_usdt=?,daily_uvt=? WHERE id=?", usdt, uvt, deviceId);
         Map<String, Object> after = db.queryForObject(DEVICES + " WHERE d.id=?", this::device, deviceId);
         accounts.record(owner, "DEVICE_DAILY_EARNING", before, after, note, key);
+        requireSameBusinessDay(businessDay);
         return after;
     }
 
+    private void requireSameBusinessDay(LocalDate expected) {
+        if (!expected.equals(today())) throw new BizException(409, "ROBOT_EARNINGS_BUSINESS_DAY_CHANGED");
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
-    public Map<String, Object> backfill(long userId, Backfill request, String key) {
-        accounts.lockAccount(userId);
-        String note = RobotAccountService.optional(request.operationNote(), 200);
-        if (request.days() < 1 || request.days() > 90) throw new BizException(422, "ROBOT_BACKFILL_DAYS_INVALID");
-        LocalDate to = today();
-        LocalDate from = to.minusDays(request.days());
-        var devices = db.query("""
-                SELECT d.id,d.daily_usdt,d.daily_uvt,o.purchase_day
-                FROM nx_robot_device d JOIN nx_robot_order o ON o.order_no=d.order_no
-                WHERE d.user_id=? AND d.slot_state='ACTIVE' AND (d.phone_device=0 OR ?)
-                ORDER BY d.id
-                """, (rs, row) -> new EarningDevice(rs.getLong(1), rs.getBigDecimal(2), rs.getBigDecimal(3),
-                rs.getDate(4).toLocalDate()), userId, slotUsage(userId).phoneAllowed());
-        BigDecimal usdt = BigDecimal.ZERO;
-        BigDecimal uvt = BigDecimal.ZERO;
-        BigDecimal referralUsdt = BigDecimal.ZERO;
-        BigDecimal referralUvt = BigDecimal.ZERO;
-        int credited = 0;
-        int skipped = 0;
-        for (LocalDate day = from; day.isBefore(to); day = day.plusDays(1)) {
-            boolean earned = false;
-            if (earningEnabled(userId, day)) {
-                for (EarningDevice device : devices) {
-                    if (day.isBefore(device.bought())) continue;
-                    if (db.queryForObject("""
-                            SELECT EXISTS(SELECT 1 FROM nx_robot_device_earning WHERE device_id=? AND business_day=?)
-                            """, Boolean.class, device.id(), day)) continue;
-                    db.update("INSERT INTO nx_robot_device_earning(device_id,business_day,usdt,uvt) VALUES (?,?,?,?)",
-                            device.id(), day, device.usdt(), device.uvt());
-                    accounts.credit(userId, device.usdt(), device.uvt(), "earnings", "RE:" + device.id() + ":" + day);
-                    usdt = usdt.add(device.usdt());
-                    uvt = uvt.add(device.uvt());
-                    Amounts referral = referral(userId, device, day);
-                    referralUsdt = referralUsdt.add(referral.usdt());
-                    referralUvt = referralUvt.add(referral.uvt());
-                    earned = true;
-                }
+    public ApiResult<Map<String, Object>> backfill(long userId, Backfill request, String key) {
+        String note;
+        try {
+            note = RobotAccountService.optional(request.operationNote(), 200);
+            if (request.days() < 1 || request.days() > RobotDeviceEarningsService.MAX_BACKFILL_DAYS) {
+                throw new BizException(422, "ROBOT_BACKFILL_DAYS_INVALID");
             }
-            if (earned) credited++;
-            else skipped++;
+        } catch (BizException rejected) {
+            return earningsRejection(rejected, RobotDeviceEarningsService.emptySummary());
         }
-        var result = Map.<String, Object>of("creditedDays", credited, "skippedDays", skipped, "usdt", money(usdt),
-                "uvt", money(uvt), "referralUsdt", money(referralUsdt), "referralUvt", money(referralUvt));
-        accounts.record(userId, "EARNINGS_BACKFILL", null, result, note, key);
-        return result;
-    }
-
-    private Amounts referral(long userId, EarningDevice device, LocalDate day) {
-        Long sponsor = sponsor(userId);
-        if (sponsor == null || device.usdt().signum() == 0 && device.uvt().signum() == 0) return Amounts.ZERO;
-        LocalDateTime time = VietnamBusinessPeriod.storageBoundary(day);
-        DirectReferralPolicy policy = referralPolicy.atForShare(time);
-        if (!policy.deviceEarning().enabled() || policy.policyVersion() > 0 && !referralPolicy.sevenLayerActive(time)) {
-            return Amounts.ZERO;
+        var outcome = earnings.backfill(userId, request.days(), AdminIdempotencyExecutionContext.current());
+        if (outcome.rejection() == null || (int) outcome.summary().get("creditedDays") > 0) {
+            accounts.recordBackfill(userId, outcome, note, key);
         }
-        BigDecimal price = referralPolicy.price();
-        if (price == null) throw new BizException(503, "DIRECT_REFERRAL_PRICE_UNAVAILABLE");
-        BigDecimal basis = device.usdt().add(device.uvt().multiply(price));
-        var rule = policy.deviceEarning();
-        Amounts first = settleReferral(sponsor, device, day, time, 1, policy.policyVersion(), rule, basis, price);
-        Long second = sponsor(sponsor);
-        if (second == null || rule.level2RatePct().signum() <= 0) return first;
-        Amounts next = settleReferral(second, device, day, time, 2, policy.policyVersion(),
-                new DirectReferralPolicy.Rule(true, rule.level2RatePct(), rule.usdtSharePct(), rule.coolingDays()), basis, price);
-        return new Amounts(first.usdt().add(next.usdt()), first.uvt().add(next.uvt()));
+        return outcome.rejection() == null ? ApiResult.ok(outcome.summary())
+                : earningsRejection(outcome.rejection(), outcome.summary());
     }
 
-    private Amounts settleReferral(long beneficiary, EarningDevice device, LocalDate day, LocalDateTime time, int layer,
-                                   long version, DirectReferralPolicy.Rule rule, BigDecimal basis, BigDecimal price) {
-        var amounts = rule.calculate(basis, price);
-        if (!amounts.payable() || !earningEnabled(beneficiary, day)) return Amounts.ZERO;
-        LocalDateTime releaseAt = time.plusDays(rule.coolingDays());
-        LocalDateTime now = LocalDateTime.now(clock);
-        boolean payableNow = !releaseAt.isAfter(now) && earningEnabled(beneficiary, today());
-        db.update("""
-                INSERT INTO nx_robot_earning_referral
-                   (device_id,business_day,layer_no,beneficiary_id,policy_version,price_usdt,usdt,uvt,release_at,released_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?)
-                """, device.id(), day, layer, beneficiary, version, price, amounts.usdt(), amounts.nex(),
-                Timestamp.valueOf(releaseAt), payableNow ? Timestamp.valueOf(now) : null);
-        if (payableNow) accounts.credit(beneficiary, amounts.usdt(), amounts.nex(), "commission",
-                "RR:" + device.id() + ":" + day + ":" + layer);
-        return new Amounts(amounts.usdt(), amounts.nex());
-    }
-
-    private Long sponsor(long userId) {
-        return db.queryForObject("SELECT sponsor_id FROM nx_robot_account WHERE id=?", Long.class, userId);
-    }
-
-    private boolean earningEnabled(long userId, LocalDate day) {
-        LocalDateTime start = VietnamBusinessPeriod.storageBoundary(day);
-        LocalDateTime end = VietnamBusinessPeriod.storageBoundary(day.plusDays(1));
-        return db.queryForObject("""
-                SELECT COALESCE((SELECT enabled FROM nx_robot_status_history
-                  WHERE user_id=? AND changed_at<=? ORDER BY changed_at DESC,id DESC LIMIT 1),1)=1
-                  AND NOT EXISTS(SELECT 1 FROM nx_robot_status_history
-                  WHERE user_id=? AND changed_at>? AND changed_at<? AND enabled=0)
-                """, Boolean.class, userId, start, userId, start, end);
+    private static ApiResult<Map<String, Object>> earningsRejection(BizException rejected, Map<String, Object> summary) {
+        if (rejected.getCode() < 400 || rejected.getCode() >= 500) throw rejected;
+        return ApiResult.fail(rejected.getCode(), rejected.getMessage(), summary);
     }
 
     private LocalDate today() {
@@ -435,8 +373,4 @@ public class RobotDeviceService {
         return RobotAccountService.decimal(amount);
     }
 
-    private record EarningDevice(long id, BigDecimal usdt, BigDecimal uvt, LocalDate bought) {}
-    private record Amounts(BigDecimal usdt, BigDecimal uvt) {
-        static final Amounts ZERO = new Amounts(BigDecimal.ZERO, BigDecimal.ZERO);
-    }
 }

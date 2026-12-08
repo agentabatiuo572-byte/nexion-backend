@@ -145,6 +145,23 @@ public class AdminIdempotencyTransactionExecutor {
         return claimInternal(scope, key, requestHash, expiresAt, responseType, retainSuccess, origin);
     }
 
+    @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = Exception.class)
+    public <T> Claim<T> claimRobotBackfill(String scope, String key, String hash, LocalDateTime expiresAt,
+                                           Class<T> type, AdminCommandOrigin origin) {
+        var row = recordMapper.selectCurrent(scope, key);
+        if (row == null) return claimInternal(scope, key, hash, expiresAt, type, true, origin);
+        if (resumableRobotBackfill(row, hash, origin)) return Claim.claimed(row.getId());
+        return Claim.replayed(replay(row, hash, type, origin));
+    }
+
+    private boolean resumableRobotBackfill(AdminIdempotencyRecordEntity row, String hash, AdminCommandOrigin origin) {
+        return Integer.valueOf(0).equals(row.getIsDeleted())
+                && row.getScope().startsWith("C7_ROBOT_EARNINGS_BACKFILL:")
+                && origin != null && Long.valueOf(origin.actorId()).equals(row.getOriginAdminId())
+                && hash.equals(row.getRequestHash())
+                && (STATUS_PROCESSING.equals(row.getStatus()) || STATUS_UNKNOWN.equals(row.getStatus()));
+    }
+
     private <T> Claim<T> claimInternal(String scope, String idempotencyKey, String requestHash,
                                       LocalDateTime expiresAt, Class<T> responseType, boolean retainSuccess) {
         AdminCommandOrigin origin = AdminCommandOrigin.current(scope);
@@ -268,6 +285,25 @@ public class AdminIdempotencyTransactionExecutor {
 
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public <T> T runClaimedIndependent(Long recordId, Supplier<T> action) {
+        return completeClaim(recordId, action, false);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
+    public <T> T runRobotBackfill(Long recordId, String hash, LocalDateTime expiresAt, Class<T> type,
+                                  AdminCommandOrigin origin, Supplier<T> action) {
+        // The outer receipt lock spans every independent device transaction and is released on worker death.
+        AdminIdempotencyRecordEntity row;
+        try {
+            row = recordMapper.selectCurrentByIdForUpdateNowait(recordId);
+        } catch (org.springframework.dao.DataAccessException failure) {
+            if (failure.getMostSpecificCause() instanceof java.sql.SQLException sql && sql.getErrorCode() == 3572) {
+                throw conflict("IDEMPOTENCY_REQUEST_IN_PROGRESS");
+            }
+            throw failure;
+        }
+        if (row == null) throw conflict("IDEMPOTENCY_CLAIM_STATE_LOST");
+        if (!resumableRobotBackfill(row, hash, origin)) return replay(row, hash, type, origin);
+        if (STATUS_UNKNOWN.equals(row.getStatus())) recordMapper.reopenRobotBackfill(recordId, expiresAt);
         return completeClaim(recordId, action, false);
     }
 
@@ -447,6 +483,11 @@ public class AdminIdempotencyTransactionExecutor {
             throw conflict("IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
         }
         if ((STATUS_SUCCEEDED.equals(record.getStatus()) || "CONFIRMED_SUCCEEDED".equals(record.getStatus()))
+                && StringUtils.hasText(record.getResponseJson())) {
+            return readJson(record.getResponseJson(), responseType);
+        }
+        if ("CONFIRMED_REJECTED".equals(record.getStatus())
+                && record.getScope().startsWith("C7_ROBOT_EARNINGS_BACKFILL:")
                 && StringUtils.hasText(record.getResponseJson())) {
             return readJson(record.getResponseJson(), responseType);
         }

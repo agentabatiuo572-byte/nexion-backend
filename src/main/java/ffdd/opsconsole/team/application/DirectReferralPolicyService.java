@@ -19,6 +19,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
@@ -54,6 +55,12 @@ public class DirectReferralPolicyService {
     }
     public DirectReferralPolicy at(LocalDateTime at) {
         return readPolicy(mapper.policyAt(at));
+    }
+    public List<DirectReferralPolicy> policiesDuring(LocalDateTime from, LocalDateTime through) {
+        return mapper.policiesDuring(from, through).stream().map(this::readPolicy).toList();
+    }
+    public DirectReferralPolicy policyByVersion(long version) {
+        return readPolicy(mapper.policyByVersion(version));
     }
     public DirectReferralPolicy atForUpdate(LocalDateTime at) {return readPolicy(mapper.policyAtForUpdate(at));}
     public DirectReferralPolicy atForShare(LocalDateTime at) {return readPolicy(mapper.policyAtForShare(at));}
