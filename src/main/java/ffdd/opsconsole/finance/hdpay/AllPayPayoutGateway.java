@@ -65,8 +65,14 @@ public class AllPayPayoutGateway {
     }
 
     public boolean configured() {
-        return TEST_MERCHANT.equals(merchantId) && !key.isBlank()
-                && FundsSandboxProfileGuard.isStrictDevelopmentProfile(environment.getActiveProfiles());
+        if (key.isBlank() || !merchantId.matches("[0-9]{9}")) {
+            return false;
+        }
+        String[] profiles = environment.getActiveProfiles();
+        if (FundsSandboxProfileGuard.isStrictDevelopmentProfile(profiles)) {
+            return TEST_MERCHANT.equals(merchantId);
+        }
+        return FundsSandboxProfileGuard.isStrictProductionProfile(profiles) && !TEST_MERCHANT.equals(merchantId);
     }
 
     public boolean ready() {
