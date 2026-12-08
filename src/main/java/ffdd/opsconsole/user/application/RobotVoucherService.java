@@ -33,8 +33,51 @@ public class RobotVoucherService {
     private final AppGrowthEngagementService vouchers;
     private final AdminIdempotencyService idempotency;
     private final Clock clock;
+    private final ffdd.opsconsole.growth.mapper.GrowthVoucherGrantMapper grantRules;
+    @org.springframework.beans.factory.annotation.Value("${nexion.robot.phase2-second-enabled:false}")
+    private boolean secondBatch;
+
+    private static final String PERSONAL_GRANTS = """
+            WITH grants AS (
+              SELECT g.user_id,g.voucher_id,g.grant_id,g.grant_status,g.used_order_no,g.granted_at
+              FROM nx_robot_voucher g WHERE g.user_id=? AND g.grant_id IS NOT NULL
+              UNION ALL
+              SELECT g.user_id,g.voucher_id,g.grant_id,g.grant_status,g.used_order_no,g.granted_at
+              FROM nx_robot_reward_voucher g WHERE g.user_id=?
+            ), states AS (
+              SELECT g.*,CASE WHEN g.grant_status='USED' AND o.status='PENDING' AND p.expires_at<=NOW(6)
+                     THEN 'AVAILABLE' ELSE g.grant_status END visible_status
+              FROM grants g LEFT JOIN nx_robot_order o ON o.order_no=g.used_order_no
+              LEFT JOIN nx_robot_purchase p ON p.order_no=o.order_no
+            ), representatives AS (
+              SELECT g.*,ROW_NUMBER() OVER(PARTITION BY g.voucher_id ORDER BY
+                  CASE
+                    WHEN g.visible_status='AVAILABLE' AND (v.end_at=0 OR v.end_at>=?) THEN 1
+                    WHEN g.visible_status='USED' THEN 2 WHEN g.visible_status='REVOKED' THEN 3 ELSE 4 END,
+                  g.granted_at,g.grant_id) AS priority
+              FROM states g JOIN nx_growth_voucher v ON v.voucher_id=g.voucher_id
+            )
+            """;
 
     public ApiResult<Map<String, Object>> state(long userId) {
+        if (secondBatch) {
+            long at = clock.millis();
+            var rows = db.queryForList(PERSONAL_GRANTS + "SELECT " + AppGrowthEngagementMapper.VOUCHER_RULE_FIELDS + ", " + """
+                    v.voucher_id voucherId,v.start_at startAt,v.end_at endAt,
+                    COALESCE(p.popup_last_seen_at,0) popupLastSeenAt,COALESCE(p.popup_session_count,0) popupSessionCount,
+                    v.status definitionStatus,v.is_deleted definitionDeleted,v.wheel_only wheelOnly,v.issuance_limit issuanceLimit,
+                    (SELECT COUNT(*) FROM nx_growth_voucher_grant issued WHERE issued.voucher_id=v.voucher_id AND issued.is_deleted=0) issuedCount,
+                    g.grant_id grantId,COALESCE(g.visible_status,'UNCLAIMED') grantStatus,g.used_order_no usedOrderNo
+                    FROM nx_growth_voucher v LEFT JOIN representatives g ON g.voucher_id=v.voucher_id AND g.priority=1
+                    LEFT JOIN nx_robot_voucher p ON p.user_id=? AND p.voucher_id=v.voucher_id
+                    WHERE g.grant_id IS NOT NULL OR (v.is_deleted=0 AND LOWER(v.status)='active'
+                          AND (v.start_at=0 OR v.start_at<=?) AND (v.end_at=0 OR v.end_at>=?))
+                    ORDER BY v.updated_at DESC,v.id DESC
+                    """, userId, userId, at, userId, at, at);
+            var response = vouchers.voucherStateForRows(rows, newcomer(userId), at);
+            response.getData().put("source", "ROBOT_LEDGER");
+            return response;
+        }
         var rows = db.queryForList("SELECT " + AppGrowthEngagementMapper.VOUCHER_RULE_FIELDS + ", " + """
                 v.voucher_id voucherId,v.start_at startAt,v.end_at endAt,
                 COALESCE(g.popup_last_seen_at,0) popupLastSeenAt,COALESCE(g.popup_session_count,0) popupSessionCount,
@@ -65,7 +108,8 @@ public class RobotVoucherService {
                     var grant = grant(userId, code, place);
                     if (grant == null) throw new BizException(409, "VOUCHER_NOT_CLAIMABLE_FROM_SURFACE");
                     return ApiResult.ok(map("voucherId", code, "grantId", grant.id(), "status", grant.status(),
-                            "replay", grant.replayed(), "serverCanonical", true, "source", "nx_growth_voucher + nx_growth_voucher_grant",
+                            "replay", grant.replayed(), "serverCanonical", true, "source",
+                            secondBatch ? "ROBOT_LEDGER" : "nx_growth_voucher + nx_growth_voucher_grant",
                             "sourceEnvironment", "PRODUCTION", "runId", ""));
                 });
     }
@@ -111,48 +155,105 @@ public class RobotVoucherService {
         }
         String grant = "RV-" + UUID.randomUUID().toString().replace("-", "");
         db.update("""
-                INSERT INTO nx_robot_voucher(user_id,voucher_id,grant_id,grant_status) VALUES (?,?,?,'AVAILABLE')
-                ON DUPLICATE KEY UPDATE grant_id=?,grant_status='AVAILABLE'
+                INSERT INTO nx_robot_voucher(user_id,voucher_id,grant_id,grant_status,granted_at) VALUES (?,?,?,'AVAILABLE',NOW(6))
+                ON DUPLICATE KEY UPDATE grant_id=?,grant_status='AVAILABLE',granted_at=NOW(6)
                 """, userId, code, grant, grant);
         return new Grant(grant, "AVAILABLE", false);
+    }
+
+    /** Uses the same currently published template lock and real issuance count as H7. */
+    public String grantActivityReward(long user, String voucherId, String source, String reference) {
+        String voucher = reference(voucherId);
+        var prior = db.query("""
+                SELECT grant_id FROM nx_robot_reward_voucher WHERE user_id=? AND voucher_id=? AND source_type=? AND source_ref=?
+                """, (r, i) -> r.getString(1), user, voucher, source, reference).stream().findFirst().orElse(null);
+        if (prior != null) return prior;
+        if (grantRules.lockGrantableVoucher(voucher, source, clock.millis()) == null) {
+            throw new BizException(409, "H7_VOUCHER_NOT_GRANTABLE");
+        }
+        Long cap = grantRules.issuanceLimit(voucher);
+        if (cap != null && cap > 0 && grantRules.issuedCount(voucher) >= cap) {
+            throw new BizException(409, "H7_VOUCHER_INVENTORY_EXHAUSTED");
+        }
+        String grant = "VGR-RB" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
+        db.update("""
+                INSERT INTO nx_robot_reward_voucher(user_id,voucher_id,grant_id,source_type,source_ref)
+                VALUES (?,?,?,?,?)
+                """, user, voucher, grant, source, reference);
+        return grant;
     }
 
     VoucherRedemption prepare(long userId, String voucherId, String sku, BigDecimal subtotal) {
         if (voucherId == null || voucherId.isBlank()) return VoucherRedemption.none();
         String code = reference(voucherId);
-        db.update("""
-                UPDATE nx_robot_voucher g JOIN nx_robot_purchase p ON p.order_no=g.used_order_no
-                JOIN nx_robot_order o ON o.order_no=p.order_no
-                SET g.grant_status='AVAILABLE',g.used_order_no=NULL,g.redeemed_amount_usdt=NULL
-                WHERE g.user_id=? AND g.voucher_id=? AND o.status='PENDING' AND p.expires_at<=?
-                """, userId, code, LocalDateTime.now(clock));
+        releaseExpired("nx_robot_voucher", userId, code);
+        releaseExpired("nx_robot_reward_voucher", userId, code);
         var rows = db.query("""
+                WITH grants AS (
+                  SELECT grant_id,voucher_id,granted_at FROM nx_robot_voucher
+                    WHERE user_id=? AND voucher_id=? AND grant_status='AVAILABLE'
+                  UNION ALL
+                  SELECT grant_id,voucher_id,granted_at FROM nx_robot_reward_voucher
+                    WHERE user_id=? AND voucher_id=? AND grant_status='AVAILABLE'
+                )
                 SELECT g.grant_id,g.voucher_id,v.voucher_type,v.amount_usd,v.percent_value,v.min_purchase_usd,v.max_discount_usd
-                FROM nx_robot_voucher g JOIN nx_growth_voucher v ON v.voucher_id=g.voucher_id
-                WHERE g.user_id=? AND g.voucher_id=? AND g.grant_status='AVAILABLE' AND v.is_deleted=0
-                  AND (v.start_at=0 OR v.start_at<=?) AND (v.end_at=0 OR v.end_at>=?)
+                FROM grants g JOIN nx_growth_voucher v ON v.voucher_id=g.voucher_id
+                WHERE (? OR v.is_deleted=0) AND (v.start_at=0 OR v.start_at<=?) AND (v.end_at=0 OR v.end_at>=?)
                   AND (v.applicable_skus IS NULL OR JSON_LENGTH(v.applicable_skus)=0 OR JSON_CONTAINS(v.applicable_skus,JSON_QUOTE(?)))
+                ORDER BY g.granted_at,g.grant_id LIMIT 1
                 """, (rs, i) -> new VoucherRedemptionRow(rs.getString(1), rs.getString(2), rs.getString(3),
                 rs.getBigDecimal(4), rs.getBigDecimal(5), rs.getBigDecimal(6), rs.getBigDecimal(7)),
-                userId, code, clock.millis(), clock.millis(), sku);
+                userId, code, userId, code, secondBatch, clock.millis(), clock.millis(), sku);
         if (rows.isEmpty()) throw new BizException(409, "VOUCHER_NOT_AVAILABLE_OR_NOT_APPLICABLE");
         return AppGrowthLifecyclePublisher.priceVoucher(rows.get(0), subtotal);
     }
 
+    private void releaseExpired(String table, long user, String voucher) {
+        db.update("UPDATE " + table + " g JOIN nx_robot_purchase p ON p.order_no=g.used_order_no " + """
+                JOIN nx_robot_order o ON o.order_no=p.order_no
+                SET g.grant_status='AVAILABLE',g.used_order_no=NULL,g.redeemed_amount_usdt=NULL
+                WHERE g.user_id=? AND g.voucher_id=? AND g.grant_status='USED' AND o.status='PENDING' AND p.expires_at<=?
+                """, user, voucher, LocalDateTime.now(clock));
+    }
+
     void redeem(long userId, String order, VoucherRedemption redemption) {
-        if (redemption.applied() && db.update("""
-                UPDATE nx_robot_voucher SET grant_status='USED',used_order_no=?,redeemed_amount_usdt=?
+        if (!redemption.applied()) return;
+        String grant = redemption.grantId();
+        String table = grantTable(grant);
+        if (db.update("UPDATE " + table + """
+                 SET grant_status='USED',used_order_no=?,redeemed_amount_usdt=?
                 WHERE user_id=? AND grant_id=? AND grant_status='AVAILABLE'
-                """, order, redemption.discountUsdt(), userId, redemption.grantId()) != 1) {
+                """, order, redemption.discountUsdt(), userId, grant) != 1) {
+            throw new BizException(409, "VOUCHER_REDEMPTION_CONFLICT");
+        }
+        String source = "nx_robot_voucher".equals(table) ? "ORDINARY"
+                : db.queryForObject("SELECT source_type FROM nx_robot_reward_voucher WHERE grant_id=?", String.class, grant);
+        db.update("""
+                UPDATE nx_robot_purchase SET voucher_grant_id=?,voucher_source=?,voucher_id_snapshot=?,voucher_discount_usdt=?
+                WHERE order_no=?
+                """, grant, source, redemption.voucherId(), redemption.discountUsdt(), order);
+    }
+
+    void requireReserved(long user, String order, String grant) {
+        if (grant == null) return;
+        if (!Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM " + grantTable(grant)
+                + " WHERE user_id=? AND grant_id=? AND used_order_no=? AND grant_status='USED')",
+                Boolean.class, user, grant, order))) {
             throw new BizException(409, "VOUCHER_REDEMPTION_CONFLICT");
         }
     }
 
     void releasePending(long userId, String order) {
-        db.update("""
-                UPDATE nx_robot_voucher SET grant_status='AVAILABLE',used_order_no=NULL,redeemed_amount_usdt=NULL
-                WHERE user_id=? AND used_order_no=? AND grant_status='USED'
-                """, userId, order);
+        for (String table : Set.of("nx_robot_voucher", "nx_robot_reward_voucher")) {
+            db.update("UPDATE " + table + """
+                     SET grant_status='AVAILABLE',used_order_no=NULL,redeemed_amount_usdt=NULL
+                    WHERE user_id=? AND used_order_no=? AND grant_status='USED'
+                    """, userId, order);
+        }
+    }
+
+    private String grantTable(String grant) {
+        return grant.startsWith("VGR-RB") ? "nx_robot_reward_voucher" : "nx_robot_voucher";
     }
 
     private boolean newcomer(long userId) {
@@ -161,7 +262,7 @@ public class RobotVoucherService {
     }
 
     private static String reference(String voucherId) {
-        if (voucherId == null || !voucherId.trim().matches("[A-Za-z0-9._:-]{1,64}")) throw new BizException(422, "VOUCHER_ID_REQUIRED");
+        if (voucherId == null || !voucherId.trim().matches("[A-Za-z0-9._:-]{1,80}")) throw new BizException(422, "VOUCHER_ID_REQUIRED");
         return voucherId.trim();
     }
 

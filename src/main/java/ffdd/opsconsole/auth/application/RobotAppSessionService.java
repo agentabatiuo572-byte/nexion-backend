@@ -250,8 +250,10 @@ public class RobotAppSessionService {
 
     public static boolean allowsPhase2SecondRequest(String method, String path) {
         return ("GET".equals(method) && (path.matches("/api/content/learning/courses(?:/[^/]+(?:/quiz/receipts/[^/]+)?)?")
-                    || path.matches("/api/app/referral-rewards(?:/welcome-gift)?")))
-                || ("POST".equals(method) && path.matches("/api/content/learning/courses/[^/]+/(?:start|complete|quiz)"));
+                    || path.matches("/api/app/referral-rewards(?:/welcome-gift)?")
+                    || path.matches("/api/events/[^/]+/spin/state")))
+                || ("POST".equals(method) && (path.matches("/api/content/learning/courses/[^/]+/(?:start|complete|quiz)")
+                    || path.matches("/api/events/[^/]+/spin")));
     }
 
     public static boolean allowsPhase2FirstRequest(String method, String path) {
@@ -334,7 +336,7 @@ public class RobotAppSessionService {
                 || ("GET".equals(method) && path.matches("/api/withdrawals/bank/(?:quotes/BQ-[a-f0-9]{32}|orders/WD-RB[A-F0-9]{32})"))
                 || ("POST".equals(method) && path.matches("/api/withdrawals/bank/quotes/BQ-[a-f0-9]{32}/abandon"))
                 || ("POST".equals(method) && path.matches("/api/(?:app/)?orders/(?:RO-[A-F0-9-]{36}|TRC-[A-F0-9]{32})/(?:pay|cancel|hide)"))
-                || ("POST".equals(method) && path.matches("/api/vouchers/(?:[A-Za-z0-9._:-]|%3[Aa]){1,64}/(?:claim|popup-seen)"))
+                || ("POST".equals(method) && path.matches("/api/vouchers/(?:[A-Za-z0-9._:-]|%3[Aa]){1,80}/(?:claim|popup-seen)"))
                 || ("GET".equals(method) && path.matches("/api/team/rank/salary/claims/(?:[A-Za-z0-9._:-]|%3[Aa]){8,96}"))
                 || ("GET".equals(method) && path.matches("/api/withdrawals/(?:RW-[A-F0-9-]{36}|WD-RB[A-F0-9]{32})"))
                 || ("GET".equals(method) && path.matches("/api/withdrawals/attempts/(?:[A-Za-z0-9_:-]|%3[Aa]){8,128}"))

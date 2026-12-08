@@ -51,9 +51,11 @@ import static ffdd.opsconsole.promotion.domain.PromotionValues.number;
 public class RobotOrderService {
     private static final String ORDER = """
             SELECT o.*,p.product_id,p.placed_at,p.expires_at,p.paid_at,p.refunded_at,p.hidden,
-                COALESCE(v.redeemed_amount_usdt,0) AS voucher_discount,v.voucher_id
+                COALESCE(p.voucher_discount_usdt,v.redeemed_amount_usdt,r.redeemed_amount_usdt,0) AS voucher_discount,
+                COALESCE(p.voucher_id_snapshot,v.voucher_id,r.voucher_id) AS voucher_id,p.voucher_grant_id,p.voucher_source
             FROM nx_robot_order o JOIN nx_robot_purchase p ON p.order_no=o.order_no
-            LEFT JOIN nx_robot_voucher v ON v.used_order_no=o.order_no
+            LEFT JOIN nx_robot_voucher v ON v.used_order_no=o.order_no AND v.user_id=o.user_id
+            LEFT JOIN nx_robot_reward_voucher r ON r.used_order_no=o.order_no AND r.user_id=o.user_id
             """;
     private final JdbcTemplate db;
     private final Clock clock;
@@ -249,6 +251,7 @@ public class RobotOrderService {
             if (!"PENDING".equals(effectiveStatus(order))) throw new BizException(409, "ORDER_NOT_PAYABLE");
             BigDecimal amount = (BigDecimal) order.get("amount_usdt");
             requireWalletPayment(userId, verifiedVersion, amount.signum() > 0);
+            vouchers.requireReserved(userId, no, (String) order.get("voucher_grant_id"));
             var bundle = orderItems(no);
             String sku = order.get("sku_id").toString();
             int quantity = ((Number) order.get("quantity")).intValue();

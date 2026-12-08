@@ -8,6 +8,7 @@ import ffdd.opsconsole.growth.application.AppGrowthWheelService;
 import ffdd.opsconsole.growth.application.AppReferralRewardService;
 import ffdd.opsconsole.growth.application.RobotPointsService;
 import ffdd.opsconsole.growth.application.RobotReferralRewardService;
+import ffdd.opsconsole.growth.application.RobotWheelService;
 import ffdd.opsconsole.growth.application.RobotQuestService;
 import ffdd.opsconsole.growth.application.RobotShareService;
 import ffdd.opsconsole.growth.domain.AppReferralRewardView;
@@ -38,6 +39,8 @@ public class AppGrowthEngagementController {
     private RobotQuestService robotQuests;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private RobotReferralRewardService robotReferrals;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotWheelService robotWheel;
 
     @GetMapping("/api/app/referral-rewards")
     public ApiResult<AppReferralRewardView> referralRewards(
@@ -80,6 +83,9 @@ public class AppGrowthEngagementController {
     @GetMapping("/api/events/{eventCode}/spin/state")
     public ApiResult<Map<String, Object>> wheelState(
             @PathVariable String eventCode, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotWheel != null) {
+            return robotWheel.state(Long.parseLong(authentication.getName()), eventCode);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : wheelService.state(userId, eventCode);
     }
@@ -170,6 +176,9 @@ public class AppGrowthEngagementController {
             @PathVariable String eventCode,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotWheel != null) {
+            return robotWheel.spin(Long.parseLong(authentication.getName()), eventCode, idempotencyKey);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : wheelService.spin(userId, eventCode, idempotencyKey);
     }

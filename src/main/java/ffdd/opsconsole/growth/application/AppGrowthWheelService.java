@@ -98,7 +98,7 @@ public class AppGrowthWheelService {
                 "sourceEnvironment", "PRODUCTION"));
     }
 
-    private Map<String, Object> publicSegment(WheelTier tier, int displayOrder) {
+    Map<String, Object> publicSegment(WheelTier tier, int displayOrder) {
         return linked(
                 "tierId", tier.tierName(),
                 "rewardType", tier.rewardKind().toUpperCase(Locale.ROOT),
@@ -165,20 +165,10 @@ public class AppGrowthWheelService {
             sourceId = ticket.ticketId();
         }
 
-        List<WheelTier> tiers = mapper.lockActiveTiers();
-        validateTiers(tiers);
-        WheelTier selected = draw(tiers);
-        boolean downgraded = false;
-        String downgradeReason = "NONE";
-        String guardFailure = stockGuardFailure(selected, spinDate);
-        if (guardFailure == null && Boolean.TRUE.equals(selected.realOutflow())) {
-            guardFailure = realPrizeGuardFailure(selected, spinDate);
-        }
-        if (guardFailure != null) {
-            selected = comfortTier(tiers, spinDate);
-            downgraded = true;
-            downgradeReason = guardFailure;
-        }
+        Outcome outcome = selectOutcome(spinDate);
+        WheelTier selected = outcome.awarded();
+        String downgradeReason = outcome.reason();
+        boolean downgraded = !"NONE".equals(downgradeReason);
 
         String spinNo = "SPIN-" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
         if (mapper.insertSpin(spinNo, event, userId, spinDate, sourceType, sourceId,
@@ -220,6 +210,17 @@ public class AppGrowthWheelService {
                 "downgraded", downgraded, "downgradeReason", downgradeReason,
                 "source", "server", "sourceEnvironment", "PRODUCTION"));
     }
+
+    Outcome selectOutcome(LocalDate spinDate) {
+        List<WheelTier> tiers = mapper.lockActiveTiers();
+        validateTiers(tiers);
+        WheelTier initial = draw(tiers);
+        String guard = stockGuardFailure(initial, spinDate);
+        if (guard == null && Boolean.TRUE.equals(initial.realOutflow())) guard = realPrizeGuardFailure(initial, spinDate);
+        return guard == null ? new Outcome(initial, initial, "NONE") : new Outcome(initial, comfortTier(tiers, spinDate), guard);
+    }
+
+    record Outcome(WheelTier initial, WheelTier awarded, String reason) {}
 
     static void validateTiers(List<WheelTier> tiers) {
         if (tiers == null || tiers.size() < 2 || tiers.size() > 12) {
