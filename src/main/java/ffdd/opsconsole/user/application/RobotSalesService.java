@@ -12,6 +12,7 @@ import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -27,8 +28,11 @@ public class RobotSalesService {
     private final RobotAccountService accounts;
     private final UnilevelCommissionService commissions;
     private final DirectReferralPolicyService referral;
+    @Value("${nexion.robot.phase2-first-enabled:false}")
+    private boolean phase2FirstEnabled;
 
-    void record(long buyer, String order, BigDecimal amount, LocalDate businessDay, LocalDateTime sourceTime) {
+    void record(long buyer, String order, BigDecimal amount, LocalDate businessDay, LocalDateTime sourceTime,
+                boolean purchase) {
         var chain = db.query("""
                 WITH RECURSIVE ancestors AS (
                     SELECT s.id,s.sponsor_id,child.f3_leg AS leg,s.f3_leg AS parent_leg,s.rank_code,s.enabled,1 AS depth
@@ -65,6 +69,7 @@ public class RobotSalesService {
             var layer = plan.available() && ancestor.depth() <= 7 ? plan.layers().get(ancestor.depth() - 1) : null;
             BigDecimal usdt = layer == null ? BigDecimal.ZERO : layer.budgetUsdt();
             BigDecimal uvt = layer == null ? BigDecimal.ZERO : layer.legacyNex();
+            DirectPurchase snapshot = null;
             if (ancestor.depth() == 1 && usdt.signum() > 0 && split != null && split.schemaVersion() == 2
                     && split.purchase().enabled()) {
                 BigDecimal price = referral.price();
@@ -72,14 +77,21 @@ public class RobotSalesService {
                 var rule = new DirectReferralPolicy.Rule(true, BigDecimal.valueOf(100),
                         split.purchase().usdtSharePct(), split.purchase().coolingDays());
                 var amounts = rule.calculate(usdt, price);
+                if (purchase && phase2FirstEnabled) {
+                    snapshot = new DirectPurchase(split.policyVersion(), usdt, price, LocalDateTime.now(clock), sourceTime);
+                }
                 usdt = amounts.usdt();
                 uvt = amounts.nex();
             }
             db.update("""
-                    INSERT INTO nx_robot_sale_upline(order_no,layer_no,beneficiary_id,f3_leg,usdt,uvt,unlock_at,status)
-                    VALUES (?,?,?,?,?,?,?,?)
+                    INSERT INTO nx_robot_sale_upline(order_no,layer_no,beneficiary_id,f3_leg,usdt,uvt,unlock_at,status,
+                        direct_policy_version,direct_basis_usdt,direct_nex_usdt_price,direct_price_locked_at,direct_source_occurred_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """, order, ancestor.depth(), ancestor.id(), ancestor.leg(), usdt, uvt, unlock,
-                    usdt.signum() == 0 && uvt.signum() == 0 ? "NO_AWARD" : "COOLING");
+                    usdt.signum() == 0 && uvt.signum() == 0 ? "NO_AWARD" : "COOLING",
+                    snapshot == null ? null : snapshot.policyVersion(), snapshot == null ? null : snapshot.basis(),
+                    snapshot == null ? null : snapshot.price(), snapshot == null ? null : snapshot.lockedAt(),
+                    snapshot == null ? null : snapshot.sourceOccurredAt());
         }
         releaseDue(order);
     }
@@ -129,6 +141,8 @@ public class RobotSalesService {
     }
 
     private record Ancestor(long id, int depth, String leg, int rank, boolean enabled) {}
+    private record DirectPurchase(long policyVersion, BigDecimal basis, BigDecimal price, LocalDateTime lockedAt,
+                                  LocalDateTime sourceOccurredAt) {}
     private record Award(String order, int layer, long beneficiary, BigDecimal usdt, BigDecimal uvt) {
         String reference() { return order + ":L" + layer; }
     }

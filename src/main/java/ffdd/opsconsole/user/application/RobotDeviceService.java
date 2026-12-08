@@ -198,7 +198,7 @@ public class RobotDeviceService {
         if (!Boolean.FALSE.equals(request.settleUpline())
                 && db.queryForObject("SELECT sponsor_id FROM nx_robot_account WHERE id=?", Long.class, userId) != null) {
             sales.record(userId, order, amount, bought,
-                    VietnamBusinessPeriod.storageBoundary(bought));
+                    VietnamBusinessPeriod.storageBoundary(bought), false);
         }
         var result = Map.<String, Object>of("orderNo", order, "deviceIds", devices);
         accounts.record(userId, "DEVICES_GRANT", null, result, note, key);

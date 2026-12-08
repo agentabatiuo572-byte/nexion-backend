@@ -22,9 +22,11 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import java.util.HexFormat;
 import java.util.function.Supplier;
+import java.util.function.Function;
 
 @ApplicationService
 @RequiredArgsConstructor
@@ -90,14 +92,27 @@ public class AppEarningGoalService {
     public ApiResult<RecommendationView> recommendation(Long userId, BigDecimal targetUsdt, LocalDateTime deadlineAt) {
         ApiResult<Void> validation = validate(userId, targetUsdt, deadlineAt);
         if (validation.getCode() != 0) return ApiResult.fail(validation.getCode(), validation.getMessage());
-        BigDecimal lifetime = nonNegative(mapper.lifetimeEarnings(userId));
+        return recommend(nonNegative(mapper.lifetimeEarnings(userId)), targetUsdt, deadlineAt,
+                "nx_earning_goal", () -> productCatalogService.catalog(userId), products -> {
+                    var eligibility = canonicalBoundaryService.purchaseEligibilityBatch(userId, products);
+                    if (eligibility == null || eligibility.getCode() != 0 || eligibility.getData() == null) return null;
+                    var eligible = new java.util.HashSet<String>();
+                    eligibility.getData().forEach((no, decision) -> {
+                        if (decision != null && decision.eligible() && no.equals(decision.productNo())) eligible.add(no);
+                    });
+                    return eligible;
+                });
+    }
+
+    ApiResult<RecommendationView> recommend(BigDecimal lifetime, BigDecimal targetUsdt, LocalDateTime deadlineAt,
+            String goalSource, Supplier<ApiResult<Map<String, Object>>> loadCatalog, Function<List<String>, Set<String>> eligibleProducts) {
         BigDecimal remaining = targetUsdt.subtract(lifetime).max(BigDecimal.ZERO);
         long days = remainingUtcDays(deadlineAt);
         if (remaining.signum() == 0) {
-            return ApiResult.ok(new RecommendationView(true, "nx_earning_goal", "PRODUCTION", "", false,
+            return ApiResult.ok(new RecommendationView(true, goalSource, "PRODUCTION", "", false,
                     null, null, null, null, BigDecimal.ZERO, targetUsdt, days));
         }
-        ApiResult<Map<String, Object>> catalog = productCatalogService.catalog(userId);
+        ApiResult<Map<String, Object>> catalog = loadCatalog.get();
         if (catalog == null || catalog.getCode() != 0 || catalog.getData() == null) {
             return ApiResult.fail(503, "GOAL_CATALOG_UNAVAILABLE");
         }
@@ -113,17 +128,13 @@ public class AppEarningGoalService {
         Map<String, Object> selected = null;
         for (int start = 0; start < candidates.size() && selected == null; start += 20) {
             List<Map<String, Object>> batch = candidates.subList(start, Math.min(start + 20, candidates.size()));
-            ApiResult<Map<String, AppCanonicalBoundaryService.PurchaseEligibilityDecision>> eligibility =
-                    canonicalBoundaryService.purchaseEligibilityBatch(userId,
-                            batch.stream().map(item -> text(item.get("id"), "")).toList());
-            if (eligibility == null || eligibility.getCode() != 0 || eligibility.getData() == null) {
+            Set<String> eligible = eligibleProducts.apply(batch.stream().map(item -> text(item.get("id"), "")).toList());
+            if (eligible == null) {
                 return ApiResult.fail(503, "GOAL_ELIGIBILITY_UNAVAILABLE");
             }
             for (Map<String, Object> candidate : batch) {
                 String productNo = text(candidate.get("id"), "");
-                AppCanonicalBoundaryService.PurchaseEligibilityDecision decision =
-                        eligibility.getData().get(productNo);
-                if (decision != null && decision.eligible() && productNo.equals(decision.productNo())) {
+                if (eligible.contains(productNo)) {
                     selected = candidate;
                     break;
                 }
@@ -140,6 +151,10 @@ public class AppEarningGoalService {
 
     private ApiResult<Void> validate(Long userId, BigDecimal target, LocalDateTime deadline) {
         if (!validUser(userId) || mapper.activeUser(userId) == null) return ApiResult.fail(403, "USER_SUBJECT_REQUIRED");
+        return validateGoal(target, deadline);
+    }
+
+    ApiResult<Void> validateGoal(BigDecimal target, LocalDateTime deadline) {
         if (target == null || target.compareTo(MIN_TARGET) < 0 || target.scale() > 6) {
             return ApiResult.fail(422, "GOAL_TARGET_INVALID");
         }
@@ -151,7 +166,7 @@ public class AppEarningGoalService {
         return ApiResult.ok();
     }
 
-    private GoalView view(AppEarningGoalMapper.GoalRow row, BigDecimal lifetime) {
+    GoalView view(AppEarningGoalMapper.GoalRow row, BigDecimal lifetime) {
         BigDecimal progress = row.targetUsdt() == null || row.targetUsdt().signum() <= 0 ? BigDecimal.ZERO
                 : lifetime.divide(row.targetUsdt(), 6, RoundingMode.DOWN).multiply(BigDecimal.valueOf(100))
                         .min(BigDecimal.valueOf(100));

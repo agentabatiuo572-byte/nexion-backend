@@ -1,6 +1,8 @@
 package ffdd.opsconsole.growth.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
 import ffdd.opsconsole.growth.application.AppEarningGoalService;
+import ffdd.opsconsole.growth.application.RobotEarningGoalService;
 import ffdd.opsconsole.shared.api.ApiResult;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -8,6 +10,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -24,9 +27,13 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class AppEarningGoalController {
     private final AppEarningGoalService service;
+    @Autowired(required = false)
+    private RobotEarningGoalService robotGoals;
 
     @GetMapping
     public ApiResult<AppEarningGoalService.GoalListView> list(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotGoals != null)
+            return robotGoals.list(Long.parseLong(authentication.getName()));
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED") : service.list(userId);
     }
@@ -35,6 +42,9 @@ public class AppEarningGoalController {
     public ApiResult<AppEarningGoalService.GoalView> create(@RequestBody(required = false) GoalRequest request,
                                                              @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
                                                              Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotGoals != null)
+            return robotGoals.create(Long.parseLong(authentication.getName()), request == null ? null : request.targetUsdt(),
+                    request == null ? null : epoch(request.deadlineAt()), idempotencyKey);
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED")
                 : service.create(userId, request == null ? null : request.targetUsdt(),
@@ -44,6 +54,8 @@ public class AppEarningGoalController {
     @GetMapping("/recommendation")
     public ApiResult<AppEarningGoalService.RecommendationView> recommendation(
             @RequestParam BigDecimal targetUsdt, @RequestParam Long deadlineAt, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotGoals != null)
+            return robotGoals.recommendation(Long.parseLong(authentication.getName()), targetUsdt, epoch(deadlineAt));
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED")
                 : service.recommendation(userId, targetUsdt, epoch(deadlineAt));
@@ -53,6 +65,9 @@ public class AppEarningGoalController {
     public ApiResult<AppEarningGoalService.GoalView> status(@PathVariable Long goalId,
                                                               @RequestBody(required = false) StatusRequest request,
                                                               Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotGoals != null)
+            return robotGoals.updateStatus(Long.parseLong(authentication.getName()), goalId,
+                    request != null && Boolean.TRUE.equals(request.achieved()));
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED")
                 : service.updateStatus(userId, goalId, request != null && Boolean.TRUE.equals(request.achieved()));
@@ -60,6 +75,8 @@ public class AppEarningGoalController {
 
     @DeleteMapping("/{goalId}")
     public ApiResult<Void> delete(@PathVariable Long goalId, Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotGoals != null)
+            return robotGoals.delete(Long.parseLong(authentication.getName()), goalId);
         Long userId = userId(authentication);
         return userId == null ? ApiResult.fail(403, "USER_SUBJECT_REQUIRED") : service.delete(userId, goalId);
     }

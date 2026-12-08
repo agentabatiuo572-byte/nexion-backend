@@ -1003,7 +1003,7 @@ public class RobotAccountService {
         }
     }
 
-    void lockActiveAccount(long userId) {
+    public void lockActiveAccount(long userId) {
         var rows = db.query("SELECT enabled FROM nx_robot_account WHERE id=? FOR UPDATE",
                 (rs, index) -> rs.getBoolean(1), userId);
         if (rows.isEmpty() || !rows.get(0)) throw new BizException(401, "USER_AUTH_REQUIRED");

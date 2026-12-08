@@ -788,13 +788,12 @@ public class AppGrowthEngagementService {
     @Transactional(rollbackFor = Exception.class)
     public ApiResult<Map<String, Object>> recordShareEvent(
             Long userId, ShareEventRequest request, String idempotencyKey) {
-        if (request == null) throw new BizException(422, "SHARE_EVENT_REQUIRED");
-        String eventId = reference(request.eventId(), "SHARE_EVENT_ID_INVALID");
-        String channel = allowedShareReference(request.channel(), SHARE_CHANNELS, "SHARE_CHANNEL_INVALID");
-        String surface = allowedShareReference(request.surface(), SHARE_SURFACES, "SHARE_SURFACE_INVALID");
-        String sourceEnvironment = request.sourceEnvironment() == null
-                ? "" : request.sourceEnvironment().trim().toUpperCase(Locale.ROOT);
-        String runId = request.runId() == null ? "" : request.runId().trim();
+        var share = normalizeShare(request);
+        String eventId = share.eventId();
+        String channel = share.channel();
+        String surface = share.surface();
+        String sourceEnvironment = share.sourceEnvironment();
+        String runId = share.runId();
         if (sandboxService != null) {
             if (sandboxService.enabled()) {
                 if (!"SANDBOX".equals(sourceEnvironment) || !validRunId(runId)) {
@@ -1476,14 +1475,14 @@ public class AppGrowthEngagementService {
         return normalized;
     }
 
-    private String reference(String value, String error) {
+    static String reference(String value, String error) {
         if (!StringUtils.hasText(value) || value.length() > 64 || !value.matches("^[A-Za-z0-9._:-]+$")) {
             throw new BizException(422, error);
         }
         return value.trim();
     }
 
-    private String shareReference(String value, String error) {
+    private static String shareReference(String value, String error) {
         if (!StringUtils.hasText(value) || value.length() > 32
                 || !value.matches("^[A-Za-z0-9._:-]+$")) {
             throw new BizException(422, error);
@@ -1491,10 +1490,21 @@ public class AppGrowthEngagementService {
         return value.trim().toLowerCase(Locale.ROOT);
     }
 
-    private String allowedShareReference(String value, Set<String> allowed, String error) {
+    private static String allowedShareReference(String value, Set<String> allowed, String error) {
         String normalized = shareReference(value, error);
         if (!allowed.contains(normalized)) throw new BizException(422, error);
         return normalized;
+    }
+
+    static ShareEventRequest normalizeShare(ShareEventRequest request) {
+        if (request == null) throw new BizException(422, "SHARE_EVENT_REQUIRED");
+        String event = reference(request.eventId(), "SHARE_EVENT_ID_INVALID");
+        String channel = allowedShareReference(request.channel(), SHARE_CHANNELS, "SHARE_CHANNEL_INVALID");
+        String surface = allowedShareReference(request.surface(), SHARE_SURFACES, "SHARE_SURFACE_INVALID");
+        String environment = request.sourceEnvironment() == null
+                ? "" : request.sourceEnvironment().trim().toUpperCase(Locale.ROOT);
+        String run = request.runId() == null ? "" : request.runId().trim();
+        return new ShareEventRequest(event, channel, surface, environment, run);
     }
 
     private boolean validRunId(String value) {

@@ -38,7 +38,7 @@ public class RobotTeamInsightsService {
             "direct_purchase", "direct_device_earning", "promotion", "other", "vrank_salary");
 
     private static final String PURCHASES = """
-            SELECT CONCAT('RPU-',u.read_id) id,'unilevel' kind,
+            SELECT CONCAT('RPU-',u.read_id) id,IF(u.direct_policy_version IS NULL,'unilevel','direct_purchase') kind,
                    CASE u.status
                        WHEN 'REFUNDED' THEN IF(COALESCE(cu.remaining,0)>0 OR COALESCE(cv.remaining,0)>0,'recovery_pending','reversed')
                        WHEN 'PAID' THEN 'unlocked'
@@ -47,12 +47,15 @@ public class RobotTeamInsightsService {
                    END status,
                    u.layer_no layer_no,b.id contributor,b.nickname source_name,o.order_no source_ref,
                    o.order_no order_no,o.amount_usdt order_amount,o.purchase_day event_day,
-                   COALESCE(p.paid_at,(SELECT MIN(g.created_at) FROM nx_robot_operation g
+                   COALESCE(u.direct_source_occurred_at,p.paid_at,(SELECT MIN(g.created_at) FROM nx_robot_operation g
                       WHERE o.source='GRANT' AND g.user_id=o.user_id AND g.action='DEVICES_GRANT'
                         AND JSON_UNQUOTE(JSON_EXTRACT(g.after_value,'$.orderNo'))=o.order_no)) snapshot_at,
-                   p.paid_at display_at,u.unlock_at unlock_at,u.usdt usdt,u.uvt uvt,NULL device_id,NULL policy_version,NULL price_usdt,
-                   NULL basis_usdt,NULL released_at,NULL salary_month,NULL salary_rank,
-                   COALESCE(cu.remaining,0) recovery_usdt,COALESCE(cv.remaining,0) recovery_uvt
+                   COALESCE(u.direct_source_occurred_at,p.paid_at) display_at,u.unlock_at unlock_at,u.usdt usdt,u.uvt uvt,
+                   NULL device_id,u.direct_policy_version policy_version,u.direct_nex_usdt_price price_usdt,
+                   u.direct_basis_usdt basis_usdt,
+                   COALESCE(GREATEST(wu.created_at,wv.created_at),wu.created_at,wv.created_at) released_at,NULL salary_month,NULL salary_rank,
+                   COALESCE(cu.remaining,0) recovery_usdt,COALESCE(cv.remaining,0) recovery_uvt,
+                   u.direct_price_locked_at price_locked_at,wu.created_at credited_usdt_at,wv.created_at credited_uvt_at
             FROM requested r JOIN nx_robot_sale_upline u ON u.beneficiary_id=r.user_id
             JOIN nx_robot_order o ON o.order_no=u.order_no JOIN nx_robot_account b ON b.id=o.user_id
             LEFT JOIN nx_robot_purchase p ON p.order_no=o.order_no
@@ -60,6 +63,10 @@ public class RobotTeamInsightsService {
                 AND cu.reference_no=CONCAT(u.order_no,':L',u.layer_no)
             LEFT JOIN nx_robot_clawback_item cv ON cv.user_id=u.beneficiary_id AND cv.asset='UVT'
                 AND cv.reference_no=CONCAT(u.order_no,':L',u.layer_no)
+            LEFT JOIN nx_robot_wallet_entry wu ON u.direct_policy_version IS NOT NULL AND wu.user_id=u.beneficiary_id
+                AND wu.bill_no=CONCAT(u.order_no,':L',u.layer_no,':USDT') AND wu.category='commission'
+            LEFT JOIN nx_robot_wallet_entry wv ON u.direct_policy_version IS NOT NULL AND wv.user_id=u.beneficiary_id
+                AND wv.bill_no=CONCAT(u.order_no,':L',u.layer_no,':UVT') AND wv.category='commission'
             WHERE u.layer_no<=7 AND (u.usdt>0 OR u.uvt>0)
             """;
     private static final String DEVICE_REWARDS = """
@@ -69,7 +76,7 @@ public class RobotTeamInsightsService {
                    CONCAT('RE:',e.device_id,':',e.business_day) source_ref,NULL order_no,NULL order_amount,
                    e.business_day event_day,w.created_at snapshot_at,NULL display_at,e.release_at unlock_at,e.usdt,e.uvt,
                    e.device_id,e.policy_version,e.price_usdt,f.usdt+f.uvt*e.price_usdt basis_usdt,e.released_at,
-                   NULL salary_month,NULL salary_rank,0 recovery_usdt,0 recovery_uvt
+                   NULL salary_month,NULL salary_rank,0 recovery_usdt,0 recovery_uvt,NULL price_locked_at,NULL,NULL
             FROM requested r JOIN nx_robot_earning_referral e ON e.beneficiary_id=r.user_id
             JOIN nx_robot_device_earning f ON f.device_id=e.device_id AND f.business_day=e.business_day
             JOIN nx_robot_device d ON d.id=e.device_id JOIN nx_robot_account b ON b.id=d.user_id
@@ -83,7 +90,7 @@ public class RobotTeamInsightsService {
                    CASE WHEN a.credited THEN 'unlocked' WHEN %s THEN 'rejected' ELSE 'cooling' END,NULL,NULL,'System',
                    CAST(a.end_day AS CHAR),NULL,NULL,p.settled_on,IF(a.kind='BINARY',p.settled_at,a.unlock_at),
                    IF(a.kind='LEADERSHIP',a.unlock_at,NULL),a.unlock_at,a.payout_usdt,0,
-                   NULL,NULL,NULL,NULL,NULL,NULL,NULL,0,0
+                   NULL,NULL,NULL,NULL,NULL,NULL,NULL,0,0,NULL,NULL,NULL
             FROM requested r JOIN nx_robot_pool_award a ON a.user_id=r.user_id
             JOIN nx_robot_pool_period p ON p.kind=a.kind AND p.end_day=a.end_day
             WHERE a.payout_usdt>0
@@ -91,7 +98,7 @@ public class RobotTeamInsightsService {
     private static final String SALARIES = """
             SELECT CONCAT('RSAL-',s.read_id),'vrank_salary','unlocked',NULL,NULL,'System',s.claim_no,NULL,NULL,
                    DATE(%s),s.claimed_at,s.claimed_at,s.claimed_at,s.amount_usdt,0,
-                   NULL,NULL,NULL,NULL,s.claimed_at,s.month_start,s.rank_code,0,0
+                   NULL,NULL,NULL,NULL,s.claimed_at,s.month_start,s.rank_code,0,0,NULL,NULL,NULL
             FROM requested r JOIN nx_robot_salary_claim s ON s.user_id=r.user_id WHERE s.amount_usdt>0
             """.formatted(BusinessPeriodSql.businessTime(BusinessCalendar.GROWTH_TEAM, "s.claimed_at"));
     private static final String WALLET_REWARDS = """
@@ -101,7 +108,7 @@ public class RobotTeamInsightsService {
                         ELSE 'reversed' END,NULL,
                    o.user_id,b.nickname,w.bill_no,o.order_no,o.amount_usdt,
                    DATE(%s),w.created_at,w.created_at,w.created_at,IF(w.asset='USDT',w.amount,0),IF(w.asset='UVT',w.amount,0),
-                   NULL,NULL,NULL,NULL,w.created_at,NULL,NULL,COALESCE(cu.remaining,0),COALESCE(cv.remaining,0)
+                   NULL,NULL,NULL,NULL,w.created_at,NULL,NULL,COALESCE(cu.remaining,0),COALESCE(cv.remaining,0),NULL,NULL,NULL
             FROM requested r JOIN nx_robot_wallet_entry w ON w.user_id=r.user_id
             LEFT JOIN nx_robot_promotion_quote q ON w.category='promotion' AND q.order_no=SUBSTRING_INDEX(w.bill_no,':',1)
             LEFT JOIN nx_robot_order o ON o.order_no=q.order_no LEFT JOIN nx_robot_account b ON b.id=o.user_id
@@ -133,11 +140,7 @@ public class RobotTeamInsightsService {
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public ApiResult<Map<String, Object>> commissions(long userId, long page, long size, String rawSnapshot) {
         validatePage(page, size, 1_000_000, "TEAM_COMMISSIONS_PAGE_INVALID");
-        if (rawSnapshot == null || rawSnapshot.isBlank()) {
-            // Establish the snapshot after any F3 batch already writing its settlement facts commits.
-            db.queryForObject("SELECT id FROM nx_robot_control WHERE id=3 FOR SHARE", Long.class);
-        }
-        ReadTime time = readTime(rawSnapshot, 60);
+        ReadTime time = memberTime(rawSnapshot, 60, true);
         String events = events(ALL_REWARDS);
         requireSnapshotTime(events, userId, time, null, false);
         long totalRows = db.queryForObject(events + "SELECT COUNT(*) " + COMMISSION_MEMBERS, Long.class,
@@ -194,18 +197,18 @@ public class RobotTeamInsightsService {
         return ApiResult.ok(response);
     }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     public ApiResult<Map<String, Object>> unilevel(long userId, String requestedPeriod, long page, long size,
                                                    String rawSnapshot, String requestedFilter, int version) {
         String filter = normalized(requestedFilter, "all");
         String period = normalized(requestedPeriod, "week");
-        boolean sevenLayer = policies.sevenLayerActive(LocalDateTime.now(clock));
         if (version != 1 && version != 2) return ApiResult.fail(422, "TEAM_SCHEMA_VERSION_UNSUPPORTED");
         if (!Set.of("all", "direct", "extended").contains(filter)) return ApiResult.fail(422, "TEAM_UNILEVEL_FILTER_INVALID");
-        if (version == 1 && (sevenLayer || !"all".equals(filter))) return ApiResult.fail(422, "TEAM_SCHEMA_VERSION_UNSUPPORTED");
         if (!PERIODS.contains(period)) return ApiResult.fail(422, "TEAM_UNILEVEL_PERIOD_INVALID");
         validatePage(page, size, 1_000_000, "TEAM_UNILEVEL_PAGE_INVALID");
-        ReadTime time = readTime(rawSnapshot, 60);
+        ReadTime time = memberTime(rawSnapshot, 60, false);
+        boolean sevenLayer = policies.sevenLayerActive(LocalDateTime.now(clock));
+        if (version == 1 && (sevenLayer || !"all".equals(filter))) return ApiResult.fail(422, "TEAM_SCHEMA_VERSION_UNSUPPORTED");
         LocalDate first = time.firstDay(period);
         String source = events(PURCHASES);
         requireSnapshotTime(source, userId, time, first, false);
@@ -242,30 +245,39 @@ public class RobotTeamInsightsService {
         return ApiResult.ok(response);
     }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     public ApiResult<Map<String, Object>> directReferral(long userId, String period, long page, long size,
                                                          String rawSnapshot, String filter, boolean v2) {
         if (!PERIODS.contains(period) || (v2 && !Set.of("all", "purchase", "device_earning", "direct_device_earning").contains(filter))) {
             throw new BizException(422, "DIRECT_REFERRAL_QUERY_INVALID");
         }
         validatePage(page, size, Integer.MAX_VALUE, "DIRECT_REFERRAL_QUERY_INVALID");
-        ReadTime time = readTime(rawSnapshot, 5);
-        Totals summary = Totals.EMPTY;
-        List<Map<String, Object>> rows = List.of();
-        // Purchase awards exist in unilevel. Their original split policy and exchange rate were not recorded.
-        if (!v2 || !"purchase".equals(filter)) {
-            LocalDate first = time.firstDay(period);
-            String source = events(DEVICE_REWARDS);
-            requireSnapshotTime(source, userId, time, first, true);
-            String scope = AS_OF + WITHIN_PERIOD + " AND e.policy_version>0";
-            summary = db.queryForObject(source + "SELECT " + SUMMARY + scope,
-                    (rs, i) -> totals(rs), userId, time.boundary(), time.day(), first, first, time.day());
-            rows = db.query(source + "SELECT e.* " + scope + PAGE, (rs, i) -> reward(rs).directReferral(),
-                    userId, time.boundary(), time.day(), first, first, time.day(), size, offset(page, size));
+        ReadTime time = memberTime(rawSnapshot, 5, false);
+        LocalDate first = time.firstDay(period);
+        String verifiedPurchases = PURCHASES + " AND u.direct_policy_version IS NOT NULL";
+        String dataset = !v2 ? DEVICE_REWARDS : switch (filter) {
+            case "purchase" -> verifiedPurchases;
+            case "all" -> verifiedPurchases + " UNION ALL " + DEVICE_REWARDS;
+            default -> DEVICE_REWARDS;
+        };
+        String source = events(dataset);
+        requireSnapshotTime(source, userId, time, first, true);
+        String scope = AS_OF + WITHIN_PERIOD + " AND e.policy_version>0";
+        var byKind = db.query(source + "SELECT e.kind," + SUMMARY + scope + " GROUP BY e.kind",
+                (rs, i) -> Map.entry(rs.getString("kind"), totals(rs)),
+                userId, time.boundary(), time.day(), first, first, time.day());
+        Totals purchase = Totals.EMPTY;
+        Totals devices = Totals.EMPTY;
+        for (var entry : byKind) {
+            if ("direct_purchase".equals(entry.getKey())) purchase = entry.getValue();
+            else devices = entry.getValue();
         }
+        Totals summary = purchase.plus(devices);
+        var rows = db.query(source + "SELECT e.* " + scope + PAGE, (rs, i) -> reward(rs).directReferral(),
+                userId, time.boundary(), time.day(), first, first, time.day(), size, offset(page, size));
         var response = page(time, page, size, summary.count(), rows);
         response.put("period", period);
-        response.put("split", Map.of("purchase", Totals.EMPTY.view(false), "deviceEarning", summary.view(false)));
+        response.put("split", Map.of("purchase", purchase.view(false), "deviceEarning", devices.view(false)));
         if (v2) {
             response.put("schemaVersion", 2);
             response.put("kind", filter);
@@ -300,7 +312,7 @@ public class RobotTeamInsightsService {
                 WITH requested AS (SELECT ? user_id), events
                 (id,kind,status,layer_no,contributor,source_name,source_ref,order_no,order_amount,event_day,snapshot_at,
                  display_at,unlock_at,usdt,uvt,device_id,policy_version,price_usdt,basis_usdt,released_at,salary_month,salary_rank,
-                 recovery_usdt,recovery_uvt) AS (
+                 recovery_usdt,recovery_uvt,price_locked_at,credited_usdt_at,credited_uvt_at) AS (
                 """ + select + ") ";
     }
 
@@ -323,6 +335,15 @@ public class RobotTeamInsightsService {
             throw new BizException(422, "TEAM_SNAPSHOT_INVALID");
         }
         throw new BizException(422, "TEAM_SNAPSHOT_INVALID");
+    }
+
+    private ReadTime memberTime(String snapshot, long futureToleranceSeconds, boolean includesF3) {
+        if (snapshot == null || snapshot.isBlank()) {
+            // Take the purchase topology lock first, as settlement does before its F3 lock.
+            db.queryForObject("SELECT id FROM nx_robot_control WHERE id=1 FOR SHARE", Long.class);
+            if (includesF3) db.queryForObject("SELECT id FROM nx_robot_control WHERE id=3 FOR SHARE", Long.class);
+        }
+        return readTime(snapshot, futureToleranceSeconds);
     }
 
     private static String normalized(String value, String fallback) {
@@ -355,7 +376,9 @@ public class RobotTeamInsightsService {
                 rs.getString("device_id"), rs.getObject("policy_version", Long.class), rs.getBigDecimal("price_usdt"),
                 rs.getBigDecimal("basis_usdt"), rs.getObject("released_at", LocalDateTime.class),
                 rs.getObject("salary_month", LocalDate.class), rs.getString("salary_rank"),
-                rs.getBigDecimal("recovery_usdt"), rs.getBigDecimal("recovery_uvt"));
+                rs.getBigDecimal("recovery_usdt"), rs.getBigDecimal("recovery_uvt"),
+                rs.getObject("price_locked_at", LocalDateTime.class),
+                rs.getObject("credited_usdt_at", LocalDateTime.class), rs.getObject("credited_uvt_at", LocalDateTime.class));
     }
 
     private record ReadTime(Instant snapshot, LocalDate day, LocalDateTime boundary, boolean continuation) {
@@ -393,7 +416,8 @@ public class RobotTeamInsightsService {
                           String order, BigDecimal orderAmount, LocalDate eventDay, LocalDateTime displayed, LocalDateTime unlock,
                           BigDecimal usdt, BigDecimal uvt, String device, Long policy, BigDecimal price,
                           BigDecimal basis, LocalDateTime released, LocalDate salaryMonth, String salaryRank,
-                          BigDecimal recoveryUsdt, BigDecimal recoveryUvt) {
+                          BigDecimal recoveryUsdt, BigDecimal recoveryUvt, LocalDateTime priceLockedAt,
+                          LocalDateTime creditedUsdtAt, LocalDateTime creditedUvtAt) {
         Map<String, Object> view() {
             var result = new LinkedHashMap<String, Object>();
             result.put("id", id);
@@ -425,6 +449,10 @@ public class RobotTeamInsightsService {
             result.put("source", "network");
             result.put("cycle", VietnamBusinessPeriod.weekKey(VietnamBusinessPeriod.storageBoundary(eventDay)));
             result.put("currency", usdt.signum() > 0 ? "USDT" : "NEX");
+            if ("direct_purchase".equals(kind)) {
+                result.put("policyVersion", policy);
+                result.put("nexUsdtPrice", price);
+            }
             if ("recovery_pending".equals(status)) {
                 if (usdt.signum() > 0) result.put("statusUSDT", recoveryUsdt.signum() > 0 ? "recovery_pending" : "reversed");
                 if (uvt.signum() > 0) result.put("statusNEX", recoveryUvt.signum() > 0 ? "recovery_pending" : "reversed");
@@ -443,12 +471,16 @@ public class RobotTeamInsightsService {
             result.put("policyVersion", policy);
             result.put("nexUsdtPrice", price);
             result.put("basisUsdt", basis);
+            if (priceLockedAt != null) result.put("priceLockedAt", priceLockedAt);
             result.put("creditedAt", released);
-            result.put("creditedUSDTAt", usdt.signum() > 0 ? released : null);
-            result.put("creditedNEXAt", uvt.signum() > 0 ? released : null);
-            result.put("reversalRecorded", false);
-            result.put("cancelledUSDT", ZERO);
-            result.put("cancelledNEX", ZERO);
+            boolean purchase = "direct_purchase".equals(kind);
+            result.put("creditedUSDTAt", purchase ? creditedUsdtAt : usdt.signum() > 0 ? released : null);
+            result.put("creditedNEXAt", purchase ? creditedUvtAt : uvt.signum() > 0 ? released : null);
+            boolean reversedPurchase = purchase
+                    && ("reversed".equals(status) || "recovery_pending".equals(status));
+            result.put("reversalRecorded", reversedPurchase);
+            result.put("cancelledUSDT", reversedPurchase ? usdt : ZERO);
+            result.put("cancelledNEX", reversedPurchase ? uvt : ZERO);
             return result;
         }
     }

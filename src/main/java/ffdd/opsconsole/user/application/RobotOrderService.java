@@ -275,7 +275,7 @@ public class RobotOrderService {
                 devices.deliverPurchase(userId, no, item.productNo(), item.quantity(), !bundle.isEmpty());
             }
             promotions.issue(no, selections);
-            sales.record(userId, no, amount, purchaseDay, paidAt);
+            sales.record(userId, no, amount, purchaseDay, paidAt, true);
             return ApiResult.ok(receipt(userId, no, order, false));
         });
     }
@@ -374,7 +374,7 @@ public class RobotOrderService {
                 no, product.id(), "T:" + HdPayPayoutDigest.sha(key), now, now, now);
         if (quote.amount().signum() > 0) accounts.debitPurchase(userId, no, quote.amount(), "TRIAL_WALLET_INSUFFICIENT");
         devices.deliverPurchase(userId, no, product.sku(), 1);
-        sales.record(userId, no, quote.amount(), purchaseDay, now);
+        sales.record(userId, no, quote.amount(), purchaseDay, now, true);
         var response = receipt(userId, no, owned(userId, no), false);
         response.put("productNo", product.sku());
         return response;
@@ -455,6 +455,11 @@ public class RobotOrderService {
         return map("productNo", sku, "eligible", decision.eligible(), "decisionCode", decision.decisionCode(), "policies", decision.policies(),
                 "evaluatedAt", clock.millis(), "source", "nx_product + nx_admin_device_sku + nx_user",
                 "sourceEnvironment", "PRODUCTION", "runId", null, "serverCanonical", true);
+    }
+
+    public void checkGoalPurchase(long userId, String sku) {
+        checkAvailable(userId, product(null, sku, false), 1, false);
+        checkNoActiveTrial(userId, sku);
     }
 
     private void checkAvailable(long userId, Product product, int quantity, boolean lock) {

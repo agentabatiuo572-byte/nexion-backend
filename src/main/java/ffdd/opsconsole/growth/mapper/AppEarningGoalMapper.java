@@ -74,6 +74,55 @@ public interface AppEarningGoalMapper extends BaseMapper<Object> {
             """)
     int softDelete(@Param("userId") Long userId, @Param("goalId") Long goalId);
 
+    @Select("""
+            SELECT id,user_id AS userId,target_usdt AS targetUsdt,deadline_at AS deadlineAt,
+                   achieved,achieved_at AS achievedAt,created_at AS createdAt,updated_at AS updatedAt
+              FROM nx_robot_earning_goal
+             WHERE user_id=#{userId} AND deleted_at IS NULL
+             ORDER BY achieved ASC, deadline_at ASC, id DESC
+            """)
+    List<GoalRow> robotList(@Param("userId") long userId);
+
+    @Select("""
+            SELECT id,user_id AS userId,target_usdt AS targetUsdt,deadline_at AS deadlineAt,
+                   achieved,achieved_at AS achievedAt,created_at AS createdAt,updated_at AS updatedAt
+              FROM nx_robot_earning_goal
+             WHERE id=#{goalId} AND user_id=#{userId} AND deleted_at IS NULL
+            """)
+    GoalRow robotById(@Param("userId") long userId, @Param("goalId") long goalId);
+
+    @Select("""
+            SELECT COALESCE(SUM(w.amount),0)
+              FROM nx_robot_device d JOIN nx_robot_device_earning e ON e.device_id=d.id
+              JOIN nx_robot_wallet_entry w ON w.user_id=d.user_id
+               AND w.bill_no=CONCAT('RE:',d.id,':',e.business_day,':USDT')
+               AND w.category='earnings' AND w.asset='USDT' AND w.amount>0
+             WHERE d.user_id=#{userId}
+            """)
+    BigDecimal robotLifetimeEarnings(@Param("userId") long userId);
+
+    @Insert("""
+            INSERT INTO nx_robot_earning_goal(user_id,target_usdt,deadline_at)
+            VALUES (#{userId},#{targetUsdt},#{deadlineAt})
+            """)
+    @Options(useGeneratedKeys = true, keyProperty = "id", keyColumn = "id")
+    int insertRobot(GoalInsert goal);
+
+    @Update("""
+            UPDATE nx_robot_earning_goal SET updated_at=IF(achieved=#{achieved},updated_at,NOW(6)),
+                   achieved_at=CASE WHEN #{achieved}=1 THEN COALESCE(achieved_at,NOW(6)) ELSE NULL END,
+                   achieved=#{achieved}
+             WHERE id=#{goalId} AND user_id=#{userId} AND deleted_at IS NULL
+            """)
+    int updateRobotStatus(@Param("userId") long userId, @Param("goalId") long goalId,
+                          @Param("achieved") boolean achieved);
+
+    @Update("""
+            UPDATE nx_robot_earning_goal SET deleted_at=NOW(6),updated_at=NOW(6)
+             WHERE id=#{goalId} AND user_id=#{userId} AND deleted_at IS NULL
+            """)
+    int softDeleteRobot(@Param("userId") long userId, @Param("goalId") long goalId);
+
     record GoalRow(Long id, Long userId, BigDecimal targetUsdt, LocalDateTime deadlineAt,
                     boolean achieved, LocalDateTime achievedAt, LocalDateTime createdAt,
                     LocalDateTime updatedAt) { }

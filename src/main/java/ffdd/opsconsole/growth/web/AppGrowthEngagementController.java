@@ -6,6 +6,7 @@ import ffdd.opsconsole.user.application.RobotVoucherService;
 import ffdd.opsconsole.growth.application.AppGrowthEngagementService;
 import ffdd.opsconsole.growth.application.AppGrowthWheelService;
 import ffdd.opsconsole.growth.application.AppReferralRewardService;
+import ffdd.opsconsole.growth.application.RobotShareService;
 import ffdd.opsconsole.growth.domain.AppReferralRewardView;
 import ffdd.opsconsole.growth.domain.WelcomeGiftStatus;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -26,6 +27,8 @@ public class AppGrowthEngagementController {
     private final AppGrowthEngagementService service;
     private final AppGrowthWheelService wheelService;
     private final AppReferralRewardService referralRewardService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotShareService robotShares;
 
     @GetMapping("/api/app/referral-rewards")
     public ApiResult<AppReferralRewardView> referralRewards(
@@ -101,6 +104,9 @@ public class AppGrowthEngagementController {
             @RequestBody(required = false) AppGrowthEngagementService.ShareEventRequest request,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication) && robotShares != null) {
+            return robotShares.record(Long.parseLong(authentication.getName()), request, idempotencyKey);
+        }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.recordShareEvent(userId, request, idempotencyKey);
     }

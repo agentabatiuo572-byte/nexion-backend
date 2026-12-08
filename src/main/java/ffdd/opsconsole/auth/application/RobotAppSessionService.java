@@ -129,13 +129,19 @@ public class RobotAppSessionService {
             return path.equals("/api/legal/risk-disclosure/acknowledgment")
                     || path.matches("/api/legal/risk-disclosure/gates/[^/]+/check")
                     || path.equals("/api/legal/terms/acknowledgment")
+                    || path.equals("/api/share/event")
+                    || path.equals("/api/goals")
+                    || path.matches("/api/goals/[^/]+/status")
                     || path.matches("/api/store/notifications(?:/[^/]+)?");
         }
         if ("GET".equals(method)) {
             return path.equals("/api/legal/risk-disclosure/current")
+                    || path.equals("/api/goals")
+                    || path.equals("/api/goals/recommendation")
                     || path.matches("/api/store/notifications(?:/[^/]+)?");
         }
-        return "DELETE".equals(method) && path.matches("/api/store/notifications/[^/]+");
+        return "DELETE".equals(method) && (path.matches("/api/store/notifications/[^/]+")
+                || path.matches("/api/goals/[^/]+"));
     }
 
     public static boolean allowsRequest(String method, String path) {
