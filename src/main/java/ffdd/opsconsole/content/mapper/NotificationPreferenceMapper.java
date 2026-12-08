@@ -58,4 +58,25 @@ public interface NotificationPreferenceMapper extends BaseMapper<Object> {
             Boolean market, Boolean genesis, Boolean system) {
         return upsert(userId, commission, team, staking, market, genesis, system, null);
     }
+
+    @Select("""
+            SELECT user_id AS userId,commission,team,staking,market,genesis,system_enabled AS `system`,
+                   CASE WHEN earning_push IN ('REALTIME','DAILY','HALF_HOURLY','OFF') THEN earning_push ELSE 'DAILY' END AS earningPush
+              FROM nx_robot_notification_preference WHERE user_id=#{userId}
+            """)
+    NotificationPreferenceView findRobot(@Param("userId") Long userId);
+
+    @Insert("""
+            INSERT INTO nx_robot_notification_preference
+                (user_id,commission,team,staking,market,genesis,system_enabled,earning_push)
+            VALUES (#{userId},COALESCE(#{commission},1),COALESCE(#{team},1),COALESCE(#{staking},1),
+                    COALESCE(#{market},1),COALESCE(#{genesis},1),COALESCE(#{system},1),COALESCE(#{earningPush},'DAILY'))
+            ON DUPLICATE KEY UPDATE commission=COALESCE(#{commission},commission),team=COALESCE(#{team},team),
+                staking=COALESCE(#{staking},staking),market=COALESCE(#{market},market),
+                genesis=COALESCE(#{genesis},genesis),system_enabled=COALESCE(#{system},system_enabled),
+                earning_push=COALESCE(#{earningPush},earning_push),updated_at=NOW(6)
+            """)
+    int upsertRobot(@Param("userId") Long userId, @Param("commission") Boolean commission,
+            @Param("team") Boolean team, @Param("staking") Boolean staking, @Param("market") Boolean market,
+            @Param("genesis") Boolean genesis, @Param("system") Boolean system, @Param("earningPush") String earningPush);
 }

@@ -1,0 +1,13 @@
+CREATE TABLE IF NOT EXISTS nx_robot_notification_preference (
+  user_id BIGINT NOT NULL,
+  commission BOOLEAN NOT NULL DEFAULT TRUE,
+  team BOOLEAN NOT NULL DEFAULT TRUE,
+  staking BOOLEAN NOT NULL DEFAULT TRUE,
+  market BOOLEAN NOT NULL DEFAULT TRUE,
+  genesis BOOLEAN NOT NULL DEFAULT TRUE,
+  system_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  earning_push VARCHAR(16) NOT NULL DEFAULT 'DAILY',
+  updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY(user_id),
+  CONSTRAINT fk_robot_notification_preference_user FOREIGN KEY(user_id) REFERENCES nx_robot_account(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

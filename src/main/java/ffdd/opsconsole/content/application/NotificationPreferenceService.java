@@ -3,6 +3,7 @@ package ffdd.opsconsole.content.application;
 import ffdd.opsconsole.content.domain.NotificationPreferenceView;
 import ffdd.opsconsole.content.mapper.NotificationPreferenceMapper;
 import ffdd.opsconsole.shared.api.ApiResult;
+import ffdd.opsconsole.user.application.RobotAccountService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -11,6 +12,8 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class NotificationPreferenceService {
     private final NotificationPreferenceMapper mapper;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotAccountService robotAccounts;
 
     @Transactional(readOnly = true)
     public ApiResult<NotificationPreferenceView> get(Long userId) {
@@ -38,6 +41,27 @@ public class NotificationPreferenceService {
         return ApiResult.ok(canonical == null
                 ? NotificationPreferenceView.allEnabled(userId)
                 : canonical);
+    }
+
+    @Transactional(readOnly = true)
+    public ApiResult<NotificationPreferenceView> getRobot(Long userId) {
+        if (!validUser(userId)) return ApiResult.fail(403, "USER_AUTH_REQUIRED");
+        return robotView(userId);
+    }
+
+    @Transactional
+    public ApiResult<NotificationPreferenceView> patchRobot(Long userId, PatchRequest request) {
+        if (!validUser(userId) || robotAccounts == null) return ApiResult.fail(403, "USER_AUTH_REQUIRED");
+        if (request == null || request.isEmpty()) return ApiResult.fail(422, "NOTIFICATION_PREFERENCES_PATCH_EMPTY");
+        robotAccounts.lockActiveAccount(userId);
+        mapper.upsertRobot(userId, request.commission(), request.team(), request.staking(), request.market(),
+                request.genesis(), request.system(), request.earningPush() == null ? null : request.earningPush().name());
+        return robotView(userId);
+    }
+
+    private ApiResult<NotificationPreferenceView> robotView(Long userId) {
+        var current = mapper.findRobot(userId);
+        return ApiResult.ok(current == null ? NotificationPreferenceView.allEnabled(userId) : current);
     }
 
     private boolean validUser(Long userId) {

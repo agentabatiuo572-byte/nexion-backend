@@ -1,5 +1,6 @@
 package ffdd.opsconsole.content.web;
 
+import ffdd.opsconsole.auth.application.RobotAppSessionService;
 import ffdd.opsconsole.content.application.NotificationPreferenceService;
 import ffdd.opsconsole.content.domain.NotificationPreferenceView;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -23,6 +24,7 @@ public class AppNotificationPreferenceController {
 
     @GetMapping
     public ApiResult<NotificationPreferenceView> get(Authentication authentication) {
+        if (RobotAppSessionService.isRobot(authentication)) return service.getRobot(Long.parseLong(authentication.getName()));
         return service.get(authenticatedUserId(authentication));
     }
 
@@ -30,9 +32,12 @@ public class AppNotificationPreferenceController {
     public ApiResult<NotificationPreferenceView> patch(
             @RequestBody(required = false) Map<String, Object> request,
             Authentication authentication) {
-        Long userId = authenticatedUserId(authentication);
+        boolean robot = RobotAppSessionService.isRobot(authentication);
+        Long userId = robot ? Long.valueOf(authentication.getName()) : authenticatedUserId(authentication);
         if (userId == null) return service.patch(null, null);
-        if (request == null || request.isEmpty()) return service.patch(userId, null);
+        if (request == null || request.isEmpty()) {
+            return robot ? service.patchRobot(userId, null) : service.patch(userId, null);
+        }
         for (Map.Entry<String, Object> entry : request.entrySet()) {
             if (!CATEGORIES.contains(entry.getKey())) {
                 return ApiResult.fail(422, "NOTIFICATION_PREFERENCES_CATEGORY_INVALID");
@@ -47,14 +52,15 @@ public class AppNotificationPreferenceController {
                 return ApiResult.fail(422, "NOTIFICATION_PREFERENCES_VALUE_INVALID");
             }
         }
-        return service.patch(userId, new NotificationPreferenceService.PatchRequest(
+        var patch = new NotificationPreferenceService.PatchRequest(
                 booleanValue(request, "commission"),
                 booleanValue(request, "team"),
                 booleanValue(request, "staking"),
                 booleanValue(request, "market"),
                 booleanValue(request, "genesis"),
                 booleanValue(request, "system"),
-                earningPush(request)));
+                earningPush(request));
+        return robot ? service.patchRobot(userId, patch) : service.patch(userId, patch);
     }
 
     private Boolean booleanValue(Map<String, Object> request, String key) {

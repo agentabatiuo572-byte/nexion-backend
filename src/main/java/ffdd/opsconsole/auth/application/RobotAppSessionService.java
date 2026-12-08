@@ -138,7 +138,12 @@ public class RobotAppSessionService {
             return path.equals("/api/legal/risk-disclosure/current")
                     || path.equals("/api/goals")
                     || path.equals("/api/goals/recommendation")
+                    || path.equals("/api/me/notification-preferences")
+                    || path.equals("/api/notifications/preferences")
                     || path.matches("/api/store/notifications(?:/[^/]+)?");
+        }
+        if ("PATCH".equals(method)) {
+            return path.equals("/api/me/notification-preferences") || path.equals("/api/notifications/preferences");
         }
         return "DELETE".equals(method) && (path.matches("/api/store/notifications/[^/]+")
                 || path.matches("/api/goals/[^/]+"));
