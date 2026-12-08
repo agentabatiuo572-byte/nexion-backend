@@ -395,6 +395,8 @@ public class AdminCommandInvestigationService {
                         "A2_OPERATION_REJECTED", "A2_OPERATION_WITHDRAWN").contains(action);
         if ("L_BI_REPORT_CREATE".equals(scope)) return "BI_REPORT".equals(fact.getResourceType())
                 && Set.of("L_BI_REPORT_CREATE", "ADMIN.REPORT_EXPORTED").contains(action);
+        if (AdminCommandOrigin.L7_CLIENT_DOWNLOADS_EXPORT.equals(scope)) return "BI_REPORT".equals(fact.getResourceType())
+                && "ADMIN.REPORT_EXPORTED".equals(action);
         if (scope.startsWith("L_BI_REPORT_ACTION_")) return "BI_REPORT".equals(fact.getResourceType())
                 && action.equals("L_BI_REPORT_" + scope.substring("L_BI_REPORT_ACTION_".length()));
         if (scope.startsWith("E2_POOL_")) return Set.of("E2_TASK_POOL_RANDOM_ADDED", "E2_TASK_POOL_STATUS_CHANGED",

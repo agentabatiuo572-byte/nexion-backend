@@ -810,6 +810,8 @@ public class AppUserAuthService {
         next.setExecutionSupported(current.getExecutionSupported());
         next.setLoginAttemptId(current.getLoginAttemptId());
         next.setLastActiveAt(now);
+        next.setRecentOnlineAt(now);
+        next.setClientPlatform(current.getClientPlatform());
         next.setExpiresAt(now.plusDays(lifetimes.refreshDays()));
         next.setIsDeleted(0);
         sessionMapper.insert(next);

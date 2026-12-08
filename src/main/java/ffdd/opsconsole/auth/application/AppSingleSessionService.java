@@ -76,6 +76,8 @@ public class AppSingleSessionService {
         session.setClientIp(clientAddress);
         LocalDateTime now = LocalDateTime.now(DateTimeFormatConfig.BUSINESS_ZONE);
         session.setLastActiveAt(now);
+        session.setRecentOnlineAt(now);
+        session.setClientPlatform(context.clientPlatform());
         session.setExpiresAt(now.plusDays(refreshDays));
         session.setIsDeleted(0);
         boolean appLogin = context.group() == AppSessionSurface.APP;

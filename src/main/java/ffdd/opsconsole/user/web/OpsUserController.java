@@ -21,6 +21,7 @@ import ffdd.opsconsole.user.domain.UserCredentialParamView;
 import ffdd.opsconsole.user.domain.UserImpersonationSessionView;
 import ffdd.opsconsole.user.domain.UserProfileExportFile;
 import ffdd.opsconsole.user.domain.UserInviterView;
+import ffdd.opsconsole.user.domain.UserPresenceView;
 import ffdd.opsconsole.user.domain.UserProfileListView;
 import ffdd.opsconsole.user.domain.UserRegistrationRiskOverview;
 import ffdd.opsconsole.user.domain.UserRegistrationRiskParamView;
@@ -82,6 +83,12 @@ public class OpsUserController {
         return userService.activeSummary();
     }
 
+    @GetMapping("/presence-summary")
+    @PreAuthorize("hasAuthority('user_c1_read')")
+    public ApiResult<UserPresenceView.Summary> presenceSummary() {
+        return ApiResult.ok(userService.presenceSummary());
+    }
+
     @GetMapping("/overview")
     @PreAuthorize("hasAuthority('user_c1_read')")
     public ApiResult<Map<String, Object>> overview(Authentication authentication) {
@@ -111,12 +118,15 @@ public class OpsUserController {
     @CustomerPhoneView(value = "records.*:userNo", search = CustomerPhoneView.Search.KEYWORD)
     public ApiResult<PageResult<UserProfileListView>> profiles(
             @ModelAttribute UserQueryRequest request, Authentication authentication,
-            @RequestParam(defaultValue = "false") boolean includeRobots) {
+            @RequestParam(defaultValue = "false") boolean includeRobots,
+            @RequestParam(required = false) String presence) {
         if (riskFilterForbidden(request == null ? null : request.riskMin(),
                 request == null ? null : request.riskBand(), authentication)) {
             return ApiResult.fail(403, "C1_RISK_FILTER_FORBIDDEN");
         }
-        ApiResult<PageResult<UserAccountView>> result = userService.profilePage(request);
+        var presenceWindow = userService.presenceWindow();
+        ApiResult<PageResult<UserAccountView>> result = presence == null ? userService.profilePage(request)
+                : userService.profilePage(request, presence, presenceWindow);
         if (result.getCode() != 0 || result.getData() == null) {
             return ApiResult.fail(result.getCode(), result.getMessage());
         }
@@ -128,14 +138,15 @@ public class OpsUserController {
         var advisors = user360Service.profileAdvisors(ids);
         var funds = UserProfileListView.canReadFunds(roleCode) ? user360Service.profileFunds(ids)
                 : Map.<Long, Map<String, Object>>of();
+        var online = userService.profilePresence(ids, presenceWindow);
         List<UserProfileListView> records = rows.stream()
                 .map(record -> UserProfileListView.from(record, roleCode, inviters.getOrDefault(record.id(),
                         UserInviterView.unknown(UserInviterView.Reason.SOURCE_READ_FAILED).withNavigation(false)),
-                        advisors.get(record.id()), funds.get(record.id()), trustedLoginIp))
+                        advisors.get(record.id()), funds.get(record.id()), trustedLoginIp, online.get(record.id())))
                 .toList();
         var exportOptions = userService.profileExportOptions();
         PageResult<UserProfileListView> projected = new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), records);
-        if (includeRobots && robotReads != null) projected = robotReads.profiles(projected, request, roleCode);
+        if (presence == null && includeRobots && robotReads != null) projected = robotReads.profiles(projected, request, roleCode);
         return ApiResult.ok(exportOptions == null ? projected : new UserProfilePage(projected, exportOptions));
     }
 
@@ -153,7 +164,7 @@ public class OpsUserController {
     }
 
     ApiResult<PageResult<UserProfileListView>> profiles(UserQueryRequest request) {
-        return profiles(request, SecurityContextHolder.getContext().getAuthentication(), false);
+        return profiles(request, SecurityContextHolder.getContext().getAuthentication(), false, null);
     }
 
     @PostMapping("/profiles/export")
@@ -176,6 +187,7 @@ public class OpsUserController {
                     .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
                     .contentLength(file.body().length)
                     .header("X-Export-Masking", Boolean.FALSE.equals(file.masked()) ? "NONE" : "MASKED")
+                    .header("X-Export-Row-Count", Integer.toString(file.rowCount()))
                     .header(HttpHeaders.CONTENT_DISPOSITION,
                             ContentDisposition.attachment().filename(file.fileName(), StandardCharsets.UTF_8).build().toString())
                     .body(file.body());
@@ -247,6 +259,20 @@ public class OpsUserController {
         Map<String, Object> view = new java.util.LinkedHashMap<>(result.getData());
         view.put("robot", false);
         return ApiResult.ok(view);
+    }
+
+    @GetMapping("/profiles/{userKey}/login-devices")
+    @PreAuthorize("hasAuthority('user_c1hub_read')")
+    public ApiResult<PageResult<UserPresenceView.LoginDevice>> loginDevices(
+            @PathVariable String userKey, @RequestParam(defaultValue = "1") int pageNum,
+            @RequestParam(defaultValue = "10") int pageSize) {
+        int page = Math.max(1, pageNum);
+        int size = Math.max(1, Math.min(50, pageSize));
+        var result = user360Service.loginDevices(userKey, page, size);
+        if (result.getCode() == 404 && robotReads != null && robotReads.profile(userKey, roleResolver.resolveCode()) != null) {
+            return ApiResult.ok(new PageResult<>(0, page, size, List.of()));
+        }
+        return result;
     }
 
     @GetMapping("/security/overview")

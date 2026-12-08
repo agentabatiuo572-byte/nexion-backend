@@ -366,6 +366,19 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
                 || path.equals("/api/admin/content/how-it-works"))) {
             return RequiredAuthority.exact("platform_a3_read");
         }
+        if (read && path.equals("/api/admin/bi/client-downloads")) {
+            return RequiredAuthority.exact("bi_l7_read");
+        }
+        if (read && (pathMatcher.match("/api/admin/bi/exports/*/download-token", path)
+                || pathMatcher.match("/api/admin/bi/exports/*/download", path))) {
+            return RequiredAuthority.domainReadOr("bi_", "bi_l7_write");
+        }
+        if (read && path.equals("/api/admin/users/presence-summary")) {
+            return RequiredAuthority.exact("user_c1_read");
+        }
+        if (read && pathMatcher.match("/api/admin/users/profiles/*/login-devices", path)) {
+            return RequiredAuthority.exact("user_c1hub_read");
+        }
         if (read && pathMatcher.match("/api/admin/users/profiles/*/phone-replacement-verifications/by-idempotency-key",path)) {
             return RequiredAuthority.exact("user_c5_phone_replacement_exception_grant");
         }
@@ -520,6 +533,10 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
             return new RequiredAuthority(prefix, true, false, null, null);
         }
 
+        static RequiredAuthority domainReadOr(String prefix, String authority) {
+            return new RequiredAuthority(prefix, true, false, Set.of(authority), null);
+        }
+
         static RequiredAuthority domainWrite(String prefix) {
             return new RequiredAuthority(prefix, false, false, null, null);
         }
@@ -558,9 +575,9 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
             if (authenticatedOnly) {
                 return true;
             }
-            if (exactAuthorities != null) {
-                return actualAuthorities.stream().anyMatch(exactAuthorities::contains)
-                        || (allOfAlternative != null && actualAuthorities.containsAll(allOfAlternative));
+            if (exactAuthorities != null && (actualAuthorities.stream().anyMatch(exactAuthorities::contains)
+                    || (allOfAlternative != null && actualAuthorities.containsAll(allOfAlternative)))) {
+                return true;
             }
             if (domainPrefix == null) {
                 return false;

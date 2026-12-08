@@ -1,5 +1,6 @@
 package ffdd.opsconsole.user.application;
 
+import ffdd.opsconsole.auth.application.SessionClient;
 import ffdd.opsconsole.common.api.OpsErrorCode;
 import ffdd.opsconsole.common.boundary.ApplicationService;
 import ffdd.opsconsole.device.application.OpsDeviceService;
@@ -21,9 +22,11 @@ import ffdd.opsconsole.shared.audit.AuditLogQueryRequest;
 import ffdd.opsconsole.shared.audit.AuditLogRecord;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
+import ffdd.opsconsole.shared.config.BusinessCalendar;
 import ffdd.opsconsole.shared.outbox.EventOutboxService;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
 import ffdd.opsconsole.shared.security.AdminOperatorRoleResolver;
+import ffdd.opsconsole.shared.security.ClientIpMask;
 import ffdd.opsconsole.treasury.application.OpsTreasuryService;
 import ffdd.opsconsole.team.facade.SupportInvitationReadFacade;
 import ffdd.opsconsole.treasury.domain.TreasuryLedgerBillView;
@@ -32,12 +35,17 @@ import ffdd.opsconsole.user.domain.UserInviterView;
 import ffdd.opsconsole.user.domain.UserLatestFundActivityView;
 import ffdd.opsconsole.user.domain.UserNotificationView;
 import ffdd.opsconsole.user.domain.UserOpsRepository;
+import ffdd.opsconsole.user.domain.UserPresenceView;
+import ffdd.opsconsole.user.domain.UserPresenceView.Window;
 import ffdd.opsconsole.user.domain.UserSecurityStatusView;
-import ffdd.opsconsole.user.domain.UserSessionView;
 import ffdd.opsconsole.user.domain.UserTeamMemberView;
+import ffdd.opsconsole.user.mapper.UserPresenceMapper;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -88,6 +96,8 @@ public class OpsUser360Service {
     private SupportInvitationReadFacade invitations = roots -> List.of();
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AdminObjectDisplayNameService adminDisplayNames;
+    @org.springframework.beans.factory.annotation.Autowired
+    private UserPresenceMapper presenceMapper;
 
     public Map<Long, Map<String, Object>> profileFunds(List<Long> ids) {
         return financeSupport.listFunds(ids, true);
@@ -116,16 +126,12 @@ public class OpsUser360Service {
         if (userId == null || userId <= 0) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "USER_ID_REQUIRED");
         }
-        String role = text(roleResolver.resolveCode());
-        if (supportOwnership.currentSupportReader()) {
-            supportOwnership.requireRead(userId);
-            role = "SUPPORT";
-        }
+        String role = detailRole(userId);
         // The controller is the authorization boundary for C1: it requires user_c1hub_read.
         // A role code is only used below to choose the least-privilege projection, so a
         // valid custom role must not be rejected merely because it is not one of the
         // built-in labels.
-        boolean full = Set.of("SUPER_ADMIN", "RISK", "AUDITOR").contains(role);
+        boolean full = canReadSessions(role);
         boolean canFinance = full || Set.of("FINANCE", "SUPPORT").contains(role);
         boolean canGrowth = full || "GROWTH".equals(role);
         boolean canDevices = full || "SUPPORT".equals(role);
@@ -140,10 +146,15 @@ public class OpsUser360Service {
                 ? read(() -> userService.securityStatus(userId))
                 : Read.hiddenRead();
         UserSecurityStatusView security = securityRead.value();
-        Read<List<UserSessionView>> sessionRead = full
-                ? read(() -> userService.sessions(userId, 50))
+        Window presenceWindow = full ? userService.presenceWindow() : null;
+        Read<List<UserPresenceMapper.SessionDetail>> sessionRead = full
+                ? read(() -> ApiResult.ok(presenceMapper.sessionDetails(userId, presenceWindow)))
                 : Read.hiddenRead();
         List<Map<String, Object>> sessions = sanitizeSessions(listOrEmpty(sessionRead.value()));
+        Read<Long> onlineSessionCount = full
+                ? read(() -> ApiResult.ok(presenceMapper.countOnline(userId, presenceWindow))) : Read.hiddenRead();
+        Read<UserPresenceView.Acquisition> acquisition = full
+                ? read(() -> ApiResult.ok(acquisition(userId))) : Read.hiddenRead();
         Read<PageResult<DepositFlowView>> depositRead = canFinance
                 ? read(() -> financeService.topupFlows("confirmed", userId, null, 1, 30))
                 : Read.hiddenRead();
@@ -228,6 +239,11 @@ public class OpsUser360Service {
                 "account", accountSection,
                 "notification", notificationSection);
 
+        var summary = summary(profile, security, sessions, depositSection, withdrawalSection, deviceSection, risk, teamSection);
+        if (full) {
+            summary.put("onlineSessionCount", onlineSessionCount.value());
+            summary.put("onlineSessionCountStatus", onlineSessionCount.ready() ? "READY" : "FAILED");
+        }
         Map<String, Object> response = section(
                 "profile", profile,
                 "security", security,
@@ -249,7 +265,7 @@ public class OpsUser360Service {
                 "account", accountSection,
                 "hub", hub,
                 "audit", audit,
-                "summary", summary(profile, security, sessions, depositSection, withdrawalSection, deviceSection, risk, teamSection),
+                "summary", summary,
                 "sources", SOURCES,
                 "redlines", List.of(
                         "server-canonical user 360",
@@ -257,6 +273,10 @@ public class OpsUser360Service {
                         "media URLs must come from nx_admin media upload APIs",
                         "sunset products are historical compatibility only"));
         trimForRole(response, role, full, canFinance, canGrowth, canDevices, canCommerce, inviter(userId, supportEntry));
+        if (full) {
+            response.put("acquisition", acquisition.value());
+            response.put("acquisitionStatus", acquisition.ready() ? "READY" : "FAILED");
+        }
         if (canFinance) {
             response.put("latestDeposit", latestDepositRead.value());
             response.put("latestDepositStatus", latestDepositRead.ready() ? "READY" : "ERROR");
@@ -288,6 +308,71 @@ public class OpsUser360Service {
                         "cardsViewed", cardsViewed))
                 .build());
         return ApiResult.ok(response);
+    }
+
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public ApiResult<PageResult<UserPresenceView.LoginDevice>> loginDevices(String userKey, int pageNum, int pageSize) {
+        String lookupKey = trim(userKey);
+        if (lookupKey == null) {
+            return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "USER_ID_REQUIRED");
+        }
+        Long userId = userRepository.findUserIdByLookupKey(lookupKey).orElse(null);
+        if (userId == null) return ApiResult.fail(404, "USER_NOT_FOUND");
+        if (!canReadSessions(detailRole(userId))) return ApiResult.fail(403, "USER_SESSION_DETAILS_FORBIDDEN");
+        Window window = userService.presenceWindow();
+        long total = presenceMapper.countLoginDevices(userId);
+        long offset = ((long) pageNum - 1) * pageSize;
+        List<UserPresenceView.LoginDevice> records = offset >= total ? List.of()
+                : presenceMapper.loginDevices(userId, window, pageSize, offset).stream()
+                        .map(row -> new UserPresenceView.LoginDevice(row.deviceKey(), row.client(),
+                                SessionClient.model(row.client(), row.deviceName()), row.deviceName(), row.mergedByName(),
+                                row.firstLoginAt(), row.lastActiveAt(), row.loginCount(), row.loginCountIncludesLegacy(),
+                                ClientIpMask.mask(row.clientIp()), row.status()))
+                        .toList();
+        return ApiResult.ok(new PageResult<>(total, pageNum, pageSize, records));
+    }
+
+    private String detailRole(long userId) {
+        if (supportOwnership.currentSupportReader()) {
+            supportOwnership.requireRead(userId);
+            return "SUPPORT";
+        }
+        return text(roleResolver.resolveCode());
+    }
+
+    private boolean canReadSessions(String role) {
+        return Set.of("SUPER_ADMIN", "RISK", "AUDITOR").contains(role);
+    }
+
+    private UserPresenceView.Acquisition acquisition(long userId) {
+        var registration = presenceMapper.registration(userId);
+        LocalDate h5Since = reportingDay("H5_CLICK");
+        Map<String, UserPresenceView.DownloadDays> clicksByTarget = new LinkedHashMap<>();
+        if (!registration.sandbox()) {
+            for (var clicks : presenceMapper.downloadClicks(userId)) {
+                clicksByTarget.put(clicks.target(), new UserPresenceView.DownloadDays(clicks.firstDate(), clicks.lastDate(), clicks.days()));
+            }
+        }
+        var h5Clicks = new UserPresenceView.H5DownloadClicks(h5Since, registration.sandbox() ? "SANDBOX" : null,
+                clicksByTarget.get("ios"), clicksByTarget.get("android"), clicksByTarget.get("official"));
+        var login = presenceMapper.firstAppLogin(userId);
+        UserPresenceView.FirstAppLogin firstLogin = null;
+        if (login != null) {
+            LocalDate firstOpenSince = reportingDay("FIRST_OPEN");
+            LocalDate loginDay = BusinessCalendar.legacy().dateAtStorage(login.issuedAt());
+            Boolean newInstall = login.firstOpenFound() ? Boolean.TRUE
+                    : firstOpenSince != null && !loginDay.isBefore(firstOpenSince) ? Boolean.FALSE : null;
+            firstLogin = new UserPresenceView.FirstAppLogin(login.client(), SessionClient.model(login.client(), login.deviceName()),
+                    login.issuedAt(), newInstall);
+        }
+        boolean earlierUnknown = presenceMapper.hasEarlierUnknown(userId, login == null ? null : login.issuedAt());
+        return new UserPresenceView.Acquisition(new UserPresenceView.Registration(registration.client(), registration.registeredAt()),
+                h5Clicks, firstLogin, earlierUnknown);
+    }
+
+    private LocalDate reportingDay(String kind) {
+        LocalDateTime startedAt = presenceMapper.reportingStart(kind);
+        return startedAt == null ? null : BusinessCalendar.legacy().dateAt(startedAt.toInstant(ZoneOffset.UTC));
     }
 
     public Map<Long, Map<String, Object>> profileAdvisors(List<Long> customerIds) {
@@ -338,16 +423,19 @@ public class OpsUser360Service {
         }
     }
 
-    private List<Map<String, Object>> sanitizeSessions(List<UserSessionView> sessions) {
+    private List<Map<String, Object>> sanitizeSessions(List<UserPresenceMapper.SessionDetail> sessions) {
         return sessions.stream()
                 .map(value -> section(
                         "deviceName", value.deviceName(),
-                        "clientIpMasked", value.clientIpMasked(),
+                        "clientIpMasked", ClientIpMask.mask(value.clientIp()),
                         "status", value.status(),
                         "issuedAt", value.issuedAt(),
                         "lastActiveAt", value.lastActiveAt(),
                         "expiresAt", value.expiresAt(),
-                        "revokedAt", value.revokedAt()))
+                        "revokedAt", value.revokedAt(),
+                        "client", value.client(),
+                        "model", SessionClient.model(value.client(), value.deviceName()),
+                        "online", value.online()))
                 .toList();
     }
 

@@ -20,6 +20,10 @@ public class PlatformComputeConfigController {
     private final OpsGrowthService growthService;
     private final PlatformExperienceConfigService experienceConfigService;
     private final PlatformConfigFacade platformConfig;
+    @org.springframework.beans.factory.annotation.Value("${nexion.client-reporting.heartbeat-seconds:-1}")
+    private int heartbeatSeconds;
+    @org.springframework.beans.factory.annotation.Value("${nexion.deployment.public-test:false}")
+    private boolean publicTest;
 
     @GetMapping("/api/config/platform")
     public ApiResult<PlatformComputeConfigView> platformConfig(
@@ -45,9 +49,11 @@ public class PlatformComputeConfigController {
         PlatformComputeConfigView.FeatureFlags featureFlags = new PlatformComputeConfigView.FeatureFlags(
                 compute.featureFlags().computeShareEnabled(), flags.homeNewcomerTasksEnabled(), flags.homeWeeklyPromoEnabled(),
                 false); // 质押 App 可见开关已退役，默认全关
+        int interval = heartbeatSeconds == -1 && publicTest ? 60 : heartbeatSeconds;
         return ApiResult.ok(new PlatformComputeConfigView(
                 featureFlags, publicStats.getData(), compute.onlineBonus(),
                 compute.computerCompute(), compute.phoneBinding(), experience.getData(), compute.updatedAt(),
-                experienceConfigService.interfaceLanguages(), platformConfig.registrationInviteCodeRequired()));
+                experienceConfigService.interfaceLanguages(), platformConfig.registrationInviteCodeRequired(),
+                interval >= 30 && interval <= 60 ? new PlatformComputeConfigView.Presence(interval) : null));
     }
 }

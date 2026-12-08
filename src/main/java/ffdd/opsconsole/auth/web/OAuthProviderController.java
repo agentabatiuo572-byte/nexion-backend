@@ -123,7 +123,7 @@ public class OAuthProviderController {
         var context = new AppLoginContext(group, request.getHeader("X-NexGrid-Installation-Id"),
                 Boolean.parseBoolean(capability), request.getHeader("X-NexGrid-Login-Attempt-Id"),
                 request.getHeader("X-NexGrid-Login-Recovery-Key"), "OAUTH", body.provider() + ":" + body.flowId(),
-                body.deviceName());
+                body.deviceName(), request.getHeader(ffdd.opsconsole.auth.application.SessionClient.PLATFORM_HEADER));
         context.validate();
         return cookies.issue(flows.login(new Proof(body.flowId(), body.flowKey(), body.receipt()), request.getRemoteAddr(),
                 context, body.challengeNo(), body.code(), body.captchaTicket()), request, response);

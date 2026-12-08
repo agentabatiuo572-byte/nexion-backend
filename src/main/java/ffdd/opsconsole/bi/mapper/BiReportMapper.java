@@ -121,7 +121,7 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
     @Select("""
             SELECT COUNT(*) FROM nx_admin_fourth_batch_report
              WHERE module_code = 'L5'
-               AND UPPER(report_type) IN ('KPI_SERIES', 'FUNNEL_COHORT', 'FINANCE_AGG', 'OPERATIONS_AGG', 'NETWORK_TREE', 'REGULATORY')
+               AND UPPER(report_type) IN ('KPI_SERIES', 'FUNNEL_COHORT', 'FINANCE_AGG', 'OPERATIONS_AGG', 'NETWORK_TREE', 'REGULATORY', 'CLIENT_DOWNLOADS')
                AND is_deleted = 0
             """)
     long countTotalReports();
@@ -129,7 +129,7 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
     @Select("""
             SELECT COUNT(*) FROM nx_admin_fourth_batch_report
              WHERE module_code = 'L5'
-               AND UPPER(report_type) IN ('KPI_SERIES', 'FUNNEL_COHORT', 'FINANCE_AGG', 'OPERATIONS_AGG', 'NETWORK_TREE', 'REGULATORY')
+               AND UPPER(report_type) IN ('KPI_SERIES', 'FUNNEL_COHORT', 'FINANCE_AGG', 'OPERATIONS_AGG', 'NETWORK_TREE', 'REGULATORY', 'CLIENT_DOWNLOADS')
                AND contains_pii = 1 AND is_deleted = 0
             """)
     long countSensitiveReports();
@@ -137,7 +137,7 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
     @Select("""
             SELECT COUNT(*) FROM nx_admin_fourth_batch_report
              WHERE module_code = 'L5'
-               AND UPPER(report_type) IN ('KPI_SERIES', 'FUNNEL_COHORT', 'FINANCE_AGG', 'OPERATIONS_AGG', 'NETWORK_TREE', 'REGULATORY')
+               AND UPPER(report_type) IN ('KPI_SERIES', 'FUNNEL_COHORT', 'FINANCE_AGG', 'OPERATIONS_AGG', 'NETWORK_TREE', 'REGULATORY', 'CLIENT_DOWNLOADS')
                AND status IN ('PENDING_CONFIRM', 'PENDING_SPLIT_CONFIRM') AND is_deleted = 0
             """)
     long countPendingConfirm();
@@ -146,7 +146,7 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
             SELECT COUNT(*) FROM nx_admin_fourth_batch_report
              WHERE module_code = 'L5' AND status = 'READY'
                AND snapshot_csv IS NOT NULL AND LENGTH(snapshot_csv) > 0
-               AND UPPER(report_type) IN ('KPI_SERIES', 'FUNNEL_COHORT', 'FINANCE_AGG', 'OPERATIONS_AGG', 'NETWORK_TREE', 'REGULATORY')
+               AND UPPER(report_type) IN ('KPI_SERIES', 'FUNNEL_COHORT', 'FINANCE_AGG', 'OPERATIONS_AGG', 'NETWORK_TREE', 'REGULATORY', 'CLIENT_DOWNLOADS')
                AND is_deleted = 0
             """)
     long countReadyReports();
@@ -154,7 +154,7 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
     @Select("""
             SELECT COUNT(*) FROM nx_admin_fourth_batch_report
              WHERE module_code = 'L5' AND status = 'READY'
-               AND UPPER(report_type) IN ('KPI_SERIES', 'FUNNEL_COHORT', 'FINANCE_AGG', 'OPERATIONS_AGG', 'NETWORK_TREE', 'REGULATORY')
+               AND UPPER(report_type) IN ('KPI_SERIES', 'FUNNEL_COHORT', 'FINANCE_AGG', 'OPERATIONS_AGG', 'NETWORK_TREE', 'REGULATORY', 'CLIENT_DOWNLOADS')
                AND (snapshot_csv IS NULL OR LENGTH(snapshot_csv) = 0)
                AND is_deleted = 0
             """)
@@ -635,7 +635,7 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
               FROM nx_admin_fourth_batch_report
              WHERE module_code = 'L5'
                AND is_deleted = 0
-               AND UPPER(report_type) IN ('KPI_SERIES', 'FUNNEL_COHORT', 'FINANCE_AGG', 'OPERATIONS_AGG', 'NETWORK_TREE', 'REGULATORY')
+               AND UPPER(report_type) IN ('KPI_SERIES', 'FUNNEL_COHORT', 'FINANCE_AGG', 'OPERATIONS_AGG', 'NETWORK_TREE', 'REGULATORY', 'CLIENT_DOWNLOADS')
              <if test='type != null and type != ""'>AND report_type = #{type}</if>
              <if test='statuses != null and statuses.size() > 0'>
                AND status IN
@@ -670,7 +670,7 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
               FROM nx_admin_fourth_batch_report
              WHERE module_code = 'L5'
                AND is_deleted = 0
-               AND UPPER(report_type) IN ('KPI_SERIES', 'FUNNEL_COHORT', 'FINANCE_AGG', 'OPERATIONS_AGG', 'NETWORK_TREE', 'REGULATORY')
+               AND UPPER(report_type) IN ('KPI_SERIES', 'FUNNEL_COHORT', 'FINANCE_AGG', 'OPERATIONS_AGG', 'NETWORK_TREE', 'REGULATORY', 'CLIENT_DOWNLOADS')
              <if test='type != null and type != ""'>AND report_type = #{type}</if>
              <if test='statuses != null and statuses.size() > 0'>
                AND status IN

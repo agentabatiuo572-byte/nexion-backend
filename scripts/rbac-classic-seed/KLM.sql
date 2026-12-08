@@ -44,7 +44,7 @@ INSERT INTO nx_admin_permission (permission_code, permission_name, resource_type
   ('risk_k6_write', 'Janus C2-写(策略下发/规则热更新·高敏·amplifies·影响实时拦截)', 'API', '/risk/janus-c2', 'HIGH', 1, 1, 0),
   ('risk_k6_target_manage', 'Janus批准目标版本管理(高敏·仅允许HTTPS目标)',          'API', '/risk/janus-c2', 'HIGH', 1, 1, 0),
 
-  -- ===== L 域 · 数据与分析 BI（slug=bi）6 页 14 点 =====
+  -- ===== L 域 · 数据与分析 BI（slug=bi）7 页 16 点 =====
 
   -- L1 KPI 看板（2 点）
   ('bi_l1_read',                   'KPI看板-读(8项KPI序列/目标/环比)',                    'API', '/analytics/kpi',          'READ',  0, 1, 0),
@@ -74,6 +74,9 @@ INSERT INTO nx_admin_permission (permission_code, permission_name, resource_type
 
   -- L6 用户行为热力图（1 点）
   ('bi_l6_read',                   '用户行为热力图-读(纯只读看板)',                       'API', '/analytics/behavior-heatmap', 'READ', 0, 1, 0),
+
+  ('bi_l7_read',                   'L7 客户端与下载统计-查看',                           'API', '/analytics/client-downloads', 'READ', 0, 1, 0),
+  ('bi_l7_write',                  'L7 客户端与下载统计-导出',                           'API', '/analytics/client-downloads', 'WRITE', 0, 1, 0),
 
   -- ===== M 域 · 客服中心（slug=service）5 页 10 点 =====
 
@@ -105,3 +108,8 @@ ON DUPLICATE KEY UPDATE
   amplifies       = VALUES(amplifies),
   status          = 1,
   is_deleted      = 0;
+
+UPDATE nx_admin_permission p
+JOIN nx_admin_menu m ON m.menu_code = 'L7' AND m.status = 1 AND m.is_deleted = 0
+SET p.menu_id = m.id
+WHERE p.permission_code IN ('bi_l7_read', 'bi_l7_write');

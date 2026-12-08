@@ -7,6 +7,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.user.dto.UserAssetAdjustmentQueryRequest;
 import ffdd.opsconsole.user.dto.UserQueryRequest;
@@ -29,6 +30,16 @@ public interface UserOpsRepository {
     PageResult<UserAccountView> pageSupportProfiles(UserQueryRequest request);
 
     PageResult<UserAccountView> pageSupportProfiles(UserQueryRequest request, ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope);
+
+    default PageResult<UserAccountView> pagePresenceProfiles(UserQueryRequest request, ReadScope scope, String presence,
+                                                            UserPresenceView.Window window) {
+        throw new UnsupportedOperationException("Presence filtering requires a session-aware repository");
+    }
+
+    default List<UserAccountView> presenceExportProfiles(UserQueryRequest request, ReadScope scope, String presence,
+                                                        UserPresenceView.Window window, int batchSize, int limit) {
+        throw new UnsupportedOperationException("Presence exports require a session-aware repository");
+    }
 
     /** Direct inviters for the current page only; callers add the four-key list projection. */
     default Map<Long, UserInviterView> findInviters(Collection<Long> userIds) { return Map.of(); }

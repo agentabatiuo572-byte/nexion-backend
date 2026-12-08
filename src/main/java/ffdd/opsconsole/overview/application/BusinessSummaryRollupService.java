@@ -18,7 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 @Slf4j
 public class BusinessSummaryRollupService {
-    static final String REPORT_ROLLUP_PREFIX = "B36_B262_V1:";
+    static final String REPORT_ROLLUP_PREFIX = "B36_B262_B265_V1:";
     private final BusinessSummaryMapper mapper;
     private final Clock clock;
 

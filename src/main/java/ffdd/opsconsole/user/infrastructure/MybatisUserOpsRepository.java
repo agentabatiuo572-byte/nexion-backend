@@ -1,5 +1,8 @@
 package ffdd.opsconsole.user.infrastructure;
 
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
+import ffdd.opsconsole.user.domain.UserPresenceView.Window;
+
 
 import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.exception.BizException;
@@ -123,6 +126,35 @@ public class MybatisUserOpsRepository implements UserOpsRepository {
         List<UserAccountView> records = total == 0 ? List.of()
                 : mapper.pageScopedUsers(query, statuses, (long)(pageNum - 1) * pageSize, pageSize, phoneKeyword, scope);
         return new PageResult<>(total, pageNum, pageSize, records);
+    }
+
+    @Override
+    public PageResult<UserAccountView> pagePresenceProfiles(UserQueryRequest request, ReadScope scope, String presence, Window window) {
+        int pageNum = page(request.pageNum());
+        Integer requestedSize = request.pageSize();
+        int pageSize = scope == null ? profilePageSize(requestedSize)
+                : requestedSize == null ? 20 : Math.max(1, Math.min(200, requestedSize));
+        UserQueryRequest query = normalizeProfileQuery(request, pageNum, pageSize);
+        List<String> statuses = statusList(request.status());
+        String phoneKeyword = scope == null ? null : supportPhoneKeyword(request.keyword());
+        long total = mapper.countPresenceProfiles(query, statuses, phoneKeyword, scope, presence, window);
+        List<UserAccountView> records = total == 0 ? List.of() : mapper.pagePresenceProfiles(
+                query, statuses, phoneKeyword, scope, presence, window, ((long) pageNum - 1) * pageSize, pageSize);
+        return new PageResult<>(total, pageNum, pageSize, records);
+    }
+
+    @Override
+    public List<UserAccountView> presenceExportProfiles(UserQueryRequest request, ReadScope scope, String presence,
+                                                       Window window, int batchSize, int limit) {
+        UserQueryRequest query = normalizeProfileQuery(request, 1, batchSize);
+        List<String> statuses = statusList(request.status());
+        String phoneKeyword = scope == null ? null : supportPhoneKeyword(request.keyword());
+        List<Long> ids = mapper.presenceExportIds(query, statuses, phoneKeyword, scope, presence, window, limit);
+        List<UserAccountView> rows = new java.util.ArrayList<>(ids.size());
+        for (int start = 0; start < ids.size(); start += batchSize) {
+            rows.addAll(mapper.presenceExportRows(ids.subList(start, Math.min(start + batchSize, ids.size()))));
+        }
+        return rows;
     }
 
     @Override

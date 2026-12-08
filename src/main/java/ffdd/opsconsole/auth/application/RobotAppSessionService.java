@@ -365,7 +365,8 @@ public class RobotAppSessionService {
                 || ("GET".equals(method) && path.matches("/api/storefront/products/[^/]+/social-proof"))
                 || ("POST".equals(method) && List.of("/api/app/security/password", "/api/app/security/sessions/revoke-others",
                         "/auth/users/session/discard", "/api/app/security/two-factor/challenge",
-                        "/api/payout-addresses/otp/send", "/api/genesis/purchase", "/api/app/analytics/events").contains(path))
+                        "/api/payout-addresses/otp/send", "/api/genesis/purchase", "/api/app/analytics/events",
+                        "/api/app/presence/heartbeat", "/api/app/download-clicks").contains(path))
                 || ("POST".equals(method) && path.matches("/api/app/security/sessions/[A-Za-z0-9_-]{1,128}/revoke"))
                 || ("POST".equals(method) && path.matches("/api/app/security/payment-password/(?:setup|change(?:/verify)?|reset(?:/challenge|/verify)?)"))
                 || ("POST".equals(method) && path.matches("/api/content/(?:experiments/[^/]+/convert|trust/sections/[^/]+/view)"))

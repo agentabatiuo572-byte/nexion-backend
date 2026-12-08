@@ -524,7 +524,8 @@ public class AppUserRegistrationService {
     private UserLoginResponse.RegistrationReceipt saveRegistration(long id,UserEntity sponsor,int sandbox,AppLoginContext context) {
         boolean freeze = flag("h5_freeze_newcomer_gift");
         var receipt=registrationReceipt(sponsor,sandbox,freeze);
-        mapper.recordOrigin(id,context.loginAttemptId(),context.group().name(),context.installationId(),sandbox,freeze,receipt);
+        mapper.recordOrigin(id,context.loginAttemptId(),context.group().name(),context.clientPlatform(),
+                context.installationId(),sandbox,freeze,receipt);
         return receipt;
     }
 

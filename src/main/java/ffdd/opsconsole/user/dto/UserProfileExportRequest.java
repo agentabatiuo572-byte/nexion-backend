@@ -23,7 +23,8 @@ public record UserProfileExportRequest(
         String riskBand,
         String joinedFrom,
         String joinedTo,
-        Boolean masked) {
+        Boolean masked,
+        String presence) {
 
     public static UserProfileExportRequest basic(
             String keyword,
@@ -33,6 +34,6 @@ public record UserProfileExportRequest(
             String operator) {
         return new UserProfileExportRequest(keyword, status, riskMin, reason, operator,
                 null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null);
     }
 }

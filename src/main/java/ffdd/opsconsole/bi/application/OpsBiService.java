@@ -8,6 +8,7 @@ import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
 import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.shared.idempotency.AdminCommandOrigin;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
 import ffdd.opsconsole.shared.security.AdminPermissionCache;
@@ -66,9 +67,10 @@ import org.springframework.util.StringUtils;
 public class OpsBiService {
     private static final Set<String> ACTIONS = Set.of("GENERATE", "RERUN", "DOWNLOAD");
     private static final Set<String> AGGREGATE_EXPORT_TYPES = Set.of(
-            "KPI_SERIES", "FUNNEL_COHORT", "FINANCE_AGG", "OPERATIONS_AGG");
+            "KPI_SERIES", "FUNNEL_COHORT", "FINANCE_AGG", "OPERATIONS_AGG", "CLIENT_DOWNLOADS");
     private static final Set<String> DOWNLOADABLE_REPORT_TYPES = Set.of(
-            "KPI_SERIES", "FUNNEL_COHORT", "FINANCE_AGG", "OPERATIONS_AGG", "NETWORK_TREE", "REGULATORY");
+            "KPI_SERIES", "FUNNEL_COHORT", "FINANCE_AGG", "OPERATIONS_AGG", "NETWORK_TREE", "REGULATORY",
+            "CLIENT_DOWNLOADS");
     private static final Set<String> L2_STAGES = Set.of(
             "auth.register_completed", "checkout.completed",
             "wallet.reinvest", "withdraw.submitted");
@@ -90,6 +92,7 @@ public class OpsBiService {
     private final AuditObjectLockMapper lockMapper;
     private final AdminIdempotencyService idempotencyService;
     private final A2RuntimePolicy a2RuntimePolicy;
+    private final ClientDownloadsService clientDownloads;
     @Autowired
     private ExportMaskingAuthorization exportMaskingAuthorization;
 
@@ -636,6 +639,10 @@ public class OpsBiService {
         return ApiResult.ok(response);
     }
 
+    public ApiResult<ClientDownloadsService.Result> clientDownloads(String granularity, String from, String to) {
+        return ApiResult.ok(clientDownloads.read(clientDownloads.query(granularity, from, to)));
+    }
+
     @Transactional
     @SuppressWarnings({"rawtypes", "unchecked"})
     public ApiResult<Map<String, Object>> createReport(String idempotencyKey, BiReportCreateRequest request) {
@@ -651,13 +658,15 @@ public class OpsBiService {
         if (!AGGREGATE_EXPORT_TYPES.contains(reportType)) {
             return ApiResult.fail(OpsErrorCode.RETIRED_FEATURE.httpStatus(), "L5_EXPORT_TYPE_NOT_AVAILABLE");
         }
+        var l7Query = "CLIENT_DOWNLOADS".equals(reportType)
+                ? clientDownloads.query(request.granularity(), request.from(), request.to()) : null;
         L1ReportSelection l1Selection;
         try {
             l1Selection = "KPI_SERIES".equals(reportType) ? l1ReportSelection(request) : null;
         } catch (IllegalArgumentException invalid) {
             return ApiResult.fail(hasRegistrationCohortParameters(request) ? 422 : 400, invalid.getMessage());
         }
-        if (l1Selection == null && (hasRegistrationCohortParameters(request)
+        if (l1Selection == null && l7Query == null && (hasRegistrationCohortParameters(request)
                 || StringUtils.hasText(request.window()) || StringUtils.hasText(request.from()) || StringUtils.hasText(request.to()))) {
             return ApiResult.fail(400, "BI_REPORT_WINDOW_NOT_SUPPORTED");
         }
@@ -707,19 +716,28 @@ public class OpsBiService {
                     OpsErrorCode.RETIRED_FEATURE.httpStatus(),
                     "NETWORK_TREE_EXPORT_NOT_AVAILABLE");
         }
+        if (l7Query != null) {
+            String target = sha256(reportType + ":" + adminId + ":" + l7Query.scope());
+            String requestHash = reportRequestHash(request, null, trimOrDefault(request.maskPolicy(), ""),
+                    "\u001f" + l7Query.granularity());
+            return (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.executeBoundTargets(
+                    AdminCommandOrigin.L7_CLIENT_DOWNLOADS_EXPORT, idempotencyKey.trim(), requestHash, ApiResult.class,
+                    "bi_l7_read", List.of(new AdminCommandOrigin.Target("CREATE", "L7", "selection", target)),
+                    () -> createReportOnce(idempotencyKey.trim(), request, null, l7Query));
+        }
         if (l1Selection != null) {
             String selectionTarget = l1Selection.grouped() == null ? l1Selection.legacy().toString()
                     : L1RegistrationCohortQuery.CONTRACT_VERSION + ":" + l1Selection.auditFields();
             String target = sha256(reportType + ":" + adminId + ":" + selectionTarget);
             return (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.executeBound(
                     "L_BI_REPORT_CREATE", idempotencyKey.trim(), reportRequestHash(request, l1Selection.grouped()), ApiResult.class,
-                    "bi_l1_read", target, () -> createReportOnce(idempotencyKey.trim(), request, l1Selection));
+                    "bi_l1_read", target, () -> createReportOnce(idempotencyKey.trim(), request, l1Selection, null));
         }
         if (financeDetail) {
             boolean masked = !Boolean.FALSE.equals(request.masked());
             ApiResult<Map<String, Object>> receipt = (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.executeRetained(
                     "L_BI_REPORT_CREATE", idempotencyKey.trim(), financeDetailRequestHash(request, idempotencyKey.trim(), masked), ApiResult.class,
-                    () -> createReportOnce(idempotencyKey.trim(), request, null));
+                    () -> createReportOnce(idempotencyKey.trim(), request, null, null));
             return projectSensitiveExportReceipt(receipt, "FINANCE_AGG", masked);
         }
         return (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.execute(
@@ -727,11 +745,12 @@ public class OpsBiService {
                 idempotencyKey.trim(),
                 reportRequestHash(request, null),
                 ApiResult.class,
-                () -> createReportOnce(idempotencyKey.trim(), request, null));
+                () -> createReportOnce(idempotencyKey.trim(), request, null, null));
     }
 
     private ApiResult<Map<String, Object>> createReportOnce(
-            String idempotencyKey, BiReportCreateRequest request, L1ReportSelection l1Selection) {
+            String idempotencyKey, BiReportCreateRequest request, L1ReportSelection l1Selection,
+            ClientDownloadsService.Query l7Query) {
         String reportName = trimOrDefault(request.exportType(), "后台导出报表");
         String reportType = normalizeReportType(reportName);
         String maskingPolicy = normalizeMaskingPolicy(request.maskPolicy());
@@ -765,6 +784,7 @@ public class OpsBiService {
             return ApiResult.fail(422, "L1_EXPORT_NO_AVAILABLE_KPI");
         }
         PreparedReportSnapshot preparedSnapshot = preparedL1Snapshot != null ? preparedL1Snapshot : preparedL2Snapshot;
+        if (l7Query != null) preparedSnapshot = prepareClientDownloadsSnapshot(clientDownloads.read(l7Query));
         long rowCount = preparedSnapshot == null ? estimateRowCount(request) : preparedSnapshot.rowCount();
         if (containsPii && rowCount > FINANCE_DETAIL_ROW_CAP) {
             return ApiResult.fail(422, "FINANCE_DETAIL_ROW_CAP_EXCEEDED");
@@ -772,11 +792,11 @@ public class OpsBiService {
         String reportId = "EXP-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
         BiReportView created = reportRepository.createReport(new BiReportCreateCommand(
                 reportId,
-                reportName,
+                l7Query == null ? reportName : "客户端与下载汇总",
                 reportType,
                 trimOrDefault(request.timeRange(), "ON_DEMAND"),
                 "REGULATORY".equals(reportType) ? "PDF" : "CSV",
-                reportScope(request, l1Selection),
+                l7Query == null ? reportScope(request, l1Selection) : l7Query.scope(),
                 containsPii ? request.fields() : trimOrDefault(request.fields(), "聚合指标"),
                 rowCount,
                 containsPii,
@@ -820,6 +840,9 @@ public class OpsBiService {
                 "artifactSha256", snapshot.sha256(),
                 "artifactSizeBytes", snapshot.sizeBytes()));
         if (containsPii) return ApiResult.ok(Map.of("reportId", created.reportId()));
+        if (l7Query != null) {
+            return ApiResult.ok(Map.of("created", reportRepository.findReport(created.reportId()).orElseThrow()));
+        }
         Map<String, Object> response = exportOverview(false).getData();
         response.put("created", reportRepository.findReport(created.reportId()).orElseThrow());
         return ApiResult.ok(response);
@@ -876,7 +899,8 @@ public class OpsBiService {
         if (originReport != null && originReport.legacySnapshotRetired()) {
             return ApiResult.fail(410, LEGACY_SNAPSHOT_RETIRED);
         }
-        if (originReport != null && originReport.hasCompleteSnapshotPolicy()) {
+        if (originReport != null && (originReport.hasCompleteSnapshotPolicy()
+                || "CLIENT_DOWNLOADS".equals(normalizeText(originReport.type())))) {
             ApiResult<Map<String, Object>> permissionFailure = requireReportAccess(originReport);
             if (permissionFailure != null) return permissionFailure;
         }
@@ -887,6 +911,7 @@ public class OpsBiService {
             case "OPERATIONS_AGG" -> "L4";
             case "NETWORK_TREE" -> "L4";
             case "REGULATORY" -> "L5";
+            case "CLIENT_DOWNLOADS" -> "L7";
             default -> null;
         };
         if (originDomain != null) {
@@ -894,8 +919,7 @@ public class OpsBiService {
                     "L_BI_REPORT_ACTION_" + normalizedAction, idempotencyKey.trim(),
                     reportActionRequestHash(reportId, normalizedAction, request), ApiResult.class,
                     "bi_" + originDomain.toLowerCase(Locale.ROOT) + "_read",
-                    List.of(new ffdd.opsconsole.shared.idempotency.AdminCommandOrigin.Target(
-                            normalizedAction, originDomain, "report", originReport.reportId())),
+                    List.of(new AdminCommandOrigin.Target(normalizedAction, originDomain, "report", originReport.reportId())),
                     () -> reportActionOnce(reportId, normalizedAction, idempotencyKey.trim(), request));
         }
         return (ApiResult<Map<String, Object>>) (ApiResult) idempotencyService.execute(
@@ -1055,6 +1079,7 @@ public class OpsBiService {
             }
             case "OPERATIONS_AGG" -> "L4_OPERATIONS_FACTS";
             case "NETWORK_TREE" -> report.hasCompleteSnapshotPolicy() ? "L4_NETWORK_TREE" : "L4_NETWORK_TREE_PARTIAL";
+            case "CLIENT_DOWNLOADS" -> "L7_CLIENT_DOWNLOADS";
             default -> "REPORT_METADATA";
         };
         Map<String, Object> detail = linked(
@@ -1473,6 +1498,38 @@ public class OpsBiService {
                 rowCount == null ? 0L : rowCount,
                 sha256(value),
                 value.getBytes(StandardCharsets.UTF_8).length);
+    }
+
+    private PreparedReportSnapshot prepareClientDownloadsSnapshot(ClientDownloadsService.Result result) {
+        StringBuilder csv = new StringBuilder(csvRow(List.of(
+                "开始日期", "结束日期", "H5 点击 iOS", "H5 点击 Android", "H5 点击官网",
+                "官网点击 iOS", "官网点击 Android", "官网点击 Web App", "首次打开 iOS", "首次打开 Android",
+                "注册 iOS", "注册 Android", "注册 H5", "注册 App 端未知", "注册来源未知", "注册合计", "asOf", "备注")));
+        for (var row : result.rows()) {
+            var bucket = row.bucket();
+            var h5 = bucket.h5Clicks();
+            var website = bucket.websiteClicks();
+            var firstOpens = bucket.firstOpens();
+            var registrations = bucket.registrations();
+            String remark = "";
+            if ("UNAVAILABLE".equals(result.website().status())) remark = "官网数据读取失败";
+            else if (website == null && result.since().websiteClicks() != null
+                    && !row.to().isBefore(result.since().websiteClicks())) remark = "官网数据尚未同步";
+            csv.append(csvRow(List.of(row.from().toString(), row.to().toString(),
+                    h5 == null ? "" : Long.toString(h5.ios()),
+                    h5 == null ? "" : Long.toString(h5.android()),
+                    h5 == null ? "" : Long.toString(h5.official()),
+                    website == null ? "" : Long.toString(website.ios()),
+                    website == null ? "" : Long.toString(website.android()),
+                    website == null ? "" : Long.toString(website.webApp()),
+                    firstOpens == null ? "" : Long.toString(firstOpens.ios()),
+                    firstOpens == null ? "" : Long.toString(firstOpens.android()),
+                    Long.toString(registrations.ios()), Long.toString(registrations.android()),
+                    Long.toString(registrations.h5()), Long.toString(registrations.appUnknown()),
+                    Long.toString(registrations.unknown()), Long.toString(registrations.total()),
+                    result.asOf(), remark)));
+        }
+        return prepareReportSnapshot(csv.toString(), (long) result.rows().size());
     }
 
     private String reportScope(BiReportCreateRequest request, L1ReportSelection l1Selection) {
@@ -2208,6 +2265,9 @@ public class OpsBiService {
     private String normalizeReportType(String reportName) {
         String text = reportName == null ? "" : reportName.trim();
         String upper = text.toUpperCase(Locale.ROOT);
+        if ("CLIENT_DOWNLOADS".equals(upper)) {
+            return "CLIENT_DOWNLOADS";
+        }
         if (text.contains("监管") || upper.contains("REGULATORY")) {
             return "REGULATORY";
         }
@@ -2238,6 +2298,7 @@ public class OpsBiService {
             case "FUNNEL_COHORT" -> "bi_l2_write";
             case "FINANCE_AGG" -> containsPii ? "bi_l3_export_detail" : "bi_l3_write";
             case "OPERATIONS_AGG" -> "bi_l4_write";
+            case "CLIENT_DOWNLOADS" -> "bi_l7_write";
             case "REGULATORY" -> "bi_l5_regulatory_generate";
             case "NETWORK_TREE" -> "bi_l4_export_tree";
             default -> "bi_l5_write";

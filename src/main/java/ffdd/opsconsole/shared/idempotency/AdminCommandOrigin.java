@@ -16,6 +16,7 @@ import org.springframework.web.servlet.HandlerMapping;
 /** Server-derived command identity. Never accepts actor, route or target from a recovery caller. */
 public record AdminCommandOrigin(long actorId, String method, String path, String target, String readAuthority,
                                  List<Target> targets) {
+    public static final String L7_CLIENT_DOWNLOADS_EXPORT = "L7_CLIENT_DOWNLOADS_EXPORT";
     private static final String A2_DECISION_ROUTE = OpsAdminApi.ADMIN_PREFIX + "/platform/audit/operations/{operationId}";
     private static final Set<String> A2_DECISION_ROUTES = Set.of(A2_DECISION_ROUTE + "/approve",
             A2_DECISION_ROUTE + "/reject", A2_DECISION_ROUTE + "/withdraw");
@@ -167,6 +168,7 @@ public record AdminCommandOrigin(long actorId, String method, String path, Strin
 
     public static String readAuthority(String scope) {
         if (scope == null) return null;
+        if (L7_CLIENT_DOWNLOADS_EXPORT.equals(scope)) return "bi_l7_read";
         if (g2ParameterKey(scope) != null) return "finprod_g2_read";
         if (d1CommandScope(scope)) return "finance_d1_read";
         if (purchasePaymentPolicyScope(scope) || BankChannelOperatorPolicy.PURCHASE_SCOPE.equals(scope)) return "finance_d1_read";
@@ -253,7 +255,8 @@ public record AdminCommandOrigin(long actorId, String method, String path, Strin
                 || userDetailScope(scope)
                 || e3TradeinScope(scope)
                 || fCommandScope(scope)
-                || "A2_COMMAND".equals(scope) || "L_BI_REPORT_CREATE".equals(scope) || scope.startsWith("L_BI_REPORT_ACTION"));
+                || "A2_COMMAND".equals(scope) || "L_BI_REPORT_CREATE".equals(scope) || L7_CLIENT_DOWNLOADS_EXPORT.equals(scope)
+                || scope.startsWith("L_BI_REPORT_ACTION"));
     }
 
     public static String g2ParameterKey(String scope) {

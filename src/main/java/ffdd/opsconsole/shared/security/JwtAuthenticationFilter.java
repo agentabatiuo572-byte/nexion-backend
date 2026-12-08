@@ -65,7 +65,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         String path = request.getRequestURI();
         String context = request.getContextPath();
-        boolean recordActivity = !("POST".equals(request.getMethod()) && (context + "/api/app/support/realtime-ticket").equals(path)
+        boolean recordActivity = !("POST".equals(request.getMethod())
+                && ((context + "/api/app/support/realtime-ticket").equals(path)
+                || (context + "/api/app/presence/heartbeat").equals(path))
                 || "GET".equals(request.getMethod())
                 && ((context + "/ws/conversations").equals(path) || (context + "/api/orders/commands").equals(path)
                 || (context + "/api/app/purchase-payment-intents").equals(path)
@@ -319,7 +321,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private boolean isUserSessionActive(String sessionId, UserEntity user, boolean recordActivity) {
         int idleDays = userSessionIdleTtlDays();
         Long userId = user.getId();
-        if (!recordActivity) return authSessionMapper.isReadableUserSession(sessionId, userId, idleDays);
+        if (!recordActivity) {
+            if (!authSessionMapper.isReadableUserSession(sessionId, userId, idleDays)) return false;
+            authSessionMapper.touchOnlineUserSession(sessionId, userId, idleDays);
+            return true;
+        }
         boolean active = authSessionMapper.touchActiveUserSession(sessionId, userId, idleDays) > 0
                 || authSessionMapper.touchRecentlyRotatedUserSession(sessionId, userId, idleDays) > 0;
         if (active) recordDailyActivity(user);

@@ -1,6 +1,6 @@
 package ffdd.opsconsole.user.application;
 
-
+import ffdd.opsconsole.auth.application.SessionClient;
 import ffdd.opsconsole.shared.customer.CustomerPhoneFilter;
 import lombok.RequiredArgsConstructor;
 import ffdd.opsconsole.shared.api.ApiResult;
@@ -36,6 +36,8 @@ import ffdd.opsconsole.user.domain.UserCredentialParamView;
 import ffdd.opsconsole.user.domain.UserImpersonationSessionView;
 import ffdd.opsconsole.user.domain.UserOpsRepository;
 import ffdd.opsconsole.user.domain.UserInviterView;
+import ffdd.opsconsole.user.domain.UserPresenceView;
+import ffdd.opsconsole.user.domain.UserPresenceView.Window;
 import ffdd.opsconsole.user.domain.UserProfileExportFile;
 import ffdd.opsconsole.user.domain.UserRegistrationRiskK1GuardView;
 import ffdd.opsconsole.user.domain.UserRegistrationRiskOverview;
@@ -62,6 +64,7 @@ import ffdd.opsconsole.user.dto.UserSecurityActionRequest;
 import ffdd.opsconsole.user.dto.UserSessionRevokeAllRequest;
 import ffdd.opsconsole.user.dto.UserSessionRevokeRequest;
 import ffdd.opsconsole.user.dto.UserStatusUpdateRequest;
+import ffdd.opsconsole.user.mapper.UserPresenceMapper;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
@@ -294,6 +297,8 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
     private final ffdd.opsconsole.content.application.SupportOwnershipService supportOwnership;
     @org.springframework.beans.factory.annotation.Autowired
     private ffdd.opsconsole.user.mapper.UserOpsMapper profileExportMapper;
+    @org.springframework.beans.factory.annotation.Autowired
+    private UserPresenceMapper presenceMapper;
 
     @Transactional(readOnly = true)
     public ApiResult<Map<String, Object>> activeSummary() {
@@ -338,6 +343,39 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
     @Transactional
     public ApiResult<PageResult<UserAccountView>> profilePage(UserQueryRequest request) {
         return profilePage(request, false);
+    }
+
+    @Transactional
+    public ApiResult<PageResult<UserAccountView>> profilePage(UserQueryRequest request, String presence, Window window) {
+        return profilePage(request, false, false, presence, window);
+    }
+
+    public Window presenceWindow() {
+        Instant asOf = clock.instant();
+        int idleDays;
+        try {
+            idleDays = configFacade.sessionLifetimes().idleDays();
+        } catch (RuntimeException unavailable) {
+            idleDays = PlatformConfigFacade.SessionLifetimes.DEFAULT.idleDays();
+        }
+        return new Window(asOf, LocalDateTime.ofInstant(asOf, BusinessCalendar.STORAGE_ZONE), idleDays);
+    }
+
+    public Map<Long, UserPresenceView> profilePresence(List<Long> ids, Window window) {
+        if (ids.isEmpty()) return Map.of();
+        Map<Long, UserPresenceView> result = new LinkedHashMap<>();
+        for (var row : presenceMapper.profiles(ids, window)) {
+            result.put(row.userId(), new UserPresenceView(row.online(), row.loggedIn(), row.client(),
+                    SessionClient.model(row.client(), row.deviceName()), row.h5Sessions(), row.lastSeenAt()));
+        }
+        return result;
+    }
+
+    public UserPresenceView.Summary presenceSummary() {
+        Window window = presenceWindow();
+        var summary = presenceMapper.summary(window);
+        return new UserPresenceView.Summary(summary.online(), summary.ios(), summary.android(), summary.h5(),
+                summary.appUnknown(), window.asOf());
     }
 
     /** Batch direct-inviter read for C1 list rows; a failed read maps every requested row to UNKNOWN. */
@@ -397,21 +435,31 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
     }
 
     private ApiResult<PageResult<UserAccountView>> profilePage(UserQueryRequest request, boolean supportPhoneSearch, boolean forceSupportScope) {
+        return profilePage(request, supportPhoneSearch, forceSupportScope, null, null);
+    }
+
+    private ApiResult<PageResult<UserAccountView>> profilePage(UserQueryRequest request, boolean supportPhoneSearch,
+            boolean forceSupportScope, String presence, Window window) {
         boolean scopedRead = supportPhoneSearch || forceSupportScope || supportReader();
+        if (!validPresenceFilter(presence)) return ApiResult.fail(400, "USER_PRESENCE_FILTER_INVALID");
         String validationError = validateProfileQuery(request, supportPhoneSearch, scopedRead);
         if (validationError != null) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), validationError);
         }
-        PageResult<UserAccountView> page = scopedRead
-                ? userRepository.pageSupportProfiles(request, supportOwnership.defaultQueryScope(null, null))
-                : userRepository.pageProfiles(request);
+        var scope = scopedRead ? supportOwnership.defaultQueryScope(null, null) : null;
+        PageResult<UserAccountView> page;
+        if (presence != null) {
+            page = userRepository.pagePresenceProfiles(request, scope, presence, window);
+        } else {
+            page = scopedRead ? userRepository.pageSupportProfiles(request, scope) : userRepository.pageProfiles(request);
+        }
         requiredAudit(
                 "ADMIN.USER_PROFILE_SEARCHED",
                 "USER_PROFILE_SEARCH",
                 supportPhoneSearch ? "M5_ADVISOR_BINDING" : "C1",
                 null,
                 Map.of(
-                        "filterHash", filterHash(request),
+                        "filterHash", profileFilterHash(request, presence),
                         "resultCount", page == null ? 0 : page.getTotal(),
                         "role", text(roleResolver.resolveCode())));
         return ApiResult.ok(page);
@@ -427,9 +475,12 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
         return Map.of("advisorColumns", advisorColumns, "maskingSelectable", superAdmin);
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public UserProfileExportFile exportProfileExcel(String idempotencyKey, UserProfileExportRequest request) {
         String normalizedKey = requireText(idempotencyKey, "IDEMPOTENCY_KEY_REQUIRED");
+        String presence = request == null ? null : request.presence();
+        if (!validPresenceFilter(presence)) throw new BizException(400, "USER_PRESENCE_FILTER_INVALID");
+        Window window = presence == null ? null : presenceWindow();
         String exportReason = request == null ? "" : text(request.reason()).trim();
         if (exportReason.length() < 8 || exportReason.length() > 200 || containsRawJsonOrUrl(exportReason)) {
             throw new IllegalArgumentException("C1_EXPORT_REASON_INVALID");
@@ -466,9 +517,9 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
                 receiptScope,
                 normalizedKey,
                 // Keep the exact digest for existing masked files and explicit masked retries.
-                filterHash((masked ? "" : "masked=false|") + filterHash(query) + searchVersion + "|reason=" + exportReason),
+                filterHash((masked ? "" : "masked=false|") + profileFilterHash(query, presence) + searchVersion + "|reason=" + exportReason),
                 UserProfileExportFile.class,
-                () -> buildProfileExport(normalizedKey, request, scope, role, full, masked, advisorColumns));
+                () -> buildProfileExport(normalizedKey, request, scope, role, full, masked, advisorColumns, window));
         if (Boolean.FALSE.equals(file.masked()) == masked) {
             throw new BizException(409, "C1_EXPORT_MASKING_MISMATCH");
         }
@@ -487,29 +538,17 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
 
     private UserProfileExportFile buildProfileExport(String idempotencyKey, UserProfileExportRequest request,
             ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope, String role, boolean full,
-            boolean masked, boolean advisorColumns) {
+            boolean masked, boolean advisorColumns, Window window) {
         int pageSize = 200;
         UserQueryRequest firstQuery = exportQuery(request, 1, pageSize);
-        PageResult<UserAccountView> first = scope==null?userRepository.pageProfiles(firstQuery):userRepository.pageSupportProfiles(firstQuery,scope);
-        List<UserAccountView> rows = new ArrayList<>();
-        if (first.getRecords() != null) {
-            rows.addAll(first.getRecords());
-        }
-        long total = Math.max(first.getTotal(), rows.size());
-        int totalPages = (int) Math.min(25, Math.max(1, (total + pageSize - 1) / pageSize));
-        for (int pageNum = 2; pageNum <= totalPages; pageNum += 1) {
-            PageResult<UserAccountView> page = scope==null?userRepository.pageProfiles(exportQuery(request, pageNum, pageSize))
-                    :userRepository.pageSupportProfiles(exportQuery(request,pageNum,pageSize),scope);
-            if (page.getRecords() != null) {
-                rows.addAll(page.getRecords());
-            }
-        }
+        List<UserAccountView> rows = request.presence() == null ? unfilteredExportRows(request, scope, pageSize, firstQuery)
+                : userRepository.presenceExportProfiles(firstQuery, scope, request.presence(), window, pageSize, 25 * pageSize);
         LocalDateTime createdAt = LocalDateTime.now(clock);
         String jobNo = "C1-USER-EXP-"
                 + DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS").format(createdAt)
                 + "-"
                 + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(Locale.ROOT);
-        String exportFilterHash = filterHash(exportQuery(request, 1, pageSize));
+        String exportFilterHash = profileFilterHash(firstQuery, request.presence());
         requiredAudit(
                 "ADMIN.USER_LIST_EXPORTED",
                 "USER_PROFILE_EXPORT",
@@ -534,6 +573,33 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
                 profileExportCsv(rows, pageSize, full, masked, advisorColumns),
                 rows.size(), scope == null ? null : rows.stream().map(UserAccountView::id).toList(),
                 masked, advisorColumns);
+    }
+
+    private List<UserAccountView> unfilteredExportRows(UserProfileExportRequest request,
+            ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope, int pageSize, UserQueryRequest firstQuery) {
+        PageResult<UserAccountView> first = scope==null?userRepository.pageProfiles(firstQuery):userRepository.pageSupportProfiles(firstQuery,scope);
+        List<UserAccountView> rows = new ArrayList<>();
+        if (first.getRecords() != null) {
+            rows.addAll(first.getRecords());
+        }
+        long total = Math.max(first.getTotal(), rows.size());
+        int totalPages = (int) Math.min(25, Math.max(1, (total + pageSize - 1) / pageSize));
+        for (int pageNum = 2; pageNum <= totalPages; pageNum += 1) {
+            PageResult<UserAccountView> page = scope==null?userRepository.pageProfiles(exportQuery(request, pageNum, pageSize))
+                    :userRepository.pageSupportProfiles(exportQuery(request,pageNum,pageSize),scope);
+            if (page.getRecords() != null) {
+                rows.addAll(page.getRecords());
+            }
+        }
+        return rows;
+    }
+
+    private boolean validPresenceFilter(String presence) {
+        return presence == null || Set.of("ONLINE", "ONLINE_IOS", "ONLINE_ANDROID", "ONLINE_H5", "OFFLINE").contains(presence);
+    }
+
+    private String profileFilterHash(UserQueryRequest query, String presence) {
+        return presence == null ? filterHash(query) : filterHash(query + "|presence=" + presence);
     }
 
     private byte[] profileExportCsv(List<UserAccountView> rows, int pageSize, boolean full, boolean masked,

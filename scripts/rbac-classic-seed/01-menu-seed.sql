@@ -177,7 +177,8 @@ JOIN (SELECT 'L1' code,'KPI 看板' name,'/analytics/kpi' path,1 sort UNION ALL
       SELECT 'L3','财务报表','/analytics/financial',3 UNION ALL
       SELECT 'L4','设备、任务与团队报表','/analytics/operations',4 UNION ALL
       SELECT 'L5','导出 & 监管报告','/analytics/export',5 UNION ALL
-      SELECT 'L6','用户行为热力图','/analytics/behavior-heatmap',6) v
+      SELECT 'L6','用户行为热力图','/analytics/behavior-heatmap',6 UNION ALL
+      SELECT 'L7','客户端与下载统计','/analytics/client-downloads',7) v
 ON 1=1
 ON DUPLICATE KEY UPDATE menu_name=VALUES(menu_name), route_path=VALUES(route_path), sort_order=VALUES(sort_order), status=1, is_deleted=0;
 -- M 域 (4): M2 was retired by 20261028_support_ticket_rbac_retirement.sql.
@@ -301,7 +302,7 @@ JOIN nx_admin_role_menu rm ON rm.role_id=finance_role.id AND rm.is_deleted=0
 WHERE lead_role.role_code='FINANCE_LEAD' AND lead_role.is_deleted=0
   AND NOT EXISTS (SELECT 1 FROM nx_admin_menu b6 WHERE b6.id=rm.menu_id AND b6.menu_code='B6');
 INSERT IGNORE INTO nx_admin_role_menu (role_id, menu_id)
-SELECT r.id, m.id FROM nx_admin_role r JOIN nx_admin_menu m ON m.menu_code IN ('L','L1','L2','L4','L5','L6') WHERE r.role_code='GROWTH';
+SELECT r.id, m.id FROM nx_admin_role r JOIN nx_admin_menu m ON m.menu_code IN ('L','L1','L2','L4','L5','L6','L7') WHERE r.role_code='GROWTH';
 
 -- B38 menu reachability follows exact read grants, including upgraded soft-deleted rows.
 UPDATE nx_admin_role_menu rm

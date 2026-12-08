@@ -17,6 +17,8 @@ public class UserSessionEntity extends BaseEntity {
     private LocalDateTime expiresAt;
     private LocalDateTime revokedAt;
     private LocalDateTime lastActiveAt;
+    private LocalDateTime recentOnlineAt;
+    private String clientPlatform;
     private String sessionChainId;
     private String rotatedToId;
     private LocalDateTime rotationRedeemedAt;

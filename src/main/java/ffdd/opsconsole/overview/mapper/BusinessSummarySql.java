@@ -68,6 +68,12 @@ public final class BusinessSummarySql {
                    AND ((o.payment_status='PAID' AND o.order_status='COMPLETED')
                      OR (o.payment_status='REFUNDED' AND o.order_status='REFUNDED'))
                    AND NOT EXISTS (SELECT 1 FROM nx_user u WHERE u.id=o.user_id AND u.sandbox=1)
+            ), registration_facts AS (
+                SELECT u.id,u.created_at,CONCAT('registered_', """
+            + ffdd.opsconsole.auth.application.SessionClient.REGISTRATION_PLATFORM_SQL + """
+                ) AS client_metric
+                FROM nx_user u LEFT JOIN nx_user_registration_origin o ON o.user_id=u.id
+                WHERE u.is_deleted=0 AND u.sandbox=0
             ), facts AS (
                 SELECT user_id,occurred_at,CONCAT('deposit_',channel) AS metric,amount AS value FROM deposits
                 UNION ALL SELECT user_id,occurred_at,'depositCount',1 FROM deposits
@@ -94,7 +100,8 @@ public final class BusinessSummarySql {
                 UNION ALL SELECT user_id,occurred_at,'salesRefunds',COALESCE(refunded,0) FROM sales
                 UNION ALL SELECT user_id,occurred_at,'salesRefundUnknown',1 FROM sales WHERE refunded IS NULL
                 UNION ALL SELECT user_id,occurred_at,'salesCount',CASE WHEN gross>refunded THEN 1 ELSE 0 END FROM sales
-                UNION ALL SELECT id,created_at,'registered',1 FROM nx_user WHERE is_deleted=0 AND sandbox=0
+                UNION ALL SELECT id,created_at,'registered',1 FROM registration_facts
+                UNION ALL SELECT id,created_at,client_metric,1 FROM registration_facts
                 UNION ALL SELECT d.user_id,MIN(d.occurred_at),'firstDeposit',1
                   FROM deposits d JOIN nx_user u ON u.id=d.user_id AND u.is_deleted=0 AND u.sandbox=0 GROUP BY d.user_id
                 UNION ALL SELECT s.user_id,MIN(s.occurred_at),'firstPurchase',1

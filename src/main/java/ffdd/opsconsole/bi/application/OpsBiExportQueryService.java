@@ -147,6 +147,7 @@ public class OpsBiExportQueryService {
             case "FUNNEL_COHORT" -> "漏斗聚合";
             case "FINANCE_AGG" -> "财务聚合";
             case "OPERATIONS_AGG" -> "运营聚合";
+            case "CLIENT_DOWNLOADS" -> "客户端与下载汇总";
             case "BILL_CSV" -> "八类账单明细";
             case "REGULATORY" -> "当前披露快照";
             default -> "导出任务";

@@ -4,6 +4,7 @@ package ffdd.opsconsole.bi.web;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import ffdd.opsconsole.shared.api.ApiResult;
+import ffdd.opsconsole.bi.application.ClientDownloadsService;
 import ffdd.opsconsole.bi.application.OpsBiService;
 import ffdd.opsconsole.bi.domain.BiReportStreamDownload;
 import ffdd.opsconsole.bi.domain.BiReportPage;
@@ -240,6 +241,15 @@ public class OpsBiController {
         return biService.behaviorHeatmapOverview(window);
     }
 
+    @GetMapping("/client-downloads")
+    @PreAuthorize("hasAuthority('bi_l7_read')")
+    public ApiResult<ClientDownloadsService.Result> clientDownloads(
+            @RequestParam(value = "granularity", required = false) String granularity,
+            @RequestParam(value = "from", required = false) String from,
+            @RequestParam(value = "to", required = false) String to) {
+        return biService.clientDownloads(granularity, from, to);
+    }
+
     @GetMapping("/reports")
     @PreAuthorize("hasAuthority('bi_l5_read')")
     public ApiResult<BiReportPage> reports(@ModelAttribute BiReportQueryRequest request) {
@@ -247,7 +257,7 @@ public class OpsBiController {
     }
 
     @PostMapping("/reports")
-    @PreAuthorize("hasAnyAuthority('bi_l1_write','bi_l2_write','bi_l3_write','bi_l3_export_detail','bi_l4_write','bi_l4_export_tree','bi_l5_write','bi_l5_regulatory_generate')")
+    @PreAuthorize("hasAnyAuthority('bi_l1_write','bi_l2_write','bi_l3_write','bi_l3_export_detail','bi_l4_write','bi_l4_export_tree','bi_l5_write','bi_l5_regulatory_generate','bi_l7_write')")
     public ApiResult<Map<String, Object>> createReport(
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody BiReportCreateRequest request) {
@@ -286,13 +296,13 @@ public class OpsBiController {
     }
 
     @GetMapping("/exports/{reportId}/download-token")
-    @PreAuthorize("hasAnyAuthority('bi_l1_write','bi_l2_write','bi_l3_write','bi_l3_export_detail','bi_l4_write','bi_l4_export_tree','bi_l5_write','bi_l5_regulatory_generate')")
+    @PreAuthorize("hasAnyAuthority('bi_l1_write','bi_l2_write','bi_l3_write','bi_l3_export_detail','bi_l4_write','bi_l4_export_tree','bi_l5_write','bi_l5_regulatory_generate','bi_l7_write')")
     public ApiResult<Map<String, Object>> downloadToken(@PathVariable String reportId) {
         return biService.downloadToken(reportId);
     }
 
     @GetMapping("/exports/{reportId}/download")
-    @PreAuthorize("hasAnyAuthority('bi_l1_write','bi_l2_write','bi_l3_write','bi_l3_export_detail','bi_l4_write','bi_l4_export_tree','bi_l5_write','bi_l5_regulatory_generate')")
+    @PreAuthorize("hasAnyAuthority('bi_l1_write','bi_l2_write','bi_l3_write','bi_l3_export_detail','bi_l4_write','bi_l4_export_tree','bi_l5_write','bi_l5_regulatory_generate','bi_l7_write')")
     public ResponseEntity<StreamingResponseBody> downloadFile(
             @PathVariable String reportId,
             @RequestParam(value = "token", required = false) String downloadToken) {
@@ -319,7 +329,7 @@ public class OpsBiController {
     }
 
     @PostMapping("/reports/{reportId}/{action}")
-    @PreAuthorize("hasAnyAuthority('bi_l1_write','bi_l2_write','bi_l3_write','bi_l3_export_detail','bi_l4_write','bi_l4_export_tree','bi_l5_write','bi_l5_regulatory_generate')")
+    @PreAuthorize("hasAnyAuthority('bi_l1_write','bi_l2_write','bi_l3_write','bi_l3_export_detail','bi_l4_write','bi_l4_export_tree','bi_l5_write','bi_l5_regulatory_generate','bi_l7_write')")
     public ApiResult<Map<String, Object>> reportAction(
             @PathVariable String reportId,
             @PathVariable String action,

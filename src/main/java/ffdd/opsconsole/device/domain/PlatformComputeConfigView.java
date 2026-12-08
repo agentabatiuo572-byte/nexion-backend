@@ -14,7 +14,15 @@ public record PlatformComputeConfigView(
         ShareConfig share,
         String updatedAt,
         List<String> interfaceLanguages,
-        boolean inviteCodeRequired) {
+        boolean inviteCodeRequired,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Presence presence) {
+    public PlatformComputeConfigView(FeatureFlags featureFlags, Map<String, Object> publicStats, OnlineBonus onlineBonus,
+            ComputeConfigView computerCompute, ComputeConfigView.PhoneBindingView phoneBinding, ShareConfig share,
+            String updatedAt, List<String> interfaceLanguages, boolean inviteCodeRequired) {
+        this(featureFlags, publicStats, onlineBonus, computerCompute, phoneBinding, share, updatedAt,
+                interfaceLanguages, inviteCodeRequired, null);
+    }
+
     public PlatformComputeConfigView(FeatureFlags featureFlags, Map<String, Object> publicStats, OnlineBonus onlineBonus,
             ComputeConfigView computerCompute, ComputeConfigView.PhoneBindingView phoneBinding, ShareConfig share,
             String updatedAt) {
@@ -28,6 +36,9 @@ public record PlatformComputeConfigView(
     }
 
     public record OnlineBonus(BigDecimal h5BaseFactor, BigDecimal continuityFullHours) {
+    }
+
+    public record Presence(int heartbeatSeconds) {
     }
 
     public record ShareConfig(String baseUrl, List<ShareChannel> channels, AppDownload appDownload) {

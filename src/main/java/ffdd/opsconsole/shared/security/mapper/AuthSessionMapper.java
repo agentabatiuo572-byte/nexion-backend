@@ -174,6 +174,16 @@ public interface AuthSessionMapper extends BaseMapper<UserSessionEntity> {
     boolean isReadableUserSession(@Param("sessionId") String sessionId, @Param("userId") Long userId,
             @Param("idleDays") int idleDays);
 
+    @Update("UPDATE nx_user_session SET recent_online_at=GREATEST(COALESCE(recent_online_at,created_at),NOW(6)) WHERE "
+            + READ_SESSION_CONTEXT + " AND " + LIVE_SESSION)
+    int touchOnlineUserSession(@Param("sessionId") String sessionId, @Param("userId") long userId,
+            @Param("idleDays") int idleDays);
+
+    @Select("SELECT EXISTS(SELECT 1 FROM nx_user_session WHERE " + READ_SESSION_CONTEXT
+            + " AND session_group='H5' AND " + LIVE_SESSION + ")")
+    boolean isLiveH5UserSession(@Param("sessionId") String sessionId, @Param("userId") long userId,
+            @Param("idleDays") int idleDays);
+
     @Select("SELECT EXISTS(SELECT 1 FROM nx_user_session WHERE " + READ_SESSION_CONTEXT + " AND " + LIVE_SESSION
             + " AND EXISTS(SELECT 1 FROM nx_user_session prior WHERE prior.refresh_token_id=#{previousSessionId}"
             + " AND prior.user_id=nx_user_session.user_id AND prior.session_chain_id=nx_user_session.session_chain_id"
@@ -321,7 +331,8 @@ public interface AuthSessionMapper extends BaseMapper<UserSessionEntity> {
 
     @Update("""
             UPDATE nx_user_session
-               SET last_active_at=NOW(),updated_at=NOW()
+               SET last_active_at=NOW(),updated_at=NOW(),
+                   recent_online_at=GREATEST(COALESCE(recent_online_at,created_at),NOW(6))
              WHERE refresh_token_id=#{sessionId}
                AND user_id=#{userId}
                AND revoked_at IS NULL
@@ -395,7 +406,8 @@ public interface AuthSessionMapper extends BaseMapper<UserSessionEntity> {
 
     @Update("""
             UPDATE nx_user_session
-               SET last_active_at=NOW(),updated_at=NOW()
+               SET last_active_at=NOW(),updated_at=NOW(),
+                   recent_online_at=GREATEST(COALESCE(recent_online_at,created_at),NOW(6))
              WHERE id=#{id} AND user_id=#{userId} AND session_chain_id=#{chainId}
                AND #{redeemedAt}>DATE_SUB(NOW(),INTERVAL 10 SECOND)
                AND revoked_at IS NULL AND is_deleted=0

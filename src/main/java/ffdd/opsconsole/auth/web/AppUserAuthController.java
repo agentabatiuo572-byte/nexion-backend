@@ -224,7 +224,8 @@ public class AppUserAuthController {
         if (request.executionSupported() == null) throw new BizException(422, "LOGIN_EXECUTION_CONTEXT_INVALID");
         var login = new AppLoginContext(group, request.installationId(),
                 request.executionSupported(), loginAttemptId, request.recoveryProof(), request.authMethod(),
-                request.authReference(), request.deviceName());
+                request.authReference(), request.deviceName(),
+                servletRequest.getHeader(ffdd.opsconsole.auth.application.SessionClient.PLATFORM_HEADER));
         var result = robotSessions != null && robotSessions.handlesLoginAttempt(loginAttemptId)
                 ? robotSessions.recoverLogin(login) : authService.recoverLogin(login);
         return refreshCookieService.issue(result, servletRequest, servletResponse);
@@ -237,7 +238,8 @@ public class AppUserAuthController {
             throw new BizException(422, "LOGIN_EXECUTION_CONTEXT_INVALID");
         AppLoginContext context = new AppLoginContext(group, request.getHeader("X-NexGrid-Installation-Id"),
                 Boolean.parseBoolean(capability), request.getHeader("X-NexGrid-Login-Attempt-Id"),
-                request.getHeader("X-NexGrid-Login-Recovery-Key"), method, reference, deviceName);
+                request.getHeader("X-NexGrid-Login-Recovery-Key"), method, reference, deviceName,
+                request.getHeader(ffdd.opsconsole.auth.application.SessionClient.PLATFORM_HEADER));
         context.validate();
         return context;
     }

@@ -6,6 +6,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -62,6 +63,12 @@ public record UserProfileListView(
 
     public static UserProfileListView from(UserAccountView value, String roleCode, UserInviterView inviter,
                                            Map<String, Object> supportAdvisor, Map<String, Object> funds, boolean trustedIp) {
+        return from(value, roleCode, inviter, supportAdvisor, funds, trustedIp, null);
+    }
+
+    public static UserProfileListView from(UserAccountView value, String roleCode, UserInviterView inviter,
+                                           Map<String, Object> supportAdvisor, Map<String, Object> funds, boolean trustedIp,
+                                           UserPresenceView presence) {
         String role = roleCode == null ? "" : roleCode.trim().toUpperCase(Locale.ROOT);
         boolean full = Set.of("SUPER_ADMIN", "RISK", "AUDITOR").contains(role);
         boolean canFinance = canReadFunds(role);
@@ -69,6 +76,7 @@ public record UserProfileListView(
         boolean canSeeDevices = full || "SUPPORT".equals(role);
         Map<String, Object> fields = new LinkedHashMap<>();
         fields.put("robot", false);
+        fields.put("presence", presence == null ? NullNode.getInstance() : presence);
         if (full) fields.put("lastLoginIp", trustedIp ? value.lastLoginIp() : null);
         return new UserProfileListView(
                 value.userNo(), value.nickname(), value.phoneMasked(), value.countryCode(),

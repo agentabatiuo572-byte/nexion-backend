@@ -2,12 +2,15 @@ package ffdd.opsconsole.user.mapper;
 
 import ffdd.opsconsole.shared.customer.CustomerPhoneSql;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
+import ffdd.opsconsole.content.mapper.SupportBindingMapper;
 import ffdd.opsconsole.user.domain.UserAccountListEntryView;
 import ffdd.opsconsole.user.domain.UserAccountControlFactView;
 import ffdd.opsconsole.user.domain.UserAssetAdjustmentView;
 import ffdd.opsconsole.user.domain.UserAccountView;
 import ffdd.opsconsole.user.domain.UserImpersonationSessionView;
 import ffdd.opsconsole.user.domain.UserNotificationView;
+import ffdd.opsconsole.user.domain.UserPresenceView.Window;
 import ffdd.opsconsole.user.domain.UserReadonlyDeviceView;
 import ffdd.opsconsole.user.domain.UserSecurityStatusView;
 import ffdd.opsconsole.user.domain.UserSecurityUserRow;
@@ -507,6 +510,44 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
             """;
     String PROFILE_FROM = " FROM nx_user u " + PROFILE_JOINS;
     String SCOPED_PROFILE_FROM = " FROM nx_user u JOIN nx_user scope_customer ON scope_customer.id=u.id " + PROFILE_JOINS;
+    String PRESENCE_PROFILE_FROM = "<choose><when test='scope == null'>" + PROFILE_FROM
+            + "</when><otherwise>" + SCOPED_PROFILE_FROM + "</otherwise></choose>";
+    String PRESENCE_PROFILE_WHERE = PROFILE_FILTER
+            + "<if test='scope != null'>" + SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE + "</if>"
+            + UserPresenceMapper.PROFILE_PRESENCE_FILTER;
+    String PRESENCE_PROFILE_ORDER = """
+             ORDER BY
+             <if test='scope != null and query.keyword != null and query.keyword.matches("[Uu]?[0-9]+")'>
+               (CAST(u.id AS CHAR) = #{query.keyword}
+                OR CONCAT('U', LPAD(u.id, GREATEST(8, LENGTH(CAST(u.id AS CHAR))), '0'))
+                   IN (UPPER(#{query.keyword}), CONCAT('U', #{query.keyword}))) DESC,
+             </if>
+             u.created_at DESC, u.id DESC
+            """;
+
+    @Select("<script>SELECT COUNT(*) " + PRESENCE_PROFILE_FROM + PRESENCE_PROFILE_WHERE + "</script>")
+    long countPresenceProfiles(@Param("query") UserQueryRequest query, @Param("statuses") List<String> statuses,
+                               @Param("phoneKeyword") String phoneKeyword, @Param("scope") ReadScope scope,
+                               @Param("presence") String presence, @Param("window") Window window);
+
+    @Select("<script>" + PROFILE_SELECT + PRESENCE_PROFILE_FROM + PROFILE_LOGIN_JOIN + PRESENCE_PROFILE_WHERE
+            + PRESENCE_PROFILE_ORDER + " LIMIT #{pageSize} OFFSET #{offset}</script>")
+    List<UserAccountView> pagePresenceProfiles(@Param("query") UserQueryRequest query, @Param("statuses") List<String> statuses,
+                                               @Param("phoneKeyword") String phoneKeyword, @Param("scope") ReadScope scope,
+                                               @Param("presence") String presence, @Param("window") Window window,
+                                               @Param("offset") long offset, @Param("pageSize") int pageSize);
+
+    @Select("<script>SELECT u.id " + PRESENCE_PROFILE_FROM + PRESENCE_PROFILE_WHERE + PRESENCE_PROFILE_ORDER
+            + " LIMIT #{limit}</script>")
+    List<Long> presenceExportIds(@Param("query") UserQueryRequest query, @Param("statuses") List<String> statuses,
+                                 @Param("phoneKeyword") String phoneKeyword, @Param("scope") ReadScope scope,
+                                 @Param("presence") String presence, @Param("window") Window window, @Param("limit") int limit);
+
+    String EXPORT_IDS = "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>";
+
+    @Select("<script>" + PROFILE_SELECT + PROFILE_FROM + PROFILE_LOGIN_JOIN + " WHERE u.is_deleted=0 AND u.id IN "
+            + EXPORT_IDS + " ORDER BY FIELD(u.id," + "<foreach collection='ids' item='id' separator=','>#{id}</foreach>)</script>")
+    List<UserAccountView> presenceExportRows(@Param("ids") List<Long> ids);
 
     @Select("<script>SELECT COUNT(*) totalUsers,COALESCE(SUM(COALESCE(u.status,'ACTIVE')='ACTIVE'),0) activeUsers,"
             + "COALESCE(SUM(u.status='FROZEN'),0) frozenUsers,COUNT(rs.id) freshRiskCount,"

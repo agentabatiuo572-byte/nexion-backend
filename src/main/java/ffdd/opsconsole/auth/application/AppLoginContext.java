@@ -4,12 +4,20 @@ import ffdd.opsconsole.shared.exception.BizException;
 
 /** Fixed at the credential-completion boundary; never reconstructed during refresh. */
 public record AppLoginContext(AppSessionSurface group, String installationId, boolean executionSupported,
-        String loginAttemptId, String recoveryProof, String authMethod, String authReference, String deviceName) {
+        String loginAttemptId, String recoveryProof, String authMethod, String authReference, String deviceName,
+        String clientPlatform) {
     private static final int DEVICE_NAME_MAX_LENGTH = 128;
 
     public AppLoginContext {
         if (group == AppSessionSurface.H5 && installationId == null) installationId = "";
         deviceName = normalizeDeviceName(deviceName);
+        clientPlatform = SessionClient.platform(group == null ? null : group.name(), clientPlatform, deviceName);
+    }
+
+    public AppLoginContext(AppSessionSurface group, String installationId, boolean executionSupported,
+            String loginAttemptId, String recoveryProof, String authMethod, String authReference, String deviceName) {
+        this(group, installationId, executionSupported, loginAttemptId, recoveryProof, authMethod, authReference,
+                deviceName, null);
     }
 
     /** Source-compatible constructor for internal callers that do not display a client device name. */

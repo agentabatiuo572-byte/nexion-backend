@@ -75,6 +75,7 @@ public class SecurityConfig {
                                 "/auth/users/oauth/provider/status", "/auth/users/oauth/provider/complete",
                                 "/auth/users/oauth/provider/callback/{provider}").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/config/platform").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/app/installations/first-open").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/app/updates/current", "/api/app/updates/apk/*", "/app-updates/android/*.apk").permitAll()
                         .requestMatchers(HttpMethod.HEAD, "/api/app/updates/apk/*", "/app-updates/android/*.apk").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/store/media/images/**", "/api/store/media/business-images/**").permitAll()

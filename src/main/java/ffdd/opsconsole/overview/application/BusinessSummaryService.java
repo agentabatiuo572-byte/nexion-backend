@@ -106,11 +106,18 @@ public class BusinessSummaryService {
         }
         if(users) {
             var rows=all?mapper.rolledUpRegistrations(start,today.plusDays(1)):mapper.registrations(calendar.storageStart(start),asOf);
+            // A previous rollup can still be served until the new signature has rebuilt its snapshots.
+            long unknownRegistrations=current.containsKey("registered_ios") || current.containsKey("registered_android")
+                    || current.containsKey("registered_h5") || current.containsKey("registered_appUnknown")
+                    || current.containsKey("registered_unknown") ? count(current,"registered_unknown") : count(current,"registered");
+            var byClient=linked("ios",count(current,"registered_ios"),"android",count(current,"registered_android"),
+                    "h5",count(current,"registered_h5"),"appUnknown",count(current,"registered_appUnknown"),
+                    "unknown",unknownRegistrations);
             blocks.put("registrations",linked("count",count(current,"registered"),"previousCount",all?null:count(previous,"registered"),
                     "cumulativeCount",all?count(current,"registered"):mapper.registeredTotal(asOf),
                     "firstDepositCount",count(current,"firstDeposit"),"previousFirstDepositCount",all?null:count(previous,"firstDeposit"),
                     "firstPurchaseCount",count(current,"firstPurchase"),"previousFirstPurchaseCount",all?null:count(previous,"firstPurchase"),
-                    "trendGranularity",registrationGranularity,"trend",trend(rows,start,today,registrationGranularity)));
+                    "trendGranularity",registrationGranularity,"trend",trend(rows,start,today,registrationGranularity),"byClient",byClient));
         }
         if(active) {
             var block=linked("available",!all,"count",all?null:mapper.active(calendar.storageStart(start),asOf),
