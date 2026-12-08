@@ -130,9 +130,13 @@ public class RobotTeamInsightsService {
     private final Clock clock;
     private final DirectReferralPolicyService policies;
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     public ApiResult<Map<String, Object>> commissions(long userId, long page, long size, String rawSnapshot) {
         validatePage(page, size, 1_000_000, "TEAM_COMMISSIONS_PAGE_INVALID");
+        if (rawSnapshot == null || rawSnapshot.isBlank()) {
+            // Establish the snapshot after any F3 batch already writing its settlement facts commits.
+            db.queryForObject("SELECT id FROM nx_robot_control WHERE id=3 FOR SHARE", Long.class);
+        }
         ReadTime time = readTime(rawSnapshot, 60);
         String events = events(ALL_REWARDS);
         requireSnapshotTime(events, userId, time, null, false);

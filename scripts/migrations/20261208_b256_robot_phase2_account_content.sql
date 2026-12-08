@@ -24,6 +24,9 @@ PREPARE b256_f3_statement FROM @b256_f3_ddl;
 EXECUTE b256_f3_statement;
 DEALLOCATE PREPARE b256_f3_statement;
 
+-- F3 settlement snapshot boundary. Rows 1 and 2 remain the topology and phone locks.
+INSERT IGNORE INTO nx_robot_control(id) VALUES (3);
+
 CREATE TABLE IF NOT EXISTS nx_robot_app_command (
   user_id BIGINT NOT NULL,
   scope VARCHAR(96) COLLATE utf8mb4_0900_bin NOT NULL,

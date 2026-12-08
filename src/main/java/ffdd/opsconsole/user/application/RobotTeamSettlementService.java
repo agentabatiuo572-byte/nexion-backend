@@ -99,6 +99,7 @@ public class RobotTeamSettlementService {
         }
         BigDecimal rawTotal = entries.stream().map(BinaryShare::raw).reduce(ZERO, BigDecimal::add);
         BigDecimal budget = platformLimit.min(rawTotal);
+        db.queryForObject("SELECT id FROM nx_robot_control WHERE id=3 FOR UPDATE", Long.class);
         insertPeriod("BINARY", start, end, sales, budget);
         BigDecimal cumulative = ZERO;
         BigDecimal used = ZERO;
@@ -266,11 +267,12 @@ public class RobotTeamSettlementService {
     }
 
     private void insertPeriod(String kind, LocalDate start, LocalDate end, BigDecimal sales, BigDecimal payout) {
+        var settled = clock.instant();
         db.update("""
                 INSERT INTO nx_robot_pool_period(kind,end_day,start_day,sale_usdt,payout_usdt,settled_on,settled_at)
                 VALUES (?,?,?,?,?,?,?)
-                """, kind, end, start, sales, payout, VietnamBusinessPeriod.dateAt(clock.instant()),
-                "BINARY".equals(kind) ? LocalDateTime.now(clock) : null);
+                """, kind, end, start, sales, payout, VietnamBusinessPeriod.dateAt(settled),
+                "BINARY".equals(kind) ? LocalDateTime.ofInstant(settled, clock.getZone()) : null);
     }
 
     private void insertAward(String kind, LocalDate end, long userId, BigDecimal basis, BigDecimal raw, BigDecimal amount,
