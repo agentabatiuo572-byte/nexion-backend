@@ -513,8 +513,15 @@ public class AppGrowthEngagementService {
             long issuanceLimit = numberValue(item.remove("issuanceLimit"));
             long issuedCount = numberValue(item.remove("issuedCount"));
             boolean wheelOnly = truthy(item.remove("wheelOnly"));
-            boolean claimable = audienceEligible && definitionOpen && "UNCLAIMED".equals(grantStatus)
+            boolean ordinaryClaimCandidate = truthy(item.remove("ordinaryClaimCandidate"));
+            boolean claimable = audienceEligible && definitionOpen
+                    && ("UNCLAIMED".equals(grantStatus) || ordinaryClaimCandidate)
                     && !wheelOnly && (issuanceLimit == 0L || issuedCount < issuanceLimit);
+            if (claimable && ordinaryClaimCandidate) {
+                grantStatus = "UNCLAIMED";
+                item.put("grantId", null);
+                item.put("usedOrderNo", null);
+            }
             long lastSeenAt = numberValue(row.get("popupLastSeenAt"));
             long delayMs = boundedCadence(row, "popupDelayMs", 1300L, 0L, 60_000L);
             long cooldownHours = boundedCadence(row, "popupCooldownHours", 24L, 0L, 720L);

@@ -67,13 +67,15 @@ public class RobotVoucherService {
                     COALESCE(p.popup_last_seen_at,0) popupLastSeenAt,COALESCE(p.popup_session_count,0) popupSessionCount,
                     v.status definitionStatus,v.is_deleted definitionDeleted,v.wheel_only wheelOnly,v.issuance_limit issuanceLimit,
                     (SELECT COUNT(*) FROM nx_growth_voucher_grant issued WHERE issued.voucher_id=v.voucher_id AND issued.is_deleted=0) issuedCount,
+                    (p.grant_id IS NULL AND g.visible_status<>'AVAILABLE'
+                        AND (v.start_at=0 OR v.start_at<=?) AND (v.end_at=0 OR v.end_at>=?)) ordinaryClaimCandidate,
                     g.grant_id grantId,COALESCE(g.visible_status,'UNCLAIMED') grantStatus,g.used_order_no usedOrderNo
                     FROM nx_growth_voucher v LEFT JOIN representatives g ON g.voucher_id=v.voucher_id AND g.priority=1
                     LEFT JOIN nx_robot_voucher p ON p.user_id=? AND p.voucher_id=v.voucher_id
                     WHERE g.grant_id IS NOT NULL OR (v.is_deleted=0 AND LOWER(v.status)='active'
                           AND (v.start_at=0 OR v.start_at<=?) AND (v.end_at=0 OR v.end_at>=?))
                     ORDER BY v.updated_at DESC,v.id DESC
-                    """, userId, userId, at, userId, at, at);
+                    """, userId, userId, at, at, at, userId, at, at);
             var response = vouchers.voucherStateForRows(rows, newcomer(userId), at);
             response.getData().put("source", "ROBOT_LEDGER");
             return response;
