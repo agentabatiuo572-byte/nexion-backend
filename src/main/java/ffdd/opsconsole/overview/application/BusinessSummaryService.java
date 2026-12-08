@@ -106,18 +106,18 @@ public class BusinessSummaryService {
         }
         if(users) {
             var rows=all?mapper.rolledUpRegistrations(start,today.plusDays(1)):mapper.registrations(calendar.storageStart(start),asOf);
-            // A previous rollup can still be served until the new signature has rebuilt its snapshots.
-            long unknownRegistrations=current.containsKey("registered_ios") || current.containsKey("registered_android")
-                    || current.containsKey("registered_h5") || current.containsKey("registered_appUnknown")
-                    || current.containsKey("registered_unknown") ? count(current,"registered_unknown") : count(current,"registered");
-            var byClient=linked("ios",count(current,"registered_ios"),"android",count(current,"registered_android"),
-                    "h5",count(current,"registered_h5"),"appUnknown",count(current,"registered_appUnknown"),
-                    "unknown",unknownRegistrations);
-            blocks.put("registrations",linked("count",count(current,"registered"),"previousCount",all?null:count(previous,"registered"),
+            var registrations=linked("count",count(current,"registered"),"previousCount",all?null:count(previous,"registered"),
                     "cumulativeCount",all?count(current,"registered"):mapper.registeredTotal(asOf),
                     "firstDepositCount",count(current,"firstDeposit"),"previousFirstDepositCount",all?null:count(previous,"firstDeposit"),
                     "firstPurchaseCount",count(current,"firstPurchase"),"previousFirstPurchaseCount",all?null:count(previous,"firstPurchase"),
-                    "trendGranularity",registrationGranularity,"trend",trend(rows,start,today,registrationGranularity),"byClient",byClient));
+                    "trendGranularity",registrationGranularity,"trend",trend(rows,start,today,registrationGranularity));
+            // The rollup publishes its signature in the same transaction as the complete historical split.
+            if(!all || state.calendarSignature().startsWith(BusinessSummaryRollupService.REPORT_ROLLUP_PREFIX)) {
+                registrations.put("byClient",linked("ios",count(current,"registered_ios"),"android",count(current,"registered_android"),
+                        "h5",count(current,"registered_h5"),"appUnknown",count(current,"registered_appUnknown"),
+                        "unknown",count(current,"registered_unknown")));
+            }
+            blocks.put("registrations",registrations);
         }
         if(active) {
             var block=linked("available",!all,"count",all?null:mapper.active(calendar.storageStart(start),asOf),

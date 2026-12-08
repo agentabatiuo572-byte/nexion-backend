@@ -117,6 +117,7 @@ public interface UserPresenceMapper {
                          LocalDateTime lastActiveAt, LocalDateTime expiresAt, LocalDateTime revokedAt,
                          String client, boolean online) {}
 
+    // Use the same account creation timestamp as the 360 profile. Origin stores its own UTC event timestamp.
     @Select("""
             SELECT CASE origin.surface
                      WHEN 'H5' THEN 'H5'
@@ -124,7 +125,7 @@ public interface UserPresenceMapper {
                                      ELSE 'APP_UNKNOWN' END
                      ELSE 'UNKNOWN'
                    END AS client,
-                   COALESCE(origin.registered_at,u.created_at) AS registeredAt,
+                   u.created_at AS registeredAt,
                    COALESCE(u.sandbox,0) AS sandbox
               FROM nx_user u LEFT JOIN nx_user_registration_origin origin ON origin.user_id=u.id
              WHERE u.id=#{userId} AND u.is_deleted=0
