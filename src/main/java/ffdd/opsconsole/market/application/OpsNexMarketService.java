@@ -3433,8 +3433,8 @@ public class OpsNexMarketService implements ffdd.opsconsole.platform.domain.Audi
                     true, GenesisParamKind.DAYS);
             case "showcaseEnabled" -> new GenesisParamDef(
                     key, GENESIS_SHOWCASE_ENABLED_KEY, "BOOLEAN", "false",
-                    "App 商城展示",
-                    "控制正式 App 是否展示 Genesis 商城入口，不影响既有持仓与权益",
+                    "App 展示创世节点",
+                    "控制 App 是否展示创世节点入口：关闭时 App 上看不到创世节点，市场暂未开放时入口显示「即将上线」",
                     "只控制入口展示；市场开放、熔断与购买资格仍由各自服务端闸门决定",
                     false, GenesisParamKind.BOOLEAN);
             default -> null;
