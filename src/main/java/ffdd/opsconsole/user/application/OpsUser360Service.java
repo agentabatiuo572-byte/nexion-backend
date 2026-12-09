@@ -274,6 +274,7 @@ public class OpsUser360Service {
                         "sunset products are historical compatibility only"));
         trimForRole(response, role, full, canFinance, canGrowth, canDevices, canCommerce, inviter(userId, supportEntry));
         if (full) {
+            response.put("sessionsStatus", sessionRead.ready() ? "READY" : "FAILED");
             response.put("acquisition", acquisition.value());
             response.put("acquisitionStatus", acquisition.ready() ? "READY" : "FAILED");
         }
