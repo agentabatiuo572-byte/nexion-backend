@@ -401,7 +401,8 @@ public interface AppTrialLifecycleMapper extends ffdd.opsconsole.shared.canonica
                    cancel_reason=#{reason},closed_at=#{now},cooldown_until=#{cooldownUntil},
                    version=version+1,updated_at=NOW()
              WHERE id=#{id} AND version=#{version}
-               AND UPPER(status) IN ('CLAIMED','ACTIVE','GRACE','EXTENDED')
+               AND (UPPER(status) IN ('ACTIVE','GRACE','EXTENDED')
+                    OR (UPPER(status)='CLAIMED' AND #{reason} IN ('auto_end','auto_settlement_window_expired')))
             """)
     int cancelTrial(
             @Param("id") Long id,

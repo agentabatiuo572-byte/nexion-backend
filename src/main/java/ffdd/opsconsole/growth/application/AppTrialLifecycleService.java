@@ -991,7 +991,8 @@ public class AppTrialLifecycleService {
     public ApiResult<Map<String, Object>> settleDue(
             Long userId, String expectedClaimNo, String idempotencyKey) {
         // Scheduled cleanup can close a frozen user's trial. User-initiated actions still require an active account.
-        if (userId == null || !usesCanonicalTrialUsers() || invalidUser(mapper.lockTrialExpiryUser(userId))) {
+        if (userId == null || !usesCanonicalTrialUsers()
+                || (invalidUser(mapper.lockActiveUser(userId)) && invalidUser(mapper.lockTrialExpiryUser(userId)))) {
             throw new BizException(404, "USER_NOT_FOUND");
         }
         TrialRow row = mapper.lockTrial(userId);
