@@ -22,6 +22,10 @@ public interface AppTrialLifecycleMapper extends ffdd.opsconsole.shared.canonica
             + "AND COALESCE(sandbox,0)=0 FOR UPDATE")
     Long lockActiveUser(@Param("userId") Long userId);
 
+    @Select("SELECT id FROM nx_user WHERE id=#{userId} AND status IN ('ACTIVE','FROZEN') "
+            + "AND is_deleted=0 AND COALESCE(sandbox,0)=0 FOR UPDATE")
+    Long lockTrialExpiryUser(@Param("userId") Long userId);
+
     @Select("SELECT id FROM nx_user WHERE id=#{userId} AND status='ACTIVE' AND is_deleted=0 "
             + "AND COALESCE(sandbox,0)=0 LIMIT 1")
     Long activeUser(@Param("userId") Long userId);
@@ -397,7 +401,7 @@ public interface AppTrialLifecycleMapper extends ffdd.opsconsole.shared.canonica
                    cancel_reason=#{reason},closed_at=#{now},cooldown_until=#{cooldownUntil},
                    version=version+1,updated_at=NOW()
              WHERE id=#{id} AND version=#{version}
-               AND UPPER(status) IN ('ACTIVE','GRACE','EXTENDED')
+               AND UPPER(status) IN ('CLAIMED','ACTIVE','GRACE','EXTENDED')
             """)
     int cancelTrial(
             @Param("id") Long id,

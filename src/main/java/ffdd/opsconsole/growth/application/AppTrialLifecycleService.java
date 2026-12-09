@@ -990,7 +990,10 @@ public class AppTrialLifecycleService {
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public ApiResult<Map<String, Object>> settleDue(
             Long userId, String expectedClaimNo, String idempotencyKey) {
-        requireUser(userId);
+        // Scheduled cleanup can close a frozen user's trial. User-initiated actions still require an active account.
+        if (userId == null || !usesCanonicalTrialUsers() || invalidUser(mapper.lockTrialExpiryUser(userId))) {
+            throw new BizException(404, "USER_NOT_FOUND");
+        }
         TrialRow row = mapper.lockTrial(userId);
         // The scheduler reuses one key per due claim. Leave a transient payment hold outside the stored result.
         if (row != null && active(row.status()) && row.claimNo().equals(expectedClaimNo)
@@ -1584,11 +1587,14 @@ public class AppTrialLifecycleService {
     }
 
     private Long activeUser(Long userId, boolean lock) {
-        String[] profiles = environment == null ? new String[0] : environment.getActiveProfiles();
-        boolean development = profiles.length == 1 && "dev".equalsIgnoreCase(profiles[0].trim());
-        boolean production = profiles.length == 1 && "prod".equalsIgnoreCase(profiles[0].trim());
-        if (production || development) return lock ? mapper.lockActiveUser(userId) : mapper.activeUser(userId);
+        if (usesCanonicalTrialUsers()) return lock ? mapper.lockActiveUser(userId) : mapper.activeUser(userId);
         return null;
+    }
+
+    private boolean usesCanonicalTrialUsers() {
+        String[] profiles = environment == null ? new String[0] : environment.getActiveProfiles();
+        return profiles.length == 1
+                && ("dev".equalsIgnoreCase(profiles[0].trim()) || "prod".equalsIgnoreCase(profiles[0].trim()));
     }
 
     private boolean invalidUser(Long resolvedUserId) {
