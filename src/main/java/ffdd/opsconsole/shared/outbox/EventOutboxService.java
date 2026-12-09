@@ -469,6 +469,7 @@ public class EventOutboxService {
             "quest.claimed",
             "quest.completed",
             "referral.invite_sent",
+            "risk.leaderboard_velocity_flagged",
             "risk.score_overridden",
             "risk.score_updated",
             "risk.trial_cycle_detected",
