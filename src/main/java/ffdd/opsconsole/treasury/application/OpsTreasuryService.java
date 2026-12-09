@@ -442,11 +442,19 @@ public class OpsTreasuryService {
         LocalDateTime monthStart = calendar.storageStart(monthStartDate);
         LocalDateTime monthEnd = calendar.storageStart(today.withDayOfMonth(1).plusMonths(1));
         List<Map<String, Object>> flowWindows = ledgerRepository.liquidityFlowWindows(dayStart, dayEnd).stream()
-                .map(row -> section(
-                        "label", String.valueOf(row.get("label")),
-                        "inflowWan", wan(decimal(row.get("inflowUsdt"))),
-                        "outflowWan", wan(decimal(row.get("outflowUsdt"))),
-                        "netWan", wan(decimal(row.get("netUsdt")))))
+                .map(row -> {
+                    BigDecimal inflowUsdt = decimal(row.get("inflowUsdt"));
+                    BigDecimal outflowUsdt = decimal(row.get("outflowUsdt"));
+                    BigDecimal netUsdt = decimal(row.get("netUsdt"));
+                    return section(
+                            "label", String.valueOf(row.get("label")),
+                            "inflowWan", wan(inflowUsdt),
+                            "outflowWan", wan(outflowUsdt),
+                            "netWan", wan(netUsdt),
+                            "inflowUsdt", inflowUsdt.stripTrailingZeros(),
+                            "outflowUsdt", outflowUsdt.stripTrailingZeros(),
+                            "netUsdt", netUsdt.stripTrailingZeros());
+                })
                 .toList();
         List<Map<String, Object>> months = monthlyGrowthFlowRows(monthStart, monthEnd);
         return ApiResult.ok(section(
@@ -1653,10 +1661,14 @@ public class OpsTreasuryService {
         Map<String, Object> maturity = maturityForecast("7d").getData();
         List<Map<String, Object>> runway = ((List<Map<String, Object>>) maturity.getOrDefault("daily", List.of()))
                 .stream()
-                .map(row -> section(
-                        "day", String.valueOf(row.get("date")),
-                        "valueWan", wan(decimal(row.get("totalDueUsdt"))),
-                        "source", "D3 /api/admin/treasury/maturity-forecast"))
+                .map(row -> {
+                    BigDecimal valueUsdt = decimal(row.get("totalDueUsdt"));
+                    return section(
+                            "day", String.valueOf(row.get("date")),
+                            "valueWan", wan(valueUsdt),
+                            "valueUsdt", valueUsdt.stripTrailingZeros(),
+                            "source", "D3 /api/admin/treasury/maturity-forecast");
+                })
                 .toList();
         Map<String, Object> exposure = netExposure("7d").getData();
         List<Map<String, Object>> flow = ((List<Map<String, Object>>) exposure.getOrDefault("series", List.of()))
@@ -1667,11 +1679,15 @@ public class OpsTreasuryService {
         BigDecimal runwayTotalWan = runway.stream()
                 .map(row -> decimal(row.get("valueWan")))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal runwayTotalUsdt = runway.stream()
+                .map(row -> decimal(row.get("valueUsdt")))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
         Map<String, Object> response = section(
                 "coverage", snapshot,
                 "liabilities", accounts,
                 "runway", runway,
                 "runwayTotalWan", runwayTotalWan,
+                "runwayTotalUsdt", runwayTotalUsdt.stripTrailingZeros(),
                 "flow", flow,
                 "sources", List.of("D3 liabilities", "D3 maturity-forecast", "D3 net-exposure"));
         return response;
