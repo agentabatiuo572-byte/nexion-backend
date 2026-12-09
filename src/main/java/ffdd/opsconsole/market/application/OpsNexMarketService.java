@@ -1086,6 +1086,9 @@ public class OpsNexMarketService implements ffdd.opsconsole.platform.domain.Audi
                 "reason", request.reason().trim(),
                 "idempotencyKey", idempotencyKey.trim());
         detail.putAll(tierAudit);
+        if ("showcaseEnabled".equals(def.key())) {
+            detail.put("obj", def.name());
+        }
         auditRequired("G4_GENESIS_PARAM_CHANGED", "GENESIS_PARAM", def.key(), request.operator(), detail);
         if ("dividend".equals(def.key())) genesisOutbox.publish("GENESIS_PARAM", "dividend", "admin.genesis_param_changed",
                 map("paramKey", "dividend", "newValue", newValue, "decisionRef", request.decisionRef().trim()));
