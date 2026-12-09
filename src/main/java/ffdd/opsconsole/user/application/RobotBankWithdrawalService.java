@@ -190,8 +190,11 @@ public class RobotBankWithdrawalService {
         requireIdle(userId);
         Recipient card = recipient(userId);
         if (card == null) throw new BizException(409, "BANK_BENEFICIARY_REQUIRED");
-        if (payoutReadiness.userSelectedBank() && !AllPayPayoutBank.supported(card.bankCode()))
-            throw new BizException(409, "BANK_CODE_REQUIRED");
+        boolean userSelected = payoutReadiness.userSelectedBank();
+        if (userSelected) {
+            if (!AllPayPayoutBank.supported(card.bankCode())) throw new BizException(409, "BANK_CODE_REQUIRED");
+            requireAllPayHolder(userId, card);
+        }
         Map<String, Object> terms = pricing.robotPricing();
         var price = BankWithdrawalPricing.calculate(requested, terms);
         requireCapacity(userId, price.amount());
@@ -217,7 +220,8 @@ public class RobotBankWithdrawalService {
             throw new BizException(409, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
         }
         if (quote.get("withdrawal_no") != null) return order(userId, quote.get("withdrawal_no").toString());
-        if (payoutReadiness.userSelectedBank() && !AllPayPayoutBank.supported((String) quote.get("bank_code")))
+        boolean userSelected = payoutReadiness.userSelectedBank();
+        if (userSelected && !AllPayPayoutBank.supported((String) quote.get("bank_code")))
             throw new BizException(409, "BANK_CODE_REQUIRED");
         if (Boolean.TRUE.equals(quote.get("abandoned"))) throw new BizException(409, "BANK_QUOTE_ABANDONED");
         if (!expiresAt(quote).isAfter(now())) throw new BizException(409, "BANK_QUOTE_EXPIRED");
@@ -231,9 +235,10 @@ public class RobotBankWithdrawalService {
         Recipient current = recipient(userId);
         if (current == null || !current.account().equals(quote.get("account_ciphertext"))
                 || !current.holder().equals(quote.get("name_ciphertext"))
-                || (payoutReadiness.userSelectedBank() && !current.bankCode().equals(quote.get("bank_code")))) {
+                || (userSelected && !current.bankCode().equals(quote.get("bank_code")))) {
             throw new BizException(409, "BANK_BENEFICIARY_CHANGED");
         }
+        if (userSelected) requireAllPayHolder(userId, current);
         requireCapacity(userId, amount);
         String order = "WD-RB" + number().toUpperCase(Locale.ROOT);
         accounts.reserveWithdrawal(userId, order, amount, BigDecimal.ZERO);
@@ -311,6 +316,12 @@ public class RobotBankWithdrawalService {
     private String mask(long userId, String ciphertext) {
         var account = cipher.decrypt(ciphertext, RobotPayoutService.destinationKey(userId, "BANK"));
         return "****" + account.substring(account.length() - 4);
+    }
+
+    private void requireAllPayHolder(long userId, Recipient recipient) {
+        String holder = cipher.decrypt(recipient.holder(), RobotPayoutService.destinationKey(userId, "BANK"));
+        if (!AllPayPayoutBank.validHolder(AllPayPayoutBank.normalizeHolder(holder)))
+            throw new BizException(422, "BANK_BENEFICIARY_INVALID");
     }
 
     private Recipient recipient(long userId) {

@@ -48,6 +48,8 @@ nexion:
     allow-loopback-without-country: false
     trusted-proxy-addresses: ${NEXION_GEO_TRUSTED_PROXIES}
   finance:
+    allpay-payout:
+      user-bank-selection-enabled: ${NEXION_ALLPAY_PAYOUT_USER_BANK_SELECTION_ENABLED:true}
     development-payout-address:
       enabled: false
     funds-sandbox:

@@ -231,7 +231,9 @@ public class BankWithdrawalService {
         var policy = withdrawals.policy(userId);
         if (policy.getCode() != 0 || !Boolean.TRUE.equals(policy.getData().get("withdrawalEnabled"))) throw error(409, "WITHDRAWAL_KILL_SWITCH_DISABLED");
         String quoteNo = "BQ-" + UUID.randomUUID().toString().replace("-", "");
-        String snapshot = cipher.encrypt(cipher.decrypt(recipient.recipientCipher(), beneficiaryAad(userId, recipient.beneficiaryNo())), quoteAad(userId, quoteNo));
+        String recipientData = cipher.decrypt(recipient.recipientCipher(), beneficiaryAad(userId, recipient.beneficiaryNo()));
+        if (userSelected) requireAllPayHolder(recipientData);
+        String snapshot = cipher.encrypt(recipientData, quoteAad(userId, quoteNo));
         Quote quote = new Quote(quoteNo, userId, recipient.beneficiaryNo(), recipient.version(), bankCode, recipient.maskedAccount(),
                 snapshot, price.amount(), price.fee(), price.net(), price.rate(), price.vnd(),
                 Long.parseLong(config.get("version").toString()), withdrawals.bankPolicyVersion(), now,
@@ -250,8 +252,8 @@ public class BankWithdrawalService {
                     Quote quote = bank.lockQuote(quoteNo, userId);
                     if (quote == null) throw error(404, "BANK_QUOTE_NOT_FOUND");
                     if (quote.withdrawalNo() != null) return orderView(userId, quote.withdrawalNo());
-                    if (payoutReadiness.userSelectedBank()
-                            && !AllPayPayoutBank.supported(AllPayPayoutBank.fromStoredCode(quote.bankCode())))
+                    boolean userSelected = payoutReadiness.userSelectedBank();
+                    if (userSelected && !AllPayPayoutBank.supported(AllPayPayoutBank.fromStoredCode(quote.bankCode())))
                         return ApiResult.fail(409, "BANK_CODE_REQUIRED");
                     LocalDateTime now = LocalDateTime.now(clock);
                     if (bank.cancelled(quoteNo) > 0) throw error(409, "BANK_QUOTE_ABANDONED");
@@ -267,6 +269,7 @@ public class BankWithdrawalService {
                     Beneficiary recipient = requireBeneficiary(userId);
                     if (!recipient.beneficiaryNo().equals(quote.beneficiaryNo()) || !recipient.version().equals(quote.beneficiaryVersion()))
                         throw error(409, "BANK_BENEFICIARY_CHANGED");
+                    if (userSelected) requireAllPayHolder(cipher.decrypt(quote.recipientCipher(), quoteAad(userId, quoteNo)));
                     String requestIp = HdPayClientIp.requireLiteral(clientIp);
                     var fundBefore = withdrawalFunds.begin(userId);
                     var result = withdrawals.reserveBank(userId, quote, "BANK:" + HdPayPayoutDigest.sha(userId + "|" + key));
@@ -355,6 +358,11 @@ public class BankWithdrawalService {
         String block = BankWithdrawalEligibility.beneficiaryBlock(recipient, userId);
         if (block != null) throw error(409, block);
         return recipient;
+    }
+    private void requireAllPayHolder(String recipientData) {
+        String[] recipient = recipientData.split("\n", -1);
+        if (recipient.length != 2 || !AllPayPayoutBank.validHolder(AllPayPayoutBank.normalizeHolder(recipient[1])))
+            throw error(422, "BANK_BENEFICIARY_INVALID");
     }
     private void requireUser(long userId, boolean lock) {
         if (!FundsSandboxProfileGuard.isStrictProductionProfile(environment.getActiveProfiles())) throw error(503, "BANK_WITHDRAWAL_PROFILE_FORBIDDEN");
