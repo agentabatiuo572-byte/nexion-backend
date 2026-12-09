@@ -1014,7 +1014,7 @@ public class OpsRiskRadarService {
         // disagree at the boundary (e.g. reserve/liability + 100% redline).
         if (coverage.redlineBreached()) return "red";
         BigDecimal ratio = safe(coverage.coverageRatio());
-        if (ratio.compareTo(coverage.healthyPct()) < 0) return "yellow";
+        if (ratio.compareTo(coverage.healthyPct()) <= 0) return "yellow";
         return "green";
     }
 
