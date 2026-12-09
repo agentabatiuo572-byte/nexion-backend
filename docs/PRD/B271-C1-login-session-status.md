@@ -11,4 +11,6 @@
 
 普通客服即使能查看分配给自己的客户，也只收到现有权限允许的资料。机器人资料沿用独立投影，两个字段均省略。
 
-PC 用户详情在 `FAILED` 时显示「登录记录加载失败」，可点击「重试」重新读取。在线登录设备显示「—」。查询成功且为 0 条时显示「暂无登录记录」。
+PC 用户详情在 `sessionsStatus=FAILED` 时显示「登录记录加载失败」，可点击「重试」重新读取。登录记录查询成功且为 0 条时显示「暂无登录记录」。
+
+在线登录设备使用 B265 独立查询的全量在线数。`summary.onlineSessionCountStatus=READY` 时显示 `summary.onlineSessionCount`，包括 `0`。`summary.onlineSessionCountStatus=FAILED` 时显示在线数加载失败。登录记录查询结果不影响该显示。只有旧版本回包缺少 `summary.onlineSessionCount` 字段时才显示「—」。

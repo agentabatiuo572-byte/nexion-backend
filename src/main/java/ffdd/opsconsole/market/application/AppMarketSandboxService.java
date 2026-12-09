@@ -188,17 +188,30 @@ public class AppMarketSandboxService {
 
     @Transactional(rollbackFor = Exception.class)
     public ApiResult<Map<String,Object>> genesisPurchase(Long userId,String idempotencyKey,AppGenesisService.PurchaseRequest request) {
-        requireSandboxUser(userId); String key=key(idempotencyKey,"GENESIS_IDEMPOTENCY_KEY_REQUIRED"); int quantity=request==null||request.quantity()==null?0:request.quantity();
-        if(quantity<1||quantity>1000) throw new BizException(422,"GENESIS_QUANTITY_INVALID"); String run=runId(); requireGenesisUserRunIsolation(run,userId); String hash=hash("purchase:"+quantity);
-        AppMarketSandboxMapper.GenesisOrder prior=mapper.genesisOrderByKey(run,userId,key); if(prior!=null) return replayGenesis(prior,hash,run,userId);
+        requireSandboxUser(userId);
+        String key=key(idempotencyKey,"GENESIS_IDEMPOTENCY_KEY_REQUIRED");
+        int quantity=request==null||request.quantity()==null?0:request.quantity();
+        if(quantity<1||quantity>1000) throw new BizException(422,"GENESIS_QUANTITY_INVALID");
+        String run=runId();
+        requireGenesisUserRunIsolation(run,userId);
+        BigDecimal expectedPrice=request.expectedPriceUsdt()==null ? null
+                : AppGenesisService.expectedPrimaryPurchasePrice(request.expectedPriceUsdt());
+        AppMarketSandboxMapper.GenesisOrder prior=mapper.genesisOrderByKey(run,userId,key);
+        if(prior!=null) return replayGenesisPurchase(prior,quantity,expectedPrice,run,userId);
+        if(expectedPrice==null) throw new BizException(422,"GENESIS_EXPECTED_PRICE_INVALID");
         mapper.ensureGenesisRunLock(run);
         if(!run.equals(mapper.lockGenesisRun(run))) throw new BizException(409,"GENESIS_SANDBOX_LOCK_UNAVAILABLE");
         long sold=sandboxHoldingCount(run);
         if(sold+quantity>1000) throw new BizException(409,"GENESIS_SOLD_OUT");
-        AppMarketSandboxMapper.CanonicalWallet wallet=lockCanonicalGenesisWallet(userId); requireGenesisUserRunIsolation(run,userId); prior=mapper.genesisOrderByKey(run,userId,key); if(prior!=null) return replayGenesis(prior,hash,run,userId);
+        AppMarketSandboxMapper.CanonicalWallet wallet=lockCanonicalGenesisWallet(userId);
+        requireGenesisUserRunIsolation(run,userId);
+        prior=mapper.genesisOrderByKey(run,userId,key);
+        if(prior!=null) return replayGenesisPurchase(prior,quantity,expectedPrice,run,userId);
         long owned = sandboxHoldings(run,userId).size();
         requireSandboxSaleEligible(userId,owned,quantity,sandboxSalePolicy());
-        BigDecimal price=positiveMoneyNumber("nexion.genesis.sandbox.price-usdt","7999"); BigDecimal amount=money(price.multiply(BigDecimal.valueOf(quantity)));
+        BigDecimal price=positiveMoneyNumber("nexion.genesis.sandbox.price-usdt","7999");
+        if(price.compareTo(expectedPrice)!=0) throw new BizException(409,"GENESIS_PRICE_CHANGED");
+        BigDecimal amount=money(price.multiply(BigDecimal.valueOf(quantity)));
         if(wallet.usdtAvailable().compareTo(amount)<0) throw new BizException(409,"GENESIS_WALLET_INSUFFICIENT");
         String order="G4-SBX-"+UUID.randomUUID().toString().replace("-","").toUpperCase(Locale.ROOT);
         BigDecimal balanceAfter=money(wallet.usdtAvailable().subtract(amount));
@@ -208,6 +221,17 @@ public class AppMarketSandboxService {
         if (mapper.insertCanonicalGenesisLedger(new AppMarketSandboxMapper.CanonicalLedgerWrite(userId,order,"GENESIS_PURCHASE","OUT",amount,balanceAfter,"G4 Genesis Sandbox primary purchase")) != 1
                 || mapper.insertGenesisLedger(new AppMarketSandboxMapper.GenesisLedgerWrite(run,userId,order,"OUT",amount,balanceAfter,"sandbox genesis purchase")) != 1) throw new BizException(409,"GENESIS_SANDBOX_LEDGER_CONFLICT");
         return ApiResult.ok(genesisAccountView(run,userId,canonicalGenesisWallet(userId),order));
+    }
+
+    private ApiResult<Map<String,Object>> replayGenesisPurchase(AppMarketSandboxMapper.GenesisOrder prior,
+            int quantity, BigDecimal expectedPrice, String run, Long userId) {
+        // The stored unit price and amount recover the original purchase identity.
+        if (!"PRIMARY".equals(prior.orderType()) || !"COMPLETED".equals(prior.status())
+                || prior.amountUsdt().compareTo(prior.priceUsdt().multiply(BigDecimal.valueOf(quantity))) != 0
+                || (expectedPrice != null && prior.priceUsdt().compareTo(expectedPrice) != 0)) {
+            throw new BizException(409, "IDEMPOTENCY_KEY_REUSE_CONFLICT");
+        }
+        return ApiResult.ok(genesisAccountView(run,userId,canonicalGenesisWallet(userId),prior.orderNo()));
     }
 
     @Transactional(rollbackFor = Exception.class)

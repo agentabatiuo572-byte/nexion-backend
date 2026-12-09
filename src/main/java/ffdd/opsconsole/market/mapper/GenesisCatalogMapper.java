@@ -20,6 +20,14 @@ public interface GenesisCatalogMapper {
     @Select("SELECT tier_id tierId,range_from rangeFrom,range_to rangeTo,price_usdt priceUsdt FROM nx_genesis_tier WHERE status='ACTIVE' AND is_deleted=0 ORDER BY range_from,id")
     List<TierRow> activeTiers();
 
+    /** Current read after the shared series lock, even if the market gate already read the catalog. */
+    @Select("""
+            SELECT price_usdt FROM nx_genesis_tier
+             WHERE status='ACTIVE' AND is_deleted=0 AND range_from <= #{sold} AND range_to > #{sold}
+             ORDER BY range_from,id LIMIT 1 FOR UPDATE
+            """)
+    BigDecimal lockTierPriceForSold(@Param("sold") long sold);
+
     @Select("SELECT COUNT(*) FROM nx_genesis_series WHERE UPPER(status)='ACTIVE' AND is_deleted=0")
     long activeSeriesCount();
 

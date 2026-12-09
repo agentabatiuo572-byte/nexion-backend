@@ -39,7 +39,7 @@ public class GenesisCatalogService {
     private static final int SAFE_INITIAL_ROYALTY_BPS = 0;
     private static final BigDecimal SAFE_INITIAL_DAILY_EMISSION_RATE_PCT = BigDecimal.ZERO;
     private static final String SAFE_INITIAL_DIVIDEND_BASE_FORMULA = "";
-    private static final BigDecimal TIER_PRICE_LIMIT = new BigDecimal("1000000000000");
+    static final BigDecimal TIER_PRICE_LIMIT = new BigDecimal("1000000000000");
     private final GenesisCatalogMapper mapper;
     private final AdminIdempotencyService idempotency;
     private final AuditLogService audit;
@@ -107,10 +107,9 @@ public class GenesisCatalogService {
     }
 
     public BigDecimal priceForSold(long sold) {
-        return mapper.activeTiers().stream()
-                .filter(tier -> sold >= tier.rangeFrom() && sold < tier.rangeTo())
-                .findFirst().map(TierRow::priceUsdt)
-                .orElseThrow(() -> new BizException(409, "GENESIS_TIER_UNAVAILABLE"));
+        BigDecimal price = mapper.lockTierPriceForSold(sold);
+        if (price == null) throw new BizException(409, "GENESIS_TIER_UNAVAILABLE");
+        return price;
     }
 
     public ApiResult<Void> createTier(String idempotencyKey, TierRequest request) {

@@ -198,17 +198,26 @@ public class AppGenesisService {
     }
 
     @Transactional
+    @SuppressWarnings("unchecked")
     public ApiResult<Map<String, Object>> purchase(Long userId, String idempotencyKey, PurchaseRequest request) {
         if (runtimeMode() == RuntimeMode.SANDBOX && sandbox.isPresent()) return sandbox.get().genesisPurchase(userId, idempotencyKey, request);
         requireGenesisSubject(userId);
         final String requestKey = requireIdempotencyKey(idempotencyKey);
         int quantity = request == null || request.quantity() == null ? 0 : request.quantity();
         if (quantity < 1) throw new BizException(422, "GENESIS_QUANTITY_INVALID");
-        return once("PRIMARY_PURCHASE", userId, requestKey, quantity,
-                () -> purchaseInternal(userId, requestKey, quantity));
+        if (request.expectedPriceUsdt() == null) {
+            // Quantity-only requests can recover their exact historical success receipt.
+            CommandIdentity legacy = commandIdentity("PRIMARY_PURCHASE", userId, quantity);
+            var recovery = idempotency.recoveryResult(legacy.scope(), requestKey, legacy.hash(), ApiResult.class);
+            if (recovery.status() == AdminIdempotencyService.RecoveryStatus.SUCCEEDED) return recovery.response();
+        }
+        BigDecimal expectedPrice = expectedPrimaryPurchasePrice(request.expectedPriceUsdt());
+        return once("PRIMARY_PURCHASE", userId, requestKey, quantity + ":" + expectedPrice.toPlainString(),
+                () -> purchaseInternal(userId, requestKey, quantity, expectedPrice));
     }
 
-    private ApiResult<Map<String, Object>> purchaseInternal(Long userId, String idempotencyKey, int quantity) {
+    private ApiResult<Map<String, Object>> purchaseInternal(Long userId, String idempotencyKey, int quantity,
+                                                           BigDecimal expectedPrice) {
         if (!marketEnabled()) throw new BizException(409, "GENESIS_MARKET_PAUSED");
         AppGenesisMapper.SeriesRow series = mapper.lockActiveSeries();
         if (series == null) throw new BizException(409, "GENESIS_SERIES_UNAVAILABLE");
@@ -218,12 +227,13 @@ public class AppGenesisService {
         Integer totalSupply = series.totalSupply();
         if (totalSupply == null || totalSupply < 0) throw new BizException(503, "GENESIS_SERIES_INVALID");
         if (sold + quantity > (long) totalSupply) throw new BizException(409, "GENESIS_SOLD_OUT");
-        if (mapper.updateSoldSupply(series.id(), sold + quantity) != 1) {
-            throw new BizException(409, "GENESIS_SUPPLY_CONFLICT");
-        }
         BigDecimal unitPrice = catalogService == null
                 ? salePolicy.purchasePrice(clock.instant(), money(series.priceUsdt()))
                 : catalogService.priceForSold(sold);
+        if (unitPrice.compareTo(expectedPrice) != 0) throw new BizException(409, "GENESIS_PRICE_CHANGED");
+        if (mapper.updateSoldSupply(series.id(), sold + quantity) != 1) {
+            throw new BizException(409, "GENESIS_SUPPLY_CONFLICT");
+        }
         BigDecimal amount = money(unitPrice.multiply(BigDecimal.valueOf(quantity)));
         BigDecimal beforeBalance = requireWallet(userId);
         String orderNo = randomNo("G4P");
@@ -984,14 +994,25 @@ public class AppGenesisService {
 
     private record KillSwitchProjection(boolean halted, String revision, String source, boolean enabled) { }
 
-    public record PurchaseRequest(Integer quantity) {}
+    public record PurchaseRequest(Integer quantity, BigDecimal expectedPriceUsdt) {
+        public PurchaseRequest(Integer quantity) {
+            this(quantity, null);
+        }
+    }
     public record ListingRequest(BigDecimal askPriceUsdt) {}
     public record BuyRequest(BigDecimal expectedPriceUsdt) {}
 
+    static BigDecimal expectedPrimaryPurchasePrice(BigDecimal price) {
+        return expectedPurchasePrice(price, GenesisCatalogService.TIER_PRICE_LIMIT);
+    }
+
     static BigDecimal expectedPurchasePrice(BuyRequest request) {
-        BigDecimal price = request == null ? null : request.expectedPriceUsdt();
+        return expectedPurchasePrice(request == null ? null : request.expectedPriceUsdt(), new BigDecimal("100000000"));
+    }
+
+    private static BigDecimal expectedPurchasePrice(BigDecimal price, BigDecimal maxPrice) {
         if (price == null || price.signum() <= 0 || price.scale() > 6
-                || price.compareTo(new BigDecimal("100000000")) > 0) {
+                || price.compareTo(maxPrice) > 0) {
             throw new BizException(422, "GENESIS_EXPECTED_PRICE_INVALID");
         }
         return price.setScale(6, RoundingMode.UNNECESSARY);
