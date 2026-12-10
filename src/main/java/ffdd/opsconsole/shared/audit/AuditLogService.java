@@ -247,6 +247,10 @@ public class AuditLogService {
         return auditLogMapper.findE1PhaseIdsByHistoricalLabel(label, receiptTime);
     }
 
+    public boolean isF5ExportOwner(long recordId, String exportId, long actorId) {
+        return auditLogMapper.hasF5ExportAudit(recordId, exportId, actorId);
+    }
+
     /** Returns only the exact maker/key association, never a recent-log approximation. */
     public String findA2ProposalId(long actorId, String key) {
         if (actorId < 1 || !StringUtils.hasText(key) || key.length() > 128)

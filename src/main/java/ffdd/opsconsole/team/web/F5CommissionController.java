@@ -65,7 +65,17 @@ public class F5CommissionController {
             Authentication authentication) {
         a2RuntimePolicy.validateReason(request == null ? null : request.reason());
         String operator = authentication == null ? null : authentication.getName();
-        F5CommissionExportPayload payload = service.export(idempotencyKey, request, operator);
+        return csv(service.export(idempotencyKey, request, operator));
+    }
+
+    @GetMapping("/commissions/export")
+    @PreAuthorize("hasAuthority('network_f5_read') and hasAuthority('network_f5_export')")
+    public ResponseEntity<byte[]> originalExport(
+            @RequestHeader(OpsAdminApi.IDEMPOTENCY_KEY_HEADER) String idempotencyKey) {
+        return csv(service.originalExport(idempotencyKey));
+    }
+
+    private static ResponseEntity<byte[]> csv(F5CommissionExportPayload payload) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.parseMediaType("text/csv;charset=UTF-8"));
         headers.setContentDisposition(ContentDisposition.attachment().filename(payload.filename()).build());

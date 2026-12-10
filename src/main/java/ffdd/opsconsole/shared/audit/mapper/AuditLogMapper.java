@@ -39,6 +39,19 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
                                                 @Param("receiptTime") LocalDateTime receiptTime);
 
     @Select("""
+            SELECT EXISTS(
+                SELECT 1 FROM nx_audit_log
+                 WHERE resource_type='COMMISSION_EXPORT' AND resource_id=#{exportId}
+                   AND action='F5_COMMISSION_CSV_EXPORTED' AND result='SUCCESS'
+                   AND is_deleted=0 AND actor_type='ADMIN' AND actor_id=#{actorId}
+                   AND JSON_UNQUOTE(JSON_EXTRACT(detail_json,'$._adminCommand.scope'))='F5_COMMISSION_EXPORT'
+                   AND JSON_UNQUOTE(JSON_EXTRACT(detail_json,'$._adminCommand.recordId'))=CAST(#{recordId} AS CHAR)
+            )
+            """)
+    boolean hasF5ExportAudit(@Param("recordId") long recordId, @Param("exportId") String exportId,
+                             @Param("actorId") long actorId);
+
+    @Select("""
             SELECT DISTINCT actor_id FROM nx_audit_log
              WHERE is_deleted=0 AND actor_type='ADMIN' AND result='SUCCESS'
                AND action='K4_SCORE_BATCH_RECOMPUTED'

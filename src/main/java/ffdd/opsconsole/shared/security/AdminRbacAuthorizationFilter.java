@@ -356,7 +356,7 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
             // Each owned receipt keeps its original writer's grants; policy/challenge also check D1 read in the controller.
             return RequiredAuthority.exact("finance_d1_channel_manage");
         }
-        if (HttpMethod.POST.matches(method) && path.equals("/api/admin/commissions/export")) {
+        if ((read || HttpMethod.POST.matches(method)) && path.equals("/api/admin/commissions/export")) {
             return RequiredAuthority.exact("network_f5_export");
         }
         if (HttpMethod.POST.matches(method) && path.equals("/api/admin/ops-dashboard/exports")) {

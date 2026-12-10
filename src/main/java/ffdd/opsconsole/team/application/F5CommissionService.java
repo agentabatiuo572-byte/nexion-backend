@@ -259,6 +259,22 @@ public class F5CommissionService {
         return payload;
     }
 
+    public F5CommissionExportPayload originalExport(String idempotencyKey) {
+        String actor = AdminActorResolver.subjectId();
+        if (actor == null) throw new BizException(403, "ADMIN_PERMISSION_DENIED");
+        String scope = "F5_COMMISSION_EXPORT";
+        var receipt = idempotencyService.activeReceipt(scope, idempotencyKey);
+        if (receipt == null) throw new BizException(404, "F5_EXPORT_ORIGINAL_NOT_AVAILABLE");
+        var payload = idempotencyService.replayActiveSuccess(
+                scope, idempotencyKey, receipt.requestHash(), F5CommissionExportPayload.class);
+        if (payload == null || !auditLogService.isF5ExportOwner(
+                receipt.recordId(), payload.exportId(), Long.parseLong(actor))) {
+            throw new BizException(404, "F5_EXPORT_ORIGINAL_NOT_AVAILABLE");
+        }
+        if (Boolean.FALSE.equals(payload.masked())) exportMaskingAuthorization.requireComplete();
+        return payload;
+    }
+
     private F5CommissionExportPayload exportInternal(
             NormalizedQuery query, String reason, String operator, boolean masked) {
         long expectedRows = mapper.countEvents(

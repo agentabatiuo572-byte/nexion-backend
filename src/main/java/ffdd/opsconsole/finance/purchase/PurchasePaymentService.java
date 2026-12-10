@@ -51,6 +51,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import static ffdd.opsconsole.promotion.domain.PromotionValues.*;
 import static ffdd.opsconsole.finance.purchase.PurchasePaymentPolicyService.money;
+import static ffdd.opsconsole.shared.config.DateTimeFormatConfig.BUSINESS_ZONE;
 
 /** Durable direct purchase intents and their refund closeout. */
 @Service @RequiredArgsConstructor @Slf4j
@@ -1475,10 +1476,14 @@ public class PurchasePaymentService {
             String orderNo=text(canonical.get("orderNo"));
             if(orderNo.isBlank())throw new BizException(409,"PURCHASE_PAYMENT_RECEIPT_INVALID");
             quotaHolds.finish(reservation, PurchaseQuotaReservation.State.CONSUMED, orderNo, "External purchase settlement");
-            if(db.write("UPDATE nx_order SET payment_no=?,updated_at=NOW(6) WHERE order_no=? AND user_id=? AND payment_status='PAID'",no,orderNo,owner)!=1)
+            LocalDateTime bookedPaidAt = LocalDateTime.ofInstant(paidAt, BUSINESS_ZONE);
+            if(db.write("UPDATE nx_order SET payment_no=?,paid_at=CASE WHEN order_type='TRIAL_CONVERT' THEN ? ELSE paid_at END,updated_at=NOW(6) WHERE order_no=? AND user_id=? AND payment_status='PAID'",
+                    no,bookedPaidAt,orderNo,owner)!=1)
                 throw new BizException(409,"PURCHASE_PAYMENT_ORDER_LINK_CONFLICT");
-            if(db.write("INSERT INTO nx_payment_record(payment_no,order_no,user_id,provider,provider_payment_id,amount_usdt,currency,payment_status,signature_status,raw_callback,paid_at,created_at,updated_at,is_deleted) VALUES(?,?,?,?,?,?,'USDT','PAID','VERIFIED',?,NOW(6),NOW(6),NOW(6),0)",
-                    no,orderNo,owner,allPayOrder(intent) ? AllPayPayInGateway.PROVIDER : intent.get("payment_method"),intent.get("provider_reference"),quote.get("businessAmountUsdt"),json(values("intentNo",no,"quoteId",intent.get("quote_id"),"paymentMethod",intent.get("payment_method"))))!=1)
+            if(db.write("INSERT INTO nx_payment_record(payment_no,order_no,user_id,provider,provider_payment_id,amount_usdt,currency,payment_status,signature_status,raw_callback,paid_at,created_at,updated_at,is_deleted) VALUES(?,?,?,?,?,?,'USDT','PAID','VERIFIED',?,?,NOW(6),NOW(6),0)",
+                    no,orderNo,owner,allPayOrder(intent) ? AllPayPayInGateway.PROVIDER : intent.get("payment_method"),intent.get("provider_reference"),quote.get("businessAmountUsdt"),
+                    json(values("intentNo",no,"quoteId",intent.get("quote_id"),"paymentMethod",intent.get("payment_method"))),
+                    bookedPaidAt.truncatedTo(ChronoUnit.SECONDS))!=1)
                 throw new BizException(409,"PURCHASE_PAYMENT_RECORD_CONFLICT");
             if(db.write("UPDATE nx_purchase_payment_intent SET status='DELIVERED',reason='',receipt_json=?,version=version+1,updated_at=NOW(6) WHERE intent_no=? AND status IN ('FUNDS_CONFIRMED','MANUAL_REVIEW')",json(canonical),no)!=1)throw new BizException(409,"PURCHASE_PAYMENT_DELIVERY_CONFLICT");
             outcome(db.one(SELECT,no),"DELIVERED");
