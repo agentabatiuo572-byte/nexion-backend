@@ -7,6 +7,7 @@ import ffdd.opsconsole.platform.domain.PlatformConfigRepository;
 import ffdd.opsconsole.platform.dto.PlatformConfigOverview;
 import ffdd.opsconsole.platform.dto.PlatformConfigResponse;
 import ffdd.opsconsole.platform.dto.PlatformConfigUpdateRequest;
+import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
@@ -43,6 +44,17 @@ public class OpsPlatformConfigService {
                     "PLATFORM",
                     "ops-console-shell",
                     List.of("on", "off"),
+                    List.of("SUPER_ADMIN")),
+            PlatformConfigFacade.IOS_NATIVE_CHROME_FLAG,
+            new FeatureDefinition(
+                    PlatformConfigFacade.IOS_NATIVE_CHROME_FLAG,
+                    "iOS 系统液态玻璃导航",
+                    "控制 iOS 26 及以上的 App 是否使用系统导航",
+                    "iOS 26 及以上 App",
+                    "平台运维 / 超管",
+                    "PLATFORM",
+                    "ios-app",
+                    List.of("on", "off"),
                     List.of("SUPER_ADMIN")));
     private static final Map<String, ParamDefinition> K1_REGISTRATION_PARAM_DEFINITIONS = Map.of(
             "auth.risk.h5_register_captcha",
@@ -77,6 +89,7 @@ public class OpsPlatformConfigService {
     public ApiResult<PlatformConfigOverview> overview() {
         String role = normalizeRole(roleResolver.resolveCode());
         List<Map<String, Object>> flags = FEATURE_DEFINITIONS.values().stream()
+                .filter(definition -> !PlatformConfigFacade.IOS_NATIVE_CHROME_FLAG.equals(definition.key()))
                 .map(definition -> configRepository.findActiveByKey(configKey(definition.key()))
                         .map(item -> featureView(definition, item, role))
                         .orElse(null))

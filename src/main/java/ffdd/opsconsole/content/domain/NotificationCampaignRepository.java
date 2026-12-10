@@ -81,6 +81,13 @@ public interface NotificationCampaignRepository {
 
     int clearReadNotifications(Long userId);
 
+    record DeletionFact(Long notificationId, Long userId, String kind, String priority,
+                        boolean deleted, String phase, Integer accountAgeMonths, String cohort) {}
+
+    Optional<DeletionFact> lockNotificationForDeletion(Long userId, Long notificationId);
+
+    void deleteNotification(Long userId, Long notificationId);
+
     List<NotificationCapRuleView> listCapRules();
 
     Optional<NotificationCapRuleView> findCapRule(String tier);

@@ -463,6 +463,7 @@ public class EventOutboxService {
             "milestone.fired",
             "notification.delivered",
             "notification.read",
+            "notification.deleted",
             "notification.swipe_action_taken",
             "nova.push_clicked",
             "nova.push_sent",

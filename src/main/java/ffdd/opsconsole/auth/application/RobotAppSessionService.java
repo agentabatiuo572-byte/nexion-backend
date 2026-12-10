@@ -297,7 +297,7 @@ public class RobotAppSessionService {
             return path.equals("/api/me/notification-preferences") || path.equals("/api/notifications/preferences");
         }
         return "DELETE".equals(method) && (path.matches("/api/store/notifications/[^/]+")
-                || path.matches("/api/goals/[^/]+") || path.equals("/api/notifications/read")
+                || path.matches("/api/goals/[^/]+") || path.matches("/api/notifications/[^/]+")
                 || path.matches("/api/app/support/conversations/RC-[A-F0-9-]{36}"));
     }
 

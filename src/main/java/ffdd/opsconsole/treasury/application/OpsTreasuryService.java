@@ -340,7 +340,7 @@ public class OpsTreasuryService {
         Map<String, BigDecimal> trialBuckets = new LinkedHashMap<>();
         if (Boolean.TRUE.equals(config.get("trialStressEnabled"))) {
             for (Map<String, Object> row : ledgerRepository.trialStressBuckets(startAt, startAt.plusDays(days))) {
-                trialBuckets.put(String.valueOf(row.get("day")), money(decimal(row.get("amountUsdt"))));
+                trialBuckets.put(String.valueOf(row.get("day")), decimal(row.get("amountUsdt")));
             }
         }
         boolean withdrawalIncluded = categoryEnabled(config, "liabilityCategories", "withdrawal_queue");
@@ -354,18 +354,31 @@ public class OpsTreasuryService {
         for (int i = 0; i < days; i++) {
             String date = start.plusDays(i).toString();
             Map<String, Object> bucket = buckets.getOrDefault(date, Map.of());
-            BigDecimal withdraw = withdrawalIncluded ? money(decimal(bucket.get("withdrawUsd"))) : BigDecimal.ZERO.setScale(2);
-            BigDecimal interest = interestIncluded ? money(decimal(bucket.get("interestUsd"))) : BigDecimal.ZERO.setScale(2);
-            BigDecimal trialStress = trialBuckets.getOrDefault(date, BigDecimal.ZERO.setScale(2));
-            BigDecimal total = withdraw.add(interest).add(genesisDaily).add(trialStress);
-            running = running.add(total);
-            daily.add(section("date", date, "withdrawDueUsdt", withdraw, "interestDueUsdt", interest,
+            BigDecimal withdraw = withdrawalIncluded ? decimal(bucket.get("withdrawUsd")) : BigDecimal.ZERO;
+            BigDecimal interest = interestIncluded ? decimal(bucket.get("interestUsd")) : BigDecimal.ZERO;
+            BigDecimal trialStress = trialBuckets.getOrDefault(date, BigDecimal.ZERO);
+            BigDecimal total = money(withdraw).add(money(interest)).add(genesisDaily).add(money(trialStress));
+            if (days == 7) {
+                String storageDate = startAt.toLocalDate().plusDays(i).toString();
+                Map<String, Object> rawBucket = buckets.getOrDefault(storageDate, Map.of());
+                if (withdrawalIncluded) running = running.add(decimal(rawBucket.get("withdrawUsd")));
+                if (interestIncluded) running = running.add(decimal(rawBucket.get("interestUsd")));
+                running = running.add(genesisDaily).add(trialBuckets.getOrDefault(storageDate, BigDecimal.ZERO));
+                if (i == days - 1) {
+                    // The final business day may extend into the following storage date.
+                    String rangeEndDate = startAt.plusDays(days).toLocalDate().toString();
+                    running = running.add(trialBuckets.getOrDefault(rangeEndDate, BigDecimal.ZERO));
+                }
+            } else {
+                running = running.add(total);
+            }
+            daily.add(section("date", date, "withdrawDueUsdt", money(withdraw), "interestDueUsdt", money(interest),
                     "genesisDividendUsdt", money(genesisDaily), "trialShadowStressUsdt", money(trialStress),
                     "totalDueUsdt", money(total)));
             cumulative.add(section("date", date, "amountUsdt", money(running)));
         }
         BigDecimal reserveTotal = configuredReserveTotal(config);
-        BigDecimal average = days == 0 ? BigDecimal.ZERO : running.divide(BigDecimal.valueOf(days), 6, RoundingMode.HALF_UP);
+        BigDecimal average = (days == 7 ? money(running) : running).divide(BigDecimal.valueOf(days), 6, RoundingMode.HALF_UP);
         return ApiResult.ok(section(
                 "window", days + "d",
                 "daily", daily,
@@ -1688,6 +1701,7 @@ public class OpsTreasuryService {
                 "runway", runway,
                 "runwayTotalWan", runwayTotalWan,
                 "runwayTotalUsdt", runwayTotalUsdt.stripTrailingZeros(),
+                "dueUsdt7d", maturity.get("cumulativeUsdt"),
                 "flow", flow,
                 "sources", List.of("D3 liabilities", "D3 maturity-forecast", "D3 net-exposure"));
         return response;
@@ -2300,7 +2314,8 @@ public class OpsTreasuryService {
             tier = "DANGER"; color = "red"; action = "建议评估是否在「紧急停用开关」暂停提现，并上报超级管理员"; notification = "立即上报超级管理员，并在「风险提醒」跟进";
         }
         return section("tier", tier, "color", color, "reserveCoverDays", coverDays,
-                "dailyAverageDueUsdt", money(dailyAverage), "suggestedAction", action, "notification", notification,
+                "dailyAverageDueUsdt", money(dailyAverage), "dueUsdt7d", due,
+                "coverDaysComputable", dailyAverage.signum() > 0, "suggestedAction", action, "notification", notification,
                 "thresholds", List.of(
                         section("tier", "NORMAL", "condition", ">=30d"),
                         section("tier", "WATCH", "condition", "15-30d"),

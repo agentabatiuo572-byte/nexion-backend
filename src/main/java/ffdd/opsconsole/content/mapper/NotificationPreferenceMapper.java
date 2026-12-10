@@ -31,7 +31,7 @@ public interface NotificationPreferenceMapper extends BaseMapper<Object> {
                  created_at, updated_at, is_deleted)
             VALUES
                 (#{userId}, COALESCE(#{commission}, 1), COALESCE(#{team}, 1), COALESCE(#{staking}, 1),
-                 COALESCE(#{market}, 1), COALESCE(#{genesis}, 1), COALESCE(#{system}, 1),
+                 COALESCE(#{market}, 0), COALESCE(#{genesis}, 1), COALESCE(#{system}, 1),
                  COALESCE(#{earningPush}, 'DAILY'), NOW(), NOW(), 0)
             ON DUPLICATE KEY UPDATE
                 notify_commission = CASE WHEN #{commission} IS NULL THEN notify_commission ELSE #{commission} END,
@@ -70,7 +70,7 @@ public interface NotificationPreferenceMapper extends BaseMapper<Object> {
             INSERT INTO nx_robot_notification_preference
                 (user_id,commission,team,staking,market,genesis,system_enabled,earning_push)
             VALUES (#{userId},COALESCE(#{commission},1),COALESCE(#{team},1),COALESCE(#{staking},1),
-                    COALESCE(#{market},1),COALESCE(#{genesis},1),COALESCE(#{system},1),COALESCE(#{earningPush},'DAILY'))
+                    COALESCE(#{market},0),COALESCE(#{genesis},1),COALESCE(#{system},1),COALESCE(#{earningPush},'DAILY'))
             ON DUPLICATE KEY UPDATE commission=COALESCE(#{commission},commission),team=COALESCE(#{team},team),
                 staking=COALESCE(#{staking},staking),market=COALESCE(#{market},market),
                 genesis=COALESCE(#{genesis},genesis),system_enabled=COALESCE(#{system},system_enabled),

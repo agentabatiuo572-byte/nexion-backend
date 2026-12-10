@@ -1767,6 +1767,9 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
                 return validation("WHEEL_TIER_KIND_INVALID");
             }
             BigDecimal rewardAmount = request.rewardAmount() == null ? BigDecimal.ZERO : request.rewardAmount();
+            if (realOutflow == 1 && request.dailyStock() == null) {
+                return validation("WHEEL_TIER_DAILY_STOCK_REQUIRED");
+            }
             int dailyStock = Optional.ofNullable(request.dailyStock()).orElse(0);
             String voucherId = StringUtils.hasText(request.voucherId())
                     ? normalizePlainText(request.voucherId(), 80) : null;

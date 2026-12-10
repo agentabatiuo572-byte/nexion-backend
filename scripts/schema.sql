@@ -466,7 +466,7 @@ CREATE TABLE IF NOT EXISTS nx_user_preference (
   notify_commission TINYINT NOT NULL DEFAULT 1,
   notify_team TINYINT NOT NULL DEFAULT 1,
   notify_staking TINYINT NOT NULL DEFAULT 1,
-  notify_market TINYINT NOT NULL DEFAULT 1,
+  notify_market TINYINT NOT NULL DEFAULT 0,
   notify_genesis TINYINT NOT NULL DEFAULT 1,
   notify_system TINYINT NOT NULL DEFAULT 1,
   earning_push VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'DAILY',

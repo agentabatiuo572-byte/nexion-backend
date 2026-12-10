@@ -16,11 +16,11 @@ public record NotificationPreferenceView(
         this(userId, commission, team, staking, market, genesis, system, EarningPush.DAILY);
     }
 
-    public static NotificationPreferenceView allEnabled() {
-        return new NotificationPreferenceView(null, true, true, true, true, true, true, EarningPush.DAILY);
+    public static NotificationPreferenceView defaults() {
+        return new NotificationPreferenceView(null, true, true, true, false, true, true, EarningPush.DAILY);
     }
 
-    public static NotificationPreferenceView allEnabled(Long userId) {
-        return new NotificationPreferenceView(userId, true, true, true, true, true, true, EarningPush.DAILY);
+    public static NotificationPreferenceView defaults(Long userId) {
+        return new NotificationPreferenceView(userId, true, true, true, false, true, true, EarningPush.DAILY);
     }
 }

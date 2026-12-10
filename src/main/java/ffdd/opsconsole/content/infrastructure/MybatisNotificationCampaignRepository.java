@@ -358,6 +358,16 @@ public class MybatisNotificationCampaignRepository implements NotificationCampai
     }
 
     @Override
+    public Optional<DeletionFact> lockNotificationForDeletion(Long userId, Long notificationId) {
+        return Optional.ofNullable(campaignMapper.lockNotificationForDeletion(userId, notificationId));
+    }
+
+    @Override
+    public void deleteNotification(Long userId, Long notificationId) {
+        campaignMapper.deleteUserNotification(userId, notificationId);
+    }
+
+    @Override
     public int clearReadNotifications(Long userId) {
         return campaignMapper.clearReadUserNotifications(userId);
     }

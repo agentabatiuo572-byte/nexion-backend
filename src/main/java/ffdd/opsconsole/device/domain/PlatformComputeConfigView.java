@@ -1,8 +1,9 @@
 package ffdd.opsconsole.device.domain;
 
 import java.math.BigDecimal;
-import java.util.Map;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 /** Public, server-canonical E6 projection consumed by App/H5 before login. */
 public record PlatformComputeConfigView(
@@ -32,7 +33,18 @@ public record PlatformComputeConfigView(
             boolean computeShareEnabled,
             boolean homeNewcomerTasksEnabled,
             boolean homeWeeklyPromoEnabled,
-            boolean stakingVisible) {
+            boolean stakingVisible,
+            boolean iosNativeChrome) {
+        public FeatureFlags(boolean computeShareEnabled, boolean homeNewcomerTasksEnabled,
+                boolean homeWeeklyPromoEnabled, boolean stakingVisible) {
+            this(computeShareEnabled, homeNewcomerTasksEnabled, homeWeeklyPromoEnabled, stakingVisible, true);
+        }
+    }
+
+    @com.fasterxml.jackson.annotation.JsonProperty
+    public String version() {
+        return Integer.toUnsignedString(Objects.hash(featureFlags, publicStats, onlineBonus, computerCompute,
+                phoneBinding, share, interfaceLanguages, inviteCodeRequired, presence), 16);
     }
 
     public record OnlineBonus(BigDecimal h5BaseFactor, BigDecimal continuityFullHours) {

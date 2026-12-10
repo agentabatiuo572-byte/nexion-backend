@@ -19,7 +19,7 @@ public class NotificationPreferenceService {
     public ApiResult<NotificationPreferenceView> get(Long userId) {
         if (!validUser(userId)) return ApiResult.fail(403, "USER_AUTH_REQUIRED");
         NotificationPreferenceView current = mapper.findByUserId(userId);
-        return ApiResult.ok(current == null ? NotificationPreferenceView.allEnabled(userId) : current);
+        return ApiResult.ok(current == null ? NotificationPreferenceView.defaults(userId) : current);
     }
 
     @Transactional
@@ -39,7 +39,7 @@ public class NotificationPreferenceService {
         }
         NotificationPreferenceView canonical = mapper.findByUserId(userId);
         return ApiResult.ok(canonical == null
-                ? NotificationPreferenceView.allEnabled(userId)
+                ? NotificationPreferenceView.defaults(userId)
                 : canonical);
     }
 
@@ -61,7 +61,7 @@ public class NotificationPreferenceService {
 
     private ApiResult<NotificationPreferenceView> robotView(Long userId) {
         var current = mapper.findRobot(userId);
-        return ApiResult.ok(current == null ? NotificationPreferenceView.allEnabled(userId) : current);
+        return ApiResult.ok(current == null ? NotificationPreferenceView.defaults(userId) : current);
     }
 
     private boolean validUser(Long userId) {

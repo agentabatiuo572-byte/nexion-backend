@@ -353,7 +353,9 @@ public interface NovaSocialRuntimeMapper extends BaseMapper<Object> {
                     WHEN 'commission' THEN pref.notify_commission
                     WHEN 'team' THEN pref.notify_team
                     WHEN 'staking' THEN pref.notify_staking
-                    WHEN 'market' THEN pref.notify_market
+                    WHEN 'market' THEN COALESCE(pref.notify_market, 0)
+                    WHEN 'nova_market' THEN COALESCE(pref.notify_market, 0)
+                    WHEN 'nova_market_event' THEN COALESCE(pref.notify_market, 0)
                     WHEN 'genesis' THEN pref.notify_genesis
                     ELSE pref.notify_system END, 1) = 1
                AND NOT EXISTS (
@@ -408,7 +410,9 @@ public interface NovaSocialRuntimeMapper extends BaseMapper<Object> {
                     WHEN 'commission' THEN pref.notify_commission
                     WHEN 'team' THEN pref.notify_team
                     WHEN 'staking' THEN pref.notify_staking
-                    WHEN 'market' THEN pref.notify_market
+                    WHEN 'market' THEN COALESCE(pref.notify_market, 0)
+                    WHEN 'nova_market' THEN COALESCE(pref.notify_market, 0)
+                    WHEN 'nova_market_event' THEN COALESCE(pref.notify_market, 0)
                     WHEN 'genesis' THEN pref.notify_genesis
                     ELSE pref.notify_system END, 1) = 1
                AND NOT EXISTS (
@@ -445,7 +449,9 @@ public interface NovaSocialRuntimeMapper extends BaseMapper<Object> {
                         WHEN 'commission' THEN pref.notify_commission
                         WHEN 'team' THEN pref.notify_team
                         WHEN 'staking' THEN pref.notify_staking
-                        WHEN 'market' THEN pref.notify_market
+                        WHEN 'market' THEN COALESCE(pref.notify_market, 0)
+                        WHEN 'nova_market' THEN COALESCE(pref.notify_market, 0)
+                        WHEN 'nova_market_event' THEN COALESCE(pref.notify_market, 0)
                         WHEN 'genesis' THEN pref.notify_genesis
                         ELSE pref.notify_system END, 1) = 1
                 )
@@ -471,7 +477,9 @@ public interface NovaSocialRuntimeMapper extends BaseMapper<Object> {
                         WHEN 'commission' THEN pref.notify_commission
                         WHEN 'team' THEN pref.notify_team
                         WHEN 'staking' THEN pref.notify_staking
-                        WHEN 'market' THEN pref.notify_market
+                        WHEN 'market' THEN COALESCE(pref.notify_market, 0)
+                        WHEN 'nova_market' THEN COALESCE(pref.notify_market, 0)
+                        WHEN 'nova_market_event' THEN COALESCE(pref.notify_market, 0)
                         WHEN 'genesis' THEN pref.notify_genesis
                         ELSE pref.notify_system END, 1) = 1
                 )

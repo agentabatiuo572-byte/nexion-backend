@@ -3,6 +3,7 @@ package ffdd.opsconsole.content.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.content.infrastructure.NotificationCampaignEntity;
 import ffdd.opsconsole.content.domain.AppNotificationView;
+import ffdd.opsconsole.content.domain.NotificationCampaignRepository;
 import ffdd.opsconsole.content.domain.NotificationActionReceipt;
 import ffdd.opsconsole.content.domain.NotificationEventFact;
 import ffdd.opsconsole.content.domain.NotificationCampaignRepository.CampaignDeliveryFacts;
@@ -51,10 +52,7 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
     List<CampaignDeliveryFacts> campaignDeliveryFacts(
             @Param("asOf") LocalDateTime asOf, @Param("weekFrom") LocalDateTime weekFrom);
 
-    // App parseNotification applies JavaScript String.trim() to kind and priority.
-    String APP_TEXT_TRIM_CHARACTERS = "[\\x{0009}-\\x{000D}\\x{0020}\\x{00A0}\\x{1680}\\x{2000}-\\x{200A}"
-            + "\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}\\x{FEFF}]";
-    String APP_TEXT_TRIM_REGEX = "^" + APP_TEXT_TRIM_CHARACTERS + "+|" + APP_TEXT_TRIM_CHARACTERS + "+$";
+    String APP_TEXT_TRIM_REGEX = AppNotificationView.APP_TEXT_TRIM_REGEX;
     String CHINESE_INTERFACE_ENABLED = """
             COALESCE((
                 SELECT CASE WHEN JSON_VALID(config_value) THEN JSON_CONTAINS(config_value, JSON_QUOTE('zh')) ELSE 0 END
@@ -147,7 +145,9 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
                        WHEN 'commission' THEN pref.notify_commission
                        WHEN 'team' THEN pref.notify_team
                        WHEN 'staking' THEN pref.notify_staking
-                       WHEN 'market' THEN pref.notify_market
+                       WHEN 'market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market_event' THEN COALESCE(pref.notify_market, 0)
                        WHEN 'genesis' THEN pref.notify_genesis
                        ELSE pref.notify_system END, 1) = 1
                )
@@ -194,7 +194,9 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
                        WHEN 'commission' THEN pref.notify_commission
                        WHEN 'team' THEN pref.notify_team
                        WHEN 'staking' THEN pref.notify_staking
-                       WHEN 'market' THEN pref.notify_market
+                       WHEN 'market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market_event' THEN COALESCE(pref.notify_market, 0)
                        WHEN 'genesis' THEN pref.notify_genesis
                        ELSE pref.notify_system END, 1) = 1
                )
@@ -215,7 +217,9 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
                        WHEN 'commission' THEN pref.notify_commission
                        WHEN 'team' THEN pref.notify_team
                        WHEN 'staking' THEN pref.notify_staking
-                       WHEN 'market' THEN pref.notify_market
+                       WHEN 'market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market_event' THEN COALESCE(pref.notify_market, 0)
                        WHEN 'genesis' THEN pref.notify_genesis
                        ELSE pref.notify_system END, 1) = 1
                )
@@ -240,7 +244,9 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
                        WHEN 'commission' THEN pref.notify_commission
                        WHEN 'team' THEN pref.notify_team
                        WHEN 'staking' THEN pref.notify_staking
-                       WHEN 'market' THEN pref.notify_market
+                       WHEN 'market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market_event' THEN COALESCE(pref.notify_market, 0)
                        WHEN 'genesis' THEN pref.notify_genesis
                        ELSE pref.notify_system END, 1) = 1
                )
@@ -427,7 +433,9 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
                        WHEN 'commission' THEN pref.notify_commission
                        WHEN 'team' THEN pref.notify_team
                        WHEN 'staking' THEN pref.notify_staking
-                       WHEN 'market' THEN pref.notify_market
+                       WHEN 'market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market_event' THEN COALESCE(pref.notify_market, 0)
                        WHEN 'genesis' THEN pref.notify_genesis
                        ELSE pref.notify_system END, 1) = 1
                )
@@ -511,7 +519,9 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
                        WHEN 'commission' THEN pref.notify_commission
                        WHEN 'team' THEN pref.notify_team
                        WHEN 'staking' THEN pref.notify_staking
-                       WHEN 'market' THEN pref.notify_market
+                       WHEN 'market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market_event' THEN COALESCE(pref.notify_market, 0)
                        WHEN 'genesis' THEN pref.notify_genesis
                        ELSE pref.notify_system END, 1) = 1
                )
@@ -548,7 +558,9 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
                        WHEN 'commission' THEN pref.notify_commission
                        WHEN 'team' THEN pref.notify_team
                        WHEN 'staking' THEN pref.notify_staking
-                       WHEN 'market' THEN pref.notify_market
+                       WHEN 'market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market_event' THEN COALESCE(pref.notify_market, 0)
                        WHEN 'genesis' THEN pref.notify_genesis
                        ELSE pref.notify_system END, 1) = 1
                )
@@ -577,7 +589,9 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
                        WHEN 'commission' THEN pref.notify_commission
                        WHEN 'team' THEN pref.notify_team
                        WHEN 'staking' THEN pref.notify_staking
-                       WHEN 'market' THEN pref.notify_market
+                       WHEN 'market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market_event' THEN COALESCE(pref.notify_market, 0)
                        WHEN 'genesis' THEN pref.notify_genesis
                        ELSE pref.notify_system END, 1) = 1
                )
@@ -631,7 +645,9 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
                        WHEN 'commission' THEN pref.notify_commission
                        WHEN 'team' THEN pref.notify_team
                        WHEN 'staking' THEN pref.notify_staking
-                       WHEN 'market' THEN pref.notify_market
+                       WHEN 'market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market' THEN COALESCE(pref.notify_market, 0)
+                       WHEN 'nova_market_event' THEN COALESCE(pref.notify_market, 0)
                        WHEN 'genesis' THEN pref.notify_genesis
                        ELSE pref.notify_system END, 1) = 1
                )
@@ -652,10 +668,32 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
                SET is_deleted = 1, updated_at = NOW()
              WHERE user_id = #{userId} AND is_deleted = 0 AND read_flag = 1
                AND CAST(LOWER(REGEXP_REPLACE(COALESCE(priority, ''), #{priorityTrimPattern}, '')) AS BINARY) &lt;&gt; 'critical'
-               AND LOWER(type) NOT IN ('earning_first','earning_realtime','earning_daily','earning_half_hourly')
+               AND CAST(LOWER(REGEXP_REPLACE(type, #{priorityTrimPattern}, '')) AS BINARY)
+                   NOT IN ('earning_first','earning_realtime','earning_daily','earning_half_hourly')
             </script>
             """)
     int clearReadUserNotifications(@Param("userId") Long userId);
+
+    @Select("""
+            SELECT n.id notificationId, n.user_id userId, LOWER(n.type) kind,
+                   COALESCE(LOWER(n.priority), '') priority, (n.is_deleted = 1) deleted,
+                   COALESCE((SELECT config_value FROM nx_config_item
+                              WHERE config_key='growth.phase.current' AND status=1 AND is_deleted=0 LIMIT 1),'P1') phase,
+                   GREATEST(TIMESTAMPDIFF(MONTH, u.created_at, NOW()), 0) accountAgeMonths,
+                   DATE_FORMAT(u.created_at, '%x-W%v') cohort
+              FROM nx_notification n
+              JOIN nx_user u ON u.id=n.user_id AND u.is_deleted=0
+             WHERE n.id=#{notificationId} AND n.user_id=#{userId}
+             FOR UPDATE
+            """)
+    NotificationCampaignRepository.DeletionFact lockNotificationForDeletion(
+            @Param("userId") Long userId, @Param("notificationId") Long notificationId);
+
+    @Update("""
+            UPDATE nx_notification SET is_deleted=1, updated_at=NOW()
+             WHERE id=#{notificationId} AND user_id=#{userId} AND is_deleted=0
+            """)
+    int deleteUserNotification(@Param("userId") Long userId, @Param("notificationId") Long notificationId);
 
     record RetentionCandidate(long id, long userId, String priority, LocalDateTime createdAt) {}
 

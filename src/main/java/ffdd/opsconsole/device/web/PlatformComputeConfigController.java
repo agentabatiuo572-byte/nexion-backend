@@ -48,7 +48,8 @@ public class PlatformComputeConfigController {
         OpsGrowthService.HomeFeatureFlags flags = homeFlags.getData();
         PlatformComputeConfigView.FeatureFlags featureFlags = new PlatformComputeConfigView.FeatureFlags(
                 compute.featureFlags().computeShareEnabled(), flags.homeNewcomerTasksEnabled(), flags.homeWeeklyPromoEnabled(),
-                false); // 质押 App 可见开关已退役，默认全关
+                false, // 质押 App 可见开关已退役
+                !"off".equalsIgnoreCase(platformConfig.activeValue(PlatformConfigFacade.IOS_NATIVE_CHROME_CONFIG_KEY).orElse("on")));
         int interval = heartbeatSeconds == -1 && publicTest ? 60 : heartbeatSeconds;
         return ApiResult.ok(new PlatformComputeConfigView(
                 featureFlags, publicStats.getData(), compute.onlineBonus(),

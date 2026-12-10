@@ -252,6 +252,27 @@ public class AppNotificationService {
                 : ApiResult.ok(repository.clearReadNotifications(userId));
     }
 
+    @Transactional
+    public ApiResult<Void> delete(Long userId, Long notificationId, boolean robot) {
+        if (userId == null || userId <= 0) return ApiResult.fail(403, "USER_AUTH_REQUIRED");
+        if (notificationId == null || notificationId <= 0) return ApiResult.fail(400, "NOTIFICATION_ID_INVALID");
+        if (robot) {
+            return robotNotifications == null ? ApiResult.fail(403, "USER_AUTH_REQUIRED")
+                    : robotNotifications.delete(userId, notificationId);
+        }
+        var fact = repository.lockNotificationForDeletion(userId, notificationId).orElse(null);
+        if (fact == null) return ApiResult.fail(404, "NOTIFICATION_NOT_FOUND");
+        if (fact.deleted()) return ApiResult.ok();
+        if (!AppNotificationView.isDeletable(fact.kind(), fact.priority())) {
+            return ApiResult.fail(409, "NOTIFICATION_PROTECTED");
+        }
+        repository.deleteNotification(userId, notificationId);
+        eventOutboxService.publishUserEvent("NOTIFICATION", notificationId.toString(), "notification.deleted",
+                userId, fact.phase(), fact.accountAgeMonths(), fact.cohort(), Map.of(
+                        "notification_id", notificationId, "kind", fact.kind(), "priority", fact.priority()));
+        return ApiResult.ok();
+    }
+
     private Long parseCursor(String cursor) {
         if (!StringUtils.hasText(cursor)) return null;
         try {

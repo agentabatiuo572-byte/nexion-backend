@@ -7,6 +7,9 @@ import java.util.Optional;
 public interface PlatformConfigFacade extends DomainFacade {
     String REGISTRATION_INVITE_CODE_REQUIRED_KEY = "auth.risk.registration.invite_code_required";
 
+    String IOS_NATIVE_CHROME_FLAG = "platform.app.iosNativeChromeEnabled";
+    String IOS_NATIVE_CHROME_CONFIG_KEY = "feature." + IOS_NATIVE_CHROME_FLAG;
+
     Optional<String> activeValue(String configKey);
 
     default boolean registrationInviteCodeRequired() {

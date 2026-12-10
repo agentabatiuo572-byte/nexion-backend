@@ -70,6 +70,19 @@ public class AppNotificationController {
                 : service.clearRead(authenticatedUserId(authentication));
     }
 
+    @DeleteMapping("/{notificationId}")
+    public ApiResult<Void> delete(@PathVariable String notificationId, Authentication authentication) {
+        boolean robot = RobotAppSessionService.isRobot(authentication);
+        Long userId = robot ? Long.valueOf(authentication.getName()) : authenticatedUserId(authentication);
+        Long id;
+        try {
+            id = Long.valueOf(notificationId);
+        } catch (NumberFormatException ex) {
+            id = null;
+        }
+        return service.delete(userId, id, robot);
+    }
+
     private Long authenticatedUserId(Authentication authentication) {
         if (authentication == null || !authentication.isAuthenticated() || authentication.getPrincipal() == null) {
             return null;

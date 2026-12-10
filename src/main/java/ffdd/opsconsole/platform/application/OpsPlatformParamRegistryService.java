@@ -1,5 +1,6 @@
 package ffdd.opsconsole.platform.application;
 
+import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.common.boundary.ApplicationService;
 import ffdd.opsconsole.device.domain.ComputeConfigRegistry;
 import ffdd.opsconsole.platform.domain.PlatformConfigItem;
@@ -72,7 +73,8 @@ public class OpsPlatformParamRegistryService {
         int unmappedConfigCount = 0;
         for (PlatformConfigItem item : configSource.findAllActive()) {
             String key = item.configKey();
-            if (key != null && (key.equals("E.compute.computeShareEnabled")
+            if (key != null && (key.equals(PlatformConfigFacade.IOS_NATIVE_CHROME_CONFIG_KEY)
+                    || key.equals("E.compute.computeShareEnabled")
                     || key.equals("platform.release.d8.cutover")
                     || key.equals("platform.compute.download.allowedTargets")
                     || key.startsWith("E.compute.gpuTier.") || key.startsWith("E.compute.download.")

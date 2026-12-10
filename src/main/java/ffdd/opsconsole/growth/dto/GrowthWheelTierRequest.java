@@ -14,7 +14,7 @@ public record GrowthWheelTierRequest(
         String rewardKind,
         BigDecimal rewardAmount,
         String voucherId,
-        Integer dailyStock,
+        @com.fasterxml.jackson.databind.annotation.JsonDeserialize(using = GrowthQuestEventRequest.StrictTarget.class) Integer dailyStock,
         String reason,
         String operator,
         String expectedSignature) {

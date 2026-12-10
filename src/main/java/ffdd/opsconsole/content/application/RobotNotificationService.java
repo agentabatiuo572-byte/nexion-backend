@@ -138,9 +138,32 @@ public class RobotNotificationService {
         accounts.lockActiveAccount(user);
         return ApiResult.ok(db.update("""
                 UPDATE nx_robot_notification SET deleted_at=CURRENT_TIMESTAMP(6)
-                WHERE user_id=? AND deleted_at IS NULL AND read_at IS NOT NULL AND priority<>'critical'
-                """, user));
+                WHERE user_id=? AND deleted_at IS NULL AND read_at IS NOT NULL
+                  AND LOWER(REGEXP_REPLACE(COALESCE(priority,''), ?, ''))<>'critical'
+                  AND LOWER(REGEXP_REPLACE(kind, ?, '')) NOT IN ('earning_first','earning_realtime','earning_daily','earning_half_hourly')
+                """, user, AppNotificationView.APP_TEXT_TRIM_REGEX, AppNotificationView.APP_TEXT_TRIM_REGEX));
     }
+
+    @Transactional
+    public ApiResult<Void> delete(long user, long id) {
+        accounts.lockActiveAccount(user);
+        var target = db.query("""
+                SELECT kind, priority, deleted_at FROM nx_robot_notification WHERE user_id=? AND id=?
+                """, (rs, i) -> new DeleteTarget(rs.getString(1), rs.getString(2), rs.getTimestamp(3) != null),
+                user, id).stream().findFirst().orElse(null);
+        if (target == null) return ApiResult.fail(404, "NOTIFICATION_NOT_FOUND");
+        if (target.deleted()) return ApiResult.ok();
+        if (!AppNotificationView.isDeletable(target.kind(), target.priority())) {
+            return ApiResult.fail(409, "NOTIFICATION_PROTECTED");
+        }
+        db.update("""
+                UPDATE nx_robot_notification SET deleted_at=CURRENT_TIMESTAMP(6)
+                WHERE user_id=? AND id=? AND deleted_at IS NULL
+                """, user, id);
+        return ApiResult.ok();
+    }
+
+    private record DeleteTarget(String kind, String priority, boolean deleted) {}
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public ApiResult<NotificationActionResult> recordAction(long user, long id, String action, String key) {
