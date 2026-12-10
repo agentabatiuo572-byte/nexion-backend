@@ -36,8 +36,9 @@ public class SupportAttachmentController {
 
     @GetMapping(APP + "/policy")
     public ApiResult<SupportAttachmentPolicy.View> appPolicy() {
-        if (!robotApp()) service.actor("USER");
-        return ApiResult.ok(service.policy());
+        if (robotApp()) return ApiResult.ok(service.policy());
+        service.actor("USER");
+        return ApiResult.ok(service.appPolicy());
     }
 
     @PostMapping(value = ADMIN, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

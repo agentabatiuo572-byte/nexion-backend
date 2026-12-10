@@ -11,6 +11,7 @@ import ffdd.opsconsole.shared.storage.ObjectStorageService;
 import java.awt.image.BufferedImage;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -48,6 +49,8 @@ public class SupportAttachmentService {
     private final ObjectMapper json;
 
     public SupportAttachmentPolicy.View policy() { return policy.view(); }
+
+    public SupportAttachmentPolicy.View appPolicy() { return policy.view(policy.appPhotoDecoder()); }
 
     @Transactional
     public Map<String,Object> uploadBulk(Long actor, String key, String clientUploadId, MultipartFile file) {
@@ -143,9 +146,10 @@ public class SupportAttachmentService {
         production.requireAllowed(customer);
         ownership.lockCustomer(customer);
         Long assignment = writer(customer, type, actor, expectedAssignment);
-        SupportAttachmentPolicy.View limits = policy();
+        Path appPhotoDecoder = "USER".equals(type) ? policy.appPhotoDecoder() : null;
+        SupportAttachmentPolicy.View limits = policy.view(appPhotoDecoder);
         if (!limits.available()) throw new BizException(422, "ATTACHMENT_POLICY_UNCONFIGURED");
-        Encoded encoded = decode(file, limits);
+        Encoded encoded = decode(file, limits, appPhotoDecoder);
         String hash = hash(customer + "|" + type + "|" + actor + "|" + expectedAssignment + "|" + clientUploadId + "|" + encoded.rawHash());
         String commandId = mapper.command(type, actor, "UPLOAD", key);
         SupportAttachment previous = commandId == null ? mapper.findUpload(type, actor, clientUploadId) : mapper.find(commandId);
@@ -417,6 +421,10 @@ public class SupportAttachmentService {
     record Encoded(String mime, int width, int height, byte[] content, String rawHash) {}
 
     static Encoded decode(MultipartFile file, SupportAttachmentPolicy.View limits) {
+        return decode(file, limits, null);
+    }
+
+    private static Encoded decode(MultipartFile file, SupportAttachmentPolicy.View limits, Path appPhotoDecoder) {
         if (file == null || file.isEmpty()) throw new BizException(422, "ATTACHMENT_FILE_REQUIRED");
         String name = file.getOriginalFilename();
         if (name != null && (name.contains("/") || name.contains("\\") || name.contains(":")
@@ -424,7 +432,13 @@ public class SupportAttachmentService {
             throw new BizException(422, "ATTACHMENT_FILENAME_INVALID");
         if (file.getSize() > limits.maxBytes()) throw new BizException(413, "ATTACHMENT_TOO_LARGE");
         String declared = file.getContentType();
-        if (!limits.allowedMimeTypes().contains(declared)) throw new BizException(415, "ATTACHMENT_TYPE_UNSUPPORTED");
+        if (appPhotoDecoder != null && declared != null) {
+            declared = declared.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
+        }
+        boolean unspecified = appPhotoDecoder != null
+                && (declared == null || declared.isEmpty() || "application/octet-stream".equals(declared));
+        if (!unspecified && (declared == null || !limits.allowedMimeTypes().contains(declared)))
+            throw new BizException(415, "ATTACHMENT_TYPE_UNSUPPORTED");
         try (InputStream input = file.getInputStream()) {
             byte[] original = input.readNBytes(Math.toIntExact(limits.maxBytes()) + 1);
             if (original.length > limits.maxBytes()) throw new BizException(413, "ATTACHMENT_TOO_LARGE");
@@ -433,7 +447,14 @@ public class SupportAttachmentService {
                         new byte[]{0,0,0,0,73,69,78,68,(byte)174,66,96,(byte)130});
             boolean jpeg = original.length >= 4 && original[0] == (byte) 0xff && original[1] == (byte) 0xd8
                     && original[original.length - 2] == (byte) 0xff && original[original.length - 1] == (byte) 0xd9;
-            if (!(png || jpeg)) throw new BizException(422, "ATTACHMENT_DECODE_FAILED");
+            if (!(png || jpeg)) {
+                if (appPhotoDecoder != null && SupportHeifPhoto.hasHeifBrand(original)) {
+                    if (!unspecified && !"image/heic".equals(declared) && !"image/heif".equals(declared))
+                        throw new BizException(415, "ATTACHMENT_TYPE_UNSUPPORTED");
+                    return SupportHeifPhoto.decode(appPhotoDecoder, original, limits, digest(original));
+                }
+                throw new BizException(422, "ATTACHMENT_DECODE_FAILED");
+            }
             try (var imageInput = new MemoryCacheImageInputStream(new ByteArrayInputStream(original))) {
                 Iterator<ImageReader> readers = ImageIO.getImageReaders(imageInput);
                 if (!readers.hasNext()) throw new BizException(415, "ATTACHMENT_TYPE_UNSUPPORTED");
@@ -442,7 +463,7 @@ public class SupportAttachmentService {
                     reader.setInput(imageInput, false, true);
                     String format = reader.getFormatName().toLowerCase(Locale.ROOT);
                     String mime = switch (format) { case "png" -> "image/png"; case "jpeg", "jpg" -> "image/jpeg"; default -> ""; };
-                    if (!declared.equals(mime) || !limits.allowedMimeTypes().contains(mime))
+                    if ((!unspecified && !mime.equals(declared)) || !limits.allowedMimeTypes().contains(mime))
                         throw new BizException(415, "ATTACHMENT_TYPE_UNSUPPORTED");
                     int width = reader.getWidth(0), height = reader.getHeight(0);
                     if (width <= 0 || height <= 0 || (long) width * height > limits.maxPixels())
