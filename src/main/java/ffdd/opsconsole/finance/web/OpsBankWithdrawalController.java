@@ -40,6 +40,9 @@ public class OpsBankWithdrawalController {
                 ? BankWithdrawalEligibility.dispatchBank(beneficiary, quote) : quote.bankCode();
         String blocker = BankWithdrawalEligibility.quoteBlock(beneficiary, quote, userSelected && awaitingDispatch);
         var quoteDetails = bankWithdrawal.quoteView(quote, bankCode, payoutReadiness.userSelectedBank());
+        if ("hdpay".equals(order.provider()) && (bankCode == null || bankCode.isBlank())) {
+            quoteDetails.put("bankName", "-");
+        }
         var detail = BankWithdrawalService.map("withdrawalNo", withdrawalNo, "provider", "HDPAY",
                 "payoutProvider", order.provider().toUpperCase(java.util.Locale.ROOT), "state", order.state(),
                 "providerOrderId", order.providerOrderId() == null ? null : order.providerOrderId().toString(),
