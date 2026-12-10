@@ -1041,6 +1041,10 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         if (Set.of("CLOSE", "REFUND_CLOSE").contains(action) && !isD2RoleAllowed(action, false)) {
             return ApiResult.fail(403, "WITHDRAWAL_ROLE_NOT_ALLOWED");
         }
+        if ("REFUND_CLOSE".equals(action) && RETIRED_HDPAY_REFUND.equals(trimToEmpty(request.reasonCode()))
+                && !"SUPER_ADMIN".equalsIgnoreCase(operatorRoleResolver.resolveCode())) {
+            return ApiResult.fail(403, "WITHDRAWAL_ROLE_NOT_ALLOWED");
+        }
         if (!RETRY_PAYOUT.equals(action) && isWithdrawalLockedByA2(withdrawalNo.trim())) {
             return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
         }
@@ -1343,6 +1347,9 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
             return closeReturnedWithdrawal(order, idempotencyKey, request);
         }
         if ("REFUND_CLOSE".equals(action)) {
+            if (RETIRED_HDPAY_REFUND.equals(trimToEmpty(request.reasonCode()))) {
+                return refundRetiredHdPayWithdrawal(order, idempotencyKey, request);
+            }
             return refundAndCloseFrozenWithdrawal(order, idempotencyKey, request);
         }
         if (RETRY_PAYOUT.equals(action)) {
@@ -1672,6 +1679,55 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
                         "reason", request.reason().trim(), "idempotencyKey", idempotencyKey,
                         "payoutAttemptNo", attemptNo));
         return ApiResult.ok(updated);
+    }
+
+    static final String RETIRED_HDPAY_REFUND = "HDPAY_RETIRED_MANUAL_REFUND";
+    private static final Map<String, BigDecimal> RETIRED_HDPAY_REFUNDS = Map.of(
+            "WD-2EA041BA139D413EB7B4CEF694BBE18D", new BigDecimal("3.6462"),
+            "WD-A9F7E72BD88145A593B6982C5F54987A", new BigDecimal("3.0026"),
+            "WD-4768F4839E78400AB50A592BE914D1CE", new BigDecimal("3.0000"));
+
+    private ApiResult<WithdrawalOrderView> refundRetiredHdPayWithdrawal(
+            WithdrawalOrderView order, String idempotencyKey, WithdrawalReviewRequest request) {
+        String no = order.withdrawalNo();
+        BigDecimal approvedAmount = RETIRED_HDPAY_REFUNDS.get(no);
+        if (approvedAmount == null || !Boolean.TRUE.equals(request.fundsVerified())
+                || !"BANK-VND".equals(order.chain()) || !"PROCESSING".equals(order.status())
+                || order.amount().compareTo(approvedAmount) != 0) {
+            return ApiResult.fail(409, "WITHDRAWAL_STATE_CONFLICT");
+        }
+        withdrawalPayoutFinalizer.lockCashCustomer(order.userId());
+        var bank = bankWithdrawalMapper.lockOrder(no);
+        if (bank == null || !order.userId().equals(bank.userId())
+                || !withdrawalFunds.hasCashReservation(no, order.userId(), approvedAmount, order.nexBurned())) {
+            return ApiResult.fail(409, "RESERVATION_UNPROVEN");
+        }
+        var quote = bankWithdrawalMapper.lockQuote(bank.quoteNo(), order.userId());
+        if (quote == null || !no.equals(quote.withdrawalNo()) || quote.amountUsdt().compareTo(approvedAmount) != 0) {
+            return ApiResult.fail(409, "BANK_PAYOUT_SNAPSHOT_MISMATCH");
+        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        if (bankWithdrawalMapper.closeRetiredHdPay(no, now) != 1) {
+            return ApiResult.fail(409, "BANK_PAYOUT_EVIDENCE_CONFLICT");
+        }
+        if (bankWithdrawalMapper.closeRetiredHdPayWithdrawal(no, order.userId(), approvedAmount, now) != 1) {
+            throw new BizException(409, "WITHDRAWAL_STATE_CONFLICT");
+        }
+        String reason = request.reason().trim();
+        String operator = AdminActorResolver.resolve(request.operator());
+        refundD2Cash(order, 1, reason, true);
+        auditRequired("D2_WITHDRAWAL_REVIEW_REFUND_CLOSE", "WITHDRAWAL", no, operator, Map.of(
+                "from", order.status(), "to", D2WithdrawalStateMachine.REFUNDED,
+                "reasonCode", RETIRED_HDPAY_REFUND, "reason", reason, "idempotencyKey", idempotencyKey));
+        var payload = linked("withdrawal_id", no, "user_id", order.userId(), "amount", approvedAmount,
+                "currency", "USDT", "state", D2WithdrawalStateMachine.REFUNDED, "operator", operator,
+                "reason", reason, "rail", "BANK-VND", "amount_vnd", quote.amountVnd(),
+                "address_hash", sha256(trimToEmpty(order.targetAddress())));
+        if (order.riskScore() == null) payload.put("risk_score_status", "UNAVAILABLE");
+        else payload.put("risk_score", order.riskScore());
+        eventOutboxService.publish("WITHDRAWAL", no, "withdraw.refunded", payload);
+        return ApiResult.ok(withdrawalRepository.findByWithdrawalNo(no)
+                .orElseThrow(() -> new BizException(409, "WITHDRAWAL_RELOAD_FAILED")));
     }
 
     private ApiResult<WithdrawalOrderView> refundAndCloseFrozenWithdrawal(

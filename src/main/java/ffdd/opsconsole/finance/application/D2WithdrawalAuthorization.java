@@ -10,7 +10,10 @@ import org.springframework.stereotype.Component;
 public class D2WithdrawalAuthorization {
 
     public boolean canReview(Authentication authentication, WithdrawalReviewRequest request) {
-        return request != null && has(authentication, permission(request.action()));
+        return request != null && has(authentication, permission(request.action()))
+                && (!"REFUND_CLOSE".equals(normalize(request.action()))
+                    || !OpsFinanceService.RETIRED_HDPAY_REFUND.equals(request.reasonCode() == null ? null : request.reasonCode().trim())
+                    || has(authentication, "finance_d2_withdrawal_refund"));
     }
 
     public boolean canBatch(Authentication authentication, WithdrawalBatchReviewRequest request) {

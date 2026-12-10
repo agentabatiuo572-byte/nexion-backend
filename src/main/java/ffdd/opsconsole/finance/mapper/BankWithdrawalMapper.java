@@ -140,8 +140,13 @@ public interface BankWithdrawalMapper {
     String D2_SETTLEMENT_PROOF = """
             w.withdrawal_no=p.withdrawal_no AND w.user_id=p.user_id
               AND r.biz_no=CONCAT('D2-REFUND-',w.withdrawal_no) AND r.user_id=w.user_id
-              AND p.state='READY' AND p.provider_order_id IS NULL
-              AND w.chain='BANK-VND' AND w.status='REFUNDED' AND w.is_deleted=0 AND COALESCE(w.chain_broadcast_attempts,0)=0
+              AND p.provider_order_id IS NULL
+              AND w.chain='BANK-VND' AND w.status='REFUNDED' AND w.is_deleted=0
+              AND ((p.state='READY' AND COALESCE(w.chain_broadcast_attempts,0)=0)
+                OR (p.provider='hdpay' AND p.state='FAILED' AND p.provider_status IS NULL
+                  AND p.last_error='HDPAY_RETIRED_MANUAL_REFUND'
+                  AND w.failure_reason='HDPAY_RETIRED_MANUAL_REFUND'
+                  AND w.d5_payout_source='hdpay' AND w.d5_provider_cid IS NULL))
               AND r.biz_type='WITHDRAW_REFUND' AND r.asset='USDT' AND r.direction='IN'
               AND r.amount=w.amount AND r.status='SUCCESS' AND r.is_deleted=0
             """;
@@ -168,6 +173,29 @@ public interface BankWithdrawalMapper {
             WHERE p.withdrawal_no=#{order} AND
             """ + D2_SETTLEMENT_PROOF + " ORDER BY checkedAt,evidenceRef LIMIT 1")
     SettlementEvidence settlementEvidence(String order);
+
+    @Update("""
+            UPDATE nx_hdpay_payout
+            SET state='FAILED', last_error='HDPAY_RETIRED_MANUAL_REFUND',
+                next_query_at=NULL, version=version+1, updated_at=#{now}
+            WHERE withdrawal_no=#{order} AND provider='hdpay' AND state='DISPATCHING'
+              AND provider_order_id IS NULL AND provider_status IS NULL
+              AND NOT EXISTS(SELECT 1 FROM nx_hdpay_payout_callback WHERE withdrawal_no=#{order})
+              AND NOT EXISTS(SELECT 1 FROM nx_withdrawal_payout_ledger WHERE withdrawal_no=#{order})
+            """)
+    int closeRetiredHdPay(@Param("order") String order, @Param("now") LocalDateTime now);
+
+    @Update("""
+            UPDATE nx_withdrawal_order
+            SET status='REFUNDED', failure_reason='HDPAY_RETIRED_MANUAL_REFUND',
+                next_broadcast_at=NULL, d5_payout_lease_until=NULL,
+                d2_version=d2_version+1, updated_at=#{now}
+            WHERE withdrawal_no=#{order} AND user_id=#{userId} AND amount=#{amount}
+              AND chain='BANK-VND' AND status='PROCESSING' AND d5_payout_source='hdpay'
+              AND d5_provider_cid IS NULL AND d5_payout_attempt_no=1 AND is_deleted=0
+            """)
+    int closeRetiredHdPayWithdrawal(@Param("order") String order, @Param("userId") long userId,
+                                    @Param("amount") BigDecimal amount, @Param("now") LocalDateTime now);
 
     String ALLPAY_LATE_TERMINAL_CONFLICT = "LATE_TERMINAL_CONFLICT";
 

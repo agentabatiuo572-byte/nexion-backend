@@ -149,6 +149,16 @@ public class HdPayPayoutTransactions {
         boolean allPay = AllPayPayoutGateway.SOURCE.equals(source);
         var quote = bank.quote(order.quoteNo());
         var withdrawal = canonical.payout(orderNo);
+        if (isRetiredHdPayRefund(order)) {
+            if (HdPayPayoutOutcome.from(response.status()) != HdPayPayoutOutcome.FAILED
+                    || quote == null || quote.amountVnd().compareTo(response.amount()) != 0
+                    || !orderNo.equals(response.merchantOrderId())) {
+                record(order, "BANK_PAYOUT_RETIRED_QUERY_CONFLICT", Map.of(
+                        "providerOrderId", response.providerOrderId(), "providerStatus", response.status(),
+                        "amountVnd", response.amount()));
+            }
+            return;
+        }
         if (allPay && isClosedAllPay(order, withdrawal)) {
             if (!matchesClosedReceipt(order, quote, withdrawal, response.merchantOrderId(),
                     response.providerOrderId(), response.amount())) {
@@ -265,6 +275,15 @@ public class HdPayPayoutTransactions {
         var quote = bank.quote(order.quoteNo());
         if (quote == null) throw new BizException(409, "BANK_PAYOUT_CALLBACK_SNAPSHOT_MISSING");
         int received = bank.callback(callback);
+        if (isRetiredHdPayRefund(order)) {
+            if (received == 1 && (HdPayPayoutOutcome.from(callback.status()) != HdPayPayoutOutcome.FAILED
+                    || quote.amountVnd().compareTo(callback.amount()) != 0)) {
+                record(order, "BANK_PAYOUT_RETIRED_CALLBACK_CONFLICT", Map.of(
+                        "receiptHash", callback.hash(), "providerOrderId", callback.providerOrderId(),
+                        "providerStatus", callback.status(), "amountVnd", callback.amount()));
+            }
+            return "success";
+        }
         if (AllPayPayoutGateway.SOURCE.equals(provider) && isClosedAllPayCandidate(order)) {
             var withdrawal = canonical.payout(order.withdrawalNo());
             if (isClosedAllPay(order, withdrawal)) {
@@ -290,6 +309,12 @@ public class HdPayPayoutTransactions {
             bank.progress(order.withdrawalNo(), order.state(), null, order.providerStatus(), null, LocalDateTime.now(clock).minusMinutes(2));
         }
         return "success";
+    }
+
+    private static boolean isRetiredHdPayRefund(BankWithdrawalMapper.Order order) {
+        return "hdpay".equals(order.provider()) && "FAILED".equals(order.state())
+                && order.providerOrderId() == null && order.providerStatus() == null
+                && OpsFinanceService.RETIRED_HDPAY_REFUND.equals(order.lastError());
     }
 
     boolean canRequery(BankWithdrawalMapper.Order order) {
