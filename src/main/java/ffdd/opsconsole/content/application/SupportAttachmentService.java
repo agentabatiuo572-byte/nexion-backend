@@ -10,12 +10,14 @@ import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.storage.ObjectStorageService;
 import java.awt.image.BufferedImage;
 import java.io.*;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.*;
+import java.util.regex.Pattern;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.MemoryCacheImageInputStream;
@@ -38,6 +40,7 @@ import org.springframework.web.multipart.MultipartFile;
 @RequiredArgsConstructor
 public class SupportAttachmentService {
     private static final Logger log = LoggerFactory.getLogger(SupportAttachmentService.class);
+    private static final Pattern MEDIA_TYPE_TOKEN = Pattern.compile("[a-z0-9!#$%&'*+.^_`|~-]+/[a-z0-9!#$%&'*+.^_`|~-]+");
     private final SupportAttachmentMapper mapper;
     private final SupportBindingMapper bindings;
     private final SupportOwnershipService ownership;
@@ -146,10 +149,11 @@ public class SupportAttachmentService {
         production.requireAllowed(customer);
         ownership.lockCustomer(customer);
         Long assignment = writer(customer, type, actor, expectedAssignment);
-        Path appPhotoDecoder = "USER".equals(type) ? policy.appPhotoDecoder() : null;
+        boolean appUpload = "USER".equals(type);
+        Path appPhotoDecoder = appUpload ? policy.appPhotoDecoder() : null;
         SupportAttachmentPolicy.View limits = policy.view(appPhotoDecoder);
         if (!limits.available()) throw new BizException(422, "ATTACHMENT_POLICY_UNCONFIGURED");
-        Encoded encoded = decode(file, limits, appPhotoDecoder);
+        Encoded encoded = decode(file, limits, appPhotoDecoder, appUpload);
         String hash = hash(customer + "|" + type + "|" + actor + "|" + expectedAssignment + "|" + clientUploadId + "|" + encoded.rawHash());
         String commandId = mapper.command(type, actor, "UPLOAD", key);
         SupportAttachment previous = commandId == null ? mapper.findUpload(type, actor, clientUploadId) : mapper.find(commandId);
@@ -421,10 +425,11 @@ public class SupportAttachmentService {
     record Encoded(String mime, int width, int height, byte[] content, String rawHash) {}
 
     static Encoded decode(MultipartFile file, SupportAttachmentPolicy.View limits) {
-        return decode(file, limits, null);
+        return decode(file, limits, null, false);
     }
 
-    private static Encoded decode(MultipartFile file, SupportAttachmentPolicy.View limits, Path appPhotoDecoder) {
+    private static Encoded decode(MultipartFile file, SupportAttachmentPolicy.View limits, Path appPhotoDecoder,
+            boolean appUpload) {
         if (file == null || file.isEmpty()) throw new BizException(422, "ATTACHMENT_FILE_REQUIRED");
         String name = file.getOriginalFilename();
         if (name != null && (name.contains("/") || name.contains("\\") || name.contains(":")
@@ -437,8 +442,17 @@ public class SupportAttachmentService {
         }
         boolean unspecified = appPhotoDecoder != null
                 && (declared == null || declared.isEmpty() || "application/octet-stream".equals(declared));
-        if (!unspecified && (declared == null || !limits.allowedMimeTypes().contains(declared)))
-            throw new BizException(415, "ATTACHMENT_TYPE_UNSUPPORTED");
+        if (!unspecified && (declared == null || !limits.allowedMimeTypes().contains(declared))) {
+            String detected = "unknown";
+            if (appUpload && log.isWarnEnabled()) {
+                try (InputStream header = file.getInputStream()) {
+                    detected = photoFormat(header.readNBytes(512));
+                } catch (IOException ex) {
+                    // The diagnostic read must preserve the original 415 response.
+                }
+            }
+            throw unsupportedAttachment(appUpload, declared, detected, "declared_type_disallowed");
+        }
         try (InputStream input = file.getInputStream()) {
             byte[] original = input.readNBytes(Math.toIntExact(limits.maxBytes()) + 1);
             if (original.length > limits.maxBytes()) throw new BizException(413, "ATTACHMENT_TOO_LARGE");
@@ -450,21 +464,27 @@ public class SupportAttachmentService {
             if (!(png || jpeg)) {
                 if (appPhotoDecoder != null && SupportHeifPhoto.hasHeifBrand(original)) {
                     if (!unspecified && !"image/heic".equals(declared) && !"image/heif".equals(declared))
-                        throw new BizException(415, "ATTACHMENT_TYPE_UNSUPPORTED");
+                        throw unsupportedAttachment(appUpload, declared, heifFormat(original), "declared_content_mismatch");
                     return SupportHeifPhoto.decode(appPhotoDecoder, original, limits, digest(original));
                 }
                 throw new BizException(422, "ATTACHMENT_DECODE_FAILED");
             }
             try (var imageInput = new MemoryCacheImageInputStream(new ByteArrayInputStream(original))) {
                 Iterator<ImageReader> readers = ImageIO.getImageReaders(imageInput);
-                if (!readers.hasNext()) throw new BizException(415, "ATTACHMENT_TYPE_UNSUPPORTED");
+                if (!readers.hasNext()) {
+                    String detected = appUpload && log.isWarnEnabled() ? photoFormat(original) : "unknown";
+                    throw unsupportedAttachment(appUpload, declared, detected, "image_reader_unavailable");
+                }
                 ImageReader reader = readers.next();
                 try {
                     reader.setInput(imageInput, false, true);
                     String format = reader.getFormatName().toLowerCase(Locale.ROOT);
                     String mime = switch (format) { case "png" -> "image/png"; case "jpeg", "jpg" -> "image/jpeg"; default -> ""; };
-                    if ((!unspecified && !mime.equals(declared)) || !limits.allowedMimeTypes().contains(mime))
-                        throw new BizException(415, "ATTACHMENT_TYPE_UNSUPPORTED");
+                    if ((!unspecified && !mime.equals(declared)) || !limits.allowedMimeTypes().contains(mime)) {
+                        String reason = mime.isEmpty() || !limits.allowedMimeTypes().contains(mime)
+                                ? "detected_type_disallowed" : "declared_content_mismatch";
+                        throw unsupportedAttachment(appUpload, declared, mime.isEmpty() ? "unknown" : mime, reason);
+                    }
                     int width = reader.getWidth(0), height = reader.getHeight(0);
                     if (width <= 0 || height <= 0 || (long) width * height > limits.maxPixels())
                         throw new BizException(413, "ATTACHMENT_PIXEL_LIMIT");
@@ -485,6 +505,58 @@ public class SupportAttachmentService {
                 } finally { reader.dispose(); }
             }
         } catch (IOException ex) { throw new BizException(422, "ATTACHMENT_DECODE_FAILED"); }
+    }
+
+    private static BizException unsupportedAttachment(boolean appUpload, String declared, String detected, String reason) {
+        if (appUpload && log.isWarnEnabled()) {
+            String loggedType = "missing";
+            if (declared != null) {
+                String token = declared.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
+                if (!token.isEmpty())
+                    loggedType = token.length() <= 127 && MEDIA_TYPE_TOKEN.matcher(token).matches() ? token : "invalid";
+            }
+            log.warn("Support App attachment rejected status=415 reason={} declaredMediaType={} detectedMediaType={}",
+                    reason, loggedType, detected);
+        }
+        return new BizException(415, "ATTACHMENT_TYPE_UNSUPPORTED");
+    }
+
+    private static String photoFormat(byte[] bytes) {
+        String header = new String(bytes, 0, Math.min(24, bytes.length), StandardCharsets.ISO_8859_1);
+        if (header.startsWith("\u00ff\u00d8\u00ff")) return "image/jpeg";
+        if (header.startsWith("\u0089PNG\r\n\u001a\n")) return "image/png";
+        if (header.startsWith("GIF87a") || header.startsWith("GIF89a")) return "image/gif";
+        if (header.startsWith("RIFF") && header.startsWith("WEBP", 8)) return "image/webp";
+        if (header.startsWith("II*\0") || header.startsWith("MM\0*")) return "image/tiff";
+        if (header.length() >= 14 && header.startsWith("BM") && header.startsWith("\0\0\0\0", 6)) return "image/bmp";
+        if (!header.startsWith("ftyp", 4)) return "unknown";
+        int brandOffset = majorBrandOffset(bytes);
+        if (header.length() < brandOffset + 8) return "unknown";
+        return switch (header.substring(brandOffset, brandOffset + 4)) {
+            case "avif", "avis" -> "image/avif";
+            case "hevc", "hevx", "hevm", "hevs" -> "image/heic-sequence";
+            case "msf1" -> "image/heif-sequence";
+            default -> SupportHeifPhoto.hasHeifBrand(bytes) ? heifFormat(bytes) : "unknown";
+        };
+    }
+
+    private static String heifFormat(byte[] bytes) {
+        // The HEIF brand check has already accepted the header. The other known major brand is mif1.
+        int brandOffset = majorBrandOffset(bytes);
+        if (bytes[brandOffset] == 'h') return "image/heic";
+        var box = ByteBuffer.wrap(bytes);
+        long end = brandOffset == 16 ? box.getLong(8) : Integer.toUnsignedLong(box.getInt(0));
+        for (int offset = brandOffset + 8; offset < end; offset += 4) {
+            int brand = box.getInt(offset);
+            // heic, heix, heim, heis can also be listed as compatible brands under mif1.
+            if (brand == 0x68656963 || brand == 0x68656978 || brand == 0x6865696d || brand == 0x68656973)
+                return "image/heic";
+        }
+        return "image/heif";
+    }
+
+    private static int majorBrandOffset(byte[] bytes) {
+        return ByteBuffer.wrap(bytes).getInt() == 1 ? 16 : 8;
     }
 
     private static String hash(String text) { return digest(text.getBytes(StandardCharsets.UTF_8)); }
