@@ -480,7 +480,11 @@ public class SupportAttachmentService {
                     reader.setInput(imageInput, false, true);
                     String format = reader.getFormatName().toLowerCase(Locale.ROOT);
                     String mime = switch (format) { case "png" -> "image/png"; case "jpeg", "jpg" -> "image/jpeg"; default -> ""; };
-                    if ((!unspecified && !mime.equals(declared)) || !limits.allowedMimeTypes().contains(mime)) {
+                    // Some iOS App uploads label JPEG bytes as PNG.
+                    boolean appJpegDeclaredAsPng = appPhotoDecoder != null
+                            && "image/png".equals(declared) && "image/jpeg".equals(mime);
+                    if ((!unspecified && !mime.equals(declared) && !appJpegDeclaredAsPng)
+                            || !limits.allowedMimeTypes().contains(mime)) {
                         String reason = mime.isEmpty() || !limits.allowedMimeTypes().contains(mime)
                                 ? "detected_type_disallowed" : "declared_content_mismatch";
                         throw unsupportedAttachment(appUpload, declared, mime.isEmpty() ? "unknown" : mime, reason);
