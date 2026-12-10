@@ -43,7 +43,7 @@ public record PlatformComputeConfigView(
 
     @com.fasterxml.jackson.annotation.JsonProperty
     public String version() {
-        return Integer.toUnsignedString(Objects.hash(featureFlags, publicStats, onlineBonus, computerCompute,
+        return Integer.toUnsignedString(Objects.hash(featureFlags, onlineBonus, computerCompute,
                 phoneBinding, share, interfaceLanguages, inviteCodeRequired, presence), 16);
     }
 
