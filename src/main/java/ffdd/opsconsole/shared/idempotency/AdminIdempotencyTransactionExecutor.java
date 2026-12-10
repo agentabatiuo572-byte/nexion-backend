@@ -91,9 +91,8 @@ public class AdminIdempotencyTransactionExecutor {
     /** A committed, unexpired success receipt locator; never claims or executes. */
     @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
     public AdminIdempotencyService.ActiveReceipt activeReceipt(String scope, String idempotencyKey) {
-        AdminIdempotencyRecordEntity record = recordMapper.selectActive(scope, idempotencyKey);
-        if (record == null || !STATUS_SUCCEEDED.equals(record.getStatus())
-                || !StringUtils.hasText(record.getResponseJson())) return null;
+        var record = recordMapper.selectActiveSuccessIdentity(scope, idempotencyKey);
+        if (record == null) return null;
         return new AdminIdempotencyService.ActiveReceipt(record.getId(), record.getRequestHash());
     }
 

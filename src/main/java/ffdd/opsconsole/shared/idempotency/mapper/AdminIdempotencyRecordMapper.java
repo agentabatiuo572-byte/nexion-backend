@@ -60,6 +60,18 @@ public interface AdminIdempotencyRecordMapper extends BaseMapper<AdminIdempotenc
             @Param("idempotencyKey") String idempotencyKey);
 
     @Select("""
+            SELECT id, request_hash AS requestHash
+              FROM nx_admin_idempotency_record
+             WHERE scope = #{scope} AND idempotency_key = #{idempotencyKey}
+               AND is_deleted = 0 AND expires_at > NOW() AND status = 'SUCCEEDED'
+               AND response_json REGEXP '[^[:space:]]'
+             LIMIT 1
+            """)
+    AdminIdempotencyRecordEntity selectActiveSuccessIdentity(
+            @Param("scope") String scope,
+            @Param("idempotencyKey") String idempotencyKey);
+
+    @Select("""
             SELECT id,
                    scope,
                    idempotency_key AS idempotencyKey,

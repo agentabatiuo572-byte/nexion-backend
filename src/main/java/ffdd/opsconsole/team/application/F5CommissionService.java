@@ -65,6 +65,7 @@ public class F5CommissionService {
     private static final int EXPORT_PAGE_SIZE = 1000;
     private static final long EXPORT_MAX_ROWS = 50_000L;
     private static final int EXPORT_MAX_BYTES = 10 * 1024 * 1024;
+    private static final String EXPORT_SCOPE = "F5_COMMISSION_EXPORT";
     private static final String ANOMALY_SIGMA_KEY = "commission/anomaly-sigma";
     private static final String LAYER_RATIO_KEY = "commission/layer-ratio-anomaly-pct";
     private static final String COOLING_DAYS_KEY = "commission/cooling-days";
@@ -229,6 +230,7 @@ public class F5CommissionService {
      */
     public F5CommissionExportPayload export(
             String idempotencyKey, F5CommissionExportRequest request, String authenticatedOperator) {
+        long actorId = exportActorId();
         boolean masked = request == null || !Boolean.FALSE.equals(request.masked());
         if (!masked) exportMaskingAuthorization.requireComplete();
         NormalizedQuery query = normalizeQuery(new F5CommissionQuery(
@@ -245,34 +247,44 @@ public class F5CommissionService {
         // identity aligned with the PC retry key so an uncertain response can replay its exact
         // artifact even if the operator clarifies the displayed reason before retrying.
         String requestHash = requestHash(
-                masked ? "export" : "export:unmasked:" + AdminActorResolver.subjectId(),
+                masked ? "export" : "export:unmasked:" + actorId,
                 Objects.toString(query.kind(), ""), Objects.toString(query.currency(), ""),
                 Objects.toString(query.userId(), ""), Objects.toString(query.status(), ""),
                 Objects.toString(query.cohort(), ""));
         F5CommissionExportPayload payload = idempotencyService.execute(
-                "F5_COMMISSION_EXPORT", idempotencyKey, requestHash,
+                EXPORT_SCOPE, idempotencyKey, requestHash,
                 F5CommissionExportPayload.class,
                 () -> exportInternal(query, normalizedReason, operator, masked));
         if (masked != !Boolean.FALSE.equals(payload.masked())) {
             throw new BizException(409, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
         }
+        requireExportOwner(idempotencyService.activeReceipt(EXPORT_SCOPE, idempotencyKey), payload, actorId);
         return payload;
     }
 
     public F5CommissionExportPayload originalExport(String idempotencyKey) {
-        String actor = AdminActorResolver.subjectId();
-        if (actor == null) throw new BizException(403, "ADMIN_PERMISSION_DENIED");
-        String scope = "F5_COMMISSION_EXPORT";
-        var receipt = idempotencyService.activeReceipt(scope, idempotencyKey);
+        long actorId = exportActorId();
+        var receipt = idempotencyService.activeReceipt(EXPORT_SCOPE, idempotencyKey);
         if (receipt == null) throw new BizException(404, "F5_EXPORT_ORIGINAL_NOT_AVAILABLE");
         var payload = idempotencyService.replayActiveSuccess(
-                scope, idempotencyKey, receipt.requestHash(), F5CommissionExportPayload.class);
-        if (payload == null || !auditLogService.isF5ExportOwner(
-                receipt.recordId(), payload.exportId(), Long.parseLong(actor))) {
-            throw new BizException(404, "F5_EXPORT_ORIGINAL_NOT_AVAILABLE");
-        }
+                EXPORT_SCOPE, idempotencyKey, receipt.requestHash(), F5CommissionExportPayload.class);
+        requireExportOwner(receipt, payload, actorId);
         if (Boolean.FALSE.equals(payload.masked())) exportMaskingAuthorization.requireComplete();
         return payload;
+    }
+
+    private static long exportActorId() {
+        String actor = AdminActorResolver.subjectId();
+        if (actor == null) throw new BizException(403, "ADMIN_PERMISSION_DENIED");
+        return Long.parseLong(actor);
+    }
+
+    private void requireExportOwner(AdminIdempotencyService.ActiveReceipt receipt,
+                                    F5CommissionExportPayload payload, long actorId) {
+        if (receipt == null || payload == null
+                || !auditLogService.isF5ExportOwner(receipt.recordId(), payload.exportId(), actorId)) {
+            throw new BizException(404, "F5_EXPORT_ORIGINAL_NOT_AVAILABLE");
+        }
     }
 
     private F5CommissionExportPayload exportInternal(
