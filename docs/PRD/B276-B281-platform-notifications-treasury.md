@@ -20,7 +20,9 @@
 
 ## B279 D3 到期合计和覆盖天数
 
-`reserve.waterLevel` 增加 `dueUsdt7d` 和 `coverDaysComputable`。`maturity-forecast.cumulativeUsdt` 与 `b-domain.liquidity.dueUsdt7d` 按同一窗口和类别，以原金额累加后舍入两位。逐日显示和 `runwayTotalUsdt` 继续按逐日已展示金额读取。
+`reserve.waterLevel` 增加 `dueUsdt7d` 和 `coverDaysComputable`。D3 七天预测与 L3 的日分项、日总额返回原始精度。日期沿用业务日标签，取数使用累计对应的存储日金额，窗口末尾跨入下一存储日的试用压力计入第七日。累计点和 `cumulativeUsdt` 均以原金额累加后舍入两位。D3 七天累计、储备水位 `dueUsdt7d` 与 B 域 `b-domain.liquidity.dueUsdt7d` 使用同一窗口和类别。
+
+B 域 `runway` 用于逐日展示。提现、利息和试用压力先分别舍入两位，加上原始创世金额后将日合计舍入两位，`runwayTotalUsdt` 汇总这些日合计。水位和 B 域的 `dueUsdt7d` 返回十进制字符串，便于 PC 无损比对。三十天预测沿用原有日期取数及舍入规则。
 
 `coverDaysComputable` 以实际计算时的日均到期额是否大于零判断，覆盖天数原字段继续照常返回。
 
