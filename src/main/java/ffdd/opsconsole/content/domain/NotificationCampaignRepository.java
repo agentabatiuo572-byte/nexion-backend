@@ -70,6 +70,10 @@ public interface NotificationCampaignRepository {
 
     Optional<NotificationActionReceipt> findNotificationActionReceipt(String idempotencyKey);
 
+    default boolean ownsBankWithdrawal(Long userId, String withdrawalNo) {
+        return false;
+    }
+
     boolean recordNotificationAction(
             Long userId, Long notificationId, String action, String route, String idempotencyKey);
 

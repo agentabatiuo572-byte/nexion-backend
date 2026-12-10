@@ -340,6 +340,11 @@ public class MybatisNotificationCampaignRepository implements NotificationCampai
     }
 
     @Override
+    public boolean ownsBankWithdrawal(Long userId, String withdrawalNo) {
+        return campaignMapper.ownsBankWithdrawal(userId, withdrawalNo);
+    }
+
+    @Override
     public boolean recordNotificationAction(
             Long userId, Long notificationId, String action, String route, String idempotencyKey) {
         return campaignMapper.insertNotificationActionReceipt(

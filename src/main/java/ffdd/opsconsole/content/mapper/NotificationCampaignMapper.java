@@ -594,6 +594,15 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
             """)
     NotificationActionReceipt findNotificationActionReceipt(@Param("idempotencyKey") String idempotencyKey);
 
+    @Select("""
+            SELECT EXISTS (
+                SELECT 1 FROM nx_withdrawal_order
+                 WHERE withdrawal_no = #{withdrawalNo} AND user_id = #{userId}
+                   AND chain = 'BANK-VND' AND is_deleted = 0
+            )
+            """)
+    boolean ownsBankWithdrawal(@Param("userId") Long userId, @Param("withdrawalNo") String withdrawalNo);
+
     @Insert("""
             INSERT INTO nx_notification_action_receipt
               (notification_id,user_id,action,route,idempotency_key,created_at,is_deleted)

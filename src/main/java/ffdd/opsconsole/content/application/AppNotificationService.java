@@ -28,6 +28,7 @@ public class AppNotificationService {
     private static final Set<String> PRIORITIES = Set.of("critical", "high", "normal", "low");
     private static final Set<String> CATEGORIES = Set.of("all", "finance", "device", "team", "rewards", "system");
     private static final Set<String> ACTIONS = Set.of("cta", "swipe_conversion");
+    private static final String WITHDRAWAL_TRACKING_PREFIX = "/pages/me/wallet-withdraw-tracking?id=";
     /** 产品 2026-11-19 跳转清单:kind→规范左滑路由;未配置返回空(不跳)。 */
     static final Map<String, String> SWIPE_ROUTE_BY_KIND = Map.of(
             "commission", "/pages/me/wallet",
@@ -174,8 +175,8 @@ public class AppNotificationService {
         NotificationActionReceipt replay = repository.findNotificationActionReceipt(key).orElse(null);
         if (replay != null) {
             return matchesRequest(replay, userId, notificationId, normalizedAction)
-                    ? ApiResult.ok(new NotificationActionResult(
-                            notificationId, normalizedAction, AppNotificationView.withoutRetiredStakingHref(replay.route().trim()), false))
+                    ? actionResult(userId, notificationId, normalizedAction,
+                            AppNotificationView.withoutRetiredStakingHref(replay.route().trim()), false)
                     : ApiResult.fail(409, "IDEMPOTENCY_KEY_CONFLICT");
         }
         NotificationEventFact fact = repository.lockNotificationEventFact(userId, notificationId).orElse(null);
@@ -203,7 +204,7 @@ public class AppNotificationService {
                 throw new IllegalStateException("NOTIFICATION_ACTION_RECEIPT_MISMATCH");
             }
             return matches(raced, userId, notificationId, normalizedAction, route)
-                    ? ApiResult.ok(new NotificationActionResult(notificationId, normalizedAction, route, false))
+                    ? actionResult(userId, notificationId, normalizedAction, route, false)
                     : ApiResult.fail(409, "IDEMPOTENCY_KEY_CONFLICT");
         }
         publishUserEvent(fact, "notification.swipe_action_taken", Map.of(
@@ -219,7 +220,20 @@ public class AppNotificationService {
                     "action", normalizedAction,
                     "route", route));
         }
-        return ApiResult.ok(new NotificationActionResult(notificationId, normalizedAction, route, true));
+        return actionResult(userId, notificationId, normalizedAction, route, true);
+    }
+
+    private ApiResult<NotificationActionResult> actionResult(
+            Long userId, Long notificationId, String action, String route, boolean recorded) {
+        // Resolve the in-app destination for both new actions and old receipts.
+        // Stored routes are still used by older clients for native push.
+        if (route.startsWith(WITHDRAWAL_TRACKING_PREFIX)) {
+            String withdrawalNo = route.substring(WITHDRAWAL_TRACKING_PREFIX.length());
+            if (repository.ownsBankWithdrawal(userId, withdrawalNo)) {
+                route = "/pages/me/wallet-withdraw-bank?order=" + withdrawalNo;
+            }
+        }
+        return ApiResult.ok(new NotificationActionResult(notificationId, action, route, recorded));
     }
 
     @Transactional
