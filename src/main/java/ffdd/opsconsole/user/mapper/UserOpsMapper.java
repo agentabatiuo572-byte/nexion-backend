@@ -53,6 +53,21 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
     @Select("SELECT * FROM nx_user WHERE id=#{userId} AND status='ACTIVE' AND is_deleted=0 FOR UPDATE")
     UserEntity findLoginUserForUpdate(@Param("userId") Long userId);
 
+    // Select the original spelling before checking status or credentials. Legacy pairs are distinct accounts.
+    @Select("""
+            SELECT * FROM nx_user
+             WHERE country_code IN (#{countryCode}, SUBSTRING(#{countryCode}, 2))
+               AND sandbox = #{sandbox} AND is_deleted = 0
+               AND phone IN (#{phone}, CASE
+                   WHEN #{countryCode} != '+84' THEN #{phone}
+                   WHEN LEFT(#{phone}, 1) = '0' THEN SUBSTRING(#{phone}, 2)
+                   ELSE CONCAT('0', #{phone}) END)
+             ORDER BY (phone = #{phone}) DESC, (country_code = #{countryCode}) DESC
+             LIMIT 1
+            """)
+    UserEntity findPhoneOwner(@Param("countryCode") String countryCode, @Param("phone") String phone,
+                              @Param("sandbox") int sandbox);
+
     @Select("""
             SELECT *
               FROM nx_user

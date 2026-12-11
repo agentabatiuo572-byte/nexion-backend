@@ -2,7 +2,6 @@ package ffdd.opsconsole.auth.application;
 
 import ffdd.opsconsole.shared.i18n.InterfaceLanguages;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import ffdd.opsconsole.auth.dto.UserLoginRequest;
 import ffdd.opsconsole.auth.captcha.CaptchaOtpGate;
 import ffdd.opsconsole.auth.captcha.CaptchaScene;
@@ -156,11 +155,12 @@ public class AppUserAuthService {
             return ApiResult.fail(429, "USER_LOGIN_RATE_LIMITED");
         }
         String countryCode = normalizeCountryCode(request.countryCode());
-        String phone = request.phone().trim();
+        UserEntity candidate = findUser(countryCode, request.phone().trim());
+        String phone = candidate == null ? request.phone().trim() : candidate.getPhone();
         String loginKey = loginKey(countryCode, phone, authNamespace());
         loginGuardMapper.initialize(loginKey, now);
         UserLoginGuardRecord guard = loginGuardMapper.lock(loginKey);
-        UserEntity user = lockLoginUser(findUser(countryCode, phone));
+        UserEntity user = lockLoginUser(candidate);
         if (user != null) {
             loginGuardMapper.bindUser(loginKey, user.getId());
         }
@@ -216,12 +216,13 @@ public class AppUserAuthService {
         LocalDateTime now = LocalDateTime.now();
         if (!consumeClientRate(clientAddress, now)) return ApiResult.fail(429, "USER_LOGIN_RATE_LIMITED");
         String countryCode = normalizeCountryCode(request.countryCode());
-        String phone = request.phone().trim();
+        UserEntity candidate = findUser(countryCode, request.phone().trim());
+        String phone = candidate == null ? request.phone().trim() : candidate.getPhone();
         String loginKey = loginKey(countryCode, phone, authNamespace());
         String otpSendKey = otpSendKey(countryCode, phone, authNamespace());
         loginGuardMapper.initialize(loginKey, now);
         UserLoginGuardRecord guard = loginGuardMapper.lock(loginKey);
-        UserEntity user = lockLoginUser(findUser(countryCode, phone));
+        UserEntity user = lockLoginUser(candidate);
         if (user != null) loginGuardMapper.bindUser(loginKey, user.getId());
         if (guard != null && guard.getLockedUntil() != null && guard.getLockedUntil().isAfter(now)) {
             return ApiResult.fail(429, "USER_LOGIN_TEMPORARILY_LOCKED",
@@ -289,11 +290,12 @@ public class AppUserAuthService {
         LocalDateTime now = LocalDateTime.now();
         if (!consumeClientRate(clientAddress, now)) return ApiResult.fail(429, "USER_LOGIN_RATE_LIMITED");
         String countryCode = normalizeCountryCode(request.countryCode());
-        String phone = request.phone().trim();
+        UserEntity candidate = findUser(countryCode, request.phone().trim());
+        String phone = candidate == null ? request.phone().trim() : candidate.getPhone();
         String loginKey = loginKey(countryCode, phone, authNamespace());
         loginGuardMapper.initialize(loginKey, now);
         UserLoginGuardRecord guard = loginGuardMapper.lock(loginKey);
-        UserEntity user = lockLoginUser(findUser(countryCode, phone));
+        UserEntity user = lockLoginUser(candidate);
         if (user != null) loginGuardMapper.bindUser(loginKey, user.getId());
         if (guard != null && guard.getLockedUntil() != null && guard.getLockedUntil().isAfter(now)) {
             // 产品决定：锁定期间的失败尝试不累计，也不升级锁类型。
@@ -352,14 +354,15 @@ public class AppUserAuthService {
         LocalDateTime now = LocalDateTime.now();
         if (!consumeClientRate(clientAddress, now)) return ApiResult.fail(429, "USER_LOGIN_RATE_LIMITED");
         String countryCode = normalizeCountryCode(request.countryCode());
-        String phone = request.phone().trim();
+        UserEntity candidate = findUser(countryCode, request.phone().trim());
+        String phone = candidate == null ? request.phone().trim() : candidate.getPhone();
         String loginKey = loginKey(countryCode, phone, authNamespace());
         loginGuardMapper.initialize(loginKey, now);
         UserLoginGuardRecord guard = loginGuardMapper.lock(loginKey);
         if (guard != null && guard.getLockedUntil() != null && guard.getLockedUntil().isAfter(now)) {
             return ApiResult.fail(429, "USER_LOGIN_TEMPORARILY_LOCKED");
         }
-        UserEntity user = lockLoginUser(findUser(countryCode, phone));
+        UserEntity user = lockLoginUser(candidate);
         if (user != null) {
             var completed = singleSessions.recoverCompletedForUser(user.getId(), context);
             if (completed != null) return loginReceipt(user, completed);
@@ -423,14 +426,15 @@ public class AppUserAuthService {
         LocalDateTime now = LocalDateTime.now();
         if (!consumeClientRate(clientAddress, now)) return ApiResult.fail(429, "USER_LOGIN_RATE_LIMITED");
         String countryCode = normalizeCountryCode(request.countryCode());
-        String phone = request.phone().trim();
+        UserEntity candidate = findUser(countryCode, request.phone().trim());
+        String phone = candidate == null ? request.phone().trim() : candidate.getPhone();
         String loginKey = loginKey(countryCode, phone, authNamespace());
         loginGuardMapper.initialize(loginKey, now);
         UserLoginGuardRecord guard = loginGuardMapper.lock(loginKey);
         if (guard != null && guard.getLockedUntil() != null && guard.getLockedUntil().isAfter(now)) {
             return ApiResult.fail(429, "USER_LOGIN_TEMPORARILY_LOCKED");
         }
-        UserEntity user = lockLoginUser(findUser(countryCode, phone));
+        UserEntity user = lockLoginUser(candidate);
         if (user == null || !"ACTIVE".equalsIgnoreCase(user.getStatus())
                 || !safePasswordMatches(request.password(), user.getPasswordHash())) {
             recordFailure(loginKey, user == null ? null : user.getId(), guard, now);
@@ -883,18 +887,16 @@ public class AppUserAuthService {
 
     private UserEntity lockLoginUser(UserEntity user) {
         if (user == null || sessionMapper.lockAccount(user.getId()) == null) return null;
-        return userMapper.findLoginUserForUpdate(user.getId());
+        UserEntity locked = userMapper.findLoginUserForUpdate(user.getId());
+        if (locked == null || !user.getPhone().equals(locked.getPhone())
+                || !user.getCountryCode().equals(locked.getCountryCode())) return null;
+        return locked;
     }
 
     private UserEntity findUser(String countryCode, String phone) {
         UserAuthEnvironment audience = UserAuthEnvironment.resolve(environment).orElse(null);
         if (audience == null) return null;
-        return userMapper.selectOne(new LambdaQueryWrapper<UserEntity>()
-                .in(UserEntity::getCountryCode, countryCode, countryCode.substring(1))
-                .eq(UserEntity::getPhone, phone)
-                .eq(UserEntity::getSandbox, audience == UserAuthEnvironment.SANDBOX ? 1 : 0)
-                .eq(UserEntity::getIsDeleted, 0)
-                .last("LIMIT 1"));
+        return userMapper.findPhoneOwner(countryCode, phone, audience == UserAuthEnvironment.SANDBOX ? 1 : 0);
     }
 
     private boolean strongPassword(String password) {

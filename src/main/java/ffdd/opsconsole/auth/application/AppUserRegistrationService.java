@@ -4,7 +4,6 @@ import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
 import ffdd.opsconsole.platform.application.PlatformExperienceConfigService;
 import ffdd.opsconsole.auth.captcha.CaptchaOtpGate;
 import ffdd.opsconsole.auth.captcha.CaptchaScene;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import ffdd.opsconsole.auth.dto.UserLoginResponse;
 import ffdd.opsconsole.auth.dto.UserOtpLoginVerifyRequest;
 import ffdd.opsconsole.auth.dto.UserRegistrationOtpRequest;
@@ -227,7 +226,7 @@ public class AppUserRegistrationService {
         }
         if(h5) mapper.recordH5Challenge(challengeNo,device,force);
         try {
-            UserEntity owner = findUser(countryCode, phone, audience == UserAuthEnvironment.SANDBOX ? 1 : 0);
+            UserEntity owner = userMapper.findPhoneOwner(countryCode, phone, audience == UserAuthEnvironment.SANDBOX ? 1 : 0);
             String language = owner == null ? request.language()
                     : ffdd.opsconsole.shared.i18n.InterfaceLanguages.baseCode(owner.getLanguage());
             otpDeliveryService.deliver(countryCode, phone, challengeNo, code, policy.ttlMinutes(), language);
@@ -355,16 +354,20 @@ public class AppUserRegistrationService {
                 || !StringUtils.hasText(request.code())
                 || !request.code().trim().matches("\\d{6}")
                 || (StringUtils.hasText(request.language())
-                    && !InterfaceLanguages.CODES.contains(request.language().trim().toLowerCase(Locale.ROOT)))
-                || !validPassword(request.password(), request.phone())) {
+                    && !InterfaceLanguages.CODES.contains(request.language().trim().toLowerCase(Locale.ROOT)))) {
+            return ApiResult.fail(422, "USER_REGISTRATION_REQUEST_INVALID");
+        }
+        String countryCode = normalizeCountryCode(request.countryCode());
+        String phone = request.phone().trim();
+        // Old clients verify their original challenge. New accounts share the same unique phone key.
+        String accountPhone = OtpPhoneCanonicalizer.nationalNumber(countryCode, phone);
+        if (!validPassword(request.password(), accountPhone)) {
             return ApiResult.fail(422, "USER_REGISTRATION_REQUEST_INVALID");
         }
         String requestedLanguage = StringUtils.hasText(request.language())
                 ? request.language().trim().toLowerCase(Locale.ROOT) : "en-US";
         String effectiveLanguage = experienceConfigService.interfaceLanguages()
                 .contains(InterfaceLanguages.baseCode(requestedLanguage)) ? requestedLanguage : "en";
-        String countryCode = normalizeCountryCode(request.countryCode());
-        String phone = request.phone().trim();
         String challengeNo = request.challengeNo().trim();
         String code = request.code().trim();
         UserAuthEnvironment audience = UserAuthEnvironment.resolve(environment).orElse(null);
@@ -380,7 +383,7 @@ public class AppUserRegistrationService {
                     challengeNo, countryCode, phone, audience.name(), policy.maxVerifyAttempts());
             return ApiResult.fail(422, "USER_REGISTRATION_OTP_INVALID");
         }
-        UserEntity existing = findUser(countryCode, phone, sandbox);
+        UserEntity existing = userMapper.findPhoneOwner(countryCode, phone, sandbox);
         if (existing != null) {
             return ApiResult.fail(409, "USER_REGISTRATION_ACCOUNT_EXISTS");
         }
@@ -401,7 +404,7 @@ public class AppUserRegistrationService {
 
         UserEntity user = new UserEntity();
         user.setCountryCode(countryCode);
-        user.setPhone(phone);
+        user.setPhone(accountPhone);
         user.setClientIp(registrationIp.trim());
         user.setPasswordHash(passwordEncoder.encode(request.password()));
         user.setNickname(UserNicknames.next(userMapper::nicknameTaken));
@@ -416,7 +419,7 @@ public class AppUserRegistrationService {
         user.setIsDeleted(0);
         AuthNewAccountCreator.BirthHandle birth;
         try {
-            if (sandbox == 0) yieldRobotPhoneToVerifiedOwner(countryCode, phone);
+            if (sandbox == 0) yieldRobotPhoneToVerifiedOwner(countryCode, accountPhone);
             birth = accountCreator.insertNew(new ffdd.opsconsole.user.facade.UserRegistrationWriteFacade.NewAccountCommand(
                     user.getCountryCode(), user.getPhone(), user.getClientIp(), user.getPasswordHash(),
                     user.getNickname(), user.getReferralCode(), user.getSponsorUserId(), user.getSponsorCode(),
@@ -425,7 +428,7 @@ public class AppUserRegistrationService {
         } catch (DuplicateKeyException exception) {
             throw new BizException(409, "USER_REGISTRATION_IDENTITY_CONFLICT");
         }
-        if (paymentPasswords!=null) paymentPasswords.recordVerifiedPhone(user.getId(),countryCode,phone);
+        if (paymentPasswords!=null) paymentPasswords.recordVerifiedPhone(user.getId(),countryCode,accountPhone);
         var receipt = saveRegistration(user.getId(),sponsor,sandbox,context);
         supportBindingService.register(user.getId(), sponsor == null ? null : sponsor.getId(), advisorCode(invitationCode),user.getLanguage());
         dayOneInstanceFacade.provisionForRegisteredUser(user.getId());
@@ -547,15 +550,6 @@ public class AppUserRegistrationService {
                 throw new IllegalStateException("USER_TEAM_ANCESTOR_PROJECTION_INSERT_FAILED");
             }
         }
-    }
-
-    private UserEntity findUser(String countryCode, String phone, int sandbox) {
-        return userMapper.selectOne(new LambdaQueryWrapper<UserEntity>()
-                .in(UserEntity::getCountryCode, countryCode, countryCode.substring(1))
-                .eq(UserEntity::getPhone, phone)
-                .eq(UserEntity::getSandbox, sandbox)
-                .eq(UserEntity::getIsDeleted, 0)
-                .last("LIMIT 1"));
     }
 
     private int sandboxOf(UserEntity user) {

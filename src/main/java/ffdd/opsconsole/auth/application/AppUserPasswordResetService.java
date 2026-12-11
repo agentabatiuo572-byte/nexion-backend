@@ -3,7 +3,6 @@ package ffdd.opsconsole.auth.application;
 import ffdd.opsconsole.shared.i18n.InterfaceLanguages;
 
 import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import ffdd.opsconsole.auth.dto.UserOtpLoginChallengeResponse;
 import ffdd.opsconsole.auth.captcha.CaptchaOtpGate;
 import ffdd.opsconsole.auth.captcha.CaptchaScene;
@@ -191,12 +190,7 @@ public class AppUserPasswordResetService {
     }
 
     private UserEntity findUser(UserAuthEnvironment audience, String countryCode, String phone) {
-        return userMapper.selectOne(new LambdaQueryWrapper<UserEntity>()
-                .in(UserEntity::getCountryCode, countryCode, countryCode.substring(1))
-                .eq(UserEntity::getPhone, phone)
-                .eq(UserEntity::getSandbox, audience == UserAuthEnvironment.SANDBOX ? 1 : 0)
-                .eq(UserEntity::getIsDeleted, 0)
-                .last("LIMIT 1"));
+        return userMapper.findPhoneOwner(countryCode, phone, audience == UserAuthEnvironment.SANDBOX ? 1 : 0);
     }
 
     private boolean eligible(UserEntity user) {
