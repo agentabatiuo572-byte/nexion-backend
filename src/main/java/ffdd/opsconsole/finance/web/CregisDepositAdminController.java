@@ -151,11 +151,12 @@ public class CregisDepositAdminController {
             @RequestParam(required=false) String commandKey,Authentication auth) {
         long actor=admin(auth);
         admins.requireActive(actor);
-        if(List.of("pool-policy","ownership-challenge","address-resolution-propose","address-resolution-decision")
+        if(List.of("dust-close","pool-policy","ownership-challenge","address-resolution-propose","address-resolution-decision")
                 .contains(operation)) admins.require(true);
         String scope=switch(operation) {
             case "address-provision" -> "CREGIS_ADDRESS_PROVISION:";
             case "pool-policy" -> "CREGIS_POOL_POLICY:";
+            case "dust-close" -> "CREGIS_DUST_CLOSE:";
             case "reconcile" -> "CREGIS_RECONCILE:";
             case "review-propose" -> "CREGIS_REVIEW:PROPOSE:";
             case "review-decision" -> "CREGIS_REVIEW:DECIDE:";
@@ -180,6 +181,7 @@ public class CregisDepositAdminController {
         }
         List<String> fields=switch(operation) {
             case "address-provision" -> List.of("state","count");
+            case "dust-close" -> List.of("observationId","status","lastError");
             case "pool-policy" -> List.of("enabled","target","lowWatermark","batchSize","concurrency","version");
             case "reconcile" -> List.of("runId","status","completeThrough","windowStart","windowEnd","total",
                     "fullRowHash","chainCursorBlock","chainCursorHash","bootstrap");
@@ -193,6 +195,18 @@ public class CregisDepositAdminController {
         for(String field:fields) if(result.containsKey(field)) projection.put(field,result.get(field));
         return ApiResult.ok(values("status",recovered.status().name(),"result",projection));
     }
+
+    @PostMapping("/dust-observations/{observationId}/close")
+    @PreAuthorize("hasAuthority('finance_d1_channel_manage')")
+    public ApiResult<Map<String,Object>> closeDustObservation(@PathVariable long observationId,
+            @RequestBody DustClose request, @RequestHeader(value="Idempotency-Key",required=false) String key) {
+        long actor = admins.require(true);
+        return ApiResult.ok(commands.executeRetained("CREGIS_DUST_CLOSE:" + actor, key,
+                hash(values("observationId", observationId, "body", request)), Map.class,
+                () -> reviews.closeDustObservation(actor, observationId, request.reason())));
+    }
+
+    public record DustClose(String reason) { }
 
     @GetMapping("/review-cases")
     @PreAuthorize("hasAuthority('finance_d1_read')")

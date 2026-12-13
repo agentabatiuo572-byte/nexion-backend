@@ -110,7 +110,7 @@ public class CregisDepositReconciliation {
             if(bep20Bootstrap && !bootstrapHead.hash().equals(chain.blockHash(network,bootstrapHead.number())))
                 throw new IllegalStateException("CREGIS_BEP20_BOOTSTRAP_CHAIN_DRIFT");
             for (CregisGateway.DepositRow row : secondPass.rows) {
-                if (row.status() == 0 || !deposits.materializeProviderRow(row))
+                if (!deposits.materializeProviderRow(row))
                     throw new IllegalStateException("CREGIS_RECONCILE_ROW_UNRESOLVED");
             }
             if(!bep20Bootstrap)deposits.auditCreditedProviderRows(network);
@@ -212,7 +212,7 @@ public class CregisDepositReconciliation {
             for (CregisGateway.DepositRow row : rows) {
                 BigDecimal atomic = row.amount().movePointRight(CregisNetwork.fromAsset(row.chainId(),row.tokenId()).decimals());
                 String line = row.cid() + "|" + row.status() + "|" + row.chainId() + "|"
-                        + row.tokenId() + "|" + row.address() + "|" + atomic.toBigIntegerExact()
+                        + row.tokenId() + "|" + row.address() + "|" + atomic.stripTrailingZeros().toPlainString()
                         + "|" + row.txid() + "|" + row.blockHeight() + "|" + row.blockTime() + "\n";
                 digest.update(line.getBytes(StandardCharsets.UTF_8));
             }
