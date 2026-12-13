@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -710,7 +711,10 @@ public class CregisDepositService {
             if (refill) enqueuePoolAddresses(network,true);
             dispatchQueuedAddresses(network,policy,!refill);
         } catch (RuntimeException failure) {
-            log.warn("Cregis address pool maintenance deferred: {}", safeReason(failure));
+            Throwable cause = NestedExceptionUtils.getMostSpecificCause(failure);
+            String reason = cause instanceof java.sql.SQLException sql ? "SQL_" + sql.getErrorCode() : safeReason(failure);
+            log.warn("Cregis address pool maintenance deferred: network={} reason={} cause={}",
+                    network, reason, cause.getClass().getSimpleName());
         }
     }
 
