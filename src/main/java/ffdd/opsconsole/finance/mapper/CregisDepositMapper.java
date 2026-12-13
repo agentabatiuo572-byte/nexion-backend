@@ -774,7 +774,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     default int pendingAcceptedDeliveryCount(long exceptId) { return pendingAcceptedDeliveryCount(null, exceptId); }
     @Select("""
             SELECT raw_json AS rawJson FROM nx_cregis_deposit_delivery
-             WHERE accepted=1 AND processed_at IS NULL AND reason<>'DUST_PENDING' AND id<>#{exceptId}
+             WHERE accepted=1 AND processed_at IS NULL AND id<>#{exceptId}
                AND (#{projectId} IS NULL OR received_project_id=#{projectId} OR received_project_id IS NULL)
              ORDER BY id
             """)
@@ -873,7 +873,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                 LEFT JOIN nx_cregis_deposit_policy_snapshot s ON s.project_id=#{projectId}
                  AND s.chain_id=CASE d.chain_id WHEN '60' THEN 'ETH' WHEN '195' THEN 'TRON' ELSE 'BSC' END AND s.token_id=CASE d.chain_id WHEN '60' THEN 'USDT-ERC20' WHEN '195' THEN 'USDT-TRC20' ELSE 'USDT-BEP20' END
                  AND s.txid=CASE WHEN d.chain_id='195' THEN LOWER(d.txid) WHEN LOWER(d.txid) LIKE '0x%' THEN LOWER(d.txid) ELSE CONCAT('0x',LOWER(d.txid)) END
-               WHERE d.accepted=1 AND d.processed_at IS NULL AND d.cid IS NOT NULL
+               WHERE d.accepted=1 AND d.processed_at IS NULL AND d.cid IS NOT NULL AND d.reason<>'DUST_PENDING'
                  AND NOT EXISTS (SELECT 1 FROM nx_cregis_deposit_event e
                                   WHERE e.project_id=#{projectId} AND e.chain_id=d.chain_id AND e.cid=d.cid)
                GROUP BY d.cid,d.txid,d.address,d.chain_id,d.gross_amount,s.required_confirmations
@@ -922,6 +922,18 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     default List<Map<String, Object>> adminDeposits(long projectId, long beforeId, int limit) {
         return adminDeposits(projectId, beforeId, limit, null, null, null, BusinessDateWindow.parse(null, null), null, null);
     }
+
+    // Called under the same gate lock as receipt insertion and event creation.
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_cregis_deposit_event
+                           WHERE project_id=#{projectId} AND chain_id=#{chainId}
+                             AND (cid=#{cid} OR txid=#{txid}))
+                OR EXISTS(SELECT 1 FROM nx_cregis_deposit_delivery
+                           WHERE accepted=1 AND (received_project_id=#{projectId} OR received_project_id IS NULL)
+                             AND chain_id=#{chainId} AND (cid=#{cid} OR txid=#{txid}))
+            """)
+    boolean hasDepositEvidence(@Param("projectId") long projectId, @Param("chainId") String chainId,
+                               @Param("cid") long cid, @Param("txid") String txid);
 
     @Insert("""
             INSERT INTO nx_cregis_deposit_delivery
@@ -1058,6 +1070,13 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     List<Map<String, Object>> transferObservations(@Param("network") CregisNetwork network,
             @Param("projectId") long projectId, @Param("txid") String txid, @Param("address") String address,
             @Param("height") long height, @Param("amount") BigDecimal amount);
+
+    @Update("""
+            UPDATE nx_cregis_chain_observation
+               SET status='CHAIN_MISMATCH_HOLD',last_error='TRADE_AMBIGUOUS',checked_at=NOW()
+             WHERE id=#{id} AND status IN ('PROVIDER_MISSING','DUST_HOLD')
+            """)
+    int holdAmbiguousObservation(@Param("id") long id);
 
     // A below-minimum callback can already own the review. Never offer two dispositions for one log.
     @Update("""

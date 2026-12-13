@@ -2,14 +2,14 @@ package ffdd.opsconsole.finance.cregis;
 
 import java.math.BigDecimal;
 
-final class CregisAmount {
+public final class CregisAmount {
     private static final int MAX_TEXT_LENGTH = 80;
     private static final int MAX_INTEGER_DIGITS = 18;
     private static final int MAX_FRACTION_DIGITS = 18;
 
     private CregisAmount() { }
 
-    static int reconciliationScale(CregisNetwork network) {
+    public static int reconciliationScale(CregisNetwork network) {
         return network.sharesEvmAddress() ? 8 : 6;
     }
 

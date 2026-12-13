@@ -1083,16 +1083,11 @@ public class CregisDepositService {
             boolean dust = false;
             if (accepted) {
                 var policy = policies.discover(acceptedNetwork, config.getProjectId(), normalizedTxid);
-                if (dustReason(acceptedNetwork, acceptedAmount, policy) != null) {
+                if ("1".equals(String.valueOf(parsed.get("status")))
+                        && dustReason(acceptedNetwork, acceptedAmount, policy) != null) {
                     var owners = db.addressOwner(config.getProjectId(), acceptedNetwork.chainId(), address);
-                    if (owners.size() == 1 && !beforeAllocation(owners.get(0), height)) {
-                        // Repeated dust receipts stay non-blocking. A CID already used for a
-                        // different transfer must still go through the normal conflict checks.
-                        dust = db.lockEvent(acceptedNetwork, config.getProjectId(), cid).stream().allMatch(event ->
-                                "DUST_HOLD".equals(event.get("status")) && normalizedTxid.equals(event.get("txid"))
-                                && address.equals(event.get("address")) && height.equals(event.get("blockNumber"))
-                                && acceptedAmount.compareTo((BigDecimal) event.get("grossAmount")) == 0);
-                    }
+                    dust = owners.size() == 1 && !beforeAllocation(owners.get(0), height)
+                            && !db.hasDepositEvidence(config.getProjectId(), acceptedNetwork.chainId(), cid, normalizedTxid);
                 }
             }
             // Only widen callback acceptance for an assigned dust transfer. Preserve the original
@@ -1128,10 +1123,11 @@ public class CregisDepositService {
                 || !network.validAddress(String.valueOf(c.get("address")))
                 || !network.validTxid(String.valueOf(c.get("txid")))
                 || !(c.get("amount") instanceof String amount)
-                || CregisAmount.parsePositive(amount) == null
                 || !String.valueOf(c.get("block_height")).matches("[0-9]{1,16}")
                 || !("1".equals(String.valueOf(c.get("status"))) || "2".equals(String.valueOf(c.get("status"))))
                 || !String.valueOf(c.get("nonce")).matches("[A-Za-z0-9]{6}")) return false;
+        BigDecimal parsed = CregisAmount.parsePositive(amount);
+        if (parsed == null || (requireFresh && parsed.scale() > network.decimals())) return false;
         try { return signer.verify(config.getApiKey(), c, String.valueOf(c.get("sign"))); }
         catch (IllegalArgumentException invalid) { return false; }
     }
@@ -1463,21 +1459,17 @@ public class CregisDepositService {
         String address = network.normalizeAddress(String.valueOf(c.get("address")));
         String txid = network.normalizeTxid(String.valueOf(c.get("txid")));
         long blockHeight = Long.parseLong(String.valueOf(c.get("block_height")));
-        if ("DUST_PENDING".equals(delivery.get("reason"))) {
+        if ("DUST_PENDING".equals(delivery.get("reason")) && "1".equals(String.valueOf(c.get("status")))) {
             // Keep the existing 6-place, below-minimum event review. Other dust has no wallet event.
             var rows = db.transferObservations(network, config.getProjectId(), txid, address, blockHeight, amount);
             if (!rows.isEmpty() && rows.stream().allMatch(row -> "DUST_CLOSED".equals(row.get("status")))) {
                 db.finishDelivery(deliveryId, "DUST_CLOSED");
                 return;
             }
-            if (amount.scale() > 6 || !CregisAmount.validReconciliationAmount(network, amount)
-                    || !"1".equals(String.valueOf(c.get("status")))) {
+            if (amount.scale() > 6 || !CregisAmount.validReconciliationAmount(network, amount)) {
                 String reason = dustReason(network, amount, policies.snapshot(network, config.getProjectId(), txid));
                 if (resolveDust(rows, reason)) {
                     db.finishDelivery(deliveryId, "DUST_HOLD");
-                } else if (amount.scale() > network.decimals()) {
-                    // No on-chain log can encode a fraction smaller than a token unit.
-                    db.finishDelivery(deliveryId, "CHAIN_AMOUNT_PRECISION_MISMATCH");
                 } else {
                     db.waitForDeliveryConfirmations(deliveryId);
                 }
@@ -1658,8 +1650,18 @@ public class CregisDepositService {
         policies.discover(network,config.getProjectId(),row.txid());
     }
 
-    // The finalized scanner supplies the log index and full raw amount. No credit proof, CID or
-    // provider uniqueness is needed for a no-money hold. Never synthesize a log from a callback.
+    void holdAmbiguousTransfer(CregisNetwork network, CregisGateway.DepositRow row) {
+        transactions.executeWithoutResult(ignored -> {
+            lockDepositGate();
+            for (var observation : db.transferObservations(network, config.getProjectId(), row.txid(),
+                    row.address(), row.blockHeight(), row.amount()))
+                db.holdAmbiguousObservation(number(observation, "id"));
+            db.blockProvisionGateAny();
+        });
+    }
+
+    // The window checks successful CIDs before materialization. Only a finalized scan
+    // supplies the log index and full raw amount, never the callback itself.
     private boolean resolveDust(List<Map<String, Object>> rows, String reason) {
         if (rows.isEmpty() || reason == null) return false;
         for (var row : rows) {
@@ -2023,6 +2025,7 @@ public class CregisDepositService {
                 || db.disputedDeliveryCount(config.getProjectId(), cid) != 0
                 || db.disputedDeliveryCountForProject(config.getProjectId()) != 0
                 || db.pendingAcceptedDeliveryCount(config.getProjectId(), 0) != 0
+                || hasBlockingPendingDelivery(network, 0, cid, proof.txid(), proof.address(), proof.amount(), proof.blockNumber())
                 || db.openNonExposureCriticalAlertCount(config.getProjectId()) != 0
                 || db.criticalHeldDepositCount(config.getProjectId()) != 0
                 || !db.providerMissing(config.getProjectId()).isEmpty()

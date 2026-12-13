@@ -1185,7 +1185,24 @@ public class PurchasePaymentService {
         var matching=chain.scan(network,incoming.blockHeight(),incoming.blockHeight(),List.of(incoming.address())).stream()
                 .filter(log->log.txid().equalsIgnoreCase(incoming.txid())&&log.amount().compareTo(incoming.amount())==0).toList();
         if(matching.size()!=1)return false;
-        var log=matching.get(0);var proof=chain.verifyExact(network,log.txid(),log.logIndex(),incoming.address(),incoming.amount(),incoming.blockHeight());
+        var log=matching.get(0);
+        if (network == CregisNetwork.BEP20 && log.amount().scale() > CregisAmount.reconciliationScale(network)) {
+            // A finalized dust log is evidence for operations only. Do not record a purchase arrival.
+            if (log.blockNumber() > chain.finalizedHeight(network, Math.max(15, cr.confirmations(network)))) return false;
+            String no = text(intent.get("intent_no"));
+            String cid = Long.toString(incoming.cid());
+            if (db.one("SELECT id FROM nx_audit_log WHERE action='PURCHASE_PAYMENT_DUST_HOLD' "
+                    + "AND resource_type='PURCHASE_PAYMENT_INTENT' AND resource_id=? AND biz_no=? LIMIT 1", no, cid) == null) {
+                audit.recordRequiredForTrustedActor(AuditLogWriteRequest.builder().action("PURCHASE_PAYMENT_DUST_HOLD")
+                        .resourceType("PURCHASE_PAYMENT_INTENT").resourceId(no).bizNo(cid).userId(number(intent.get("user_id")))
+                        .actorType("SYSTEM").actorUsername("system:purchase-payment").result("MANUAL_REVIEW").riskLevel("HIGH")
+                        .detail(values("network", network.network(), "txid", log.txid(), "logIndex", log.logIndex(),
+                                "address", log.address(), "blockNumber", log.blockNumber(), "rawAmount", log.amount().toPlainString(),
+                                "cid", cid, "reason", "AMOUNT_PRECISION_EXCEEDED")).build());
+            }
+            return true;
+        }
+        var proof=chain.verifyExact(network,log.txid(),log.logIndex(),incoming.address(),incoming.amount(),incoming.blockHeight());
         if(proof==null)return false;
         var fresh=crGateway.provider().depositsByTxid(network,incoming.txid()).stream().filter(row->row.cid()==incoming.cid()&&row.status()==1
                 &&network.addressEquals(row.address(),incoming.address())&&row.amount().compareTo(incoming.amount())==0
