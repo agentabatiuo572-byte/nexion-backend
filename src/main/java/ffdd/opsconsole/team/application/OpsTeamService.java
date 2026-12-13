@@ -2153,6 +2153,10 @@ public class OpsTeamService implements AuditReplayable {
             }
         }
         if(direct!=null)direct.lockEventSource(directEventId,"UNLOCKED".equals(toCanonical));
+        if (direct != null && ("COOLING".equals(toCanonical) || "UNLOCKED".equals(toCanonical))
+                && direct.legacySponsorBlocked(directEventId)) {
+            return ApiResult.fail(409, "DIRECT_REFERRAL_SPONSOR_FROZEN");
+        }
         String unfreezeBlocked = commissionUnfreezeBlockedReason(fromCanonical, toCanonical, oldEvent.get("unlockAt"));
         if (unfreezeBlocked != null) {
             return ApiResult.fail(409, unfreezeBlocked);
