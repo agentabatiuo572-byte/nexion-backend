@@ -45,6 +45,7 @@ public final class BscDepositProof {
     private static final String TRANSFER_TOPIC =
             "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
     private static final int HISTORY_REQUESTS_PER_ATTEMPT = 32;
+    private static final long ERC20_HISTORY_MIN_REMAINING = Duration.ofMillis(550).toNanos();
     private static final int MAX_RPC_RESPONSE_BYTES = 1_048_576;
     private final Map<HistoryKey, HistoryProgress> historyProgress = java.util.Collections.synchronizedMap(
             new LinkedHashMap<>(64, 0.75f, true) {
@@ -241,21 +242,25 @@ public final class BscDepositProof {
     }
 
     /** Legacy addresses without a watch row resume their timestamp search and contiguous log scan. */
-    boolean noUsdtHistorySince(CregisNetwork network,String address,long createdSecond,Long creationBlock,Head head) {
+    boolean noUsdtHistorySince(CregisNetwork network,String address,long createdSecond,Long creationBlock,Head head,
+                               boolean background) {
         if (creationBlock == null ? createdSecond <= 0 : creationBlock < 0)
             throw new IllegalStateException("CREGIS_ADDRESS_HISTORY_PENDING");
         if (creationBlock != null && creationBlock > head.number())
             throw new IllegalStateException("CREGIS_ALLOCATION_HEAD_CHANGED");
-        long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
+        boolean ethereum = network == CregisNetwork.ERC20;
+        long deadline = System.nanoTime() + Duration.ofSeconds(ethereum && background ? 10 : 3).toNanos();
         var key = new HistoryKey(network,address,createdSecond,creationBlock);
         var progress = historyProgress.get(key);
-        boolean useArchive = network == CregisNetwork.ERC20 && !properties.getEthereumHistoryRpcUrl().isBlank();
+        boolean useArchive = ethereum && !properties.getEthereumHistoryRpcUrl().isBlank();
         if (useArchive) {
             JsonNode chainId = callHistory(network,"eth_chainId","[]",deadline);
             if (hexLong(chainId.asText()) != hexLong(network.rpcChainId())) throw invalid();
             verifyHistoryAnchor(network,head,deadline);
         }
-        long scanDeadline = useArchive ? deadline - Duration.ofMillis(300).toNanos() : deadline;
+        // Leave the archive time to recheck its anchor before publishing any progress.
+        long scanDeadline = useArchive ? deadline - Duration.ofMillis(650).toNanos() : deadline;
+        long latestStart = ethereum ? scanDeadline - ERC20_HISTORY_MIN_REMAINING : scanDeadline;
         if (progress != null && !progress.anchor().equals(head)) {
             var anchor = progress.anchor();
             if (anchor.number() > head.number()) throw new IllegalStateException("CREGIS_ALLOCATION_HEAD_CHANGED");
@@ -274,40 +279,50 @@ public final class BscDepositProof {
             lookback = progress.lookback();
         }
         List<String> recipients = List.of(address);
-        for (int requests=0; requests<HISTORY_REQUESTS_PER_ATTEMPT && System.nanoTime()<scanDeadline; requests++) {
-            if (lookback > 0) {
-                // Bracket creation from recent blocks before asking the node for older data.
-                long probe = Math.max(0,searchEnd-lookback);
-                long timestamp = hexLong(historyBlock(network,probe,scanDeadline).path("timestamp").asText());
-                if (timestamp < createdSecond || probe == 0) {
-                    next = timestamp < createdSecond ? probe+1 : 0;
-                    lookback = 0;
-                } else {
-                    searchEnd = probe;
-                    lookback = Math.min(head.number(),lookback*2);
-                }
-            } else if (next < searchEnd) {
-                long middle = next + (searchEnd-next)/2;
-                JsonNode block = historyBlock(network,middle,scanDeadline);
-                if (hexLong(block.path("timestamp").asText()) < createdSecond) next = middle+1;
-                else searchEnd = middle;
-            } else if (next <= head.number()) {
-                long end = Math.min(next + span - 1,head.number());
-                try {
-                    if (!scanEvm(network,next,end,recipients,scanDeadline,true).isEmpty()) {
-                        if (useArchive) verifyHistoryAnchor(network,head,deadline);
-                        historyProgress.remove(key);
-                        return false;
+        try {
+            for (int requests=0; requests<HISTORY_REQUESTS_PER_ATTEMPT && System.nanoTime()<latestStart; requests++) {
+                if (lookback > 0) {
+                    // Bracket creation from recent blocks before asking the node for older data.
+                    long probe = Math.max(0,searchEnd-lookback);
+                    long timestamp = hexLong(historyBlock(network,probe,scanDeadline).path("timestamp").asText());
+                    if (timestamp < createdSecond || probe == 0) {
+                        next = timestamp < createdSecond ? probe+1 : 0;
+                        lookback = 0;
+                    } else {
+                        searchEnd = probe;
+                        lookback = Math.min(head.number(),lookback*2);
                     }
-                    next = end+1;
-                } catch (LogRangeRejected failure) {
-                    if (end == next) throw new IllegalStateException("CREGIS_ADDRESS_HISTORY_PENDING");
-                    span = (int) Math.max(1,(end-next+1)/2);
+                } else if (next < searchEnd) {
+                    long middle = next + (searchEnd-next)/2;
+                    JsonNode block = historyBlock(network,middle,scanDeadline);
+                    if (hexLong(block.path("timestamp").asText()) < createdSecond) next = middle+1;
+                    else searchEnd = middle;
+                } else if (next <= head.number()) {
+                    long end = Math.min(next + span - 1,head.number());
+                    try {
+                        if (!scanEvm(network,next,end,recipients,scanDeadline,true).isEmpty()) {
+                            if (useArchive) verifyHistoryAnchor(network,head,deadline);
+                            historyProgress.remove(key);
+                            return false;
+                        }
+                        next = end+1;
+                    } catch (LogRangeRejected failure) {
+                        if (end == next) throw new IllegalStateException("CREGIS_ADDRESS_HISTORY_PENDING");
+                        span = (int) Math.max(1,(end-next+1)/2);
+                    }
+                } else {
+                    break;
                 }
-            } else {
-                break;
+                if (!useArchive) historyProgress.put(key,new HistoryProgress(head,next,searchEnd,lookback,span));
             }
-            if (!useArchive) historyProgress.put(key,new HistoryProgress(head,next,searchEnd,lookback,span));
+        } catch (IllegalStateException failure) {
+            // The failing range has not advanced next. Only retain earlier ranges after a canonical recheck.
+            if (useArchive && "CREGIS_BSC_PROOF_UNAVAILABLE".equals(failure.getMessage())
+                    && deadline - System.nanoTime() >= ERC20_HISTORY_MIN_REMAINING) {
+                verifyHistoryAnchor(network,head,deadline);
+                historyProgress.put(key,new HistoryProgress(head,next,searchEnd,lookback,span));
+            }
+            throw failure;
         }
         if (useArchive) {
             verifyHistoryAnchor(network,head,deadline);
@@ -541,6 +556,9 @@ public final class BscDepositProof {
     }
 
     private JsonNode callHistory(CregisNetwork network,String method,String params,long deadline) {
+        // Anchor checks and a block lookup after eth_getLogs can also occur outside the loop's time check.
+        if (network == CregisNetwork.ERC20 && deadline - System.nanoTime() < ERC20_HISTORY_MIN_REMAINING)
+            throw new IllegalStateException("CREGIS_ADDRESS_HISTORY_PENDING");
         String configured = properties.historyRpcUrl(network);
         String node = Objects.equals(configured,properties.rpcUrl(network)) ? "primary" : "history";
         return call(network,configured,node,method,params,deadline);
