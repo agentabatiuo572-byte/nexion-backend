@@ -601,8 +601,16 @@ public class DirectReferralService {
     }
 
 
+    public record ReversedAsset(Long eventId, String currency, BigDecimal amount) {}
+    public record GroupReversal(Map<String,Object> detail, List<ReversedAsset> directAssets) {}
+
     @Transactional(rollbackFor=Exception.class)
     public Map<String,Object> reverseEvent(Long eventId){
+        return reverseEventWithAssets(eventId).detail();
+    }
+
+    @Transactional(rollbackFor=Exception.class)
+    public GroupReversal reverseEventWithAssets(Long eventId){
         String no=mapper.groupForEvent(eventId);if(no==null)throw new BizException(404,"DIRECT_REFERRAL_GROUP_NOT_FOUND");
         lockPurchaseSource(no);
         var row=lock(no);
@@ -617,7 +625,19 @@ public class DirectReferralService {
         Long userId=number(row,"beneficiary_user_id");
         result.put("userId",userId);
         result.put("ledgerBizNos",mapper.recoveryLedgerRefs(no,userId));
-        return result;
+        List<ReversedAsset> assets = new ArrayList<>(2);
+        if (KINDS.contains(text(row, "source_type"))) {
+            // Report newly cancelled entitlement, independent of how much the wallet could repay.
+            for (String key : List.of("usdt", "nex")) {
+                BigDecimal amount = money(result, "cancelled" + key.toUpperCase(Locale.ROOT))
+                        .subtract(money(row, "cancelled_" + key));
+                if (amount.signum() > 0) {
+                    assets.add(new ReversedAsset(number(row, key + "_event_id"),
+                            "usdt".equals(key) ? "USDT" : "UVT", amount));
+                }
+            }
+        }
+        return new GroupReversal(result, assets);
     }
 
     @Transactional(rollbackFor=Exception.class)
