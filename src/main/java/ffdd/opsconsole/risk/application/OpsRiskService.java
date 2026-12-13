@@ -1121,6 +1121,10 @@ public class OpsRiskService implements ffdd.opsconsole.platform.domain.AuditRepl
             fact.put("amounts", List.of(k2Amount("USDT", k2Decimal(raw.get("usdtRaw")))));
             fact.put("amountBasis", "nx_risk_k2_leaderboard_snapshot.cumulative_usdt; current business week; latest bucket");
             fact.put("cellMeaning", "CURRENT_WEEK_CUMULATIVE_USDT");
+            Integer weekDirectInviteCount = k2Integer(raw.get("weekDirectInviteCount"));
+            if (weekDirectInviteCount != null && weekDirectInviteCount >= 0) {
+                fact.put("weekDirectInviteCount", weekDirectInviteCount);
+            }
             facts.put(rowId, fact);
         }
         return facts;

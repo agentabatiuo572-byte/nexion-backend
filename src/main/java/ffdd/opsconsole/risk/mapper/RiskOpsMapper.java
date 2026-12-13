@@ -1683,9 +1683,10 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
             """)
     List<Map<String, Object>> retiredGiftDenialFacts();
 
-    /** Raw current-week USDT behind a K2 board row, read from the same snapshot projection. */
+    /** Current-week USDT and direct invites from the same latest K2 board snapshot. */
     @Select("""
-            SELECT r.row_id AS rowId, MAX(s.cumulative_usdt) AS usdtRaw
+            SELECT r.row_id AS rowId, MAX(s.cumulative_usdt) AS usdtRaw,
+                   MAX(s.direct_count) AS weekDirectInviteCount
               FROM nx_admin_risk_arbitrage_row r
               JOIN nx_user u
                 ON u.is_deleted = 0
