@@ -365,7 +365,7 @@ public class AppTradeinService {
 
         retireTradeinSource(userId, evaluation.source(), simulatedRuntime);
 
-        BigDecimal balanceAfter = quote.walletBalanceUsdt().subtract(VerifiedPurchasePayment.active() ? BigDecimal.ZERO : quote.payableUsdt()).setScale(6, RoundingMode.HALF_UP);
+        BigDecimal balanceAfter = walletBalanceAfterPayment(quote.walletBalanceUsdt(), quote.payableUsdt());
 
         if (!VerifiedPurchasePayment.active() && quote.payableUsdt().signum() > 0) {
             paymentAttribution.beforeCash(prepared);
@@ -542,8 +542,7 @@ public class AppTradeinService {
 
         if (simulatedRuntime != null) computeV2Lifecycle.cancelSimulatedForReplacement(simulatedRuntime);
 
-        BigDecimal balanceAfter = quote.walletBalanceUsdt().subtract(VerifiedPurchasePayment.active() ? BigDecimal.ZERO : quote.payableUsdt())
-                .setScale(6, RoundingMode.HALF_UP);
+        BigDecimal balanceAfter = walletBalanceAfterPayment(quote.walletBalanceUsdt(), quote.payableUsdt());
         if (!VerifiedPurchasePayment.active() && quote.payableUsdt().signum() > 0) paymentAttribution.beforeCash(prepared);
         if (!VerifiedPurchasePayment.active() && quote.payableUsdt().signum() > 0 && mapper.debitWalletUsdt(userId, quote.payableUsdt()) != 1) {
             throw new BizException(409, "TRADEIN_WALLET_CONFLICT");
@@ -651,8 +650,7 @@ public class AppTradeinService {
         var hardwareQuota = reservation == null ? HardwareQuotaPurchaseGuard.reserve(mapper, userId, target.productNo(),
                 java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)) : null;
 
-        BigDecimal balanceAfter = quote.walletBalanceUsdt().subtract(VerifiedPurchasePayment.active() ? BigDecimal.ZERO : quote.payableUsdt())
-                .setScale(6, RoundingMode.HALF_UP);
+        BigDecimal balanceAfter = walletBalanceAfterPayment(quote.walletBalanceUsdt(), quote.payableUsdt());
         if (!VerifiedPurchasePayment.active() && quote.payableUsdt().signum() > 0) paymentAttribution.beforeCash(prepared);
         if (!VerifiedPurchasePayment.active() && quote.payableUsdt().signum() > 0 && mapper.debitWalletUsdt(userId, quote.payableUsdt()) != 1) {
             throw new BizException(409, "TRADEIN_WALLET_CONFLICT");
@@ -725,7 +723,7 @@ public class AppTradeinService {
         requireTradeinReleased(target, policy());
         requirePurchaseEligibility(userId, target, locked, reservation);
         BigDecimal targetPrice = money(target.priceUsdt());
-        BigDecimal wallet = money(nz(locked ? mapper.lockWalletBalanceUsdt(userId) : mapper.walletBalanceUsdt(userId)));
+        BigDecimal wallet = nz(locked ? mapper.lockWalletBalanceUsdt(userId) : mapper.walletBalanceUsdt(userId));
         AppTradeinMapper.SourceDevice source = null;
         int trial = locked ? mapper.lockReservedTrialSlotCount(userId) : mapper.reservedTrialSlotCount(userId);
         int reserved = Math.max(0, locked ? mapper.lockReservedDeviceOrderCount(userId) : mapper.reservedDeviceOrderCount(userId));
@@ -785,8 +783,8 @@ public class AppTradeinService {
         BigDecimal output = money(nz(mapper.cumulativeDeviceOutputUsdt(source.id())));
         TradeinCredit credit = tradeinCredit(policy, creditBase, targetPrice, output);
         BigDecimal payable = targetPrice.subtract(credit.discount()).setScale(6, RoundingMode.HALF_UP);
-        BigDecimal wallet = money(nz(locked ? mapper.lockWalletBalanceUsdt(userId) : mapper.walletBalanceUsdt(userId)));
-        BigDecimal shortfall = payable.subtract(wallet).max(BigDecimal.ZERO).setScale(6, RoundingMode.HALF_UP);
+        BigDecimal wallet = nz(locked ? mapper.lockWalletBalanceUsdt(userId) : mapper.walletBalanceUsdt(userId));
+        BigDecimal shortfall = payable.subtract(wallet).max(BigDecimal.ZERO);
         AppTradeinQuoteResponse response = new AppTradeinQuoteResponse(
                 source.id(), source.productName(), target.id(), target.productNo(), target.name(), sourcePaid,
                 sourceCurrentPrice, output,
@@ -1123,6 +1121,11 @@ public class AppTradeinService {
         String normalized = StringUtils.hasText(value) ? value.trim().toUpperCase(Locale.ROOT) : "P1";
         if (normalized.matches("[1-6]")) normalized = "P" + normalized;
         return normalized.matches("P[1-6]") ? normalized : "P1";
+    }
+
+    private BigDecimal walletBalanceAfterPayment(BigDecimal wallet, BigDecimal payable) {
+        // External receipts retain their six-decimal format. Wallet ledgers must match the exact debit.
+        return VerifiedPurchasePayment.active() ? money(wallet) : wallet.subtract(payable);
     }
 
     private BigDecimal money(BigDecimal value) {
