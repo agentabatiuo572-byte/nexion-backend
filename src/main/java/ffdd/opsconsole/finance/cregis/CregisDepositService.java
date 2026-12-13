@@ -1080,22 +1080,26 @@ public class CregisDepositService {
             Long height = accepted ? Long.parseLong(String.valueOf(parsed.get("block_height"))) : null;
             Long cid = accepted ? ((Number) parsed.get("cid")).longValue() : null;
             boolean oversized = accepted && !CregisAmount.validReconciliationAmount(acceptedNetwork, acceptedAmount);
-            boolean dust = false;
+            String dustStatus = null;
             if (accepted) {
                 var policy = policies.discover(acceptedNetwork, config.getProjectId(), normalizedTxid);
                 if ("1".equals(String.valueOf(parsed.get("status")))
                         && dustReason(acceptedNetwork, acceptedAmount, policy) != null) {
                     var owners = db.addressOwner(config.getProjectId(), acceptedNetwork.chainId(), address);
-                    dust = owners.size() == 1 && !beforeAllocation(owners.get(0), height)
-                            && !db.hasDepositEvidence(config.getProjectId(), acceptedNetwork.chainId(), cid, normalizedTxid);
+                    if (owners.size() == 1 && !beforeAllocation(owners.get(0), height)) {
+                        dustStatus = db.hasDepositEvidence(config.getProjectId(), acceptedNetwork.chainId(), cid, normalizedTxid)
+                                ? db.dustReplayStatus(config.getProjectId(), acceptedNetwork.chainId(), cid,
+                                        normalizedTxid, address, height, acceptedAmount)
+                                : "DUST_PENDING";
+                    }
                 }
             }
             // Only widen callback acceptance for an assigned dust transfer. Preserve the original
             // signed amount in JSON instead of rounding it into the inbox DECIMAL.
-            boolean keep = accepted && (!oversized || dust);
+            boolean keep = accepted && (!oversized || dustStatus != null);
             db.insertDelivery(sha256(payload), payload, keep ? cid : null,
                     keep ? normalizedTxid : null, keep ? address : null, oversized ? null : acceptedAmount,
-                    keep ? 1 : 0, dust ? "DUST_PENDING" : (oversized ? "INVALID_FIELDS" : reason),
+                    keep ? 1 : 0, dustStatus != null ? dustStatus : (oversized ? "INVALID_FIELDS" : reason),
                     peer, verifiedSignature ? 1 : 0, timestampValid ? 1 : 0, ipValid ? 1 : 0,
                     keep ? config.getProjectId() : null, keep ? height : null);
             return keep;
@@ -1660,6 +1664,13 @@ public class CregisDepositService {
         });
     }
 
+    private void requireEventCid(CregisNetwork network, CregisGateway.DepositRow row, Map<String, Object> observation) {
+        if (observation.get("eventCid") instanceof Number cid && cid.longValue() != row.cid()) {
+            holdAmbiguousTransfer(network, row);
+            throw new IllegalStateException("TRADE_AMBIGUOUS");
+        }
+    }
+
     // The window checks successful CIDs before materialization. Only a finalized scan
     // supplies the log index and full raw amount, never the callback itself.
     private boolean resolveDust(List<Map<String, Object>> rows, String reason) {
@@ -1687,6 +1698,7 @@ public class CregisDepositService {
         if (dust != null) {
             var observations = db.transferObservations(network, config.getProjectId(), row.txid(),
                     row.address(), row.blockHeight(), row.amount());
+            for (var observation : observations) requireEventCid(network, row, observation);
             if (owners.size() == 1 && !beforeAllocation(owners.get(0), row.blockHeight()))
                 return resolveDust(observations, dust);
             if (!observations.isEmpty() && observations.stream().allMatch(o ->
@@ -1721,6 +1733,7 @@ public class CregisDepositService {
         if (observed == null || !network.addressEquals(row.address(),(String) observed.get("address"))
                 || row.amount().compareTo(new BigDecimal((String) observed.get("rawAmount"))) != 0
                 || row.blockHeight() != ((Number) observed.get("blockNumber")).longValue()) return false;
+        requireEventCid(network, row, observed);
         String observationStatus = (String) observed.get("status");
         if (row.amount().stripTrailingZeros().scale() > 6
                 && !"MATCHED".equals(observationStatus) && !"CREDITED".equals(observationStatus))
@@ -1770,6 +1783,19 @@ public class CregisDepositService {
                     db.blockProvisionGateAny();
                     if (deliveryId > 0) db.finishDelivery(deliveryId, "CHAIN_MISMATCH_HOLD");
                     return false;
+                }
+                // A retry can already be queued when the scanner or the first callback finishes.
+                if (deliveryId > 0 && ("DUST_HOLD".equals(observation.get("status"))
+                        || "DUST_CLOSED".equals(observation.get("status")))) {
+                    String replay = db.dustReplayStatus(projectId, network.chainId(), cid, txid, address,
+                            proof.blockNumber(), amount);
+                    if (replay == null) {
+                        db.blockProvisionGateAny();
+                        db.finishDelivery(deliveryId, "PROVIDER_MISMATCH_HOLD");
+                        return false;
+                    }
+                    db.finishDelivery(deliveryId, replay);
+                    return true;
                 }
                 if ("REFUNDED".equals(observation.get("status"))) status = "REFUNDED";
                 else if (!status.equals(observation.get("status")) && db.holdMatchedPrecision(observationId) != 1) return false;

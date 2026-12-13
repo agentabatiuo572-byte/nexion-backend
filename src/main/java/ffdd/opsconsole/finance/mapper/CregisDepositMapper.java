@@ -935,12 +935,35 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     boolean hasDepositEvidence(@Param("projectId") long projectId, @Param("chainId") String chainId,
                                @Param("cid") long cid, @Param("txid") String txid);
 
+    // CID lives on the signed receipt, not the observation. Compare the original amount,
+    // since the inbox DECIMAL may have lost digits or be NULL for an oversized transfer.
+    @Select("""
+            SELECT CASE WHEN COUNT(*)=1 THEN MAX(o.status) END
+              FROM nx_cregis_chain_observation o
+             WHERE o.project_id=#{projectId} AND o.chain_id=#{chainId} AND o.txid=#{txid}
+               AND o.address=#{address} AND o.block_number=#{height}
+               AND CAST(o.raw_amount AS DECIMAL(65,18))=#{amount}
+               AND o.status IN ('DUST_HOLD','DUST_CLOSED')
+               AND EXISTS (
+                   SELECT 1 FROM nx_cregis_deposit_delivery d
+                    WHERE d.received_project_id=o.project_id AND d.chain_id=o.chain_id AND d.cid=#{cid}
+                      AND d.txid=o.txid AND d.address=o.address AND d.received_block_number=o.block_number
+                      AND d.accepted=1 AND d.reason IN ('DUST_PENDING','DUST_HOLD','DUST_CLOSED')
+                      AND d.payload_sha256=SHA2(d.raw_json,256)
+                      AND JSON_VALUE(d.raw_json,'$.status')='1'
+                      AND JSON_VALUE(d.raw_json,'$.amount' RETURNING DECIMAL(65,18) NULL ON EMPTY NULL ON ERROR)=#{amount})
+            """)
+    String dustReplayStatus(@Param("projectId") long projectId, @Param("chainId") String chainId,
+                            @Param("cid") long cid, @Param("txid") String txid, @Param("address") String address,
+                            @Param("height") long height, @Param("amount") BigDecimal amount);
+
     @Insert("""
             INSERT INTO nx_cregis_deposit_delivery
             (chain_id,payload_sha256,raw_json,cid,txid,address,gross_amount,accepted,reason,
-             source_ip,signature_valid,timestamp_valid,ip_valid,received_project_id,received_block_number)
+             source_ip,signature_valid,timestamp_valid,ip_valid,received_project_id,received_block_number,processed_at)
             VALUES (CASE WHEN #{accepted}=1 THEN JSON_UNQUOTE(JSON_EXTRACT(#{raw},'$.chain_id')) ELSE '2510' END,#{hash},#{raw},#{cid},#{txid},#{address},#{amount},#{accepted},#{reason},
-                    #{sourceIp},#{signatureValid},#{timestampValid},#{ipValid},#{projectId},#{blockNumber})
+                    #{sourceIp},#{signatureValid},#{timestampValid},#{ipValid},#{projectId},#{blockNumber},
+                    IF(#{reason} IN ('DUST_HOLD','DUST_CLOSED'),NOW(),NULL))
             """)
     int insertDelivery(@Param("hash") String hash, @Param("raw") String raw,
                        @Param("cid") Long cid, @Param("txid") String txid,
@@ -1052,20 +1075,21 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     @Update("UPDATE nx_cregis_chain_cursor SET next_block=#{next} WHERE id=#{network.cursorId,javaType=int} AND next_block=#{expected}")
     int advanceCursor(@Param("network") CregisNetwork network,@Param("next") long next, @Param("expected") long expected);
 
-    @Select("""
-            SELECT id,address,raw_amount AS rawAmount,block_number AS blockNumber,status
-              FROM nx_cregis_chain_observation
-             WHERE project_id=#{projectId} AND chain_id=#{network.chainId,javaType=java.lang.String} AND txid=#{txid} AND log_index=#{logIndex}
-            """)
+    String OBSERVATION_WITH_EVENT = """
+            SELECT o.id,o.address,o.raw_amount AS rawAmount,o.block_number AS blockNumber,o.status,e.cid AS eventCid
+              FROM nx_cregis_chain_observation o
+              LEFT JOIN nx_cregis_deposit_event e ON e.project_id=o.project_id AND e.chain_id=o.chain_id
+                   AND e.txid=o.txid AND e.log_index=o.log_index
+             WHERE o.project_id=#{projectId} AND o.chain_id=#{network.chainId,javaType=java.lang.String} AND o.txid=#{txid}
+            """;
+    @Select(OBSERVATION_WITH_EVENT + " AND o.log_index=#{logIndex}")
     Map<String, Object> observationByLog(@Param("network") CregisNetwork network,@Param("projectId") long projectId,
                                          @Param("txid") String txid, @Param("logIndex") int logIndex);
 
     // A provider page has no log index. Only a finalized scan of the exact transfer can resolve it.
-    @Select("""
-            SELECT id,status FROM nx_cregis_chain_observation
-             WHERE project_id=#{projectId} AND chain_id=#{network.chainId,javaType=java.lang.String}
-               AND txid=#{txid} AND address=#{address} AND block_number=#{height}
-               AND CAST(raw_amount AS DECIMAL(65,18))=#{amount}
+    @Select(OBSERVATION_WITH_EVENT + """
+               AND o.address=#{address} AND o.block_number=#{height}
+               AND CAST(o.raw_amount AS DECIMAL(65,18))=#{amount}
             """)
     List<Map<String, Object>> transferObservations(@Param("network") CregisNetwork network,
             @Param("projectId") long projectId, @Param("txid") String txid, @Param("address") String address,
