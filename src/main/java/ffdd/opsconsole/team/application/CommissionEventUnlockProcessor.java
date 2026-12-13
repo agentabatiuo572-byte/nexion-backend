@@ -9,11 +9,13 @@ import ffdd.opsconsole.team.mapper.F5CommissionMapper;
 import ffdd.opsconsole.treasury.facade.TreasuryLedgerPostingFacade;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class CommissionEventUnlockProcessor {
     private final F5CommissionMapper mapper;
     private final TeamCommissionRepository commissionRepository;
@@ -21,6 +23,25 @@ public class CommissionEventUnlockProcessor {
     private final AuditLogService auditLogService;
     private final TreasuryLedgerPostingFacade ledgerPostingFacade;
     private final org.springframework.beans.factory.ObjectProvider<DirectReferralService> directReferrals;
+
+    /** Reconcile before the due query so an overdue thaw can be paid in this round. */
+    public void syncSponsorChanges() {
+        var direct = directReferrals == null ? null : directReferrals.getIfAvailable();
+        if (direct == null) return;
+        long cursor = 0;
+        while (true) {
+            var changes = direct.sponsorChanges(cursor);
+            for (var change : changes) {
+                cursor = change.eventId();
+                try {
+                    direct.syncSponsor(change);
+                } catch (RuntimeException failure) {
+                    log.warn("F5 sponsor state sync failed: eventId={} err={}", cursor, failure.getMessage());
+                }
+            }
+            if (changes.size() < 500) return;
+        }
+    }
 
     @Transactional(rollbackFor = Exception.class)
     public boolean unlock(Map<String, Object> row) {
@@ -39,6 +60,7 @@ public class CommissionEventUnlockProcessor {
             return false;
         }
         if (direct != null) direct.lockEventSource(eventId, true);
+        if (direct != null && direct.legacySponsorBlockReason(eventId, "UNLOCKED", true) != null) return false;
         if (mapper.unlockCoolingEventCas(eventId, expectedVersion) != 1) {
             return false;
         }

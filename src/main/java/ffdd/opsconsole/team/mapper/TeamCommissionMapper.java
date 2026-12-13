@@ -1145,15 +1145,16 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
     @Update("""
             UPDATE nx_commission_event
                SET status=#{nextStatus},
-                   frozen_from_status=CASE WHEN #{nextStatus}='FROZEN' THEN #{expectedStatus}
-                                           WHEN #{expectedStatus}='FROZEN' THEN NULL ELSE frozen_from_status END,
                    unlock_at=CASE
                      WHEN #{nextStatus}='UNLOCKED' THEN COALESCE(unlock_at,NOW())
+                     WHEN frozen_from_status IN ('SPONSOR:COOLING','SPONSOR:PENDING') THEN unlock_at
                      WHEN #{nextStatus}='COOLING' AND #{expectedStatus}='FROZEN' AND unlock_at IS NOT NULL THEN
                        DATE_ADD(NOW(), INTERVAL GREATEST(0,
                          TIMESTAMPDIFF(SECOND, updated_at, unlock_at)) SECOND)
                      ELSE unlock_at
                    END,
+                   frozen_from_status=CASE WHEN #{nextStatus}='FROZEN' THEN #{expectedStatus}
+                                           WHEN #{expectedStatus}='FROZEN' THEN NULL ELSE frozen_from_status END,
                    version=version+1,updated_at=NOW()
              WHERE is_deleted=0 AND (CONCAT('CM-',id)=#{eventId} OR order_no=#{eventId})
                AND (UPPER(status)=#{expectedStatus}

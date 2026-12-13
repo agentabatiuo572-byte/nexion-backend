@@ -137,13 +137,16 @@ public interface DirectReferralMapper extends BaseMapper<Object> {
          SET unlock_at=CASE WHEN status='FROZEN' AND #{status}='COOLING' AND unlock_at IS NOT NULL
                    THEN DATE_ADD(NOW(), INTERVAL GREATEST(0,TIMESTAMPDIFF(SECOND,updated_at,unlock_at)) SECOND)
                    ELSE unlock_at END,
+             frozen_from_status=CASE WHEN #{status} IN ('REVERSED','RECOVERY_PENDING')
+                       AND frozen_from_status IN ('SPONSOR:COOLING','SPONSOR:PENDING') THEN NULL
+                       ELSE frozen_from_status END,
              status=#{status},version=version+1,updated_at=NOW()
        WHERE id=#{id}
       """) int recoveredEventStatus(@Param("id") Long id,@Param("status") String status);
     @Select("SELECT id FROM nx_user WHERE id=#{id} AND sandbox=#{sandbox} AND status='ACTIVE' AND is_deleted=0")
     Long activeUser(@Param("id") Long id,@Param("sandbox") int sandbox);
-    @Select("SELECT id FROM nx_user WHERE id=#{id} AND sandbox=#{sandbox} AND status='ACTIVE' AND is_deleted=0 FOR UPDATE")
-    Long lockUser(@Param("id") Long id,@Param("sandbox") int sandbox);
+    @Select("SELECT UPPER(status) FROM nx_user WHERE id=#{id} AND sandbox=#{sandbox} AND status IN ('ACTIVE','FROZEN') AND is_deleted=0 FOR UPDATE")
+    String lockSponsorStatus(@Param("id") Long id,@Param("sandbox") int sandbox);
     @Select("SELECT w.usdt_available usdt,w.nex_available nex FROM nx_user_wallet w JOIN nx_user u ON u.id=w.user_id AND u.sandbox=#{sandbox} AND u.is_deleted=0 WHERE w.user_id=#{id} AND w.sandbox=#{sandbox} AND w.is_deleted=0 FOR UPDATE")
     Wallet lockWallet(@Param("id") Long id,@Param("sandbox") int sandbox);
 
@@ -195,24 +198,92 @@ public interface DirectReferralMapper extends BaseMapper<Object> {
     List<String> orderGroups(@Param("env") String env,@Param("runId") String run,@Param("ref") String ref);
     @Insert("""
        INSERT INTO nx_commission_event(user_id,commission_type,source_user_id,source_user_name,layer_no,order_no,
-       order_amount_usd,amount_usdt,amount_nex,currency,status,unlock_at,remark)
-       VALUES(#{recipient},#{kind},#{source},#{name},#{layer},#{ref},#{basis},#{usdt},#{nex},#{asset},#{status},#{releaseAt},#{settlementNo})
+       order_amount_usd,amount_usdt,amount_nex,currency,status,unlock_at,remark,frozen_from_status)
+       VALUES(#{recipient},#{kind},#{source},#{name},#{layer},#{ref},#{basis},#{usdt},#{nex},#{asset},#{status},#{releaseAt},#{settlementNo},
+              CASE WHEN #{accountFrozen} THEN 'SPONSOR:COOLING' END)
        """) int insertLayerCommission(@Param("recipient") Long recipient,@Param("kind") String kind,@Param("source") Long source,@Param("name") String name,
        @Param("layer") int layer,@Param("ref") String ref,@Param("basis") BigDecimal basis,@Param("usdt") BigDecimal usdt,@Param("nex") BigDecimal nex,
-       @Param("asset") String asset,@Param("status") String status,@Param("releaseAt") LocalDateTime at,@Param("settlementNo") String no);
+       @Param("asset") String asset,@Param("status") String status,@Param("releaseAt") LocalDateTime at,@Param("settlementNo") String no,
+       @Param("accountFrozen") boolean accountFrozen);
     @Update("UPDATE nx_direct_referral_settlement SET nex_usdt_price=#{price},price_locked_at=#{at},basis_usdt=#{basis},amount_usdt=#{usdt},amount_nex=#{nex},status=#{status},reason=#{reason},updated_at=NOW() WHERE settlement_no=#{no} AND status='WAITING_CALCULATION' AND nex_usdt_price IS NULL")
     int calculated(@Param("no") String no,@Param("price") BigDecimal price,@Param("at") LocalDateTime at,@Param("basis") BigDecimal basis,
        @Param("usdt") BigDecimal usdt,@Param("nex") BigDecimal nex,@Param("status") String status,@Param("reason") String reason);
-    @Update("""
-        UPDATE nx_direct_referral_settlement
-           SET nex_usdt_price=#{price}, price_locked_at=#{at}, basis_usdt=#{basis}
-         WHERE settlement_no=#{no} AND status='REJECTED' AND nex_usdt_price IS NULL
-        """)
-    int priceRejectedEarning(@Param("no") String no, @Param("price") BigDecimal price,
-                             @Param("at") LocalDateTime at, @Param("basis") BigDecimal basis);
 
-    @Select("SELECT settlement_no FROM nx_direct_referral_settlement WHERE source_environment=#{env} AND run_id=#{runId} AND settlement_no>#{cursor} AND (status='WAITING_CALCULATION' OR status IN ('COOLING','FROZEN') AND usdt_event_id IS NULL) ORDER BY settlement_no LIMIT 100")
+    @Select("""
+        SELECT s.settlement_no FROM nx_direct_referral_settlement s
+         WHERE s.source_environment=#{env} AND s.run_id=#{runId} AND s.settlement_no>#{cursor}
+           AND (s.status='WAITING_CALCULATION' OR s.status IN ('COOLING','FROZEN') AND s.usdt_event_id IS NULL
+                AND (s.reason<>'SPONSOR_FROZEN_PRICE_PENDING' OR EXISTS (
+                    SELECT 1 FROM nx_user u WHERE u.id=s.beneficiary_user_id AND u.status='ACTIVE' AND u.is_deleted=0)))
+         ORDER BY s.settlement_no LIMIT 100
+        """)
     List<String> waitingCalculation(@Param("env") String env,@Param("runId") String run,@Param("cursor") String cursor);
+
+    // Account pauses are per asset. A manually frozen network sibling must not resume with it.
+    record SponsorChange(Long eventId, Long userId, String kind, String settlementNo) {}
+    @Select("""
+        SELECT e.id eventId,e.user_id userId,LOWER(e.commission_type) kind,
+               COALESCE(a.settlement_no,b.settlement_no) settlementNo
+          FROM nx_commission_event e
+          JOIN nx_user u ON u.id=e.user_id AND u.sandbox=#{sandbox} AND u.is_deleted=0
+          LEFT JOIN nx_direct_referral_settlement a ON a.usdt_event_id=e.id
+          LEFT JOIN nx_direct_referral_settlement b ON b.nex_event_id=e.id
+         WHERE e.id>#{cursor} AND e.is_deleted=0
+           AND e.commission_type IN ('direct_purchase','network','direct_device_earning')
+           AND (a.id IS NULL OR (a.source_environment=#{env} AND a.run_id=#{runId}))
+           AND (b.id IS NULL OR (b.source_environment=#{env} AND b.run_id=#{runId}))
+           AND ((u.status='FROZEN' AND e.status IN ('COOLING','PENDING'))
+             OR (u.status='ACTIVE' AND e.status='FROZEN' AND e.frozen_from_status IN ('SPONSOR:COOLING','SPONSOR:PENDING')))
+         ORDER BY e.id LIMIT 500
+        """)
+    List<SponsorChange> sponsorChanges(@Param("env") String env,@Param("runId") String runId,
+                                       @Param("sandbox") int sandbox,@Param("cursor") long cursor);
+
+    record EventSponsor(Long userId, String kind, String status, String frozenFrom) {}
+    @Select("""
+        SELECT e.user_id userId,LOWER(e.commission_type) kind,UPPER(u.status) status,e.frozen_from_status frozenFrom
+          FROM nx_commission_event e LEFT JOIN nx_user u ON u.id=e.user_id AND u.is_deleted=0
+         WHERE e.id=#{eventId} AND e.is_deleted=0
+           AND e.commission_type IN ('direct_purchase','network','direct_device_earning')
+         FOR UPDATE
+        """)
+    EventSponsor lockEventSponsor(Long eventId);
+
+    @Update("""
+        UPDATE nx_commission_event
+           SET frozen_from_status=CONCAT('SPONSOR:',UPPER(status)),status='FROZEN',version=version+1,updated_at=NOW()
+         WHERE id IN (#{usdt},#{nex}) AND is_deleted=0 AND status IN ('COOLING','PENDING')
+        """)
+    int pauseForSponsor(@Param("usdt") Long usdt,@Param("nex") Long nex);
+
+    @Update("""
+        UPDATE nx_commission_event
+           SET frozen_from_status='SPONSOR:COOLING',version=version+1,updated_at=NOW()
+         WHERE id IN (#{usdt},#{nex}) AND is_deleted=0 AND status='FROZEN'
+        """)
+    int retainSponsorPause(@Param("usdt") Long usdt,@Param("nex") Long nex);
+
+    @Update("""
+        UPDATE nx_commission_event
+           SET status='COOLING',frozen_from_status=NULL,unlock_at=COALESCE(unlock_at,#{releaseAt}),
+               version=version+1,updated_at=NOW()
+         WHERE id IN (#{usdt},#{nex}) AND is_deleted=0 AND status='FROZEN'
+           AND frozen_from_status IN ('SPONSOR:COOLING','SPONSOR:PENDING')
+        """)
+    int resumeForSponsor(@Param("usdt") Long usdt,@Param("nex") Long nex,@Param("releaseAt") LocalDateTime releaseAt);
+
+    // Called after updating the assets under the group lock. Independent F5 freezes stay on their events.
+    @Update("""
+        UPDATE nx_direct_referral_settlement s
+           SET status=CASE WHEN s.status='FROZEN' THEN 'COOLING' ELSE s.status END,reason='',updated_at=NOW()
+         WHERE s.settlement_no=#{no} AND s.reason='SPONSOR_FROZEN'
+           AND NOT EXISTS (
+               SELECT 1 FROM nx_commission_event e
+                WHERE e.id IN (s.usdt_event_id,s.nex_event_id) AND e.is_deleted=0 AND e.status='FROZEN'
+                  AND e.frozen_from_status IN ('SPONSOR:COOLING','SPONSOR:PENDING'))
+        """)
+    int clearFinishedSponsorPause(String no);
+
     @Select("""
       WITH RECURSIVE descendants AS (
        SELECT s.order_no,e.id,0 depth FROM nx_unilevel_order_settlement s JOIN nx_commission_event e ON e.order_no=s.order_no AND e.is_deleted=0
@@ -256,7 +327,7 @@ public interface DirectReferralMapper extends BaseMapper<Object> {
     @Select("SELECT * FROM nx_direct_referral_settlement WHERE settlement_no=#{no}") Map<String,Object> group(String no);
     @Select("SELECT biz_no FROM nx_wallet_ledger WHERE user_id=#{userId} AND biz_type='TEAM_COMMISSION' AND direction='OUT' AND biz_no LIKE CONCAT(#{no},'-RECOVER-%') ORDER BY id")
     List<String> recoveryLedgerRefs(@Param("no") String no,@Param("userId") Long userId);
-    @Select("SELECT id,status,version,currency,unlock_at AS unlockAt FROM nx_commission_event WHERE id IN (#{usdt},#{nex}) ORDER BY id FOR UPDATE")
+    @Select("SELECT id,status,version,currency,unlock_at AS unlockAt,frozen_from_status AS frozenFromStatus FROM nx_commission_event WHERE id IN (#{usdt},#{nex}) ORDER BY id FOR UPDATE")
     List<Map<String,Object>> lockEvents(@Param("usdt") Long usdt,@Param("nex") Long nex);
     @Select("SELECT id,status,version,currency FROM nx_commission_event WHERE id=#{id}") Map<String,Object> eventView(Long id);
     @Select("SELECT COUNT(*) FROM nx_commission_user_suspension WHERE user_id=#{userId} AND kind=#{kind} AND status='SUSPENDED'")

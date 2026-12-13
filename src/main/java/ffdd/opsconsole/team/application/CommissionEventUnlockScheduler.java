@@ -36,6 +36,11 @@ public class CommissionEventUnlockScheduler {
     @Scheduled(fixedDelayString = "${nexion.f5.unlock-delay-ms:600000}",
                initialDelayString = "${nexion.f5.unlock-initial-delay-ms:300000}")
     public void autoUnlockCoolingDue() {
+        try {
+            processor.syncSponsorChanges();
+        } catch (RuntimeException failure) {
+            log.warn("F5 sponsor state scan failed: err={}", failure.getMessage());
+        }
         List<Map<String, Object>> due = teamCommissionMapper.listCoolingDueForUnlock(BATCH_SIZE);
         if (due == null || due.isEmpty()) {
             log.debug("F5 unlock: no COOLING commission due");
