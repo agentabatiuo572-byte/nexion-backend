@@ -144,6 +144,7 @@ nexion:
       tron-request-min-interval-ms: ${NEXION_CREGIS_TRON_REQUEST_MIN_INTERVAL_MS:500}
       deposit-confirmations: ${NEXION_CREGIS_DEPOSIT_CONFIRMATIONS:15}
       chain-scan-blocks: ${NEXION_CREGIS_CHAIN_SCAN_BLOCKS:500}
+      credit-audit-batch: ${NEXION_CREGIS_CREDIT_AUDIT_BATCH:3}
     allpay:
       enabled: ${NEXION_ALLPAY_PAY_IN_ENABLED:false}
       test-merchant-only: ${NEXION_ALLPAY_TEST_MERCHANT_ONLY:false}

@@ -41,6 +41,7 @@ public class CregisDepositService {
     private final java.util.concurrent.atomic.AtomicBoolean erc20BackfillRunning = new java.util.concurrent.atomic.AtomicBoolean();
     private final java.util.concurrent.atomic.AtomicBoolean poolPrecheckRunning = new java.util.concurrent.atomic.AtomicBoolean();
     private long erc20BackfillAfterId;
+    private final Map<CregisNetwork,Long> creditAuditAfterId = new java.util.concurrent.ConcurrentHashMap<>();
     private long poolPrecheckAfterId;
     private long poolPrecheckRetryId;
     private int poolPrecheckRetries;
@@ -1693,17 +1694,18 @@ public class CregisDepositService {
         }));
     }
 
-    /** A second, independent query detects locally credited rows missing at Cregis. */
+    /** A second, independent query detects locally credited rows missing at Cregis; each run re-checks a rotating batch so provider calls stay bounded as deposits grow. */
     void auditCreditedProviderRows(CregisNetwork auditedNetwork) {
-        long afterId = 0;
-        while (true) {
+        long afterId = creditAuditAfterId.getOrDefault(auditedNetwork, 0L);
+        int remaining = config.getCreditAuditBatch();
+        while (remaining > 0) {
             List<Map<String, Object>> page = db.creditedEventsForAudit(config.getProjectId(), afterId);
-            if (page.isEmpty()) return;
+            if (page.isEmpty()) { creditAuditAfterId.put(auditedNetwork, 0L); return; }
             for (Map<String, Object> event : page) {
+                if (remaining == 0) break;
                 CregisNetwork network=networkOf(event);
-            afterId = ((Number) event.get("id")).longValue();
-            if(network!=auditedNetwork)continue;
-            if (!"CREDITED".equals(event.get("status"))) continue;
+            long eventId = ((Number) event.get("id")).longValue();
+            if(network!=auditedNetwork || !"CREDITED".equals(event.get("status"))) { afterId = eventId; continue; }
             long cid = ((Number) event.get("cid")).longValue();
             String txid = (String) event.get("txid");
             List<CregisGateway.DepositTrade> trades = router.provider().depositsByTxid(network,txid);
@@ -1711,7 +1713,7 @@ public class CregisDepositService {
                     && trades.get(0).status() == 1
                     && network.addressEquals(trades.get(0).address(),(String) event.get("address"))
                     && trades.get(0).amount().compareTo((BigDecimal) event.get("grossAmount")) == 0;
-            if (exact) continue;
+            if (exact) { afterId = eventId; remaining--; continue; }
             String key = "credited-provider-missing-" + cid;
             if (db.insertChainRiskAlert(config.getProjectId(), key, "P0", "PLATFORM_ORPHAN",
                     "cid=" + cid + ",txid=" + txid, txid, (String) event.get("address"), network.network()) == 0) {
@@ -1721,6 +1723,7 @@ public class CregisDepositService {
             throw new IllegalStateException("CREGIS_CREDITED_PROVIDER_MISMATCH");
             }
         }
+        creditAuditAfterId.put(auditedNetwork, afterId);
     }
 
     enum ReviewAction {
