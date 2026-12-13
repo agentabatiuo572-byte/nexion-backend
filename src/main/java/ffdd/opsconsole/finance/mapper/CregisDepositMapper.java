@@ -470,7 +470,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             WITH delivery_json AS (
               SELECT d.*, IF(JSON_VALID(raw_json),raw_json,'{}') AS payload
                 FROM nx_cregis_deposit_delivery d
-               WHERE accepted=1 AND (received_project_id=#{projectId} OR received_project_id IS NULL)
+               WHERE accepted=1 AND reason<>'DUST_PENDING' AND (received_project_id=#{projectId} OR received_project_id IS NULL)
                  AND (processed_at IS NULL OR reason IN
                  ('PROVIDER_FAILED_HOLD','PROVIDER_MISMATCH_HOLD','CHAIN_MISMATCH_HOLD','PROVIDER_CONFLICT_HOLD',
                   'ADDRESS_UNATTRIBUTED','BEFORE_ALLOCATION','RECEIPT_INVALID','DISPUTED_RECEIPT'))
@@ -516,12 +516,12 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             SELECT
               COALESCE((SELECT SUM(gross_amount) FROM nx_cregis_deposit_event
                          WHERE project_id=#{projectId} AND status IN
-                         ('DUST_HOLD','REVIEW_HOLD','REORG_INVESTIGATING','PROVIDER_CONFLICT_HOLD')),0)
+                         ('REVIEW_HOLD','REORG_INVESTIGATING','PROVIDER_CONFLICT_HOLD')),0)
               + COALESCE((SELECT SUM(CASE WHEN o.status='MATCHED_PRECISION_HOLD'
                                            THEN CAST(o.raw_amount AS DECIMAL(20,8))
                                            ELSE CAST(o.raw_amount AS DECIMAL(36,18)) END)
                             FROM nx_cregis_chain_observation o
-                           WHERE o.project_id=#{projectId} AND o.status NOT IN ('MATCHED','REFUNDED')
+                           WHERE o.project_id=#{projectId} AND o.status NOT IN ('MATCHED','REFUNDED','DUST_HOLD','DUST_CLOSED')
                              AND NOT EXISTS(SELECT 1 FROM nx_cregis_deposit_event e
                                              WHERE e.project_id=o.project_id AND e.chain_id=o.chain_id
                                                AND e.txid=o.txid AND e.log_index=o.log_index)),0)
@@ -662,6 +662,29 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
              ORDER BY id DESC LIMIT 50
             """)
     List<Map<String, Object>> matchedPrecisionHolds(@Param("projectId") long projectId);
+
+    String DUST_OBSERVATION = """
+            SELECT CAST(o.id AS CHAR) AS observationId,o.chain_id AS chainId,
+                   CASE o.chain_id WHEN '2510' THEN 'BEP20' WHEN '60' THEN 'ERC20' WHEN '195' THEN 'TRC20' END AS network,
+                   o.txid,o.log_index AS logIndex,o.address,CAST(a.user_id AS CHAR) AS userId,
+                   o.raw_amount AS rawAmount,o.status,o.last_error AS holdReason,
+                   DATE_FORMAT(o.checked_at,'%Y-%m-%d %H:%i:%s') AS observedAt
+              FROM nx_cregis_chain_observation o
+              LEFT JOIN nx_cregis_deposit_address a ON a.project_id=o.project_id
+                    AND a.chain_id=o.chain_id AND a.address=o.address
+             WHERE o.project_id=#{projectId}
+            """;
+    @Select(DUST_OBSERVATION + " AND o.status='DUST_HOLD' ORDER BY o.id DESC LIMIT 50")
+    List<Map<String, Object>> dustObservations(@Param("projectId") long projectId);
+    @Select(DUST_OBSERVATION + " AND o.id=#{id} FOR UPDATE")
+    Map<String, Object> lockDustObservation(@Param("projectId") long projectId, @Param("id") long id);
+    @Update("""
+            UPDATE nx_cregis_chain_observation
+               SET status='DUST_CLOSED',last_error='DUST_NOT_CREDITED',checked_at=NOW()
+             WHERE project_id=#{projectId} AND id=#{id} AND status='DUST_HOLD'
+            """)
+    int closeDustObservation(@Param("projectId") long projectId, @Param("id") long id);
+
     @Select("""
             SELECT COUNT(*) FROM nx_cregis_deposit_event
              WHERE project_id=#{projectId}
@@ -696,7 +719,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                    d.last_error AS lastError,d.created_at AS createdAt,d.attempts,
                    d.first_failed_at AS firstFailedAt,d.last_attempt_at AS lastAttemptAt
               FROM nx_cregis_deposit_delivery d
-             WHERE d.accepted=1 AND d.processed_at IS NULL AND d.last_error IS NOT NULL
+             WHERE d.accepted=1 AND d.processed_at IS NULL AND d.reason<>'DUST_PENDING' AND d.last_error IS NOT NULL
                AND (d.received_project_id=#{projectId} OR d.received_project_id IS NULL)
              ORDER BY d.id DESC LIMIT 50
             """)
@@ -737,14 +760,14 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                    last_error AS lastError,created_at AS createdAt,wait_reason AS waitReason,
                    TIMESTAMPDIFF(SECOND,created_at,NOW()) AS ageSeconds
               FROM nx_cregis_deposit_delivery
-             WHERE accepted=1 AND processed_at IS NULL
+             WHERE accepted=1 AND processed_at IS NULL AND reason<>'DUST_PENDING'
                AND (#{projectId} IS NULL OR received_project_id=#{projectId} OR received_project_id IS NULL)
              ORDER BY id LIMIT 50
             """)
     List<Map<String, Object>> pendingAcceptedDeliveries(@Param("projectId") Long projectId);
     default List<Map<String, Object>> pendingAcceptedDeliveries() { return pendingAcceptedDeliveries(null); }
     @Select("""
-            SELECT COUNT(*) FROM nx_cregis_deposit_delivery WHERE accepted=1 AND processed_at IS NULL AND id<>#{exceptId}
+            SELECT COUNT(*) FROM nx_cregis_deposit_delivery WHERE accepted=1 AND processed_at IS NULL AND reason<>'DUST_PENDING' AND id<>#{exceptId}
                AND (#{projectId} IS NULL OR received_project_id=#{projectId} OR received_project_id IS NULL)
             """)
     int pendingAcceptedDeliveryCount(@Param("projectId") Long projectId, @Param("exceptId") long exceptId);
@@ -850,7 +873,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                 LEFT JOIN nx_cregis_deposit_policy_snapshot s ON s.project_id=#{projectId}
                  AND s.chain_id=CASE d.chain_id WHEN '60' THEN 'ETH' WHEN '195' THEN 'TRON' ELSE 'BSC' END AND s.token_id=CASE d.chain_id WHEN '60' THEN 'USDT-ERC20' WHEN '195' THEN 'USDT-TRC20' ELSE 'USDT-BEP20' END
                  AND s.txid=CASE WHEN d.chain_id='195' THEN LOWER(d.txid) WHEN LOWER(d.txid) LIKE '0x%' THEN LOWER(d.txid) ELSE CONCAT('0x',LOWER(d.txid)) END
-               WHERE d.accepted=1 AND d.processed_at IS NULL AND d.cid IS NOT NULL
+               WHERE d.accepted=1 AND d.processed_at IS NULL AND d.cid IS NOT NULL AND d.reason<>'DUST_PENDING'
                  AND NOT EXISTS (SELECT 1 FROM nx_cregis_deposit_event e
                                   WHERE e.project_id=#{projectId} AND e.chain_id=d.chain_id AND e.cid=d.cid)
                GROUP BY d.cid,d.txid,d.address,d.chain_id,d.gross_amount,s.required_confirmations
@@ -900,12 +923,47 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
         return adminDeposits(projectId, beforeId, limit, null, null, null, BusinessDateWindow.parse(null, null), null, null);
     }
 
+    // Called under the same gate lock as receipt insertion and event creation.
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_cregis_deposit_event
+                           WHERE project_id=#{projectId} AND chain_id=#{chainId}
+                             AND (cid=#{cid} OR txid=#{txid}))
+                OR EXISTS(SELECT 1 FROM nx_cregis_deposit_delivery
+                           WHERE accepted=1 AND (received_project_id=#{projectId} OR received_project_id IS NULL)
+                             AND chain_id=#{chainId} AND (cid=#{cid} OR txid=#{txid}))
+            """)
+    boolean hasDepositEvidence(@Param("projectId") long projectId, @Param("chainId") String chainId,
+                               @Param("cid") long cid, @Param("txid") String txid);
+
+    // CID lives on the signed receipt, not the observation. Compare the original amount,
+    // since the inbox DECIMAL may have lost digits or be NULL for an oversized transfer.
+    @Select("""
+            SELECT CASE WHEN COUNT(*)=1 THEN MAX(o.status) END
+              FROM nx_cregis_chain_observation o
+             WHERE o.project_id=#{projectId} AND o.chain_id=#{chainId} AND o.txid=#{txid}
+               AND o.address=#{address} AND o.block_number=#{height}
+               AND CAST(o.raw_amount AS DECIMAL(65,18))=#{amount}
+               AND o.status IN ('DUST_HOLD','DUST_CLOSED')
+               AND EXISTS (
+                   SELECT 1 FROM nx_cregis_deposit_delivery d
+                    WHERE d.received_project_id=o.project_id AND d.chain_id=o.chain_id AND d.cid=#{cid}
+                      AND d.txid=o.txid AND d.address=o.address AND d.received_block_number=o.block_number
+                      AND d.accepted=1 AND d.reason IN ('DUST_PENDING','DUST_HOLD','DUST_CLOSED')
+                      AND d.payload_sha256=SHA2(d.raw_json,256)
+                      AND JSON_VALUE(d.raw_json,'$.status')='1'
+                      AND JSON_VALUE(d.raw_json,'$.amount' RETURNING DECIMAL(65,18) NULL ON EMPTY NULL ON ERROR)=#{amount})
+            """)
+    String dustReplayStatus(@Param("projectId") long projectId, @Param("chainId") String chainId,
+                            @Param("cid") long cid, @Param("txid") String txid, @Param("address") String address,
+                            @Param("height") long height, @Param("amount") BigDecimal amount);
+
     @Insert("""
             INSERT INTO nx_cregis_deposit_delivery
             (chain_id,payload_sha256,raw_json,cid,txid,address,gross_amount,accepted,reason,
-             source_ip,signature_valid,timestamp_valid,ip_valid,received_project_id,received_block_number)
+             source_ip,signature_valid,timestamp_valid,ip_valid,received_project_id,received_block_number,processed_at)
             VALUES (CASE WHEN #{accepted}=1 THEN JSON_UNQUOTE(JSON_EXTRACT(#{raw},'$.chain_id')) ELSE '2510' END,#{hash},#{raw},#{cid},#{txid},#{address},#{amount},#{accepted},#{reason},
-                    #{sourceIp},#{signatureValid},#{timestampValid},#{ipValid},#{projectId},#{blockNumber})
+                    #{sourceIp},#{signatureValid},#{timestampValid},#{ipValid},#{projectId},#{blockNumber},
+                    IF(#{reason} IN ('DUST_HOLD','DUST_CLOSED'),NOW(),NULL))
             """)
     int insertDelivery(@Param("hash") String hash, @Param("raw") String raw,
                        @Param("cid") Long cid, @Param("txid") String txid,
@@ -922,7 +980,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     }
 
     @Select("""
-            SELECT id,raw_json AS rawJson,payload_sha256 AS payloadHash,chain_id AS chainId,cid,txid,address,gross_amount AS grossAmount,
+            SELECT id,reason,raw_json AS rawJson,payload_sha256 AS payloadHash,chain_id AS chainId,cid,txid,address,gross_amount AS grossAmount,
                    received_block_number AS blockNumber
               FROM nx_cregis_deposit_delivery
              WHERE accepted=1 AND processed_at IS NULL
@@ -960,7 +1018,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                WHERE project_id=#{projectId} AND chain_id=#{network.chainId,javaType=java.lang.String}
                  AND txid=#{txid} AND address=#{address} AND CAST(raw_amount AS DECIMAL(65,18))=#{amount}
                  AND (#{blockNumber} IS NULL OR block_number=#{blockNumber})
-                 AND status IN ('MATCHED','MATCHED_PRECISION_HOLD','REFUNDED'))
+                 AND status IN ('MATCHED','MATCHED_PRECISION_HOLD','REFUNDED','DUST_HOLD','DUST_CLOSED'))
             """)
     boolean hasProcessedTransfer(@Param("projectId") long projectId, @Param("network") CregisNetwork network,
             @Param("txid") String txid, @Param("address") String address,
@@ -1017,13 +1075,50 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     @Update("UPDATE nx_cregis_chain_cursor SET next_block=#{next} WHERE id=#{network.cursorId,javaType=int} AND next_block=#{expected}")
     int advanceCursor(@Param("network") CregisNetwork network,@Param("next") long next, @Param("expected") long expected);
 
-    @Select("""
-            SELECT id,address,raw_amount AS rawAmount,block_number AS blockNumber,status
-              FROM nx_cregis_chain_observation
-             WHERE project_id=#{projectId} AND chain_id=#{network.chainId,javaType=java.lang.String} AND txid=#{txid} AND log_index=#{logIndex}
-            """)
+    String OBSERVATION_WITH_EVENT = """
+            SELECT o.id,o.address,o.raw_amount AS rawAmount,o.block_number AS blockNumber,o.status,e.cid AS eventCid
+              FROM nx_cregis_chain_observation o
+              LEFT JOIN nx_cregis_deposit_event e ON e.project_id=o.project_id AND e.chain_id=o.chain_id
+                   AND e.txid=o.txid AND e.log_index=o.log_index
+             WHERE o.project_id=#{projectId} AND o.chain_id=#{network.chainId,javaType=java.lang.String} AND o.txid=#{txid}
+            """;
+    @Select(OBSERVATION_WITH_EVENT + " AND o.log_index=#{logIndex}")
     Map<String, Object> observationByLog(@Param("network") CregisNetwork network,@Param("projectId") long projectId,
                                          @Param("txid") String txid, @Param("logIndex") int logIndex);
+
+    // A provider page has no log index. Only a finalized scan of the exact transfer can resolve it.
+    @Select(OBSERVATION_WITH_EVENT + """
+               AND o.address=#{address} AND o.block_number=#{height}
+               AND CAST(o.raw_amount AS DECIMAL(65,18))=#{amount}
+            """)
+    List<Map<String, Object>> transferObservations(@Param("network") CregisNetwork network,
+            @Param("projectId") long projectId, @Param("txid") String txid, @Param("address") String address,
+            @Param("height") long height, @Param("amount") BigDecimal amount);
+
+    @Update("""
+            UPDATE nx_cregis_chain_observation
+               SET status='CHAIN_MISMATCH_HOLD',last_error='TRADE_AMBIGUOUS',checked_at=NOW()
+             WHERE id=#{id} AND status IN ('PROVIDER_MISSING','DUST_HOLD')
+            """)
+    int holdAmbiguousObservation(@Param("id") long id);
+
+    // A below-minimum callback can already own the review. Never offer two dispositions for one log.
+    @Update("""
+            UPDATE nx_cregis_chain_observation o
+              LEFT JOIN nx_cregis_deposit_event e ON e.project_id=o.project_id AND e.chain_id=o.chain_id
+                   AND e.txid=o.txid AND e.log_index=o.log_index AND e.address=o.address
+                   AND e.gross_amount=CAST(o.raw_amount AS DECIMAL(65,18))
+               SET o.status=IF(e.id IS NULL,'DUST_HOLD','MATCHED'),
+                   o.last_error=IF(e.id IS NULL,#{reason},NULL),o.checked_at=NOW()
+             WHERE o.id=#{id} AND o.status='PROVIDER_MISSING'
+            """)
+    int holdDustObservation(@Param("id") long id, @Param("reason") String reason);
+    @Update("""
+            UPDATE nx_cregis_chain_observation SET status='MATCHED',last_error=NULL,checked_at=NOW()
+             WHERE id=#{id} AND status='DUST_HOLD'
+            """)
+    int matchDustCallback(@Param("id") long id);
+
     @Select("""
             SELECT chain_id AS chainId,txid,log_index AS logIndex,address,raw_amount AS rawAmount,
                    block_number AS blockNumber

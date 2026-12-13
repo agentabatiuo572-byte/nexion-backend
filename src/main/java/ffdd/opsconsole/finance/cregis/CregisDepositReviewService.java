@@ -58,6 +58,34 @@ public class CregisDepositReviewService {
                 ? db.reviewCases(config.getProjectId(), beforeId) : List.of();
     }
 
+    /** No money moves. The observation lock serializes close with both a repeat and a late callback. */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> closeDustObservation(long adminId, long observationId, String reason) {
+        requireAdmin(adminId);
+        if (config.getMode() != CregisProperties.Mode.PROVIDER)
+            throw new BizException(409, "CREGIS_PROVIDER_DISABLED");
+        if (observationId <= 0) throw new BizException(400, "CREGIS_DUST_OBSERVATION_INVALID");
+        if (reason == null || reason.strip().length() < 8 || reason.strip().length() > 255)
+            throw new BizException(400, "CREGIS_DUST_REASON_REQUIRED");
+        var row = db.lockDustObservation(config.getProjectId(), observationId);
+        if (row == null) throw new BizException(404, "CREGIS_DUST_OBSERVATION_MISSING");
+        Map<String, Object> result = Map.of("observationId", Long.toString(observationId),
+                "status", "DUST_CLOSED", "lastError", "DUST_NOT_CREDITED");
+        if ("DUST_CLOSED".equals(row.get("status"))) return result;
+        if (!"DUST_HOLD".equals(row.get("status")) || row.get("userId") == null
+                || db.closeDustObservation(config.getProjectId(), observationId) != 1)
+            throw new BizException(409, "CREGIS_DUST_OBSERVATION_CHANGED");
+        var detail = new java.util.LinkedHashMap<>(row);
+        detail.put("reason", reason.strip());
+        detail.put("decision", "DUST_NOT_CREDITED");
+        audit.recordRequired(AuditLogWriteRequest.builder().action("CREGIS_DUST_CLOSED")
+                .resourceType("CREGIS_CHAIN_OBSERVATION").resourceId(Long.toString(observationId))
+                .userId(Long.valueOf(row.get("userId").toString())).actorType("ADMIN").actorId(adminId)
+                .actorUsername(AdminActorResolver.resolve("admin:" + adminId))
+                .riskLevel("HIGH").result("SUCCESS").detail(detail).build());
+        return result;
+    }
+
     public Map<String, Object> preview(long cid) {
         return preview(null,cid);
     }

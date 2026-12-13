@@ -109,8 +109,19 @@ public class CregisDepositReconciliation {
             String chainHash = chain.blockHash(network,finalized);
             if(bep20Bootstrap && !bootstrapHead.hash().equals(chain.blockHash(network,bootstrapHead.number())))
                 throw new IllegalStateException("CREGIS_BEP20_BOOTSTRAP_CHAIN_DRIFT");
+            // Provider rows have no log index. Two successful CIDs with the same transfer
+            // identity cannot independently consume a single chain observation.
+            record Transfer(String txid, String address, long height, BigDecimal amount) {}
+            Set<Transfer> successes = new HashSet<>();
+            for (var row : secondPass.rows) {
+                if (row.status() == 1 && !successes.add(new Transfer(row.txid(), row.address(),
+                        row.blockHeight(), row.amount().stripTrailingZeros()))) {
+                    deposits.holdAmbiguousTransfer(network, row);
+                    throw new IllegalStateException("TRADE_AMBIGUOUS");
+                }
+            }
             for (CregisGateway.DepositRow row : secondPass.rows) {
-                if (row.status() == 0 || !deposits.materializeProviderRow(row))
+                if (!deposits.materializeProviderRow(row))
                     throw new IllegalStateException("CREGIS_RECONCILE_ROW_UNRESOLVED");
             }
             if(!bep20Bootstrap)deposits.auditCreditedProviderRows(network);
@@ -212,7 +223,7 @@ public class CregisDepositReconciliation {
             for (CregisGateway.DepositRow row : rows) {
                 BigDecimal atomic = row.amount().movePointRight(CregisNetwork.fromAsset(row.chainId(),row.tokenId()).decimals());
                 String line = row.cid() + "|" + row.status() + "|" + row.chainId() + "|"
-                        + row.tokenId() + "|" + row.address() + "|" + atomic.toBigIntegerExact()
+                        + row.tokenId() + "|" + row.address() + "|" + atomic.stripTrailingZeros().toPlainString()
                         + "|" + row.txid() + "|" + row.blockHeight() + "|" + row.blockTime() + "\n";
                 digest.update(line.getBytes(StandardCharsets.UTF_8));
             }

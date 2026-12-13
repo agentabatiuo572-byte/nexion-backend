@@ -125,6 +125,7 @@ public interface CregisExceptionRefundMapper extends BaseMapper<Object> {
             + "AND NOT(a.chain_id=#{chainId} AND a.address<=>#{address} AND a.state IN ('UNATTRIBUTED_HOLD','RETIRED_HOLD')) "
             + "AND NOT(a.state IN ('UNATTRIBUTED_HOLD','RETIRED_HOLD') AND EXISTS(SELECT 1 FROM approved_refund_sources r WHERE r.project_id=a.project_id AND r.chain_id=a.chain_id AND r.deposit_address=a.address))) "
             + "+ (SELECT COUNT(*) FROM nx_cregis_deposit_delivery d WHERE d.accepted=1 AND d.processed_at IS NULL "
+            + "AND (d.reason<>'DUST_PENDING' OR (d.chain_id=#{chainId} AND (d.cid=#{cid} OR d.txid=#{txid}))) "
             + "AND NOT(d.chain_id=#{chainId} AND d.cid<=>#{cid} AND d.txid<=>#{txid} AND d.address<=>#{address} AND d.gross_amount<=>#{amount}) "
             + "AND NOT(COALESCE(d.signature_valid,0)=1 AND COALESCE(d.timestamp_valid,0)=1 AND COALESCE(d.ip_valid,0)=1 AND EXISTS(SELECT 1 FROM approved_refund_sources r "
             + "WHERE r.project_id=#{project} AND r.chain_id=d.chain_id AND r.deposit_cid=d.cid AND r.txid=d.txid AND r.deposit_address=d.address AND r.gross_amount=d.gross_amount)))")
