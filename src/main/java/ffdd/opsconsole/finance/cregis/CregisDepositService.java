@@ -175,7 +175,8 @@ public class CregisDepositService {
                 return commitDepositAddress(network,userId,number(existing,"id"),true,existing,address,reuse,null,null);
             }
         }
-        Boolean siblingWasOpen = other != null && existing == null ? canUseNetwork(other) : null;
+        // BEP20 reserves the shared address first. backfillErc20Bindings verifies Ethereum independently.
+        Boolean siblingWasOpen = network == CregisNetwork.ERC20 && existing == null ? canUseNetwork(other) : null;
         boolean requireSibling = Boolean.TRUE.equals(siblingWasOpen)
                 && addressAssetAvailable(other,router.provider().projectCoins());
         var candidates = poolCandidates(network);
@@ -231,7 +232,7 @@ public class CregisDepositService {
                 var currentSibling = userAddress(network.otherEvmNetwork(),userId);
                 if (!java.util.Objects.equals(currentSibling,expectedSibling)) return null;
             }
-            if ((reuse || siblingProof != null) && !on(gate,"creditEnabled")) return null;
+            if ((network == CregisNetwork.BEP20 || reuse || siblingProof != null) && !on(gate,"creditEnabled")) return null;
             if (siblingWasOpen != null) {
                 var other = network.otherEvmNetwork();
                 if ((config.networkConfigured(other) && depositEnabledLocked(other)) != siblingWasOpen) return null;
