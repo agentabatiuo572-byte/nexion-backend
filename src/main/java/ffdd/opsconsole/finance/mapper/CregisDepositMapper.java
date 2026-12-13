@@ -317,8 +317,10 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                AND a.state='VERIFYING' AND a.purpose='WALLET_TOPUP' AND a.user_id IS NULL
                AND EXISTS (
                    SELECT 1 FROM nx_cregis_address_resolution_case c
-                    WHERE c.project_id=a.project_id AND c.address_id=a.id AND c.chain_id=a.chain_id
-                      AND c.outcome='ADDRESS_CREATED' AND c.status='RESOLVED' AND c.confirmed_address=a.address
+                    WHERE c.project_id=a.project_id AND c.address_id=a.id
+                      AND CAST(c.chain_id AS BINARY)=CAST(a.chain_id AS BINARY)
+                      AND c.outcome='ADDRESS_CREATED' AND c.status='RESOLVED'
+                      AND CAST(c.confirmed_address AS BINARY)=CAST(a.address AS BINARY)
                )
              ORDER BY a.id LIMIT #{limit}
             """)
