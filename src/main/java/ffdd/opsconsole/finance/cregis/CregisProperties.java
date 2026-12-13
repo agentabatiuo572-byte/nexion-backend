@@ -115,4 +115,11 @@ public class CregisProperties {
         if (chainScanBlocks <= 100) throw new IllegalStateException("CREGIS_CHAIN_SCAN_BLOCKS_INVALID");
         return chainScanBlocks;
     }
+
+    /** Credited deposits re-checked against Cregis per reconciliation run; the rest rotate through later runs. */
+    private int creditAuditBatch = 3;
+    public int getCreditAuditBatch() {
+        if (creditAuditBatch <= 0) throw new IllegalStateException("CREGIS_CREDIT_AUDIT_BATCH_INVALID");
+        return creditAuditBatch;
+    }
 }
