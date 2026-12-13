@@ -558,7 +558,8 @@ public class F5CommissionService {
         if (direct != null) direct.lockEventSource(eventId, false);
         if (direct != null && direct.groupForEvent(eventId) != null) {
             if (mapper.countEvidenceReference(eventId, refundRef) < 1) return ApiResult.fail(422, "REFUND_REF_NOT_FOUND");
-            Map<String,Object> result = direct.reverseEvent(eventId);
+            var reversal = direct.reverseEventWithAssets(eventId);
+            Map<String,Object> result = reversal.detail();
             Long userId = longValue(result.get("userId"));
             String operationNo = operationNo("REV");
             mapper.insertOperation(operationNo, "REVERSE", eventId, null, userId, text(result.get("kind")),
@@ -567,7 +568,18 @@ public class F5CommissionService {
             detail.putAll(linked("operationNo", operationNo, "commissionId", commissionId,
                     "refundRef", refundRef, "operator", operator, "reason", reason));
             audit("ADMIN_COMMISSION_REVERSED", commissionId, userId, operator, detail);
-            eventOutboxService.publish("ADMIN_COMMISSION", commissionId, "admin.commission_reversed", detail);
+            if (DirectReferralService.KINDS.contains(text(result.get("kind")))) {
+                for (var asset : reversal.directAssets()) {
+                    if (asset.eventId() == null) throw new BizException(409, "DIRECT_REFERRAL_WRITE_CONFLICT");
+                    String assetId = "CM-" + asset.eventId();
+                    eventOutboxService.publish("ADMIN_COMMISSION", assetId, "admin.commission_reversed", linked(
+                            "commissionId", assetId, "userId", userId, "kind", result.get("kind"),
+                            "amount", asset.amount(), "currency", asset.currency(),
+                            "refundRef", refundRef, "operator", operator, "reason", reason));
+                }
+            } else {
+                eventOutboxService.publish("ADMIN_COMMISSION", commissionId, "admin.commission_reversed", detail);
+            }
             return ApiResult.ok(detail);
         }
         Map<String, Object> event = mapper.findEventForUpdate(eventId);
