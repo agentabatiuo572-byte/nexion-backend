@@ -404,7 +404,8 @@ public class CregisDepositService {
         boolean noHistory = true;
         if (network.sharesEvmAddress() && (row == null || verifying)) {
             Long start = verifying ? number(row,"creationBlock") : null;
-            noHistory = chain.noUsdtHistorySince(network,address,createdSecond,start,head);
+            // Only pool prechecks (no tracked scan) and sibling backfills run off the request path.
+            noHistory = chain.noUsdtHistorySince(network,address,createdSecond,start,head,!scanTracked || erc20Backfill);
         } else if (network.sharesEvmAddress()) {
             int span = config.getChainScanBlocks();
             for (long start=finalized+1; noHistory && start<=head.number(); start+=span) {
