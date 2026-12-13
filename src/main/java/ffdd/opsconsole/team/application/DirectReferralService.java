@@ -116,6 +116,7 @@ public class DirectReferralService {
         mapper.assetRecovery(no,targetUsdt,targetNex,complete?1:0,complete?BigDecimal.ONE:BigDecimal.ZERO,recoveredUsdt,recoveredNex,pendingUsdt,pendingNex,status);
         if(targetUsdt.signum()>0&&row.get("usdt_event_id")!=null)mapper.recoveredEventStatus(number(row,"usdt_event_id"),pendingUsdt.signum()>0?"RECOVERY_PENDING":"REVERSED");
         if(targetNex.signum()>0&&row.get("nex_event_id")!=null)mapper.recoveredEventStatus(number(row,"nex_event_id"),pendingNex.signum()>0?"RECOVERY_PENDING":"REVERSED");
+        if (ACCOUNT_PAUSE.equals(text(row,"reason"))) mapper.clearFinishedSponsorPause(no);
         mapper.reverseReleaseEntries(id,targetUsdt.signum()>0?no+":USDT":no+":NONE",targetNex.signum()>0?no+":NEX":no+":NONE");
         if(capture!=null)supportFund.recorded(capture);
     }
@@ -152,16 +153,14 @@ public class DirectReferralService {
     }
 
     private void resumePausedGroup(Map<String,Object> row) {
-        if (ACCOUNT_PAUSE.equals(text(row,"reason"))) {
-            mapper.groupStatus(text(row,"settlement_no"), "COOLING", "");
-        }
         mapper.resumeForSponsor(number(row,"usdt_event_id"), number(row,"nex_event_id"), time(row,"release_at"));
+        if (ACCOUNT_PAUSE.equals(text(row,"reason"))) mapper.clearFinishedSponsorPause(text(row,"settlement_no"));
     }
 
     private boolean releaseSelected(String no,Long selectedEvent,boolean manual){
         lockPurchaseSource(no);var row=lock(no);String status=text(row,"status");
-        if (!manual && "FROZEN".equals(status) && ACCOUNT_PAUSE.equals(text(row,"reason"))) return false;
         boolean networkAsset=selectedEvent!=null&&"network".equals(text(row,"source_type"));
+        if (!manual && !networkAsset && "FROZEN".equals(status) && ACCOUNT_PAUSE.equals(text(row,"reason"))) return false;
         if(flag(row,"reversal_recorded")||CLOSED_GROUP_STATES.contains(status)||(!networkAsset&&"FROZEN".equals(status)))
             throw new LockedStatusConflict("DIRECT_REFERRAL_RELEASE_STATE_CONFLICT");
         if(!Set.of("COOLING","FROZEN","UNLOCKED").contains(status))throw new BizException(409,"DIRECT_REFERRAL_RELEASE_STATE_CONFLICT");
@@ -181,7 +180,10 @@ public class DirectReferralService {
             return false;
         }
         if(!"ACTIVE".equals(account)||mapper.lockWallet(id,sandbox)==null)throw new BizException(409,"DIRECT_REFERRAL_SPONSOR_UNAVAILABLE");
-        if(held(id,text(row,"source_type")))throw new BizException(409,"DIRECT_REFERRAL_SPONSOR_FROZEN");
+        if (held(id,text(row,"source_type"))) {
+            if (!manual && networkAsset) return false;
+            throw new BizException(409,"DIRECT_REFERRAL_SPONSOR_FROZEN");
+        }
         var events=mapper.lockEvents(number(row,"usdt_event_id"),number(row,"nex_event_id"));
         int expected=(money(row,"amount_usdt").signum()>0?1:0)+(money(row,"amount_nex").signum()>0?1:0);
         if(events.size()!=expected)throw new BizException(409,"DIRECT_REFERRAL_GROUP_STATE_CONFLICT");
@@ -193,6 +195,9 @@ public class DirectReferralService {
             String asset=text(event,"currency"),suffix=("USDT".equals(asset)?"usdt":"nex");BigDecimal amount=money(row,"amount_"+suffix);
             if(amount.signum()<=0||money(row,"cancelled_"+suffix).compareTo(amount)>=0||assetCredited(row,suffix))continue;
             String eventStatus=text(event,"status");
+            // Network siblings can be frozen, resumed or reversed independently.
+            if (!manual && networkAsset && "FROZEN".equals(eventStatus)
+                    && text(event,"frozenFromStatus").startsWith("SPONSOR:")) return false;
             if(!Set.of("COOLING","PENDING","UNLOCKED").contains(eventStatus))
                 throw groupStateConflict(CLOSED_GROUP_STATES.contains(eventStatus)||Set.of("FROZEN","SETTLED","PAID","WITHDRAWN").contains(eventStatus));
             releasable.add(new ReleasableAsset(eventId,asset,amount));
@@ -501,18 +506,19 @@ public class DirectReferralService {
                 ||(cluster.accountCount()!=null&&cluster.accountCount()>=risk.pendingFrom()));
     }
 
-    boolean legacySponsorBlocked(Long eventId) {
+    String legacySponsorBlockReason(Long eventId, String target, boolean automatic) {
         var sponsor = mapper.lockEventSponsor(eventId);
-        if (sponsor == null) return false;
-        if ("FROZEN".equals(sponsor.status())) return true;
-        return sponsor.frozenFrom() != null && sponsor.frozenFrom().startsWith("SPONSOR:")
-                && (!"ACTIVE".equals(sponsor.status()) || held(sponsor.userId(),sponsor.kind()));
-    }
-
-    boolean pauseLegacyEventIfFrozen(Long eventId) {
-        if (!legacySponsorBlocked(eventId)) return false;
-        mapper.pauseForSponsor(eventId, null);
-        return true;
+        if (sponsor == null) return null; // Other commission kinds retain their own release rules.
+        if ("FROZEN".equals(sponsor.status())) {
+            if (automatic) mapper.pauseForSponsor(eventId, null);
+            return "DIRECT_REFERRAL_SPONSOR_FROZEN";
+        }
+        // Resuming cooling removes the marker. Recheck all holds at the actual payout.
+        if ("UNLOCKED".equals(target) || sponsor.frozenFrom() != null && sponsor.frozenFrom().startsWith("SPONSOR:")) {
+            if (!"ACTIVE".equals(sponsor.status())) return "DIRECT_REFERRAL_SPONSOR_UNAVAILABLE";
+            if (held(sponsor.userId(), sponsor.kind())) return "DIRECT_REFERRAL_SPONSOR_FROZEN";
+        }
+        return null;
     }
 
     @Transactional(rollbackFor=Exception.class)
@@ -531,8 +537,8 @@ public class DirectReferralService {
             if (text(requested,"frozenFromStatus").startsWith("SPONSOR:")) {
                 if (!"ACTIVE".equals(account)) throw new BizException(409,"DIRECT_REFERRAL_SPONSOR_UNAVAILABLE");
                 if ("network".equals(text(row,"source_type"))) {
-                    if (ACCOUNT_PAUSE.equals(text(row,"reason"))) mapper.groupStatus(no,"COOLING","");
                     mapper.resumeForSponsor(eventId,null,time(row,"release_at"));
+                    if (ACCOUNT_PAUSE.equals(text(row,"reason"))) mapper.clearFinishedSponsorPause(no);
                 } else resumePausedGroup(row);
                 return;
             }
@@ -543,7 +549,9 @@ public class DirectReferralService {
             if(("FROZEN".equals(target)&&Set.of("COOLING","PENDING").contains(from))||("COOLING".equals(target)&&"FROZEN".equals(from))){
                 String unfreezeBlocked=OpsTeamService.commissionUnfreezeBlockedReason(from,target,requested.get("unlockAt"));
                 if(unfreezeBlocked!=null)throw new BizException(409,unfreezeBlocked);
-                mapper.recoveredEventStatus(eventId,target);return;
+                mapper.recoveredEventStatus(eventId,target);
+                if ("COOLING".equals(target) && ACCOUNT_PAUSE.equals(text(row,"reason"))) mapper.clearFinishedSponsorPause(no);
+                return;
             }
             throw groupStateConflict(Set.of("FROZEN","COOLING").contains(target)
                     &&(CLOSED_GROUP_STATES.contains(from)||Set.of("COOLING","PENDING","FROZEN","UNLOCKED").contains(from)));
@@ -588,6 +596,7 @@ public class DirectReferralService {
         mapper.assetRecovery(no,money(row,"amount_usdt"),money(row,"amount_nex"),1,BigDecimal.ONE,usdt,nex,pendingUsdt,pendingNex,pendingUsdt.signum()>0||pendingNex.signum()>0?"RECOVERY_PENDING":"REVERSED");
         if(row.get("usdt_event_id")!=null)mapper.recoveredEventStatus(number(row,"usdt_event_id"),pendingUsdt.signum()>0?"RECOVERY_PENDING":"REVERSED");
         if(row.get("nex_event_id")!=null)mapper.recoveredEventStatus(number(row,"nex_event_id"),pendingNex.signum()>0?"RECOVERY_PENDING":"REVERSED");
+        if (ACCOUNT_PAUSE.equals(text(row,"reason"))) mapper.clearFinishedSponsorPause(no);
         if(capture!=null)supportFund.recorded(capture);
     }
 

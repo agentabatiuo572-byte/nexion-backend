@@ -137,6 +137,9 @@ public interface DirectReferralMapper extends BaseMapper<Object> {
          SET unlock_at=CASE WHEN status='FROZEN' AND #{status}='COOLING' AND unlock_at IS NOT NULL
                    THEN DATE_ADD(NOW(), INTERVAL GREATEST(0,TIMESTAMPDIFF(SECOND,updated_at,unlock_at)) SECOND)
                    ELSE unlock_at END,
+             frozen_from_status=CASE WHEN #{status} IN ('REVERSED','RECOVERY_PENDING')
+                       AND frozen_from_status IN ('SPONSOR:COOLING','SPONSOR:PENDING') THEN NULL
+                       ELSE frozen_from_status END,
              status=#{status},version=version+1,updated_at=NOW()
        WHERE id=#{id}
       """) int recoveredEventStatus(@Param("id") Long id,@Param("status") String status);
@@ -238,9 +241,9 @@ public interface DirectReferralMapper extends BaseMapper<Object> {
 
     record EventSponsor(Long userId, String kind, String status, String frozenFrom) {}
     @Select("""
-        SELECT u.id userId,LOWER(e.commission_type) kind,UPPER(u.status) status,e.frozen_from_status frozenFrom
-          FROM nx_commission_event e JOIN nx_user u ON u.id=e.user_id
-         WHERE e.id=#{eventId} AND e.is_deleted=0 AND u.is_deleted=0
+        SELECT e.user_id userId,LOWER(e.commission_type) kind,UPPER(u.status) status,e.frozen_from_status frozenFrom
+          FROM nx_commission_event e LEFT JOIN nx_user u ON u.id=e.user_id AND u.is_deleted=0
+         WHERE e.id=#{eventId} AND e.is_deleted=0
            AND e.commission_type IN ('direct_purchase','network','direct_device_earning')
          FOR UPDATE
         """)
@@ -268,6 +271,19 @@ public interface DirectReferralMapper extends BaseMapper<Object> {
            AND frozen_from_status IN ('SPONSOR:COOLING','SPONSOR:PENDING')
         """)
     int resumeForSponsor(@Param("usdt") Long usdt,@Param("nex") Long nex,@Param("releaseAt") LocalDateTime releaseAt);
+
+    // Called after updating the assets under the group lock. Independent F5 freezes stay on their events.
+    @Update("""
+        UPDATE nx_direct_referral_settlement s
+           SET status=CASE WHEN s.status='FROZEN' THEN 'COOLING' ELSE s.status END,reason='',updated_at=NOW()
+         WHERE s.settlement_no=#{no} AND s.reason='SPONSOR_FROZEN'
+           AND NOT EXISTS (
+               SELECT 1 FROM nx_commission_event e
+                WHERE e.id IN (s.usdt_event_id,s.nex_event_id) AND e.is_deleted=0 AND e.status='FROZEN'
+                  AND e.frozen_from_status IN ('SPONSOR:COOLING','SPONSOR:PENDING'))
+        """)
+    int clearFinishedSponsorPause(String no);
+
     @Select("""
       WITH RECURSIVE descendants AS (
        SELECT s.order_no,e.id,0 depth FROM nx_unilevel_order_settlement s JOIN nx_commission_event e ON e.order_no=s.order_no AND e.is_deleted=0

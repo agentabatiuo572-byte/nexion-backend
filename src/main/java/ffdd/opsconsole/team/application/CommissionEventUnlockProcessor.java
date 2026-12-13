@@ -60,7 +60,7 @@ public class CommissionEventUnlockProcessor {
             return false;
         }
         if (direct != null) direct.lockEventSource(eventId, true);
-        if (direct != null && direct.pauseLegacyEventIfFrozen(eventId)) return false;
+        if (direct != null && direct.legacySponsorBlockReason(eventId, "UNLOCKED", true) != null) return false;
         if (mapper.unlockCoolingEventCas(eventId, expectedVersion) != 1) {
             return false;
         }
