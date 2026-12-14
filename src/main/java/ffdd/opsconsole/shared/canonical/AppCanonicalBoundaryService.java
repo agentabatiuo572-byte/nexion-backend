@@ -636,7 +636,7 @@ public class AppCanonicalBoundaryService {
                 "dailyNex", nex,
                 "realizedTodayUsdt", realizedTodayUsdt,
                 "realizedTodayNex", realizedTodayNex,
-                "walletUsdt", zero(profile.usdtAvailable()).setScale(6, RoundingMode.HALF_UP),
+                "walletUsdt", zero(profile.usdtAvailable()).setScale(6, RoundingMode.FLOOR),
                 "walletNex", zero(profile.nexAvailable()).setScale(6, RoundingMode.HALF_UP),
                 "userJoinedAt", epochMillis(profile.joinedAt()),
                 "serverNow", capacityNow.atZone(SERVER_ZONE).toInstant().toEpochMilli(),
