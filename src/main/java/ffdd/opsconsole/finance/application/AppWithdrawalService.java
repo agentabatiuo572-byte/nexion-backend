@@ -356,7 +356,8 @@ public class AppWithdrawalService {
         BigDecimal released = earningsReleaseService == null ? available
                 : lock ? earningsReleaseService.withdrawableAmountForUpdate(userId, available)
                 : earningsReleaseService.withdrawableAmount(userId, available);
-        return released.min(available).max(BigDecimal.ZERO).multiply(ratio).setScale(6, RoundingMode.DOWN);
+        BigDecimal remaining = available.subtract(providerPayout.uncoveredWithdrawalRisk(userId));
+        return released.min(remaining).max(BigDecimal.ZERO).multiply(ratio).setScale(6, RoundingMode.DOWN);
     }
 
     private String toClientRiskRoute(String route) {

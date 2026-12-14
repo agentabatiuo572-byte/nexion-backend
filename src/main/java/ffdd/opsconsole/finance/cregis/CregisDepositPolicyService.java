@@ -47,7 +47,7 @@ public class CregisDepositPolicyService {
 
     private CregisDepositPolicy effective(CregisDepositPolicy policy) {
         if (config.getDepositConfirmations() < 15) throw new BizException(503,"CREGIS_CONFIRMATIONS_INVALID");
-        return new CregisDepositPolicy(policy.version(),policy.minDepositUsdt(),policy.feeUsdt(),Math.max(policy.confirmations(),config.getDepositConfirmations()));
+        return new CregisDepositPolicy(policy.version(),CregisAmount.MIN_DEPOSIT_USDT,policy.feeUsdt(),Math.max(policy.confirmations(),config.getDepositConfirmations()));
     }
     @Transactional(rollbackFor=Exception.class)
     public CregisDepositPolicy publish(Map<String,Object> params, String operator) {

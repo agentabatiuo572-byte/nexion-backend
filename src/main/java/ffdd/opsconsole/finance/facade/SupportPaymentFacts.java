@@ -68,6 +68,10 @@ public final class SupportPaymentFacts {
         return fact.source()==Source.DEPOSIT_ORDER && "USDT".equals(fact.currency())
             && fact.sourceBusinessId().matches("CR-[1-9][0-9]*") ? 8 : 6;
     }
+    public static boolean firstEligible(Kind kind, BigDecimal amount) {
+        return firstEligible(kind) && amount.compareTo(BigDecimal.valueOf(5)) >= 0;
+    }
+
     public static boolean firstEligible(Kind kind) {return kind==Kind.DEPOSIT || kind==Kind.DEVICE_PURCHASE;}
     public static boolean genesis(Source source) {return source==Source.GENESIS_PRIMARY || source==Source.GENESIS_SECONDARY;}
     private static boolean present(String value) {return value!=null && !value.isBlank();}

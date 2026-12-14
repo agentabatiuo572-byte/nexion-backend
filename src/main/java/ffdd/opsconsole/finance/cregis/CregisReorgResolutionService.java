@@ -214,7 +214,9 @@ public class CregisReorgResolutionService {
         if((action==Action.REVERSE || action==Action.COLLECT_DEBT) && !proof.positivelyVerifiedAbsent())throw conflict("ABSENCE_NOT_PROVEN");
         if(action==Action.RESTORE || action==Action.RELEASE_HOLD) {
             if(proof.canonical()==null || proof.canonical().confirmations()<Math.max(15,config.getDepositConfirmations()))throw conflict("CANONICAL_PROOF_REQUIRED");
-            var trades=router.provider().depositsByTxid(network,text(row,"txid"));
+            var trades=router.provider().depositsByTxid(network,text(row,"txid")).stream()
+                    .filter(t -> !CregisAmount.isDust(t.amount()))
+                    .filter(t -> t.cid()==id(row,"cid") || network.addressEquals(text(row,"address"), t.address())).toList();
             if(trades.size()!=1 || trades.get(0).cid()!=id(row,"cid") || trades.get(0).status()!=1
                     || !network.chainId().equals(trades.get(0).chainId())
                     || !network.tokenMatches(trades.get(0).tokenId())

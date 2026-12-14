@@ -19,7 +19,7 @@ public interface CregisExceptionClaimMapper extends BaseMapper<Object> {
     List<Map<String,Object>> page(@Param("project") long project,@Param("before") long before,@Param("limit") int limit);
     @Update("UPDATE nx_cregis_exception_claim SET state=#{state},checker_id=#{actor},decision_reason=#{reason},version=version+1,resolved_at=NOW() WHERE project_id=#{project} AND id=#{id} AND state='MAKER_DONE' AND version=#{version} AND maker_id<>#{actor}")
     int decide(@Param("project") long project,@Param("id") long id,@Param("version") long version,@Param("actor") long actor,@Param("state") String state,@Param("reason") String reason);
-    @Select("SELECT COUNT(*) FROM nx_cregis_risk_alert WHERE project_id=#{project} AND resolved_at IS NULL AND severity IN ('P0','P1') AND NOT(kind='UNRESOLVED_EXPOSURE' AND alert_key='unresolved-exposure-500') AND NOT(kind='PROVIDER_ORPHAN' AND alert_key=CONCAT('orphan-cid-',#{cid}))")
+    @Select("SELECT COUNT(*) FROM nx_cregis_risk_alert WHERE project_id=#{project} AND resolved_at IS NULL AND severity IN ('P0','P1') AND NOT(kind='UNRESOLVED_EXPOSURE' AND alert_key='unresolved-exposure-500') AND NOT(kind='PROVIDER_ORPHAN' AND (alert_key=CONCAT('orphan-cid-',#{cid}) OR alert_key LIKE 'orphan-log-%' OR alert_key LIKE 'direct-before-%'))")
     int otherCritical(@Param("project") long project,@Param("cid") long cid);
     @Select("SELECT COUNT(*) FROM nx_cregis_deposit_delivery WHERE accepted=1 AND processed_at IS NULL "
             + "AND (reason<>'DUST_PENDING' OR (chain_id=#{chainId} AND (cid=#{cid} OR txid=#{txid}))) "

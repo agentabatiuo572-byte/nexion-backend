@@ -62,7 +62,7 @@ public class SupportPerformanceFirstPaymentService {
             directOrders.add(purchase.orderNo());
             if (purchase.paidAt().isBefore(asOf)) {
                 observe(first, activity, activityFrom, new ObservedPayment("PURCHASE:" + purchase.orderNo(), purchase.customerId(),
-                        Kind.DEVICE_PURCHASE, purchase.orderNo(), purchase.paidAt(), purchase.businessAmountUsdt(),
+                        Kind.DEVICE_PURCHASE, purchase.orderNo(), purchase.paidAt(), purchase.businessAmountUsdt().setScale(2, java.math.RoundingMode.HALF_UP),
                         "USDT", purchase.paymentMethod(), purchase.intentNo()));
             }
         }
@@ -83,7 +83,8 @@ public class SupportPerformanceFirstPaymentService {
 
     private static void observe(Map<Long, ObservedPayment> first, List<SupportPerformance.PaymentActivity> activity,
                                 Instant activityFrom, ObservedPayment payment) {
-        first.merge(payment.customerId(), payment,
+        if (SupportPaymentFacts.firstEligible(payment.kind(), payment.amount()))
+            first.merge(payment.customerId(), payment,
                 (selected, next) -> FIRST_PAYMENT.compare(selected, next) <= 0 ? selected : next);
         if (!payment.paidAt().isBefore(activityFrom) && SupportPerformance.CURRENCY.equals(payment.currency())) {
             activity.add(new SupportPerformance.PaymentActivity(payment.customerId(), payment.factId(), payment.paidAt()));

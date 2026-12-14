@@ -7,7 +7,24 @@ public final class CregisAmount {
     private static final int MAX_INTEGER_DIGITS = 18;
     private static final int MAX_FRACTION_DIGITS = 18;
 
+    public static final BigDecimal MIN_DEPOSIT_USDT = new BigDecimal("0.01");
+
     private CregisAmount() { }
+
+    public static boolean isDust(BigDecimal amount) {
+        return amount.signum() >= 0 && amount.compareTo(MIN_DEPOSIT_USDT) < 0;
+    }
+
+    // Only inbound transfers may be zero. Payouts, claims and refunds still require positive amounts.
+    static BigDecimal parseDeposit(String value) {
+        if (value == null || value.isBlank() || value.length() > MAX_TEXT_LENGTH) return null;
+        try {
+            BigDecimal parsed = new BigDecimal(value);
+            return parsed.signum() == 0 ? BigDecimal.ZERO : normalizePositive(parsed);
+        } catch (NumberFormatException invalid) {
+            return null;
+        }
+    }
 
     public static int reconciliationScale(CregisNetwork network) {
         return network.sharesEvmAddress() ? 8 : 6;

@@ -1193,7 +1193,7 @@ public class SupportAnalyticsService {
     static Map<Long,Fact> selectFirstFacts(Collection<Fact> facts) {
         var first=new TreeMap<Long,Fact>();
         var order=Comparator.comparing(Fact::succeededAt).thenComparingInt(f -> f.kind()==Kind.DEPOSIT?0:1).thenComparing(Fact::factId);
-        for(Fact fact:facts)if(SupportPaymentFacts.firstEligible(fact.kind()))
+        for(Fact fact:facts)if(SupportPaymentFacts.firstEligible(fact.kind(), fact.amount()))
             first.merge(fact.customerId(),fact,(left,right) -> order.compare(left,right)<=0?left:right);
         return first;
     }

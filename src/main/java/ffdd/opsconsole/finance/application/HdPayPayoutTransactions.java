@@ -21,6 +21,7 @@ public class HdPayPayoutTransactions {
     private final BankWithdrawalMapper bank;
     private final BankAccountRoutingGate accountRouting;
     private final AppWithdrawalMapper users;
+    @org.springframework.beans.factory.annotation.Autowired private CregisDepositMapper deposits;
     private final WithdrawalPayoutMapper canonical;
     private final WithdrawalPayoutFinalizer finalizer;
     private final FinanceSensitiveDataCipher cipher;
@@ -38,6 +39,7 @@ public class HdPayPayoutTransactions {
     public HdPayPayoutGateway.Request prepare(String orderNo) {
         var read = bank.order(orderNo);
         if (read == null || users.lockActiveUser(read.userId()) == null || Integer.valueOf(1).equals(users.isSandboxUser(read.userId()))) return null;
+        if (!deposits.withdrawalRiskCovered(read.userId())) return null;
         var order = bank.lockOrder(orderNo);
         if (order == null || !"READY".equals(order.state()) || !readiness.source().equals(order.provider())
                 || !operators.withdrawalForAdmission().enabled()) return null;

@@ -46,7 +46,8 @@ public class PurchasePaymentPolicyService {
                 if(!Set.of("HDPAY_BANK","CREGIS_USDT_BSC","CREGIS_USDT_ERC20","CREGIS_USDT_TRC20").contains(method)||!seen.add(method))throw invalid();
                 BigDecimal rate=fee(row.get("channelFeeRatePct")),fixed=fee(row.get("channelFeeFixed")),network=fee(row.get("networkConfirmFeeUsdt"));
                 if(rate.compareTo(new BigDecimal("100"))>0||"HDPAY_BANK".equals(method)&&network.signum()!=0)throw invalid();
-                BigDecimal min=principal(row.get("minTopupPrincipal"));
+                BigDecimal min="HDPAY_BANK".equals(method) ? principal(row.get("minTopupPrincipal"))
+                        : fee(row.get("minTopupPrincipal"));
                 if ("HDPAY_BANK".equals(method)) {
                     var vietQr = db.one("SELECT per_tx_limit_usd FROM nx_vietqr_config WHERE id=1 AND is_deleted=0 FOR UPDATE");
                     if (vietQr == null || !(vietQr.get("per_tx_limit_usd") instanceof BigDecimal limit)) {
@@ -79,7 +80,7 @@ public class PurchasePaymentPolicyService {
             if(channels.stream().noneMatch(channel->"CREGIS_USDT_TRC20".equals(channel.get("paymentMethod"))))
                 channels.add(values("paymentMethod","CREGIS_USDT_TRC20","configured",false,"channelFeeRatePct",null,"channelFeeFixed",null,"networkConfirmFeeUsdt",null,"minTopupPrincipal","1"));
             for(var channel:channels)if(Set.of("CREGIS_USDT_BSC","CREGIS_USDT_ERC20","CREGIS_USDT_TRC20").contains(channel.get("paymentMethod")))
-                channel.put("minTopupPrincipal",cregis.current().minDepositUsdt().setScale(0,RoundingMode.UNNECESSARY).toPlainString());
+                channel.put("minTopupPrincipal",cregis.current().minDepositUsdt().toPlainString());
             for(var channel:channels){
                 boolean configured=Boolean.TRUE.equals(channel.get("configured"));channel.put("configured",configured);
                 if(!configured)for(String field:List.of("channelFeeRatePct","channelFeeFixed","networkConfirmFeeUsdt"))channel.put(field,null);

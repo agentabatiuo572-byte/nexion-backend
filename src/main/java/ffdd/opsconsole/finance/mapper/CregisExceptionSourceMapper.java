@@ -27,7 +27,14 @@ public interface CregisExceptionSourceMapper extends BaseMapper<Object> {
     int finishObservation(@Param("s") Source source,@Param("state") String state);
     @Update("UPDATE nx_cregis_deposit_delivery SET processed_at=NOW(),reason=#{state} WHERE accepted=1 AND JSON_UNQUOTE(JSON_EXTRACT(raw_json,'$.pid'))=CAST(#{s.projectId} AS CHAR) AND chain_id=#{s.network.chainId,javaType=java.lang.String} AND cid=#{s.cid} AND txid=#{s.txid} AND address=#{s.address} AND gross_amount=#{s.grossAmount} AND processed_at IS NULL")
     int finishDeliveries(@Param("s") Source source,@Param("state") String state);
-    @Update("UPDATE nx_cregis_risk_alert SET resolved_at=NOW() WHERE project_id=#{s.projectId} AND alert_key=CONCAT('orphan-cid-',#{s.cid}) AND kind='PROVIDER_ORPHAN' AND resolved_at IS NULL")
+    @Update("""
+            UPDATE nx_cregis_risk_alert a SET resolved_at=NOW()
+             WHERE a.project_id=#{s.projectId} AND a.kind='PROVIDER_ORPHAN' AND a.resolved_at IS NULL
+               AND (a.alert_key=CONCAT('orphan-cid-',#{s.cid}) OR EXISTS (
+                    SELECT 1 FROM nx_cregis_chain_observation o WHERE o.project_id=a.project_id
+                      AND o.chain_id=#{s.network.chainId,javaType=java.lang.String} AND o.txid=#{s.txid}
+                      AND o.log_index=#{s.logIndex} AND a.alert_key=CONCAT('orphan-log-',o.id)))
+            """)
     int resolveOwnAlert(@Param("s") Source source);
     @Update("UPDATE nx_cregis_deposit_address a SET state='RETIRED',updated_at=NOW() WHERE a.project_id=#{s.projectId} AND a.chain_id=#{s.network.chainId,javaType=java.lang.String} AND a.address=#{s.address} AND a.user_id IS NULL AND a.state IN ('UNATTRIBUTED_HOLD','RETIRED_HOLD') AND NOT EXISTS(SELECT 1 FROM nx_cregis_chain_observation o WHERE o.project_id=a.project_id AND o.chain_id=a.chain_id AND o.address=a.address AND o.status NOT IN ('MATCHED','REFUNDED'))")
     int retireResolvedAddress(@Param("s") Source source);
