@@ -1,13 +1,21 @@
 package ffdd.opsconsole.team.facade;
 
 import ffdd.opsconsole.common.boundary.DomainFacade;
+import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 
-/** Internal aggregate input. The caller authorizes roots and must not expose out-of-scope descendants. */
+/** Callers authorize roots and keep internal descendant IDs out of unscoped responses. */
 public interface SupportInvitationReadFacade extends DomainFacade {
     List<Invitation> readInvitations(Collection<Long> rootCustomerIds);
+
+    InviteePage readInvitees(long rootCustomerId, boolean direct, int pageNum, int pageSize);
+
+    record InviteePage(Invitation tree, List<Invitee> records) {}
+
+    record Invitee(Long customerId, String userNo, String nickname, Integer layer, LocalDateTime registeredAt,
+                   String status) {}
 
     /** COMPLETE proves traversal of the current relationship snapshot, not financial history coverage. */
     enum Completeness { COMPLETE, PARTIAL, UNKNOWN, FAILED }
@@ -43,5 +51,13 @@ public interface SupportInvitationReadFacade extends DomainFacade {
 
         public int direct() { return directCustomerIds.size(); }
         public int total() { return descendantCustomerIds.size(); }
+
+        public static Invitation failed(long root) {
+            return new Invitation(root, null, List.of(), List.of(), 0, 0,
+                    Completeness.FAILED, Set.of(Reason.SOURCE_READ_FAILED), Set.of());
+        }
+
+        public String countStatus() { return completeness == Completeness.COMPLETE ? "AVAILABLE" : completeness.name(); }
+        public List<String> countReasons() { return reasons.stream().map(Enum::name).sorted().toList(); }
     }
 }

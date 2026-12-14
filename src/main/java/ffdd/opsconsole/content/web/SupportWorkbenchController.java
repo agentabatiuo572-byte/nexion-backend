@@ -11,6 +11,7 @@ import ffdd.opsconsole.content.dto.SupportMaintenancePreferenceRequest;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.user.application.OpsUser360Service;
+import java.util.List;
 import java.util.Map;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
@@ -65,7 +66,7 @@ public class SupportWorkbenchController {
         var robots = robotSupport.getIfAvailable();
         if (robots != null) robots.includeCustomers(result, agentId, filter, keyword, mode, groupId,
                 p -> workbench.snapshot(mode,groupId,agentId,filter,keyword,p,pageSize,from,to,includeFunds));
-        return ApiResult.ok(result);
+        return ApiResult.ok(withInvitationCounts(result));
     }
 
     @GetMapping("/overview")
@@ -76,7 +77,20 @@ public class SupportWorkbenchController {
             @RequestParam(required=false) String from,@RequestParam(required=false) String to,
             @RequestParam(required=false) ReadMode mode,@RequestParam(required=false) Long groupId) {
         productionPathGuard.requireOpsWriteAllowed();
-        return ApiResult.ok(workbench.snapshot(mode,groupId,agentId,filter,keyword,pageNum,pageSize,from,to));
+        return ApiResult.ok(withInvitationCounts(workbench.snapshot(mode,groupId,agentId,filter,keyword,pageNum,pageSize,from,to)));
+    }
+
+    // Robot insertion can splice two real pages. Read only the final page's real roots, once.
+    @SuppressWarnings("unchecked")
+    private Map<String,Object> withInvitationCounts(Map<String,Object> result) {
+        var customers = (Map<String,Object>) result.get("customers");
+        var records = (List<Map<String,Object>>) customers.get("records");
+        var real = records.stream().filter(row -> !Boolean.TRUE.equals(row.get("robot"))).toList();
+        var counts = user360.invitationCounts(real.stream().map(row -> ((Number) row.get("customerId")).longValue()).toList());
+        for (var row : real) {
+            row.put("invitationCounts", counts.get(((Number) row.get("customerId")).longValue()));
+        }
+        return result;
     }
 
     @GetMapping("/performance/details")
@@ -112,6 +126,16 @@ public class SupportWorkbenchController {
         ownership.requireRead(customerId);
         return user360.detail(customerId, true);
     }
+    @GetMapping("/customers/{customerId}/invitees")
+    @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
+    public ApiResult<Map<String,Object>> invitees(@PathVariable Long customerId,
+            @RequestParam(required=false) String relation, @RequestParam(defaultValue="1") int pageNum,
+            @RequestParam(required=false) String pageSize) {
+        productionPathGuard.requireOpsWriteAllowed();
+        SupportWorkbenchService.requireSafeId(customerId);
+        return ApiResult.ok(user360.supportInvitees(customerId,relation,pageNum,pageSize));
+    }
+
     @GetMapping("/customers/{customerId}/fund-summary")
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
     public ApiResult<Map<String,Object>> fundSummary(@PathVariable Long customerId) {
