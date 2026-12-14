@@ -716,24 +716,31 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """)
     List<Map<String, Object>> matchedPrecisionHolds(@Param("projectId") long projectId);
 
+    // Discovery inserts one immutable policy snapshot per transaction. A closed observation's
+    // checked_at records its disposition, which can be much later than discovery.
     @Select("""
             <script>
             SELECT CAST(o.id AS CHAR) AS observationId,
                    CASE o.chain_id WHEN '2510' THEN 'BEP20' WHEN '60' THEN 'ERC20' WHEN '195' THEN 'TRC20' END AS network,
                    o.txid,o.log_index AS logIndex,o.address,CAST(a.user_id AS CHAR) AS userId,
                    e.transfer_from_address AS fromAddress,o.raw_amount AS rawAmount,
-                   COALESCE(e.created_at,o.checked_at) AS observedAt,
+                   DATE_FORMAT(s.created_at,'%Y-%m-%d %H:%i:%s') AS observedAt,
                    IF(o.last_error='DUST_AUTO_CLOSED','AUTO_CLOSED','MANUAL_CLOSED') AS result,
-                   o.checked_at AS closedAt
+                   DATE_FORMAT(o.checked_at,'%Y-%m-%d %H:%i:%s') AS closedAt
               FROM nx_cregis_chain_observation o
+              JOIN nx_cregis_deposit_policy_snapshot s ON s.project_id=o.project_id
+               AND s.chain_id=CASE o.chain_id WHEN '60' THEN 'ETH' WHEN '195' THEN 'TRON' ELSE 'BSC' END
+               AND s.token_id=CASE o.chain_id WHEN '60' THEN 'USDT-ERC20' WHEN '195' THEN 'USDT-TRC20' ELSE 'USDT-BEP20' END
+               AND s.txid=CASE WHEN o.chain_id='195' OR LOWER(o.txid) LIKE '0x%' THEN LOWER(o.txid)
+                               ELSE CONCAT('0x',LOWER(o.txid)) END
               LEFT JOIN nx_cregis_deposit_address a ON a.project_id=o.project_id
                AND a.chain_id=o.chain_id AND a.address=o.address AND o.block_number&gt;a.allocation_block
               LEFT JOIN nx_cregis_deposit_event e ON e.project_id=o.project_id AND e.chain_id=o.chain_id
                AND e.txid=o.txid AND e.log_index=o.log_index
              WHERE o.project_id=#{projectId} AND o.status='DUST_CLOSED'
               <if test='chainId != null'>AND o.chain_id=#{chainId}</if>
-              <if test='date.fromInclusive != null'>AND COALESCE(e.created_at,o.checked_at)&gt;=#{date.fromInclusive}</if>
-              <if test='date.toExclusive != null'>AND COALESCE(e.created_at,o.checked_at)&lt;#{date.toExclusive}</if>
+              <if test='date.fromInclusive != null'>AND s.created_at&gt;=#{date.fromInclusive}</if>
+              <if test='date.toExclusive != null'>AND s.created_at&lt;#{date.toExclusive}</if>
             """ + FinanceCustomerOrderSql.START + "a.user_id" + FinanceCustomerOrderSql.END + """
                AND (#{cursor}=0 OR o.id &lt; #{cursor}) ORDER BY o.id DESC LIMIT 51
             </script>

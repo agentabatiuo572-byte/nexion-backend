@@ -87,11 +87,13 @@ public class CregisDepositAdminController {
 
     @GetMapping("/dust-records")
     @PreAuthorize("hasAuthority('finance_d1_read')")
+    @CustomerPhoneView("items.*:userId")
     public ApiResult<Map<String,Object>> dustRecords(@RequestParam(required=false) String network,
             @RequestParam(required=false) String from, @RequestParam(required=false) String to,
             @RequestParam(defaultValue="0") long cursor) {
-        return ApiResult.ok(deposits.dustRecords(network, BusinessDateWindow.parse(from,to), cursor,
-                supportOwnership.currentCustomerOrderScope()));
+        var page = deposits.dustRecords(network, BusinessDateWindow.parse(from,to), cursor,
+                supportOwnership.currentCustomerOrderScope());
+        return ApiResult.ok(d1Customers.page(page, "items"));
     }
 
     @GetMapping("/deposits")
