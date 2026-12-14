@@ -6,6 +6,7 @@ import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.finance.infrastructure.CregisDepositEventEntity;
 import ffdd.opsconsole.finance.cregis.CregisNetwork;
+import ffdd.opsconsole.finance.cregis.CregisExceptionSourceService.Source;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
@@ -961,6 +962,61 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """)
     boolean disputedTransfer(@Param("projectId") long projectId, @Param("network") CregisNetwork network,
                              @Param("cid") long cid, @Param("txid") String txid, @Param("address") String address);
+
+    // A pending replay is harmless only when it proves the same successful transfer.
+    @Select("""
+            SELECT EXISTS (
+                SELECT 1 FROM nx_cregis_deposit_delivery d
+                 WHERE d.accepted=1 AND d.processed_at IS NULL
+                   AND (d.received_project_id=#{s.projectId} OR d.received_project_id IS NULL)
+                   AND (d.chain_id=#{s.network.chainId,javaType=java.lang.String} OR d.chain_id IS NULL)
+                   AND (d.cid=#{s.cid} OR (d.txid=#{s.txid} AND d.address=#{s.address}))
+                   AND NOT (d.received_project_id<=>#{s.projectId} AND d.chain_id<=>#{s.network.chainId,javaType=java.lang.String}
+                       AND d.cid<=>#{s.cid} AND d.txid<=>#{s.txid} AND d.address<=>#{s.address}
+                       AND d.gross_amount<=>#{s.grossAmount} AND d.received_block_number<=>#{height}
+                       AND d.signature_valid<=>1 AND d.timestamp_valid<=>1 AND d.ip_valid<=>1
+                       AND d.payload_sha256<=>SHA2(d.raw_json,256)
+                       AND JSON_VALUE(IF(JSON_VALID(d.raw_json),d.raw_json,NULL),'$.status')<=>'1')
+            ) OR EXISTS (
+                SELECT 1 FROM nx_cregis_chain_observation o
+                 WHERE o.project_id=#{s.projectId} AND o.chain_id=#{s.network.chainId,javaType=java.lang.String}
+                   AND o.txid=#{s.txid} AND o.log_index=#{s.logIndex}
+                   AND (o.status='CHAIN_MISMATCH_HOLD' OR NOT (o.address<=>#{s.address}
+                       AND o.block_number<=>#{height} AND CAST(o.raw_amount AS DECIMAL(65,18))<=>#{s.grossAmount}))
+            ) OR EXISTS (
+                SELECT 1 FROM nx_cregis_exception_source x
+                 WHERE x.project_id=#{s.projectId} AND x.chain_id=#{s.network.chainId,javaType=java.lang.String}
+                   AND x.cid=#{s.cid} AND x.state<>'AVAILABLE'
+                   AND (x.txid<>#{s.txid} OR x.log_index<>#{s.logIndex})
+            ) OR EXISTS (
+                SELECT 1 FROM nx_cregis_risk_alert a
+                 WHERE a.project_id=#{s.projectId} AND a.network=#{s.network.network,javaType=java.lang.String}
+                   AND a.kind='DIRECT_CONFLICT' AND a.resolved_at IS NULL AND a.txid=#{s.txid} AND a.address=#{s.address}
+            )
+            """)
+    boolean conflictingSourceEvidence(@Param("s") Source source, @Param("height") long height);
+
+    @Select("""
+            SELECT EXISTS (
+                SELECT 1 FROM nx_cregis_deposit_event e
+                 WHERE e.project_id=#{s.projectId} AND e.chain_id=#{s.network.chainId,javaType=java.lang.String}
+                   AND (e.cid=#{s.cid} OR (e.txid=#{s.txid} AND e.log_index=#{s.logIndex}))
+                   AND e.status IN ('REORG_INVESTIGATING','PROVIDER_CONFLICT_HOLD'))
+            """)
+    boolean criticalSourceDeposit(@Param("s") Source source);
+
+    @Select("""
+            SELECT EXISTS (
+                SELECT 1 FROM nx_cregis_exception_refund r
+                 WHERE r.project_id=#{s.projectId} AND r.chain_id=#{s.network.chainId,javaType=java.lang.String}
+                   AND (r.deposit_cid=#{s.cid} OR (r.txid=#{s.txid} AND r.log_index=#{s.logIndex}))
+                   AND r.id<>#{exceptId}
+                   AND (r.state IN ('SUBMITTING','UNKNOWN','SENT','COMPLETED') OR EXISTS (
+                       SELECT 1 FROM nx_cregis_risk_alert a
+                        WHERE a.project_id=r.project_id AND a.kind='REFUND_LATE_EVIDENCE'
+                          AND a.alert_key=CONCAT('refund-late-',r.case_no) AND a.resolved_at IS NULL)))
+            """)
+    boolean unresolvedSourceRefund(@Param("s") Source source, @Param("exceptId") long exceptId);
 
     @Select("""
             SELECT COUNT(*) FROM nx_cregis_deposit_delivery
