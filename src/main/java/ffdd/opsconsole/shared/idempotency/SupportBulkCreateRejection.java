@@ -20,6 +20,7 @@ public record SupportBulkCreateRejection(int code, String reason) {
             "SUPPORT_BULK_SELECTION_EMPTY", 422,
             "ATTACHMENT_NOT_FOUND", 404,
             "ATTACHMENT_NOT_READY", 409,
+            "SUPPORT_STRONG_REMINDER_NOT_ALLOWED", 422,
             "SUPPORT_BULK_VERSION_CONFLICT", 409);
 
     public static BizException retain(long actor, BizException failure) {

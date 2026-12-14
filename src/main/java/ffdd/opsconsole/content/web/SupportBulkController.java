@@ -1,12 +1,14 @@
 package ffdd.opsconsole.content.web;
 
 import ffdd.opsconsole.common.api.OpsAdminApi;
+import ffdd.opsconsole.content.application.OpsConversationService.StrongReminderNotAllowed;
 import ffdd.opsconsole.content.application.SupportAttachmentService;
 import ffdd.opsconsole.content.application.SupportBulkService;
 import ffdd.opsconsole.content.dto.SupportBulkRequest;
 import ffdd.opsconsole.content.domain.SupportBulk;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
+import ffdd.opsconsole.shared.exception.BizException;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -25,7 +27,14 @@ public class SupportBulkController {
     @PostMapping("/preview") @PreAuthorize("hasAuthority('service_m3_write')")
     public ApiResult<SupportBulk.Preview> preview(@RequestBody SupportBulkRequest.Preview request) {return ApiResult.ok(service.preview(request));}
     @PostMapping @PreAuthorize("hasAuthority('service_m3_write')")
-    public ApiResult<Map<String,Object>> create(@RequestHeader("Idempotency-Key") String key,@RequestBody SupportBulkRequest.Create request) {return service.create(key,request);}
+    public ApiResult<Map<String,Object>> create(@RequestHeader("Idempotency-Key") String key,@RequestBody SupportBulkRequest.Create request) {
+        try {
+            return service.create(key,request);
+        } catch (BizException failure) {
+            if (failure.getCode()!=422 || !StrongReminderNotAllowed.CODE.equals(failure.getMessage())) throw failure;
+            return ApiResult.fail(422,StrongReminderNotAllowed.CODE,Map.of("sent",false,"reason","NOT_TEXT"));
+        }
+    }
     @GetMapping @PreAuthorize("hasAnyAuthority('service_m3_read','service_m1_read')")
     public ApiResult<PageResult<Map<String,Object>>> page(@RequestParam(defaultValue="1") long pageNum,@RequestParam(defaultValue="20") int pageSize) {return ApiResult.ok(service.page(pageNum,pageSize));}
     @GetMapping("/{batchId}") @PreAuthorize("hasAnyAuthority('service_m3_read','service_m1_read')")

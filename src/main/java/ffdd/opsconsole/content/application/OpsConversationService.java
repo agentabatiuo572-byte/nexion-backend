@@ -679,7 +679,7 @@ public class OpsConversationService {
     private static void requireStrongReminderAllowed(SupportHumanMessageService.Prepared message,ConversationRepository.Speaker speaker) {
         if (!message.strongReminder()) return;
         if (!"TEXT".equals(message.kind())) throw new StrongReminderNotAllowed("NOT_TEXT",message.client());
-        if (speaker.bulk() || !"ADVISOR".equals(speaker.role()))
+        if (!"ADVISOR".equals(speaker.role()))
             throw new StrongReminderNotAllowed("NOT_BOUND_ADVISOR",message.client());
     }
 

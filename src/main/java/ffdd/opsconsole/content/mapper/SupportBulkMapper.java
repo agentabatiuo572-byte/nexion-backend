@@ -36,10 +36,16 @@ public interface SupportBulkMapper {
     int hasTag(@Param("customer") Long customer,@Param("tag") String tag);
 
     @Select("""
-        SELECT conversation_no conversationNo,status,version,archived,
+        <script>SELECT c.conversation_no conversationNo,c.status,c.version,c.archived,scope_binding.id assignmentId,
           EXISTS(SELECT 1 FROM nx_support_ticket t WHERE t.source_conversation_no=c.conversation_no AND t.is_deleted=0) converted
-        FROM nx_conversation c WHERE user_id=#{customer} AND conversation_type='advisor' AND is_deleted=0
-        ORDER BY id DESC LIMIT 1
+        FROM nx_conversation c JOIN nx_support_agent_user_assignment scope_binding ON scope_binding.user_id=c.user_id
+        WHERE c.user_id=#{customer} AND c.conversation_type='advisor' AND c.is_deleted=0 AND
+        """ + SupportBindingMapper.UNIQUE_SCOPE_BINDING + """
+          AND (c.owner_agent_id=CAST(scope_binding.agent_admin_id AS CHAR)
+            OR (c.owner_agent_id IS NULL AND NOT EXISTS (
+              SELECT 1 FROM nx_conversation_message m WHERE m.conversation_no=c.conversation_no
+                AND m.sender_type='agent' AND (m.origin IS NULL OR m.sender_id IS NOT NULL))))
+        ORDER BY c.id DESC LIMIT 1</script>
         """)
     Map<String,Object> conversation(Long customer);
 

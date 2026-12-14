@@ -157,8 +157,12 @@ public class SupportBulkService {
                 throw conflict("SUPPORT_BULK_PREVIEW_EXPIRED");
             if(recipients.isEmpty()) throw invalid("SUPPORT_BULK_SELECTION_EMPTY");
             if(request.assetId()!=null) requireAsset(request.assetId(),actor);
+            if(request.strongReminder() && !"TEXT".equals(request.kind()))
+                throw invalid(OpsConversationService.StrongReminderNotAllowed.CODE);
             for(var row:recipients) {
                 Long customer=number(row,"customerId");var current=mapper.conversation(customer);
+                // Never freeze another advisor's thread when the selection has changed hands.
+                if(current!=null && !number(current,"assignmentId").equals(number(row,"expectedAssignmentId"))) current=null;
                 // A closed latest conversation goes through the create path, which resumes the customer thread (threads are reused).
                 String no=current==null || "CLOSED".equals(text(current,"status"))?null:text(current,"conversationNo");
                 String operation=no==null?"CREATE":"REPLY:"+no;
@@ -170,7 +174,7 @@ public class SupportBulkService {
             if(mapper.queue(request.selectionId(),key,digest,encode(request),request.assetId())!=1)
                 throw conflict("SUPPORT_BULK_VERSION_CONFLICT");
             finishLocked(request.selectionId(),false);
-            record("SUPPORT_BULK_CREATED",request.selectionId(),actor,key,request.reason());
+            record("SUPPORT_BULK_CREATED",request.selectionId(),actor,key,request.reason(),request.strongReminder());
             return ApiResult.ok(Map.of("batchId",request.selectionId()));
         } catch (BizException failure) {
             throw SupportBulkCreateRejection.retain(actor, failure);
@@ -229,7 +233,8 @@ public class SupportBulkService {
             if(retry && truth(job.get("cancelRequested"))) throw conflict("SUPPORT_BULK_CANCELLED");
             for(var snapshot:mapper.allRecipients(batch)) {
                 var row=mapper.recipientForUpdate(batch,number(snapshot,"customerId"));
-                if("SENT".equals(row.get("state")) || "CANCELLED".equals(row.get("state"))) continue;
+                if(!retry && !"PENDING".equals(row.get("state"))) continue;
+                if(retry && ("SENT".equals(row.get("state")) || "CANCELLED".equals(row.get("state")))) continue;
                 if(reconcile(job,row)) continue;
                 if(needsReview(row)) continue;
                 if(retry) {
@@ -240,7 +245,7 @@ public class SupportBulkService {
                 }
             }
             mapper.transition(batch,retry?"QUEUED":"CANCELLED",!retry);
-            finishLocked(batch,!retry);record(retry?"SUPPORT_BULK_RETRIED":"SUPPORT_BULK_CANCELLED",batch,actor,key,request.reason());
+            finishLocked(batch,!retry);record(retry?"SUPPORT_BULK_RETRIED":"SUPPORT_BULK_CANCELLED",batch,actor,key,request.reason(),false);
             return ApiResult.ok(Map.of("batchId",batch));
         });
         return ApiResult.ok(detail(batchId(receipt)));
@@ -263,6 +268,8 @@ public class SupportBulkService {
                 && commandKey.equals(receipt.getIdempotencyKey())) {
             var rejection = SupportBulkCreateRejection.read(json, receipt);
             if (rejection != null) {
+                if (OpsConversationService.StrongReminderNotAllowed.CODE.equals(rejection.reason()))
+                    return Map.of("status","FAILED","businessCode",rejection.code(),"failureCode",rejection.reason(),"reason","NOT_TEXT");
                 return Map.of("status", "FAILED", "businessCode", rejection.code(), "failureCode", rejection.reason());
             }
         }
@@ -357,8 +364,9 @@ public class SupportBulkService {
         } else {
             if(actual==null || !Objects.equals(text(actual,"conversationNo"),text(row,"conversationNo")))
                 throw conflict("SUPPORT_BULK_CONVERSATION_CHANGED");
-            String excluded=conversationExclusion(actual);if(excluded!=null) throw conflict(excluded);
         }
+        String excluded=actual==null?null:conversationExclusion(actual);
+        if(excluded!=null) throw conflict(excluded);
         return actual;
     }
 
@@ -366,13 +374,15 @@ public class SupportBulkService {
         transaction().executeWithoutResult(status-> {
             // This recovery transaction only touches batch/results and message facts, never the customer mutex.
             var job=requireJob(mapper.jobForUpdate(batch));var row=mapper.recipientForUpdate(batch,customer);
-            if(row==null || "SENT".equals(row.get("state"))) return;
+            if(row==null || !"PENDING".equals(row.get("state"))) return;
             if(reconcile(job,row)) {finishLocked(batch,truth(job.get("cancelRequested")));return;}
             if(needsReview(row)) {
                 finishLocked(batch,truth(job.get("cancelRequested")));return;
             }
-            if("CANCELLED".equals(row.get("state")) || truth(job.get("cancelRequested"))) {
+            if(truth(job.get("cancelRequested"))) {
                 outcome(batch,customer,"CANCELLED","KNOWN",null,null,"CANCELLED",false,0);
+            } else if(failure instanceof OpsConversationService.StrongReminderNotAllowed refusal) {
+                outcome(batch,customer,"SKIPPED","KNOWN",null,null,refusal.reason(),false,1);
             } else if(failure instanceof BizException b) {
                 String code=b.getMessage();boolean skipped=b.getCode()==401 || b.getCode()==403 || b.getCode()==404
                     || Set.of("SUPPORT_ASSIGNMENT_CHANGED","SUPPORT_MAINTENANCE_STOPPED","SUPPORT_AGENT_UNAVAILABLE",
@@ -430,9 +440,9 @@ public class SupportBulkService {
         Long actor=number(job,"actorId"),customer=number(row,"customerId"),assignment=number(row,"expectedAssignmentId");
         if("CREATE".equals(row.get("operation"))) return new ConversationInitiateRequest("advisor",customer,String.valueOf(actor),null,
             content.content(),content.reason(),String.valueOf(actor),content.kind(),text(row,"attachmentId"),content.intent(),text(row,"clientMessageId"),
-            assignment,List.of(),content.skuId(),content.linkTarget());
+            assignment,List.of(),content.skuId(),content.linkTarget(),content.strongReminder());
         return new ConversationReplyRequest(content.content(),text(actual,"status"),number(actual,"version"),content.reason(),String.valueOf(actor),
-            List.of(),null,content.kind(),text(row,"attachmentId"),content.intent(),text(row,"clientMessageId"),assignment,content.skuId(),content.linkTarget());
+            List.of(),null,content.kind(),text(row,"attachmentId"),content.intent(),text(row,"clientMessageId"),assignment,content.skuId(),content.linkTarget(),content.strongReminder());
     }
     private Object frozenRequest(Map<String,Object> row) {
         return "CREATE".equals(row.get("operation"))?decode(text(row,"requestJson"),ConversationInitiateRequest.class)
@@ -466,8 +476,9 @@ public class SupportBulkService {
         boolean restricted=number(job,"frozenCount")>visible;
         result.put("visibleCount",visible);result.put("contentRestricted",restricted);
         // The sender's shared draft contains no individual customer's identity or private attachment URL.
-        if(!restricted && job.get("contentJson")!=null) {
-            var content=decode(text(job,"contentJson"),SupportBulkRequest.Create.class);
+        var content=job.get("contentJson")==null?null:decode(text(job,"contentJson"),SupportBulkRequest.Create.class);
+        result.put("strongReminder",content!=null && content.strongReminder());
+        if(!restricted && content!=null) {
             result.put("intent",content.intent());result.put("kind",content.kind());result.put("content",content.content());
             result.put("skuId",content.skuId());result.put("linkTarget",content.linkTarget());result.put("assetId",content.assetId());
         }
@@ -591,10 +602,13 @@ public class SupportBulkService {
         var tx=new TransactionTemplate(transactions);tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);return tx;
     }
-    private void record(String action,String batch,Long actor,String key,String reason) {
+    private void record(String action,String batch,Long actor,String key,String reason,boolean strongReminder) {
+        var detail=new LinkedHashMap<String,Object>();
+        detail.put("batchId",batch);detail.put("reason",reason.trim());detail.put("commandKey",key.trim());
+        if(strongReminder) detail.put("strongReminder",true);
         audit.recordRequiredForTrustedActor(AuditLogWriteRequest.builder().action(action).resourceType("SUPPORT_BULK").resourceId(batch).bizNo(batch)
             .actorType("ADMIN").actorId(actor).actorUsername("admin:"+actor).result("SUCCESS").riskLevel("HIGH")
-            .detail(Map.of("batchId",batch,"reason",reason.trim(),"commandKey",key.trim())).build());
+            .detail(detail).build());
     }
     private static void validateCreate(String key,SupportBulkRequest.Create request) {
         if(request==null)throw invalid("SUPPORT_BULK_CONTENT_REQUIRED");uuid(request.selectionId());SupportBindingService.validateCommand(key,request.reason());
