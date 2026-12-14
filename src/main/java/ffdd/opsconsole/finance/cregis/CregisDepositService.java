@@ -1,5 +1,7 @@
 package ffdd.opsconsole.finance.cregis;
 
+import static ffdd.opsconsole.finance.cregis.DepositProofMismatch.amount;
+import static ffdd.opsconsole.finance.cregis.DepositProofMismatch.masked;
 import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import ffdd.opsconsole.shared.config.BusinessDateWindow;
 import ffdd.opsconsole.content.facade.SupportPaymentAttributionFacade;
@@ -1833,10 +1835,10 @@ public class CregisDepositService {
 
     void holdAmbiguousTransfer(CregisNetwork network, CregisGateway.DepositRow row) {
         if (directPurchases != null && directPurchases.getObject().holdAmbiguousPayment(network, row)) return;
-        holdProviderConflict(network, row, "TRADE_AMBIGUOUS");
+        holdProviderConflict(network, row, "TRADE_AMBIGUOUS", "充值编号冲突。收款服务将同一笔转账记在了多个充值编号下。");
     }
 
-    private boolean holdProviderConflict(CregisNetwork network, CregisGateway.DepositRow row, String reason) {
+    private boolean holdProviderConflict(CregisNetwork network, CregisGateway.DepositRow row, String reason, String detail) {
         transactions.executeWithoutResult(ignored -> {
             lockDepositGate();
             long project = config.getProjectId();
@@ -1849,7 +1851,7 @@ public class CregisDepositService {
                 db.holdAmbiguousObservation(number(observation, "id"));
             }
             db.insertChainRiskAlert(project, "conflict-cid-" + row.cid(), "P1", "DEPOSIT_CONFLICT",
-                    reason + ",cid=" + row.cid(), row.txid(), row.address(), network.network());
+                    reason + ",cid=" + row.cid() + ",detail=" + detail, row.txid(), row.address(), network.network());
         });
         return true;
     }
@@ -1879,7 +1881,8 @@ public class CregisDepositService {
         if (CregisAmount.isDust(row.amount()))
             return closeDustTransfer(network, row.txid(), row.address(), row.amount(), row.blockHeight());
         if(directPurchases!=null){Boolean handled=directPurchases.getObject().materializeCregisProviderRow(row);if(handled!=null)return handled;}
-        if (row.status() == 2) return holdProviderConflict(network, row, "PROVIDER_FAILED_HOLD");
+        if (row.status() == 2) return holdProviderConflict(network, row, "PROVIDER_FAILED_HOLD",
+                "交易状态异常。收款服务的对账记录显示交易失败。");
         var policy = policies.discover(network,config.getProjectId(), row.txid());
         String dust = dustReason(network, row.amount(), policy);
         if (row.status() == 0 && dust == null) return false;
@@ -1887,8 +1890,10 @@ public class CregisDepositService {
         if (dust != null) {
             var observations = db.transferObservations(network, config.getProjectId(), row.txid(),
                     row.address(), row.blockHeight(), row.amount());
-            if (observations.stream().anyMatch(o -> conflictingCid(row, o)))
-                return holdProviderConflict(network, row, "TRADE_AMBIGUOUS");
+            for (var observation : observations) {
+                if (conflictingCid(row, observation)) return holdProviderConflict(network, row, "TRADE_AMBIGUOUS",
+                        "充值编号不一致。该笔链上转账已关联充值编号 " + number(observation, "eventCid") + "。");
+            }
             if (owners.size() == 1 && !beforeAllocation(owners.get(0), row.blockHeight()))
                 return resolveDust(observations, dust);
             if (!observations.isEmpty() && observations.stream().allMatch(o ->
@@ -1906,18 +1911,30 @@ public class CregisDepositService {
         }
         Map<String, Object> owner = owners.get(0);
         var fresh = relatedTrades(network, row.txid(), row.address(), row.cid());
-        if (fresh.size() != 1 || !network.chainId().equals(fresh.get(0).chainId()) || !network.tokenMatches(fresh.get(0).tokenId()) || fresh.get(0).cid() != row.cid()
-                || fresh.get(0).status() != 1 || !network.addressEquals(fresh.get(0).address(), row.address())
-                || fresh.get(0).amount().compareTo(row.amount()) != 0) {
-            return holdProviderConflict(network, row, "PROVIDER_MISMATCH_HOLD");
-        }
+        if (fresh.size() != 1) return holdProviderConflict(network, row, "PROVIDER_MISMATCH_HOLD",
+                "交易记录数量不符。收款服务应返回 1 条对应记录，实际返回 " + fresh.size() + " 条。");
+        var trade = fresh.get(0);
+        var differences = new ArrayList<String>();
+        if (!network.chainId().equals(trade.chainId())) differences.add("充值网络不一致。");
+        if (!network.tokenMatches(trade.tokenId())) differences.add("代币合约不一致。对账记录为 "
+                + masked(row.tokenId()) + "，复查为 " + masked(trade.tokenId()) + "。");
+        if (trade.cid() != row.cid()) differences.add("充值编号不一致。复查为 " + trade.cid() + "。");
+        if (trade.status() != 1) differences.add("交易状态不一致。对账记录为成功，复查为"
+                + (trade.status() == 2 ? "失败" : trade.status() == 0 ? "处理中" : "未知状态") + "。");
+        if (!network.addressEquals(trade.address(), row.address())) differences.add("收款地址不一致。对账记录为 "
+                + masked(row.address()) + "，复查为 " + masked(trade.address()) + "。");
+        if (trade.amount().compareTo(row.amount()) != 0) differences.add("充值金额不一致。对账记录为 "
+                + amount(row.amount()) + "，复查为 " + amount(trade.amount()) + "。");
+        if (!differences.isEmpty()) return holdProviderConflict(network, row, "PROVIDER_MISMATCH_HOLD",
+                String.join("", differences));
         BscDepositProof.Proof proof;
         try {
             proof = chain.verify(network,row.txid(), row.address(), row.amount(), row.blockHeight()).orElse(null);
         } catch (IllegalStateException failure) {
             if (!Set.of("CREGIS_BSC_PROOF_INVALID","CREGIS_TRON_PROOF_INVALID").contains(String.valueOf(failure.getMessage())))
                 throw failure;
-            return holdProviderConflict(network, row, "CHAIN_MISMATCH_HOLD");
+            return holdProviderConflict(network, row, "CHAIN_MISMATCH_HOLD", failure instanceof DepositProofMismatch mismatch
+                    ? mismatch.detail() : "链上凭证未通过核验，未取得可比较的明细。");
         }
         if (proof == null) return false;
         Map<String, Object> observed = db.observationByLog(network,config.getProjectId(),
@@ -1928,7 +1945,8 @@ public class CregisDepositService {
         if (row.amount().compareTo(new BigDecimal((String) observed.get("rawAmount"))) != 0
                 || row.blockHeight() != number(observed, "blockNumber"))
             throw stopScan(network, "CREGIS_CHAIN_OBSERVATION_CONFLICT", row.txid());
-        if (conflictingCid(row, observed)) return holdProviderConflict(network, row, "TRADE_AMBIGUOUS");
+        if (conflictingCid(row, observed)) return holdProviderConflict(network, row, "TRADE_AMBIGUOUS",
+                "充值编号不一致。该笔链上转账已关联充值编号 " + number(observed, "eventCid") + "。");
         if (db.disputedTransfer(config.getProjectId(), network, row.cid(), row.txid(), row.address())
                 || Set.of("CHAIN_MISMATCH_HOLD","UNATTRIBUTED_HOLD","REFUNDED").contains(observed.get("status"))) return true;
         String observationStatus = (String) observed.get("status");
@@ -2431,13 +2449,22 @@ public class CregisDepositService {
 
     private boolean settleExisting(CregisNetwork network, long deliveryId, long userId, long cid, String txid,
                                    String address, BigDecimal amount, BscDepositProof.Proof proof, Map<String, Object> row) {
-        boolean conflict = number(row, "userId") != userId || !txid.equalsIgnoreCase((String) row.get("txid"))
-                || !network.addressEquals(address, (String) row.get("address")) || number(row, "logIndex") != proof.logIndex()
-                || ((BigDecimal) row.get("grossAmount")).compareTo(amount) != 0;
-        if (conflict) {
+        var differences = new ArrayList<String>();
+        if (number(row, "userId") != userId) differences.add("收款地址所属用户与原充值用户不一致。");
+        if (!txid.equalsIgnoreCase((String) row.get("txid"))) differences.add("交易哈希不一致。原记录为 "
+                + masked((String) row.get("txid")) + "，本次为 " + masked(txid) + "。");
+        if (!network.addressEquals(address, (String) row.get("address"))) differences.add("收款地址不一致。原记录为 "
+                + masked((String) row.get("address")) + "，本次为 " + masked(address) + "。");
+        if (number(row, "logIndex") != proof.logIndex()) differences.add("转账日志序号不一致。原记录为 "
+                + number(row, "logIndex") + "，本次为 " + proof.logIndex() + "。");
+        BigDecimal original = (BigDecimal) row.get("grossAmount");
+        if (original.compareTo(amount) != 0) differences.add("充值金额不一致。原记录为 "
+                + amount(original) + "，本次为 " + amount(amount) + "。");
+        if (!differences.isEmpty()) {
             freezeLockedCreditedEvent(row, cid, "PROVIDER_CONFLICT_HOLD");
             db.insertChainRiskAlert(config.getProjectId(), "conflict-cid-" + cid, "P1", "DEPOSIT_CONFLICT",
-                    "PROVIDER_CONFLICT_HOLD,cid=" + cid, txid, address, network.network());
+                    "PROVIDER_CONFLICT_HOLD,cid=" + cid + ",detail=" + String.join("", differences),
+                    txid, address, network.network());
             if (deliveryId > 0) db.finishDelivery(deliveryId, "PROVIDER_CONFLICT_HOLD");
             return false;
         }

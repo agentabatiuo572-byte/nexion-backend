@@ -200,6 +200,10 @@ public class CregisReorgResolutionService {
         if(db.update(incident,version,state,held,recovered,debt)!=1)throw conflict("VERSION_CHANGED");
         var after=required(db.incident(config.getProjectId(),incident));
         append(after,action.name(),version+1,before,events,evidence.summary(),effect);
+        if (action == Action.RELEASE_HOLD) {
+            db.resolveDepositConflict(id(row,"projectId"), id(row,"cid"), networkOf(row).network(),
+                    text(row,"txid"), text(row,"address"));
+        }
     }
 
     private Evidence inspect(long incident,Action action) {

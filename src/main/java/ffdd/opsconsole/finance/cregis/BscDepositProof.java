@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.cregis;
 
+import static ffdd.opsconsole.finance.cregis.DepositProofMismatch.masked;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.shared.audit.AuditTraceContext;
@@ -401,11 +402,13 @@ public final class BscDepositProof {
     Head head(CregisNetwork network, Duration timeout) {
         if(network==CregisNetwork.TRC20)return tron.head();
         long deadline = timeout == null ? 0 : System.nanoTime() + timeout.toNanos();
-        if (hexLong(call(network,"eth_chainId", "[]", deadline).asText()) != hexLong(network.rpcChainId())) throw invalid();
-        long height = hexLong(call(network,"eth_blockNumber", "[]", deadline).asText());
+        long chainId = hexLong(call(network,"eth_chainId", "[]", deadline).asText(), "节点网络编号");
+        long expected = hexLong(network.rpcChainId(), "配置的网络编号");
+        if (chainId != expected) throw invalid("网络编号不一致。系统配置为 " + expected + "，节点返回 " + chainId + "。");
+        long height = hexLong(call(network,"eth_blockNumber", "[]", deadline).asText(), "链上最新区块高度");
         JsonNode block = call(network,"eth_getBlockByNumber", "[\"" + hex(height) + "\",false]", deadline);
-        if (!block.isObject()) throw invalid();
-        return new Head(height, hash(block.path("hash").asText()));
+        if (!block.isObject()) throw invalid("链上节点未返回高度为 " + height + " 的最新区块。");
+        return new Head(height, hash(block.path("hash").asText(), "最新区块哈希"));
     }
 
     public String blockHash(CregisNetwork network,long number) {
@@ -477,29 +480,45 @@ public final class BscDepositProof {
 
     private Optional<Proof> verifyTransfer(CregisNetwork network,String txid, String address, BigDecimal amount,
                                            Long callbackHeight, boolean requireFinality, String receiptFallbackUrl) {
-        if (properties.getDepositConfirmations() < 15) throw invalid();
+        if (properties.getDepositConfirmations() < 15) throw invalid("充值确认数配置不足 15 次。");
         int amountScale = requireFinality ? CregisAmount.reconciliationScale(network) : 6;
-        if (txid == null || address == null || !txid.matches("(?i)0x[0-9a-f]{64}") || !address.matches("(?i)0x[0-9a-f]{40}")
-                || amount == null || amount.signum() <= 0 || amount.stripTrailingZeros().scale() > amountScale) throw invalid();
+        if (txid == null || !txid.matches("(?i)0x[0-9a-f]{64}")) throw invalid("待核验的交易哈希格式无效。");
+        if (address == null || !address.matches("(?i)0x[0-9a-f]{40}")) throw invalid("待核验的收款地址格式无效。");
+        if (amount == null || amount.signum() <= 0) throw invalid("待核验的充值金额缺失或不大于零。");
+        int scale = amount.stripTrailingZeros().scale();
+        if (scale > amountScale) throw invalid("充值金额精度超限。最多支持 " + amountScale + " 位小数，本次为 " + scale + " 位。");
         JsonNode receipt = transferReceipt(network, txid, receiptFallbackUrl);
         if (receipt.isNull()) return Optional.empty();
-        if (!receipt.isObject() || !"0x1".equalsIgnoreCase(receipt.path("status").asText())
-                || !txid.equalsIgnoreCase(receipt.path("transactionHash").asText())) throw invalid();
-        long blockNumber = hexLong(receipt.path("blockNumber").asText());
-        String blockHash = hash(receipt.path("blockHash").asText());
-        if (callbackHeight != null && blockNumber != callbackHeight) throw invalid();
+        if (!receipt.isObject()) throw invalid("链上交易回执格式无效。");
+        if (!"0x1".equalsIgnoreCase(receipt.path("status").asText()))
+            throw invalid("交易状态不一致。收款服务显示成功，链上回执" +
+                    ("0x0".equalsIgnoreCase(receipt.path("status").asText()) ? "显示失败。" : "未返回有效的成功状态。"));
+        String receiptTx = receipt.path("transactionHash").asText();
+        if (!txid.equalsIgnoreCase(receiptTx)) throw invalid("交易哈希不一致。收款服务记录为 " + masked(txid)
+                + "，链上回执为 " + masked(receiptTx) + "。");
+        long blockNumber = hexLong(receipt.path("blockNumber").asText(), "回执区块高度");
+        String blockHash = hash(receipt.path("blockHash").asText(), "回执区块哈希");
+        if (callbackHeight != null && blockNumber != callbackHeight) throw invalid("区块高度不一致。收款服务记录为 "
+                + callbackHeight + "，链上回执为 " + blockNumber + "。");
         Head head = head(network);
         if (head.number() < blockNumber || (requireFinality
                 && head.number() - blockNumber + 1 < properties.getDepositConfirmations()))
             return Optional.empty();
         JsonNode block = call(network,"eth_getBlockByNumber", "[\"" + hex(blockNumber) + "\",false]");
-        if (!block.isObject() || hexLong(block.path("number").asText()) != blockNumber
-                || !blockHash.equalsIgnoreCase(hash(block.path("hash").asText()))) throw invalid();
+        if (!block.isObject()) throw invalid("链上节点未返回回执对应的区块，高度为 " + blockNumber + "。");
+        long height = hexLong(block.path("number").asText(), "节点返回的区块高度");
+        if (height != blockNumber) throw invalid("区块高度不一致。回执为 " + blockNumber + "，节点返回 " + height + "。");
+        String canonical = hash(block.path("hash").asText(), "节点返回的区块哈希");
+        if (!blockHash.equalsIgnoreCase(canonical)) throw invalid("区块哈希不一致。回执为 " + masked(blockHash)
+                + "，当前链上为 " + masked(canonical) + "。");
         JsonNode decimals = call(network,"eth_call", "[{\"to\":\"" + network.tokenId()
                 + "\",\"data\":\"0x313ce567\"},\"latest\"]");
-        if (!hexBigInteger(decimals.asText()).equals(BigInteger.valueOf(network.decimals()))) throw invalid();
+        BigInteger tokenScale = hexBigInteger(decimals.asText(), "代币合约精度");
+        if (!tokenScale.equals(BigInteger.valueOf(network.decimals()))) throw invalid("代币精度不一致。系统配置为 "
+                + network.decimals() + " 位小数，合约返回 " + tokenScale + " 位。");
         JsonNode logs = receipt.path("logs");
-        if (!logs.isArray()) throw invalid();
+        if (!logs.isArray()) throw invalid("链上回执缺少有效的转账日志列表。");
+        var transfers = new DepositProofMismatch.Transfers();
         Integer found = null;
         String sender = null;
         for (JsonNode log : logs) {
@@ -508,24 +527,35 @@ public final class BscDepositProof {
             if (!topics.isArray() || topics.size() != 3
                     || !TRANSFER_TOPIC.equalsIgnoreCase(topics.get(0).asText())) continue;
             String recipient = topics.get(2).asText();
-            if (!recipient.matches("(?i)0x[0-9a-f]{64}")
-                    || !recipient.substring(26).equalsIgnoreCase(address.substring(2))) continue;
+            boolean validRecipient = recipient.matches("(?i)0x[0-9a-f]{64}");
+            boolean sameRecipient = validRecipient && recipient.substring(26).equalsIgnoreCase(address.substring(2));
+            transfers.observe(validRecipient ? "0x" + recipient.substring(26) : null, sameRecipient);
+            if (!sameRecipient) continue;
             String raw = log.path("data").asText();
-            if (!raw.matches("(?i)0x[0-9a-f]{64}")) throw invalid();
+            if (!raw.matches("(?i)0x[0-9a-f]{64}")) throw invalid("链上转账日志的金额格式无效。");
             BigDecimal transferred = new BigDecimal(new BigInteger(raw.substring(2), 16), network.decimals());
-            if (transferred.compareTo(amount) != 0) continue;
-            if (log.path("removed").asBoolean(false) || !blockHash.equalsIgnoreCase(log.path("blockHash").asText())
-                    || !txid.equalsIgnoreCase(log.path("transactionHash").asText())
-                    || hexLong(log.path("blockNumber").asText()) != blockNumber)
-                throw invalid();
-            if (!topics.get(1).asText().matches("(?i)0x0{24}[0-9a-f]{40}")
-                    || !recipient.matches("(?i)0x0{24}[0-9a-f]{40}")) throw invalid();
-            long index = hexLong(log.path("logIndex").asText());
-            if (index > Integer.MAX_VALUE || found != null) throw invalid();
+            if (transferred.compareTo(amount) != 0) {
+                transfers.wrongAmount(transferred);
+                continue;
+            }
+            if (log.path("removed").asBoolean(false)) throw invalid("链上转账日志已被移除。");
+            String logHash = log.path("blockHash").asText();
+            if (!blockHash.equalsIgnoreCase(logHash)) throw invalid("区块哈希不一致。回执为 " + masked(blockHash)
+                    + "，转账日志为 " + masked(logHash) + "。");
+            String logTx = log.path("transactionHash").asText();
+            if (!txid.equalsIgnoreCase(logTx)) throw invalid("交易哈希不一致。回执为 " + masked(txid)
+                    + "，转账日志为 " + masked(logTx) + "。");
+            long logHeight = hexLong(log.path("blockNumber").asText(), "转账日志区块高度");
+            if (logHeight != blockNumber) throw invalid("区块高度不一致。回执为 " + blockNumber + "，转账日志为 " + logHeight + "。");
+            if (!topics.get(1).asText().matches("(?i)0x0{24}[0-9a-f]{40}")) throw invalid("转账日志的付款地址格式无效。");
+            if (!recipient.matches("(?i)0x0{24}[0-9a-f]{40}")) throw invalid("转账日志的收款地址格式无效。");
+            long index = hexLong(log.path("logIndex").asText(), "转账日志序号");
+            if (index > Integer.MAX_VALUE) throw invalid("转账日志序号超出支持范围。");
+            if (found != null) throw invalid("转账记录不唯一。链上有多条收款地址和金额相同的转账日志。");
             found = (int) index;
             sender = "0x" + topics.get(1).asText().substring(26).toLowerCase(Locale.ROOT);
         }
-        if (found == null) throw invalid();
+        if (found == null) throw invalid(transfers.missing(address, amount));
         return Optional.of(new Proof(found, blockNumber, blockHash,
                 Math.toIntExact(Math.min(Integer.MAX_VALUE, head.number() - blockNumber + 1)),sender));
     }
@@ -565,17 +595,17 @@ public final class BscDepositProof {
     }
 
     private JsonNode call(CregisNetwork network,String configured,String node,String method,String params,long deadline) {
-        if (configured == null || configured.isBlank()) throw invalid();
+        if (configured == null || configured.isBlank()) throw invalid("未配置链上核验节点。");
         URI uri;
         try { uri = URI.create(configured); }
-        catch (IllegalArgumentException ex) { throw invalid(); }
+        catch (IllegalArgumentException ex) { throw invalid("链上核验节点地址格式无效。"); }
         boolean testLoopback = loopbackAllowed.test(uri);
         if (!("https".equalsIgnoreCase(uri.getScheme()) || testLoopback) || uri.getHost() == null
-                || uri.getUserInfo() != null || uri.getFragment() != null) throw invalid();
+                || uri.getUserInfo() != null || uri.getFragment() != null) throw invalid("链上核验节点地址不符合要求。");
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"" + method
                 + "\",\"params\":" + params + "}";
         Duration timeout = deadline == 0 ? Duration.ofSeconds(8) : Duration.ofNanos(deadline - System.nanoTime());
-        if (timeout.isNegative() || timeout.isZero()) throw invalid();
+        if (timeout.isNegative() || timeout.isZero()) throw invalid("链上核验节点请求已超时。");
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(uri).timeout(timeout)
                 .header("Content-Type", "application/json")
                 .header("User-Agent", "NexGrid-Cregis-ReadOnly/1.0")
@@ -694,23 +724,29 @@ public final class BscDepositProof {
         return TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started);
     }
 
-    private static long hexLong(String value) {
-        if (value == null || !value.matches("(?i)0x[0-9a-f]{1,16}")) throw invalid();
+    private static long hexLong(String value) { return hexLong(value, "链上数值"); }
+    private static long hexLong(String value, String label) {
+        if (value == null || !value.matches("(?i)0x[0-9a-f]{1,16}")) throw invalid(label + "缺失或格式无效。");
         try { return Long.parseLong(value.substring(2), 16); }
-        catch (NumberFormatException ex) { throw invalid(); }
+        catch (NumberFormatException ex) { throw invalid(label + "超出支持范围。"); }
     }
 
-    private static BigInteger hexBigInteger(String value) {
-        if (value == null || !value.matches("(?i)0x[0-9a-f]{1,64}")) throw invalid();
+    private static BigInteger hexBigInteger(String value) { return hexBigInteger(value, "链上数值"); }
+    private static BigInteger hexBigInteger(String value, String label) {
+        if (value == null || !value.matches("(?i)0x[0-9a-f]{1,64}")) throw invalid(label + "缺失或格式无效。");
         return new BigInteger(value.substring(2), 16);
     }
 
     private static String hex(long value) { return "0x" + Long.toHexString(value); }
-    private static String hash(String value) {
-        if (value == null || !value.matches("(?i)0x[0-9a-f]{64}")) throw invalid();
+    private static String hash(String value) { return hash(value, "区块哈希"); }
+    private static String hash(String value, String label) {
+        if (value == null || !value.matches("(?i)0x[0-9a-f]{64}")) throw invalid(label + "缺失或格式无效。");
         return value.toLowerCase(Locale.ROOT);
     }
     private static IllegalStateException invalid() { return new IllegalStateException("CREGIS_BSC_PROOF_INVALID"); }
+    private static DepositProofMismatch invalid(String detail) {
+        return new DepositProofMismatch("CREGIS_BSC_PROOF_INVALID", detail);
+    }
 
     private void validateNetwork(CregisNetwork network) {
         if (hexLong(call(network,"eth_chainId","[]").asText()) != hexLong(network.rpcChainId())

@@ -58,6 +58,17 @@ public interface CregisReorgResolutionMapper extends BaseMapper<Object> {
         @Param("block") long block,@Param("hash") String hash,@Param("confirmations") int confirmations,@Param("logIndex") int logIndex);
     @Update("UPDATE nx_deposit_order SET status=#{status},updated_at=NOW() WHERE deposit_no=#{no} AND user_id=#{user} AND ledger_id=#{ledger}")
     int depositStatus(@Param("no") String no,@Param("user") long user,@Param("ledger") long ledger,@Param("status") String status);
+    // Keep the closed row and free the active key for a later conflict on the same deposit.
+    @Update("""
+        UPDATE nx_cregis_risk_alert
+        SET resolved_at=NOW(), alert_key=CONCAT(alert_key,'-resolved-',id)
+        WHERE project_id=#{projectId} AND alert_key=CONCAT('conflict-cid-',#{cid})
+          AND kind='DEPOSIT_CONFLICT' AND resolved_at IS NULL AND network=#{network}
+          AND LOWER(txid)=LOWER(#{txid})
+          AND IF(#{network}='TRC20',BINARY address=BINARY #{address},LOWER(address)=LOWER(#{address}))
+        """)
+    int resolveDepositConflict(@Param("projectId") long projectId,@Param("cid") long cid,
+        @Param("network") String network,@Param("txid") String txid,@Param("address") String address);
     @Insert("INSERT INTO nx_cregis_reorg_proposal(incident_id,action,expected_version,evidence_hash,reason,maker_id) "
         +"VALUES(#{incident},#{action},#{version},#{hash},#{reason},#{maker})")
     @Options(useGeneratedKeys=true,keyProperty="id")
