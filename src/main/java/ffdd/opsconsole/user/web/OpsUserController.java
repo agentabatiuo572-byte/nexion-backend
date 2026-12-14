@@ -139,10 +139,12 @@ public class OpsUserController {
         var funds = UserProfileListView.canReadFunds(roleCode) ? user360Service.profileFunds(ids)
                 : Map.<Long, Map<String, Object>>of();
         var online = userService.profilePresence(ids, presenceWindow);
+        var invitationCounts = user360Service.profileInvitationCounts(ids, roleCode);
         List<UserProfileListView> records = rows.stream()
                 .map(record -> UserProfileListView.from(record, roleCode, inviters.getOrDefault(record.id(),
                         UserInviterView.unknown(UserInviterView.Reason.SOURCE_READ_FAILED).withNavigation(false)),
-                        advisors.get(record.id()), funds.get(record.id()), trustedLoginIp, online.get(record.id())))
+                        advisors.get(record.id()), funds.get(record.id()), trustedLoginIp, online.get(record.id()),
+                        invitationCounts.get(record.id())))
                 .toList();
         var exportOptions = userService.profileExportOptions();
         PageResult<UserProfileListView> projected = new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), records);
@@ -259,6 +261,14 @@ public class OpsUserController {
         Map<String, Object> view = new java.util.LinkedHashMap<>(result.getData());
         view.put("robot", false);
         return ApiResult.ok(view);
+    }
+
+    @GetMapping("/profiles/{userKey}/invitees")
+    @PreAuthorize("hasAuthority('user_c1hub_read')")
+    public ApiResult<Map<String, Object>> invitees(
+            @PathVariable String userKey, @RequestParam(required = false) String relation,
+            @RequestParam(defaultValue = "1") int pageNum, @RequestParam(required = false) String pageSize) {
+        return user360Service.profileInvitees(userKey, relation, pageNum, pageSize);
     }
 
     @GetMapping("/profiles/{userKey}/login-devices")

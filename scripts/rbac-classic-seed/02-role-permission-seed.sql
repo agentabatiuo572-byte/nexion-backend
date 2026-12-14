@@ -520,8 +520,11 @@ WHERE r.role_code='CONTENT'
 
 -- SUPPORT retains only service permissions plus the scoped single-user ledger read.
 -- 重跑 seed 收紧旧默认关系；自定义角色与其它角色的显式授权保持原集合。
+-- 团队与互动的默认授权由前向迁移写入，保留 A6 的授权和软删除记录。
 DELETE rp FROM nx_admin_role_permission rp
-JOIN nx_admin_role r ON r.id=rp.role_id AND r.role_code='SUPPORT';
+JOIN nx_admin_role r ON r.id=rp.role_id AND r.role_code='SUPPORT'
+LEFT JOIN nx_admin_permission team ON team.id=rp.permission_id AND team.permission_code='service_customer_team_read'
+WHERE team.id IS NULL;
 INSERT IGNORE INTO nx_admin_role_permission (role_id, permission_id)
 SELECT r.id, p.id FROM nx_admin_role r JOIN nx_admin_permission p
 WHERE r.role_code='SUPPORT'

@@ -3,6 +3,7 @@ package ffdd.opsconsole.user.application;
 import ffdd.opsconsole.auth.application.SessionClient;
 import ffdd.opsconsole.common.api.OpsErrorCode;
 import ffdd.opsconsole.common.boundary.ApplicationService;
+import ffdd.opsconsole.content.application.SupportOwnershipService;
 import ffdd.opsconsole.device.application.OpsDeviceService;
 import ffdd.opsconsole.device.domain.DeviceOpsView;
 import ffdd.opsconsole.device.domain.DeviceOrderView;
@@ -23,12 +24,16 @@ import ffdd.opsconsole.shared.audit.AuditLogRecord;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
 import ffdd.opsconsole.shared.config.BusinessCalendar;
+import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.outbox.EventOutboxService;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
 import ffdd.opsconsole.shared.security.AdminOperatorRoleResolver;
 import ffdd.opsconsole.shared.security.ClientIpMask;
 import ffdd.opsconsole.treasury.application.OpsTreasuryService;
 import ffdd.opsconsole.team.facade.SupportInvitationReadFacade;
+import ffdd.opsconsole.team.facade.SupportInvitationReadFacade.Completeness;
+import ffdd.opsconsole.team.facade.SupportInvitationReadFacade.Invitation;
+import ffdd.opsconsole.team.facade.SupportInvitationReadFacade.Invitee;
 import ffdd.opsconsole.treasury.domain.TreasuryLedgerBillView;
 import ffdd.opsconsole.user.domain.UserAccountView;
 import ffdd.opsconsole.user.domain.UserInviterView;
@@ -46,6 +51,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -91,9 +97,9 @@ public class OpsUser360Service {
     private boolean trustedLoginIp;
     private final EventOutboxService outboxService;
     private final ffdd.opsconsole.finance.application.FinanceSupportReadService financeSupport;
-    private final ffdd.opsconsole.content.application.SupportOwnershipService supportOwnership;
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private SupportInvitationReadFacade invitations = roots -> List.of();
+    private final SupportOwnershipService supportOwnership;
+    @org.springframework.beans.factory.annotation.Autowired
+    private SupportInvitationReadFacade invitations;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AdminObjectDisplayNameService adminDisplayNames;
     @org.springframework.beans.factory.annotation.Autowired
@@ -133,7 +139,7 @@ public class OpsUser360Service {
         // built-in labels.
         boolean full = canReadSessions(role);
         boolean canFinance = full || Set.of("FINANCE", "SUPPORT").contains(role);
-        boolean canGrowth = full || "GROWTH".equals(role);
+        boolean canGrowth = canReadTeam(role);
         boolean canDevices = full || "SUPPORT".equals(role);
         boolean canCommerce = full || Set.of("GROWTH", "SUPPORT").contains(role);
         ApiResult<UserAccountView> profileResult = userService.profile(userId);
@@ -343,6 +349,79 @@ public class OpsUser360Service {
 
     private boolean canReadSessions(String role) {
         return Set.of("SUPER_ADMIN", "RISK", "AUDITOR").contains(role);
+    }
+
+    private boolean canReadTeam(String role) {
+        return canReadSessions(role) || "GROWTH".equals(role)
+                || ("SUPPORT".equals(role) && SupportOwnershipService.hasAuthority("service_customer_team_read"));
+    }
+
+    public Map<Long, Map<String, Object>> profileInvitationCounts(List<Long> ids, String role) {
+        if (ids.isEmpty() || !SupportOwnershipService.hasAuthority("user_c1hub_read")) return Map.of();
+        return canReadTeam(supportOwnership.currentSupportReader() ? "SUPPORT" : text(role))
+                ? invitationCounts(ids) : Map.of();
+    }
+
+    /** Roots are already scoped by the C1 or M1 list read. M1 permits aggregates independently of team access. */
+    public Map<Long, Map<String, Object>> invitationCounts(List<Long> ids) {
+        if (ids.isEmpty()) return Map.of();
+        var result = new LinkedHashMap<Long, Map<String, Object>>();
+        for (var tree : invitations.readInvitations(ids)) {
+            boolean complete = tree.completeness() == Completeness.COMPLETE;
+            result.put(tree.rootCustomerId(), section("status", tree.countStatus(), "reasons", tree.countReasons(),
+                    "direct", complete ? tree.direct() : null, "indirect", complete ? tree.total() - tree.direct() : null));
+        }
+        return result;
+    }
+
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public ApiResult<Map<String, Object>> profileInvitees(String userKey, String relation, int pageNum, String pageSize) {
+        boolean scoped = supportOwnership.currentSupportReader();
+        if (!canReadTeam(scoped ? "SUPPORT" : text(roleResolver.resolveCode()))) {
+            throw new BizException(403, "USER_TEAM_READ_FORBIDDEN");
+        }
+        Long userId = userRepository.findUserIdByLookupKey(trim(userKey)).orElse(null);
+        if (userId == null) return ApiResult.fail(404, "USER_NOT_FOUND");
+        if (scoped) supportOwnership.requireRead(userId);
+        return ApiResult.ok(invitees(userId, relation, pageNum, pageSize, scoped, false));
+    }
+
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Map<String, Object> supportInvitees(long customerId, String relation, int pageNum, String pageSize) {
+        if (!SupportOwnershipService.hasAuthority("service_customer_team_read")) {
+            throw new BizException(403, "SUPPORT_TEAM_READ_FORBIDDEN");
+        }
+        supportOwnership.requireRead(customerId);
+        return invitees(customerId, relation, pageNum, pageSize, true, true);
+    }
+
+    private Map<String, Object> invitees(long root, String relation, int pageNum, String requestedSize,
+                                        boolean scoped, boolean supportEntry) {
+        boolean direct = "DIRECT".equals(relation);
+        if ((!direct && !"INDIRECT".equals(relation)) || pageNum < 1
+                || (requestedSize != null && !Set.of("20", "50", "100").contains(requestedSize))) {
+            throw new BizException(400, "INVITEE_QUERY_INVALID");
+        }
+        int pageSize = requestedSize == null ? 20 : Integer.parseInt(requestedSize);
+        var page = invitations.readInvitees(root, direct, pageNum, pageSize);
+        var tree = page.tree();
+        Integer total = switch (tree.completeness()) {
+            case COMPLETE, PARTIAL -> direct ? tree.direct() : tree.total() - tree.direct();
+            case UNKNOWN, FAILED -> null;
+        };
+        // Batch form of canRead for the current actor, evaluated only for this page.
+        var readable = scoped ? supportOwnership.readableCustomerIds(page.records().stream()
+                .map(Invitee::customerId).toList()) : Set.<Long>of();
+        var records = page.records().stream().map(row -> {
+            boolean navigable = !scoped || readable.contains(row.customerId());
+            var registeredAt = row.registeredAt() == null ? null : row.registeredAt().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+            var view = section("userNo", row.userNo(), "nickname", row.nickname(), "layer", row.layer(),
+                    "registeredAt", registeredAt, "status", row.status(), "navigable", navigable);
+            if (supportEntry && navigable) view.put("customerId", row.customerId());
+            return view;
+        }).toList();
+        return section("relation", relation, "status", tree.countStatus(), "reasons", tree.countReasons(),
+                "total", total, "pageNum", pageNum, "pageSize", pageSize, "records", records);
     }
 
     private UserPresenceView.Acquisition acquisition(long userId) {
@@ -609,34 +688,26 @@ public class OpsUser360Service {
     private Map<String, Object> team(Long userId) {
         List<UserTeamMemberView> rows = userRepository.teamMembers(userId, 20);
         BigDecimal volume = userRepository.sumTeamVolume(userId);
-        SupportInvitationReadFacade.Invitation tree = invitationTree(userId);
-        boolean complete = tree != null && tree.completeness() == SupportInvitationReadFacade.Completeness.COMPLETE;
-        String countStatus = tree == null ? "FAILED" : switch (tree.completeness()) {
-            case COMPLETE -> "AVAILABLE";
-            case PARTIAL -> "PARTIAL";
-            case UNKNOWN -> "UNKNOWN";
-            case FAILED -> "FAILED";
-        };
-        List<String> countReasons = tree == null ? List.of("SOURCE_READ_FAILED")
-                : tree.reasons().stream().map(Enum::name).sorted().toList();
+        Invitation tree = invitationTree(userId);
+        boolean complete = tree.completeness() == Completeness.COMPLETE;
         return section(
                 "teamSize", complete ? tree.total() : null,
                 "directCount", complete ? tree.direct() : null,
                 "withinRewardRange", complete ? tree.withinRewardRange() : null,
                 "beyondRewardRange", complete ? tree.beyondRewardRange() : null,
-                "countStatus", countStatus,
-                "countReasons", countReasons,
+                "countStatus", tree.countStatus(),
+                "countReasons", tree.countReasons(),
                 "teamVolumeUsd", money(volume),
                 "records", rows,
                 "sourceStatus", "READY");
     }
 
-    private SupportInvitationReadFacade.Invitation invitationTree(Long userId) {
+    private Invitation invitationTree(Long userId) {
         try {
             var rows = invitations.readInvitations(List.of(userId));
-            return rows == null || rows.isEmpty() ? null : rows.get(0);
+            return rows == null || rows.isEmpty() ? Invitation.failed(userId) : rows.get(0);
         } catch (RuntimeException ex) {
-            return null;
+            return Invitation.failed(userId);
         }
     }
 

@@ -5,6 +5,7 @@ import ffdd.opsconsole.team.facade.SupportInvitationReadFacade;
 import ffdd.opsconsole.team.mapper.SupportInvitationReadMapper;
 import ffdd.opsconsole.team.mapper.SupportInvitationReadMapper.Row;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -28,6 +29,36 @@ public class SupportInvitationReadService implements SupportInvitationReadFacade
     @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ,noRollbackFor=RuntimeException.class)
     public List<Invitation> readInvitations(Collection<Long> rootCustomerIds) {
+        return readInvitations(rootCustomerIds, null);
+    }
+
+    @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, noRollbackFor = RuntimeException.class)
+    public InviteePage readInvitees(long rootCustomerId, boolean direct, int pageNum, int pageSize) {
+        // Only a single-root roster needs layer buckets. Batch analytics retain their original shape and cost.
+        var layers = new TreeMap<Integer, List<Long>>();
+        var tree = readInvitations(List.of(rootCustomerId), layers).get(0);
+        long offset = (long) (pageNum - 1) * pageSize;
+        var records = new ArrayList<Invitee>();
+        for (var layer : layers.entrySet()) {
+            if ((layer.getKey() == 1) != direct) continue;
+            var ids = layer.getValue();
+            if (offset >= ids.size()) {
+                offset -= ids.size();
+                continue;
+            }
+            try {
+                records.addAll(mapper.invitees(ids, layer.getKey(), offset, pageSize - records.size()));
+            } catch (DataAccessException ex) {
+                return new InviteePage(Invitation.failed(rootCustomerId), List.of());
+            }
+            if (records.size() == pageSize) break;
+            offset = 0;
+        }
+        return new InviteePage(tree, records);
+    }
+
+    private List<Invitation> readInvitations(Collection<Long> rootCustomerIds, Map<Integer, List<Long>> layers) {
         if (rootCustomerIds == null || rootCustomerIds.isEmpty()
                 || rootCustomerIds.stream().anyMatch(id -> id == null || id <= 0))
             throw new IllegalArgumentException("INVALID_INVITATION_ROOT_SCOPE");
@@ -40,8 +71,7 @@ public class SupportInvitationReadService implements SupportInvitationReadFacade
         try {
             addUsers(mapper.readUsers(List.copyOf(roots)), roots, nodes, problems, batchProblems);
         } catch (DataAccessException ex) {
-            return roots.stream().map(root -> new Invitation(root, null, List.of(), List.of(), 0, 0,
-                Completeness.FAILED, Set.of(Reason.SOURCE_READ_FAILED), Set.of())).toList();
+            return roots.stream().map(Invitation::failed).toList();
         }
         var frontier = new TreeSet<Long>();
         roots.stream().filter(nodes::containsKey).forEach(frontier::add);
@@ -105,7 +135,7 @@ public class SupportInvitationReadService implements SupportInvitationReadFacade
             else if (environmentKnown(owner) && !parent.sandbox().equals(owner.sandbox()))
                 problem(inviterProblems, root, Reason.ENVIRONMENT_CONFLICT);
         }
-        return roots.stream().map(root -> invitation(root, nodes, edges, problems, inviterProblems, batchProblems)).toList();
+        return roots.stream().map(root -> invitation(root, nodes, edges, problems, inviterProblems, batchProblems, layers)).toList();
     }
 
     private static void addUsers(List<Row> rows, Set<Long> scope, Map<Long, Row> nodes,
@@ -136,7 +166,7 @@ public class SupportInvitationReadService implements SupportInvitationReadFacade
 
     private static Invitation invitation(long root, Map<Long, Row> nodes, Map<Long, Set<Long>> edges,
                                          Map<Long, Set<Reason>> problems, Map<Long, Set<Reason>> inviterProblems,
-                                         Set<Reason> batchProblems) {
+                                         Set<Reason> batchProblems, Map<Integer, List<Long>> layers) {
         var reasons = EnumSet.noneOf(Reason.class);
         reasons.addAll(batchProblems);
         var upward = EnumSet.noneOf(Reason.class);
@@ -178,6 +208,7 @@ public class SupportInvitationReadService implements SupportInvitationReadFacade
                 boolean eligible = path.eligible() && sameEnvironment;
                 if (eligible && Integer.valueOf(0).equals(node.deleted())) {
                     descendants.add(child);
+                    if (layers != null) layers.computeIfAbsent(depth, ignored -> new ArrayList<>()).add(child);
                     if (depth == 1) direct.add(child);
                     if (depth <= 7) withinRewardRange++; else beyondRewardRange++;
                 }

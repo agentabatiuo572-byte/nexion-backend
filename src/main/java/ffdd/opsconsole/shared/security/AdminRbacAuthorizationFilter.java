@@ -376,7 +376,8 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
         if (read && path.equals("/api/admin/users/presence-summary")) {
             return RequiredAuthority.exact("user_c1_read");
         }
-        if (read && pathMatcher.match("/api/admin/users/profiles/*/login-devices", path)) {
+        if (read && (pathMatcher.match("/api/admin/users/profiles/*/login-devices", path)
+                || pathMatcher.match("/api/admin/users/profiles/*/invitees", path))) {
             return RequiredAuthority.exact("user_c1hub_read");
         }
         if (read && pathMatcher.match("/api/admin/users/profiles/*/phone-replacement-verifications/by-idempotency-key",path)) {
@@ -438,6 +439,9 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
         if (HttpMethod.PATCH.matches(method)
                 && path.matches("/api/admin/content/support-agents/[1-9][0-9]{0,15}/qualification")) {
             return RequiredAuthority.exact("platform_a1_write");
+        }
+        if (read && pathMatcher.match("/api/admin/content/support-workbench/customers/*/invitees", path)) {
+            return RequiredAuthority.exact("service_m1_read", "service_m3_read");
         }
         if (read && pathMatcher.match("/api/admin/content/support-workbench/commands/*", path)) {
             return RequiredAuthority.exact("service_m1_read", "service_m3_read", "platform_a1_read");
