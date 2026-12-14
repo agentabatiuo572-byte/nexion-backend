@@ -936,10 +936,11 @@ public class CregisDepositService {
 
     public Map<String, Object> exceptions(long heldBeforeId) {
         if (heldBeforeId < 0) throw new BizException(400, "CREGIS_DEPOSIT_PAGE_INVALID");
+        var payout=payouts.readPolicyCapability();
         if (config.getMode() != CregisProperties.Mode.PROVIDER) return Map.ofEntries(
                 Map.entry("mode", "DISABLED"), Map.entry("depositEnabled", false),
                 Map.entry("depositCreditEnabled", false),
-                Map.entry("providerPayout", payouts.capability()),
+                Map.entry("providerPayout", payout),
                 Map.entry("addressPool", Map.of("available", false, "total", 0, "unassigned", 0,
                         "assigned", 0, "verifying", 0, "unknown", 0, "limit", 0)),
                 Map.entry("provisionGate", Map.of("state", "DISABLED")),
@@ -956,8 +957,8 @@ public class CregisDepositService {
         status.put("mode", "PROVIDER");
         status.put("depositEnabled", config.isDepositEnabled());
         status.put("depositCreditEnabled", config.isDepositCreditEnabled());
-        status.put("providerPayout", payouts.capability());
-        status.put("networkCapabilities",payouts.networkCapabilities());
+        status.put("providerPayout", payout);
+        status.put("networkCapabilities",payouts.networkCapabilities(payout));
         var networkSwitches=new java.util.ArrayList<Map<String,Object>>();
         for(var network:CregisNetwork.values()) {
             var raw=db.networkSwitch(network);

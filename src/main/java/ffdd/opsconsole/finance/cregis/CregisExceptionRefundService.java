@@ -191,7 +191,7 @@ public class CregisExceptionRefundService {
         var row=db.lockCase(project(),id); if(!"APPROVED".equals(row.get("state")))return null;
         checkLocks(source(row),number(row,"claimantUserId"));
         requireFresh(proof,row);
-        var reasons=dispatchHoldReasons(row,gate);
+        var reasons=dispatchHoldReasons(row,gate,proof);
         if(!reasons.isEmpty()) {
             if(db.dispatchRiskHold(project(),id,DISPATCH_RISK_HOLD,String.join(",",reasons))==1)
                 record("DISPATCH_BLOCKED",Long.toString(id),null,map("reason",DISPATCH_RISK_HOLD,"dispatchHoldReasons",reasons));
@@ -321,23 +321,21 @@ public class CregisExceptionRefundService {
                 || "EVENT".equals(proof.ref().type()) && "REVIEW_HOLD".equals(proof.sourceStatus())
                 && CregisDepositService.isAccountOrAllocationHold(proof.holdReason());
     }
-    private List<String> dispatchHoldReasons(Map<String,Object> row,Map<String,Object> gate) {
+    private List<String> dispatchHoldReasons(Map<String,Object> row,Map<String,Object> gate,CregisExceptionOwnershipService.Evidence proof) {
         var reasons=new ArrayList<String>();
-        var network=network(row);
-        long project=project(), cid=number(row,"depositCid");
-        if(!transport.configured(network))reasons.add("TRANSPORT_NOT_CONFIGURED");
+        var s=proof.source();
+        if(!transport.configured(s.network()))reasons.add("TRANSPORT_NOT_CONFIGURED");
         if(gate==null) {
             reasons.add("GATE_MISSING");
         } else {
             if("BUSY".equals(gate.get("state")))reasons.add("GATE_BUSY");
             if(text(gate,"switchReason").startsWith("EMERGENCY:"))reasons.add("GATE_EMERGENCY");
         }
-        if(db.otherCriticalAlerts(project,cid)!=0)reasons.add("OTHER_CRITICAL_ALERT");
-        if(db.criticalDeposits(project)!=0)reasons.add("CRITICAL_DEPOSIT");
-        if(deposits.disputedDeliveryCountForProject(project)!=0)reasons.add("DISPUTED_DELIVERY");
-        if(db.otherActiveRefunds(project,number(row,"id"))!=0)reasons.add("OTHER_ACTIVE_REFUND");
-        if(db.otherUnresolved(network.chainId(),project,cid,text(row,"txid"),(int)number(row,"logIndex"),
-                text(row,"depositAddress"),decimal(row,"grossAmount"))!=0)reasons.add("OTHER_UNRESOLVED");
+        if(deposits.hasPlatformDepositRisk(s.projectId()))reasons.add("OTHER_CRITICAL_ALERT");
+        if(deposits.criticalSourceDeposit(s))reasons.add("CRITICAL_DEPOSIT");
+        if(deposits.disputedTransfer(s.projectId(),s.network(),s.cid(),s.txid(),s.address()))reasons.add("DISPUTED_DELIVERY");
+        if(deposits.unresolvedSourceRefund(s,number(row,"id")))reasons.add("OTHER_ACTIVE_REFUND");
+        if(deposits.conflictingSourceEvidence(s,proof.blockNumber()))reasons.add("OTHER_UNRESOLVED");
         return reasons;
     }
     private void lockGate() { if(deposits.lockProvisionGate()==null)throw new BizException(503,"CREGIS_RISK_GATE_MISSING"); }

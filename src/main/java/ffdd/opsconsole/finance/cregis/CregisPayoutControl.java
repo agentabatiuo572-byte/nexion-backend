@@ -71,7 +71,9 @@ public class CregisPayoutControl {
             Map<String, Object> gate = db.provisionGate();
             reason = gate == null ? "PROVIDER_CAPABILITY_UNAVAILABLE"
                     : !"IDLE".equals(gate.get("state")) ? "RISK_HOLD"
-                    : !on(gate.get("payoutEnabled")) ? "SWITCH_OFF" : (withdrawal ? platformRiskReason() : recoveryReason());
+                    : !on(gate.get("payoutEnabled")) ? "SWITCH_OFF"
+                    : !withdrawal ? recoveryReason()
+                    : db.hasPlatformDepositRisk(config.getProjectId()) ? "RISK_HOLD" : null;
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("configured", configured);
@@ -80,7 +82,7 @@ public class CregisPayoutControl {
         return result;
     }
 
-    /** Withdrawal policy treats a missing provider order as a pending deposit only. */
+    /** A single collection with an unknown result still locks its source, not unrelated withdrawals. */
     public Map<String,Object> readPolicyCapability() {
         return readCapability(true);
     }

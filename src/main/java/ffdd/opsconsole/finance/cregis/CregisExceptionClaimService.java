@@ -134,11 +134,11 @@ public class CregisExceptionClaimService {
         boolean repair=gate!=null && "BLOCKED".equals(gate.get("state"))
                 && ("CREGIS_UNRESOLVED_EXPOSURE_500".equals(gate.get("switchReason"))
                 || "CREGIS_DEPOSIT_INCIDENT".equals(gate.get("switchReason")) && "UNATTRIBUTED_HOLD".equals(e.sourceStatus()));
-        if(!config.isDepositCreditEnabled() || !deposits.networkDepositEnabledLocked(e.source().network()) || !config.depositNetworkEnabled(e.source().network()) || (!automatic && !repair)
-                || db.otherCritical(config.getProjectId(),e.source().cid())!=0
-                || deposits.disputedDeliveryCountForProject(config.getProjectId())!=0
-                || deposits.criticalHeldDepositCount(config.getProjectId())!=0
-                || db.otherPending(e.source().network().chainId(),e.source().cid(),e.source().txid(),e.source().address(),e.source().grossAmount())!=0)
+        var s=e.source();
+        if(!config.isDepositCreditEnabled() || !deposits.networkDepositEnabledLocked(s.network()) || !config.depositNetworkEnabled(s.network()) || (!automatic && !repair)
+                || deposits.hasPlatformDepositRisk(s.projectId()) || deposits.criticalSourceDeposit(s)
+                || deposits.disputedTransfer(s.projectId(),s.network(),s.cid(),s.txid(),s.address())
+                || deposits.conflictingSourceEvidence(s,e.blockNumber()) || deposits.unresolvedSourceRefund(s,0))
             throw fail("CREGIS_EXCEPTION_RISK_GATE_BLOCKED");
     }
     private void requireUnlocked(long cid,long user) {
