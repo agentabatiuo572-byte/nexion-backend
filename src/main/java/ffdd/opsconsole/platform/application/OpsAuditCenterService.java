@@ -72,6 +72,8 @@ import ffdd.opsconsole.device.application.SkuCreateRequests;
 import ffdd.opsconsole.device.domain.DeviceSkuView;
 import ffdd.opsconsole.growth.application.H8RewardParamApproval;
 import ffdd.opsconsole.growth.application.H5GrowthApproval;
+import ffdd.opsconsole.growth.gift.GiftCodeBatches;
+import ffdd.opsconsole.growth.gift.GiftCodeQueries;
 import ffdd.opsconsole.growth.application.H3GrowthApproval;
 import ffdd.opsconsole.growth.application.H4GrowthApproval;
 import ffdd.opsconsole.growth.application.H7VoucherDisposition;
@@ -183,6 +185,10 @@ public class OpsAuditCenterService {
     private OpsAdminAccountService accounts;
     @Autowired
     private OpsGrowthService growth;
+    @Autowired
+    private GiftCodeBatches giftBatches;
+    @Autowired
+    private GiftCodeQueries giftQueries;
     @Autowired
     private AdminObjectDisplayNameService adminObjectDisplayNames;
     @Autowired
@@ -934,6 +940,9 @@ public class OpsAuditCenterService {
         String approvalRoleGate = approvalRoleGateText(ticket.getRoleGate(), command);
         if (approvalRoleGate != null) ticket.setRoleGate(approvalRoleGate);
         ticketMapper.insert(ticket);
+        if (GiftCodeBatches.supports(command)) {
+            giftBatches.submitted(command, idempotencyKey, ticket.getOperationId());
+        }
         if (createDraft != null) {
             skuCreateRequests.bindProposal(createDraft.createRequestId(), ticket.getOperationId());
             auditDetail.put("createRequestId", createDraft.createRequestId());
@@ -1344,6 +1353,11 @@ public class OpsAuditCenterService {
             // Preserve the phone command conflict contract through A2 and roll back its approval transaction.
             throw ex;
         } catch (AdminCommandBusinessRejection ex) {
+            if (ex instanceof ApprovalRecheckRejection rejected
+                    && GiftCodeBatches.supports(deserializeCommand(rejected.commandJson))) {
+                var current = ticketMapper.selectActiveByOperationId(rejected.operationId);
+                if (current != null) return ApiResult.fail(ex.getCode(), ex.getMessage(), toTicket(current, false));
+            }
             if (ex.response() instanceof ApiResult<?> result) {
                 return rejectionResult(result);
             }
@@ -1471,6 +1485,7 @@ public class OpsAuditCenterService {
             }
             return ApiResult.ok(toTicket(ticket, mine));
         }
+        if (GiftCodeBatches.supports(command)) return ApiResult.ok(toTicket(ticket, mine));
         if ("PROPOSE".equals(verb) && approvalFailureReason(ticket) != null) return ApiResult.ok(toTicket(ticket, mine));
         var metadata = ticketMetadata(ticket, command);
         return ApiResult.ok(receipt.withViewerMetadata(mine, metadata.operationCode(), metadata.fundEffect(),
@@ -1596,6 +1611,7 @@ public class OpsAuditCenterService {
                     : G3MarketApproval.supports(cmd) ? G3MarketApproval.target(cmd)
                     : G2G7ParamApproval.supports(cmd) ? G2G7ParamApproval.target(cmd)
                     : H5GrowthApproval.supports(cmd) ? H5GrowthApproval.target(cmd)
+                    : GiftCodeBatches.supports(cmd) ? GiftCodeBatches.target(cmd)
                     : G4DividendApproval.supports(cmd) ? G4DividendApproval.target(cmd)
                     : G4ParamApproval.supports(cmd) ? G4ParamApproval.target(cmd)
                     : H3GrowthApproval.supports(cmd) ? H3GrowthApproval.target(cmd)
@@ -1807,6 +1823,13 @@ public class OpsAuditCenterService {
                     }
                     return ApiResult.fail(replayResult.getCode(), replayResult.getMessage());
                 }
+                if (GiftCodeBatches.supports(cmd)) {
+                    var stored = (com.fasterxml.jackson.databind.node.ObjectNode) objectMapper.valueToTree(cmd);
+                    var result = objectMapper.valueToTree(replayResult.getData());
+                    ((com.fasterxml.jackson.databind.node.ObjectNode) stored.get("params"))
+                            .set("checkedValue", result.required("checkedValue"));
+                    ticket.setCommandJson(stored.toString());
+                }
                 if (SponsorChangeService.supports(cmd)) {
                     storeSponsorResult(ticket, "sponsorChangeResult", replayResult.getData());
                 }
@@ -1852,12 +1875,18 @@ public class OpsAuditCenterService {
             releaseLock(ticket.getOperationId());
         } else {
             // reject / withdrawn:删锁,目标域不动(原值恢复)
+            if (GiftCodeBatches.supports(ticketCommand)) {
+                giftBatches.decision(ticketCommand, ticket.getOperationId(),
+                        "withdrawn".equals(nextStatus) ? "WITHDRAWN" : "REJECTED", null);
+            }
             releaseLock(ticket.getOperationId());
         }
         ticket.setStatus(nextStatus);
         ticket.setDecisionReason(A2RuntimePolicy.reasonExcerpt(request.reason(), 512));
         ticket.setDecidedAt(LocalDateTime.now());
         int updated = ticketMapper.updateById(ticket);
+        if (GiftCodeBatches.supports(ticketCommand) && updated != 1)
+            throw new IllegalStateException("GIFT_CODE_APPROVAL_UPDATE_FAILED");
         if (f4Settlement && updated != 1) throw new IllegalStateException("F4_APPROVAL_RESULT_UPDATE_FAILED");
         if (skuCreate && updated != 1) throw new IllegalStateException("SKU_CREATE_APPROVAL_RESULT_UPDATE_FAILED");
         if (SponsorChangeService.supports(ticketCommand) && updated != 1) {
@@ -1981,6 +2010,11 @@ public class OpsAuditCenterService {
         }
         boolean keepPending = WithdrawalConfigApproval.bankChannelEnable(originalCommand)
                 && BankChannelOperatorPolicy.COVERAGE_UNAVAILABLE.equals(failure.getMessage());
+        if (GiftCodeBatches.supports(originalCommand)) {
+            keepPending = GiftCodeBatches.UNAVAILABLE.equals(failure.getMessage());
+            giftBatches.decision(originalCommand, ticket.getOperationId(),
+                    keepPending ? "PENDING" : "REJECTED", failure.getMessage());
+        }
         if (!keepPending) {
             ticket.setStatus(STATUS_REJECTED);
             ticket.setDecisionReason(A2RuntimePolicy.reasonExcerpt(failure.decisionReason, 512));
@@ -2084,6 +2118,7 @@ public class OpsAuditCenterService {
                 || G2G7ParamApproval.supports(command)
                 || G4CatalogApproval.supports(command) || G4DividendApproval.supports(command)
                 || G4ParamApproval.supports(command) || H5GrowthApproval.supports(command)
+                || GiftCodeBatches.supports(command)
                 || H3GrowthApproval.supports(command)
                 || H4GrowthApproval.supports(command) || K1RiskApproval.supports(command) || K2OtpInitialApproval.supports(command);
     }
@@ -2136,6 +2171,7 @@ public class OpsAuditCenterService {
                 || G3MarketApproval.supports(command) || H8RewardParamApproval.supports(command)
                 || G4CatalogApproval.supports(command) || G4DividendApproval.supports(command)
                 || G4ParamApproval.supports(command) || H5GrowthApproval.supports(command)
+                || GiftCodeBatches.supports(command)
                 || H3GrowthApproval.supports(command)
                 || H4GrowthApproval.supports(command) || K1RiskApproval.supports(command)
                 || K2OtpInitialApproval.supports(command)
@@ -2301,6 +2337,14 @@ public class OpsAuditCenterService {
 
     private String reviewValue(AuditOperationTicketEntity ticket, String side) {
         var command = deserializeCommand(ticket.getCommandJson());
+        if (GiftCodeBatches.supports(command)) {
+            var params = command.params();
+            if ("before".equals(side)) return objectMapper.valueToTree(Map.of(
+                    "batchId", params.get("batchId"), "values", params.get("values"),
+                    "submittedValue", params.get("submittedValue"))).toPrettyString();
+            return params.containsKey("checkedValue")
+                    ? objectMapper.valueToTree(params.get("checkedValue")).toPrettyString() : "未批准";
+        }
         if (HardwareQuotaApproval.supports(command) && "after".equals(side)) {
             return objectMapper.valueToTree(command.params().get("values")).toPrettyString();
         }
@@ -2449,6 +2493,7 @@ public class OpsAuditCenterService {
     }
 
     private TicketMetadata ticketMetadata(AuditOperationTicketEntity ticket, AuditReplayCommand command) {
+        if (GiftCodeBatches.supports(command)) return new TicketMetadata(command.op(), null, null);
         String domain = normalizeDomain(ticket.getSourceDomain());
         if (SponsorChangeService.supports(command)) return new TicketMetadata(SponsorChangeService.OPERATION, null, null);
         if ("A".equals(domain) && A4RegistryApproval.supports(command)) {
@@ -2562,6 +2607,7 @@ public class OpsAuditCenterService {
                 OpsKillSwitchService.RESTORE_OPERATION.equals(metadata.operationCode()) && isTrue(row.getAmplifies())
                         || AuditReplayBusinessPermissionGuard.isE5Restore(command)
                         || H5GrowthApproval.isEarnMilestoneCreate(command)
+                        || GiftCodeBatches.supports(command)
                         || command != null && "K".equals(command.domain())
                             && ("k1_cluster_release".equals(command.op()) || "k1_cluster_cleared".equals(command.op()))
                         || ffdd.opsconsole.team.application.AmbassadorMaterialService.isProposal(command)
@@ -2576,7 +2622,9 @@ public class OpsAuditCenterService {
                 commissionReverseEvidence(command), v8PromotionSnapshot(row, command), withdrawalConfigChanges(row, command),
                 approvalFailureReason(row), f4BusinessResult(row, command), lastF4ApprovalAttemptResult(row, command),
                 H3GrowthApproval.missionTarget(command), AuditReplayBusinessPermissionGuard.skuCreateRequestId(command),
-                resultSkuId(row, command), sponsorSnapshot, sponsorResult, sponsorStaleReasons);
+                resultSkuId(row, command),
+                GiftCodeBatches.supports(command) ? giftQueries.proposal(row.getOperationId()) : null,
+                sponsorSnapshot, sponsorResult, sponsorStaleReasons);
     }
 
     private F4SettlementResult f4BusinessResult(AuditOperationTicketEntity ticket, AuditReplayCommand command) {

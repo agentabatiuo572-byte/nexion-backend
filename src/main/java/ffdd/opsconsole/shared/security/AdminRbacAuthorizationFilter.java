@@ -331,6 +331,20 @@ public class AdminRbacAuthorizationFilter extends OncePerRequestFilter {
     // POST exact so the conversations/** write gate cannot turn an M3 observer into a writer.
     private RequiredAuthority requiredAuthority(String path, String method) {
         boolean read = HttpMethod.GET.matches(method) || HttpMethod.HEAD.matches(method);
+        if (path.startsWith("/api/admin/growth/gift-codes/")) {
+            String route = path.substring("/api/admin/growth/gift-codes/".length());
+            if (read && route.startsWith("proposals/")) return RequiredAuthority.exact("platform_a2_read");
+            if (read && route.equals("trial-products")) return RequiredAuthority.exact("growth_h6_gift_submit");
+            if (read) return RequiredAuthority.exact("growth_h6_gift_read");
+            if (!HttpMethod.POST.matches(method)) return null;
+            if (route.equals("batches")) return RequiredAuthority.allOf(Set.of(
+                    "growth_h6_gift_submit", "platform_a2_proposal_create"));
+            if (route.endsWith("/plaintext")) return RequiredAuthority.exact("gift_h6_view", "gift_h6_copy");
+            if (route.endsWith("/exports")) return RequiredAuthority.exact("gift_h6_export");
+            if (route.endsWith("/void")) return RequiredAuthority.exact("gift_h6_void");
+            if (route.endsWith("/retry")) return RequiredAuthority.exact("gift_h6_retry");
+            return null;
+        }
         if (read && path.equals("/api/admin/support-advisor-options")) {
             return RequiredAuthority.exact("finance_d1_read", "finance_d2_read", "device_e4_read");
         }

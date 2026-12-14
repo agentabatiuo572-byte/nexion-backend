@@ -5,6 +5,7 @@ import ffdd.opsconsole.content.application.LearningCourseActivationApproval;
 import ffdd.opsconsole.device.application.E2TaskPricingApproval;
 import ffdd.opsconsole.growth.application.H8RewardParamApproval;
 import ffdd.opsconsole.growth.application.H5GrowthApproval;
+import ffdd.opsconsole.growth.gift.GiftCodeBatches;
 import ffdd.opsconsole.growth.application.H3GrowthApproval;
 import ffdd.opsconsole.growth.application.H4GrowthApproval;
 import ffdd.opsconsole.risk.application.K1RiskApproval;
@@ -99,6 +100,8 @@ public class AuditReplayDispatcher {
     @Autowired
     private H5GrowthApproval h5GrowthApproval;
     @Autowired
+    private GiftCodeBatches giftBatches;
+    @Autowired
     private H3GrowthApproval h3GrowthApproval;
     @Autowired
     private H4GrowthApproval h4GrowthApproval;
@@ -116,6 +119,7 @@ public class AuditReplayDispatcher {
     private static boolean specialized(AuditReplayCommand cmd) {
         return SponsorChangeService.supports(cmd) || A4RegistryApproval.supports(cmd) || G4CatalogApproval.supports(cmd)
                 || LearningCourseActivationApproval.supports(cmd) || H4GrowthApproval.supports(cmd)
+                || GiftCodeBatches.supports(cmd)
                 || G4DividendApproval.supports(cmd) || G4ParamApproval.supports(cmd) || H3GrowthApproval.supports(cmd) || K1RiskApproval.supports(cmd) || K2OtpInitialApproval.supports(cmd)
                 || G2G7ParamApproval.supports(cmd)
                 || G3MarketApproval.supports(cmd) || H5GrowthApproval.supports(cmd) || H8RewardParamApproval.supports(cmd)
@@ -161,6 +165,7 @@ public class AuditReplayDispatcher {
         if (LearningCourseActivationApproval.supports(cmd)) {
             return learningCourseActivationApproval.replay(cmd, ctx);
         }
+        if (GiftCodeBatches.supports(cmd)) return giftBatches.approve(cmd);
         if (H4GrowthApproval.supports(cmd)) {
             return h4GrowthApproval.replay(cmd, ctx,
                     A2ReplayContext.authenticatedAdminId(), A2ReplayContext.operationId());

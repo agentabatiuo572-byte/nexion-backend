@@ -9,6 +9,7 @@ import ffdd.opsconsole.emergency.application.OpsKillSwitchService;
 import ffdd.opsconsole.device.application.E2TaskPricingApproval;
 import ffdd.opsconsole.growth.application.H8RewardParamApproval;
 import ffdd.opsconsole.growth.application.H5GrowthApproval;
+import ffdd.opsconsole.growth.gift.GiftCodeBatches;
 import ffdd.opsconsole.growth.application.H3GrowthApproval;
 import ffdd.opsconsole.growth.application.H1GrowthApproval;
 import ffdd.opsconsole.growth.facade.GrowthRhythmSnapshot;
@@ -194,6 +195,8 @@ public class AuditReplayBusinessPermissionGuard {
     private H1GrowthApproval h1GrowthApproval;
     @Autowired
     private H5GrowthApproval h5GrowthApproval;
+    @Autowired
+    private GiftCodeBatches giftBatches;
     @Autowired
     private H3GrowthApproval h3GrowthApproval;
     @Autowired
@@ -506,6 +509,10 @@ public class AuditReplayBusinessPermissionGuard {
         if (LearningCourseActivationApproval.supports(command)) {
             return learningCourseActivationApproval.canPropose(command)
                     ? ApiResult.ok() : ApiResult.fail(403, "LEARNING_ACTIVATION_MAKER_FORBIDDEN");
+        }
+        if (GiftCodeBatches.supports(command)) {
+            return hasAuthority(GiftCodeBatches.SUBMIT) && hasAuthority("platform_a2_proposal_create")
+                    ? ApiResult.ok() : ApiResult.fail(403, "GIFT_CODE_FORBIDDEN");
         }
         if (H4GrowthApproval.supports(command)) {
             return h4GrowthApproval.canPropose(command)
@@ -919,6 +926,7 @@ public class AuditReplayBusinessPermissionGuard {
             params.put("payoutRule", LeadershipPoolService.LEADERBOARD_PAYOUT_RULE);
             return ApiResult.ok(new AuditReplayCommand(command.domain(), command.op(), params));
         }
+        if (GiftCodeBatches.supports(command)) return ApiResult.ok(giftBatches.bindMaker(command));
         if (H4GrowthApproval.supports(command)) {
             return ApiResult.ok(h4GrowthApproval.bindMaker(command, A2ReplayContext.authenticatedAdminId()));
         }
@@ -1054,6 +1062,7 @@ public class AuditReplayBusinessPermissionGuard {
             return g4CatalogApproval.validateChecker(command, A2ReplayContext.authenticatedAdminId(), approving);
         if (LearningCourseActivationApproval.supports(command))
             return learningCourseActivationApproval.validateDecision(command, A2ReplayContext.authenticatedAdminId(), approving);
+        if (GiftCodeBatches.supports(command)) return giftBatches.checker(command);
         if (H4GrowthApproval.supports(command)) return h4GrowthApproval.validateChecker(command, A2ReplayContext.authenticatedAdminId());
         if (G4DividendApproval.supports(command)) return g4DividendApproval.validateChecker(command, A2ReplayContext.authenticatedAdminId());
         if (G4ParamApproval.supports(command)) return g4ParamApproval.validateChecker(command, A2ReplayContext.authenticatedAdminId());
@@ -1202,6 +1211,7 @@ public class AuditReplayBusinessPermissionGuard {
                 || OpsI18nLearningService.isCourseRewardAdjustment(command)
                 || OpsI18nLearningService.isCourseRewardRangeAdjustment(command) || G4CatalogApproval.supports(command)
                 || LearningCourseActivationApproval.supports(command) || H4GrowthApproval.supports(command)
+                || GiftCodeBatches.supports(command)
                 || G4DividendApproval.supports(command) || H3GrowthApproval.supports(command) || K1RiskApproval.supports(command) || K2OtpInitialApproval.supports(command)
                 || G3MarketApproval.supports(command) || G2G7ParamApproval.supports(command)
                 || H5GrowthApproval.supports(command) || H8RewardParamApproval.supports(command)
@@ -1539,6 +1549,15 @@ public class AuditReplayBusinessPermissionGuard {
                     G2G7ParamApproval.proposalAction(boundCommand), target.id(),
                     String.valueOf(review.get("before")), String.valueOf(review.get("after")),
                     domain, "fund", true, target));
+        }
+        if (GiftCodeBatches.supports(boundCommand)) {
+            AuditLockTarget target = GiftCodeBatches.target(boundCommand);
+            if (!"H6".equals(text(request.sourceDomain())) || !target.id().equals(text(request.obj()))
+                    || !target.equals(request.target()) || (request.targets() != null && !request.targets().isEmpty())) {
+                return ApiResult.fail(403, "A2_BUSINESS_CONTEXT_MISMATCH");
+            }
+            return ApiResult.ok(new DelegatedProposalDescriptor("生成礼品码", target.id(),
+                    "未生成", giftBatches.summary(boundCommand), "H6", "fund", true, target));
         }
         if (H4GrowthApproval.isRaffleOpen(boundCommand)) {
             return describeH4Proposal(request, boundCommand);
