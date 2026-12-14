@@ -163,7 +163,7 @@ public final class TronDepositProof {
                 if(!logs.isArray())throw invalid();
                 for(int i=0;i<logs.size();i++) {
                     Transfer value=transfer(logs.get(i));
-                    if(value!=null && recipients.contains(value.to()) && value.amount().signum()>0)
+                    if(value!=null && recipients.contains(value.to()) && value.amount().signum()>=0)
                         found.add(new Observation(id,i,value.to(),value.amount(),height));
                 }
             }

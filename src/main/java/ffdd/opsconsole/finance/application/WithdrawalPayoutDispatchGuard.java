@@ -42,7 +42,8 @@ public class WithdrawalPayoutDispatchGuard {
         String enabled=mapper.lockNetworkPayoutEnabled("withdrawal."+network.network().toLowerCase(java.util.Locale.ROOT)+".enabled");
         if(enabled==null || !java.util.Set.of("true","1","on").contains(enabled.trim().toLowerCase(java.util.Locale.ROOT))
                 || !payouts.enabled(network)
-                || !candidate.userId().equals(mapper.lockCashCustomer(candidate.userId())))return null;
+                || !candidate.userId().equals(deposits.lockActiveUser(candidate.userId())))return null;
+        if (!deposits.withdrawalRiskCovered(candidate.userId())) return null;
         if (!withdrawalSwitchOpen()) return null;
         if (candidate.payoutAttemptNo() > 1) {
             var current = mapper.lockPayout(candidate.withdrawalNo());

@@ -103,7 +103,7 @@ public final class BusinessSummarySql {
                 UNION ALL SELECT id,created_at,'registered',1 FROM registration_facts
                 UNION ALL SELECT id,created_at,client_metric,1 FROM registration_facts
                 UNION ALL SELECT d.user_id,MIN(d.occurred_at),'firstDeposit',1
-                  FROM deposits d JOIN nx_user u ON u.id=d.user_id AND u.is_deleted=0 AND u.sandbox=0 GROUP BY d.user_id
+                  FROM deposits d JOIN nx_user u ON u.id=d.user_id AND u.is_deleted=0 AND u.sandbox=0 WHERE d.amount>=5 GROUP BY d.user_id
                 UNION ALL SELECT s.user_id,MIN(s.occurred_at),'firstPurchase',1
                   FROM sales s JOIN nx_user u ON u.id=s.user_id AND u.is_deleted=0 AND u.sandbox=0
                  WHERE s.gross>s.refunded GROUP BY s.user_id

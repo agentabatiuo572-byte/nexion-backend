@@ -177,7 +177,7 @@ public final class HttpCregisGateway implements CregisGateway {
             String tokenId = requiredText(row, "token_id");
             String address = requiredText(row, "to_address");
             String hash = requiredText(row, "txid");
-            BigDecimal amount = positiveAmount(row.get("amount"));
+            BigDecimal amount = depositAmount(row.get("amount"));
             if (pid == null || !pid.canConvertToLong() || pid.longValue() != properties.getProjectId()
                     || cid == null || !cid.canConvertToLong() || cid.longValue() <= 0
                     || status == null || !status.canConvertToInt()
@@ -222,7 +222,7 @@ public final class HttpCregisGateway implements CregisGateway {
             String tokenId = requiredText(row, "token_id");
             String address = requiredText(row, "to_address");
             String txid = requiredText(row, "txid");
-            BigDecimal amount = positiveAmount(row.get("amount"));
+            BigDecimal amount = depositAmount(row.get("amount"));
             if (pid == null || !pid.isIntegralNumber() || pid.longValue() != properties.getProjectId()
                     || cid == null || !cid.isIntegralNumber() || !cid.canConvertToLong() || cid.longValue() <= 0
                     || status == null || !status.isIntegralNumber() || !status.canConvertToInt()
@@ -547,6 +547,13 @@ public final class HttpCregisGateway implements CregisGateway {
                 network.normalizeAddress(request.address().trim()), amount.stripTrailingZeros(),
                 request.thirdPartyId().trim(), request.callbackUrl().trim(),
                 request.remark() == null ? "" : request.remark().trim());
+    }
+
+    private BigDecimal depositAmount(JsonNode node) {
+        if (node == null || !node.isTextual()) throw invalidResponse();
+        BigDecimal amount = CregisAmount.parseDeposit(node.textValue());
+        if (amount == null) throw invalidResponse();
+        return amount;
     }
 
     private BigDecimal positiveAmount(JsonNode node) {

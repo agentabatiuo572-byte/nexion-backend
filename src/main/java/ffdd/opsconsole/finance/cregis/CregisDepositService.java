@@ -292,13 +292,10 @@ public class CregisDepositService {
         }
         var proof = allocationProof(network,address,number(candidate,"createdSecond"));
         if (proof != null) return proof;
-        boolean held = Boolean.TRUE.equals(transactions.execute(ignored -> {
-            db.lockProvisionGate();
-            if (db.holdPoolAddress(config.getProjectId(),network.chainId(),address)==0) return false;
-            db.blockProvisionGateAny();
-            return true;
-        }));
-        if (held) throw new BizException(409,"CREGIS_ADDRESS_REQUIRES_REVIEW");
+        transactions.executeWithoutResult(ignored -> {
+            lockDepositGate();
+            db.holdPoolAddress(config.getProjectId(),network.chainId(),address);
+        });
         return null;
     }
 
@@ -395,8 +392,11 @@ public class CregisDepositService {
                 if (cursor == null || cursor <= finalized) scanTrackedAddresses(network,finalized);
             }
         }
-        if (!router.provider().addressBelongs(network.chainId(),address)
-                || !router.provider().zeroAddressBalance(network.currency(),address)
+        if (!router.provider().addressBelongs(network.chainId(),address)) {
+            if (row != null) db.blockAddressIntegrity(projectId, "ADDRESS_NOT_OWNED", network + "/" + address);
+            return null;
+        }
+        if (!router.provider().zeroAddressBalance(network.currency(),address)
                 || !chain.zeroUsdtBalance(network,address)) return null;
         var head = chain.allocationHead(network);
         // During backfill a signed callback may arrive before the independent node sees that block.
@@ -891,6 +891,25 @@ public class CregisDepositService {
         }).toList();
     }
 
+    public Map<String,Object> dustRecords(String network, BusinessDateWindow date, long cursor, ReadScope scope) {
+        if (cursor < 0) throw new BizException(400, "CREGIS_DEPOSIT_PAGE_INVALID");
+        String chainId = null;
+        if (network != null && !network.isBlank()) {
+            try { chainId = CregisNetwork.fromNetwork(network.trim()).chainId(); }
+            catch (IllegalArgumentException invalid) { throw new BizException(422, "CREGIS_NETWORK_UNSUPPORTED"); }
+        }
+        var rows = db.dustRecords(config.getProjectId(), chainId, date, cursor, scope, null);
+        var items = rows.size() > 50 ? rows.subList(0, 50) : rows;
+        for (var item : items) {
+            item.putIfAbsent("userId", null);
+            item.putIfAbsent("fromAddress", null);
+        }
+        var page = new LinkedHashMap<String,Object>();
+        page.put("items", items);
+        page.put("nextCursor", rows.size() > 50 ? items.get(49).get("observationId") : null);
+        return page;
+    }
+
     public Map<String, Object> adminDeposits(long beforeId, int limit) {
         return adminDeposits(beforeId, limit, null, null, null, BusinessDateWindow.parse(null, null), null, null);
     }
@@ -1065,8 +1084,8 @@ public class CregisDepositService {
         boolean ipValid = config.allowsCallbackSourceIp(sourceIp);
         boolean accepted = timestampValid && signatureValid && ipValid && valid(callback, true);
         CregisNetwork acceptedNetwork=accepted ? CregisNetwork.fromAsset(String.valueOf(callback.get("chain_id")),String.valueOf(callback.get("token_id"))) : null;
-        BigDecimal acceptedAmount = accepted ? CregisAmount.parsePositive((String) callback.get("amount")) : null;
-        if (accepted && CregisAmount.validReconciliationAmount(acceptedNetwork, acceptedAmount)
+        BigDecimal acceptedAmount = accepted ? CregisAmount.parseDeposit((String) callback.get("amount")) : null;
+        if (accepted && !CregisAmount.isDust(acceptedAmount) && CregisAmount.validReconciliationAmount(acceptedNetwork, acceptedAmount)
                 && acceptedAmount.scale() <= acceptedNetwork.decimals()
                 && directPurchases != null && directPurchases.getObject().observeCregisCallback(callback)) return "success";
         String reason = accepted ? "OK" : !signatureValid ? "INVALID_SIGNATURE"
@@ -1088,27 +1107,15 @@ public class CregisDepositService {
             boolean oversized = accepted && !CregisAmount.validReconciliationAmount(acceptedNetwork, acceptedAmount);
             String dustStatus = null;
             if (accepted) {
-                var policy = policies.discover(acceptedNetwork, config.getProjectId(), normalizedTxid);
-                if ("1".equals(String.valueOf(parsed.get("status")))
-                        && dustReason(acceptedNetwork, acceptedAmount, policy) != null) {
-                    var owners = db.addressOwner(config.getProjectId(), acceptedNetwork.chainId(), address);
-                    if (owners.size() == 1 && !beforeAllocation(owners.get(0), height)) {
-                        dustStatus = db.hasDepositEvidence(config.getProjectId(), acceptedNetwork.chainId(), cid, normalizedTxid)
-                                ? db.dustReplayStatus(config.getProjectId(), acceptedNetwork.chainId(), cid,
-                                        normalizedTxid, address, height, acceptedAmount)
-                                : "DUST_PENDING";
-                    }
-                }
+                policies.discover(acceptedNetwork, config.getProjectId(), normalizedTxid);
+                if (CregisAmount.isDust(acceptedAmount) || oversized) dustStatus = "DUST_PENDING";
             }
-            // Only widen callback acceptance for an assigned dust transfer. Preserve the original
-            // signed amount in JSON instead of rounding it into the inbox DECIMAL.
-            boolean keep = accepted && (!oversized || dustStatus != null);
-            db.insertDelivery(sha256(payload), payload, keep ? cid : null,
-                    keep ? normalizedTxid : null, keep ? address : null, oversized ? null : acceptedAmount,
-                    keep ? 1 : 0, dustStatus != null ? dustStatus : (oversized ? "INVALID_FIELDS" : reason),
+            // Keep the signed JSON when the inbox DECIMAL cannot represent the transfer.
+            db.insertDelivery(sha256(payload), payload, cid, normalizedTxid, address, oversized ? null : acceptedAmount,
+                    accepted ? 1 : 0, dustStatus != null ? dustStatus : reason,
                     peer, verifiedSignature ? 1 : 0, timestampValid ? 1 : 0, ipValid ? 1 : 0,
-                    keep ? config.getProjectId() : null, keep ? height : null);
-            return keep;
+                    accepted ? config.getProjectId() : null, height);
+            return accepted;
         }));
         return stored ? "success" : "rejected";
     }
@@ -1136,10 +1143,75 @@ public class CregisDepositService {
                 || !String.valueOf(c.get("block_height")).matches("[0-9]{1,16}")
                 || !("1".equals(String.valueOf(c.get("status"))) || "2".equals(String.valueOf(c.get("status"))))
                 || !String.valueOf(c.get("nonce")).matches("[A-Za-z0-9]{6}")) return false;
-        BigDecimal parsed = CregisAmount.parsePositive(amount);
+        BigDecimal parsed = CregisAmount.parseDeposit(amount);
         if (parsed == null || (requireFresh && parsed.scale() > network.decimals())) return false;
         try { return signer.verify(config.getApiKey(), c, String.valueOf(c.get("sign"))); }
         catch (IllegalArgumentException invalid) { return false; }
+    }
+
+    private long pendingProviderAfterId;
+    private long formerHoldAfterId;
+    private long formerObservationAfterId;
+
+    private void processFormerHolds() {
+        long project = config.getProjectId();
+        for (var event : db.formerMinimumHolds(project, formerHoldAfterId)) {
+            formerHoldAfterId = number(event, "id");
+            CregisNetwork network = networkOf(event);
+            BigDecimal amount = ((BigDecimal) event.get("grossAmount")).stripTrailingZeros();
+            String txid = (String) event.get("txid"), address = (String) event.get("address");
+            long cid = number(event, "cid"), height = number(event, "blockNumber");
+            try {
+                if (CregisAmount.isDust(amount)) {
+                    transactions.executeWithoutResult(ignored -> {
+                        lockDepositGate();
+                        if (db.pendingReviewCaseCount(project, number(event, "id")) != 0) return;
+                        if (db.closeFormerDustEvent(number(event, "id")) == 1)
+                            recordDust(network, new BscDepositProof.Observation(txid, (int)number(event, "logIndex"), address, amount, height));
+                    });
+                    continue;
+                }
+                var owners = db.addressOwner(project, network.chainId(), address);
+                if (owners.size()!=1 || beforeAllocation(owners.get(0),height)) continue;
+                var trades = relatedTrades(network, txid, address, cid);
+                if (trades.size()!=1 || trades.get(0).status()!=1 || trades.get(0).cid()!=cid
+                        || !network.chainId().equals(trades.get(0).chainId()) || !network.tokenMatches(trades.get(0).tokenId())
+                        || !network.addressEquals(address,trades.get(0).address()) || amount.compareTo(trades.get(0).amount())!=0)
+                    continue;
+                var proof = chain.verifyLowAmountDeposit(network, txid, address, amount, height).orElse(null);
+                if (proof == null || proof.logIndex()!=number(event,"logIndex")
+                        || !proof.blockHash().equalsIgnoreCase((String)event.get("blockHash"))) continue;
+                boolean mismatch = !allocationAnchorMatches(network, owners.get(0));
+                transactions.execute(ignored -> settleOrHold(network,0,owners.get(0),cid,txid,address,amount,proof,mismatch));
+            } catch (RuntimeException failure) {
+                log.warn("Cregis previous minimum review {} deferred: {}", cid, safeReason(failure));
+            }
+        }
+        for (var row : db.formerSmallObservations(project, formerObservationAfterId)) {
+            formerObservationAfterId = number(row, "id");
+            try {
+                reconcileObservation(row);
+            } catch (RuntimeException failure) {
+                log.warn("Cregis small transfer {} deferred: {}", formerObservationAfterId, safeReason(failure));
+            }
+        }
+        for (var row : db.historicalDust(project)) {
+            transactions.executeWithoutResult(ignored -> {
+                lockDepositGate();
+                db.autoCloseDust(project, number(row, "id"));
+            });
+        }
+    }
+
+    // The full scan may advance only once the original row is durably queued for its own retry.
+    void deferProviderRow(CregisNetwork network, CregisGateway.DepositRow row) {
+        try {
+            String evidence = json.writeValueAsString(row);
+            db.insertChainRiskAlert(config.getProjectId(), "pending-" + sha256(evidence), "P2", "DEPOSIT_PENDING",
+                    evidence, row.txid(), row.address(), network.network());
+        } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
+            throw new IllegalStateException("CREGIS_PENDING_ROW_INVALID", failure);
+        }
     }
 
     @Scheduled(fixedDelayString = "${NEXION_CREGIS_DEPOSIT_RECONCILE_MS:30000}")
@@ -1151,6 +1223,24 @@ public class CregisDepositService {
             long id = ((Number) delivery.get("id")).longValue();
             try { process(id, delivery); }
             catch (RuntimeException unresolved) { db.markDeliveryRetry(id, safeReason(unresolved)); }
+        }
+        processFormerHolds();
+        for (var pendingRow : db.pendingProviderRows(config.getProjectId(), pendingProviderAfterId)) {
+            pendingProviderAfterId = number(pendingRow, "id");
+            try {
+                var row = json.readValue((String) pendingRow.get("evidence"), CregisGateway.DepositRow.class);
+                var network = CregisNetwork.fromAsset(row.chainId(), row.tokenId());
+                if (row.status() == 0 && !CregisAmount.isDust(row.amount())) {
+                    var trades = router.provider().depositsByTxid(network, row.txid());
+                    var current = trades.stream().filter(t -> t.cid() == row.cid()).findFirst().orElse(null);
+                    if (current == null || current.status() == 0) continue;
+                    if (materializeProviderRow(new CregisGateway.DepositRow(row.cid(), row.chainId(), row.tokenId(),
+                            row.address(), row.amount(), row.txid(), current.status(), row.blockHeight(), row.blockTime())))
+                        db.resolveProviderRow(config.getProjectId(), pendingProviderAfterId);
+                } else if (materializeProviderRow(row)) db.resolveProviderRow(config.getProjectId(), pendingProviderAfterId);
+            } catch (com.fasterxml.jackson.core.JsonProcessingException | RuntimeException unavailable) {
+                log.warn("Cregis pending provider row {} deferred: {}", pendingProviderAfterId, unavailable.getMessage());
+            }
         }
     }
 
@@ -1204,9 +1294,8 @@ public class CregisDepositService {
 
     private void creditedIncident(CregisNetwork network,Map<String, Object> event, String kind) {
         long cid = ((Number) event.get("cid")).longValue();
-        // Keep the gate closed even if a downstream audit or wallet freeze fails.
-        db.blockProvisionGateAny();
         transactions.executeWithoutResult(ignored -> {
+            lockDepositGate();
             List<Map<String, Object>> locked = db.lockEvent(network,config.getProjectId(), cid);
             if (locked.size() != 1) throw new IllegalStateException("CREGIS_INCIDENT_EVENT_MISSING");
             freezeLockedCreditedEvent(locked.get(0), cid, kind);
@@ -1215,20 +1304,16 @@ public class CregisDepositService {
 
     private void freezeLockedCreditedEvent(Map<String, Object> current, long cid, String kind) {
         if (!"CREDITED".equals(current.get("status"))) return;
-        db.blockProvisionGateAny();
         long id = ((Number) current.get("id")).longValue();
         long userId = ((Number) current.get("userId")).longValue();
         var holdBefore = reorgResolutions.beforeIncident(userId);
         if (db.markCreditedIncident(id, kind) != 1)
             throw new IllegalStateException("CREGIS_INCIDENT_EVENT_CONFLICT");
-        db.freezeUser(userId, "CR-" + cid, kind);
-        db.revokeUserSessions(userId);
-        withdrawalControl.freezePendingWithdrawalsForUser(userId, kind, "cregis-reconciler");
         BigDecimal held = BigDecimal.ZERO;
         Map<String, Object> wallet = db.lockWallet(userId);
         if (wallet != null) {
             BigDecimal available = (BigDecimal) wallet.get("usdtAvailable");
-            held = available.min((BigDecimal) current.get("netAmount"));
+            held = available.max(BigDecimal.ZERO).min((BigDecimal) current.get("netAmount"));
             if (held.signum() > 0) {
                 if (db.reserveRiskAmount(userId, ((Number) wallet.get("version")).longValue(), held) != 1)
                     throw new IllegalStateException("CREGIS_INCIDENT_WALLET_CONFLICT");
@@ -1243,6 +1328,42 @@ public class CregisDepositService {
                 throw new IllegalStateException("CREGIS_INCIDENT_LEDGER_FAILED");
         }
         reorgResolutions.recordIncident(id, kind, held, holdBefore);
+    }
+
+    void holdLateRefundCredit(CregisExceptionSourceService.Source source) {
+        var events = db.lockEvent(source.network(), source.projectId(), source.cid());
+        if (events.isEmpty()) return;
+        var event = events.get(0);
+        if (source.txid().equalsIgnoreCase((String)event.get("txid")) && number(event, "logIndex")==source.logIndex())
+            freezeLockedCreditedEvent(event, source.cid(), "PROVIDER_CONFLICT_HOLD");
+    }
+
+    private void holdRelatedCredit(CregisNetwork network, long cid, String kind) {
+        var events = db.lockEvent(network, config.getProjectId(), cid);
+        if (!events.isEmpty()) freezeLockedCreditedEvent(events.get(0), cid, kind);
+    }
+
+    private void holdTransferCredit(CregisNetwork network, long cid, String txid, String address,
+                                    BigDecimal amount, long height, String kind) {
+        holdRelatedCredit(network, cid, kind);
+        // A conflicting receipt can have a different CID. Never match a recipient by txid alone.
+        var credits = db.creditedTransferCids(config.getProjectId(), network, txid, address, amount, height);
+        if (credits.size() == 1) holdRelatedCredit(network, credits.get(0), kind);
+    }
+
+    private void holdDelivery(CregisNetwork network, long id, long cid, String txid, String address,
+                              BigDecimal amount, long height, String reason) {
+        transactions.executeWithoutResult(ignored -> {
+            lockDepositGate();
+            holdTransferCredit(network, cid, txid, address, amount, height, "CHAIN_MISMATCH_HOLD".equals(reason)
+                    ? "REORG_INVESTIGATING" : "PROVIDER_CONFLICT_HOLD");
+            db.finishDelivery(id, reason);
+        });
+    }
+
+    private IllegalStateException stopScan(CregisNetwork network, String reason, String evidence) {
+        db.blockAddressIntegrity(config.getProjectId(), reason, network + "/" + evidence);
+        return new IllegalStateException(reason);
     }
 
     void scanTrackedAddresses(CregisNetwork network,long finalized) {
@@ -1267,11 +1388,11 @@ public class CregisDepositService {
             long afterId = 0;
             while (afterId < maxId) {
                 List<Map<String,Object>> allocations = db.allocations(config.getProjectId(), network.chainId(), afterId, maxId);
-                if (allocations.isEmpty()) throw new IllegalStateException("CREGIS_ADDRESS_SCAN_PAGE_MISSING");
+                if (allocations.isEmpty()) throw stopScan(network, "CREGIS_ADDRESS_SCAN_PAGE_MISSING", "after=" + afterId);
                 List<String> addresses = allocations.stream().map(row -> (String) row.get("address")).toList();
                 for (BscDepositProof.Observation log : chain.scan(network,from, to, addresses)) {
                     if (addresses.stream().noneMatch(address -> network.addressEquals(log.address(), address)))
-                        throw new IllegalStateException("CREGIS_CHAIN_SCAN_ADDRESS_MISMATCH");
+                        throw stopScan(network, "CREGIS_CHAIN_SCAN_ADDRESS_MISMATCH", log.address());
                     observePoolLog(network,log);
                 }
                 afterId = ((Number) allocations.get(allocations.size()-1).get("id")).longValue();
@@ -1281,7 +1402,50 @@ public class CregisDepositService {
         verifyPoolCandidate(network,finalized);
     }
 
+    // All three inputs use the finalized log index. Neither a callback nor a provider row can invent a log.
+    private boolean closeDustTransfer(CregisNetwork network, String txid, String address, BigDecimal amount, long height) {
+        var known = db.transferObservations(network, config.getProjectId(), txid, address, height, amount);
+        if (!known.isEmpty() && known.stream().allMatch(o -> "DUST_CLOSED".equals(o.get("status")))) return true;
+        if (height > chain.finalizedHeight(network, config.getDepositConfirmations())) return false;
+        boolean found = false;
+        for (var log : chain.scan(network, height, height, List.of(address))) {
+            if (!network.addressEquals(address, log.address()))
+                throw stopScan(network, "CREGIS_CHAIN_SCAN_ADDRESS_MISMATCH", txid);
+            if (txid.equalsIgnoreCase(log.txid()) && log.blockNumber()==height && log.amount().compareTo(amount)==0) {
+                recordDust(network, log);
+                found = true;
+            }
+        }
+        return found;
+    }
+
+    public void recordDust(CregisNetwork network, BscDepositProof.Observation log) {
+        if (!CregisAmount.isDust(log.amount())) throw new IllegalArgumentException("CREGIS_NOT_DUST");
+        long project = config.getProjectId();
+        boolean conflict = Boolean.TRUE.equals(transactions.execute(ignored -> {
+            lockDepositGate();
+            policies.discover(network, project, log.txid());
+            var old = db.observationByLog(network, project, log.txid(), log.logIndex());
+            if (old == null) {
+                db.insertObservation(network, project, log.txid(), log.logIndex(), log.address(),
+                        log.amount().toPlainString(), log.blockNumber(), "PROVIDER_MISSING");
+                old = db.observationByLog(network, project, log.txid(), log.logIndex());
+            } else if (observationChanged(network, old, log.address(), log.amount(), log.blockNumber())) {
+                db.blockAddressIntegrity(project, "CREGIS_CHAIN_OBSERVATION_CONFLICT", network + "/" + log.txid());
+                return true;
+            }
+            if (!"DUST_CLOSED".equals(old.get("status"))) db.autoCloseDust(project, number(old,"id"));
+            db.holdPoolAddress(project, network.chainId(), log.address());
+            return false;
+        }));
+        if (conflict) throw new IllegalStateException("CREGIS_CHAIN_OBSERVATION_CONFLICT");
+    }
+
     private void observePoolLog(CregisNetwork network,BscDepositProof.Observation log) {
+        if (CregisAmount.isDust(log.amount())) {
+            recordDust(network, log);
+            return;
+        }
         String issue = transactions.execute(ignored -> {
             if (db.lockProvisionGate() == null)
                 throw new IllegalStateException("CREGIS_RISK_GATE_MISSING");
@@ -1293,10 +1457,8 @@ public class CregisDepositService {
             Map<String, Object> observed = db.observationByLog(network,config.getProjectId(),
                     log.txid(), log.logIndex());
             if (observed != null) {
-                if (!network.addressEquals(log.address(),(String) observed.get("address"))
-                        || new BigDecimal((String) observed.get("rawAmount")).compareTo(log.amount()) != 0
-                        || ((Number) observed.get("blockNumber")).longValue() != log.blockNumber()) {
-                    db.blockProvisionGateAny();
+                if (observationChanged(network, observed, log.address(), log.amount(), log.blockNumber())) {
+                    db.blockAddressIntegrity(config.getProjectId(), "CREGIS_CHAIN_OBSERVATION_CONFLICT", network + "/" + log.txid());
                     return "CREGIS_CHAIN_OBSERVATION_CONFLICT";
                 }
             } else {
@@ -1305,14 +1467,16 @@ public class CregisDepositService {
                     throw new IllegalStateException("CREGIS_CHAIN_OBSERVATION_INSERT_FAILED");
                 observed = db.observationByLog(network, config.getProjectId(), log.txid(), log.logIndex());
             }
+            if (currentOwners.size() > 1)
+                db.blockAddressIntegrity(config.getProjectId(), "MULTIPLE_OWNERS", network + "/" + log.address());
             if (assigned && "PROVIDER_MISSING".equals(observed.get("status"))) {
                 String reason = dustReason(network, log.amount(), policy);
                 if (reason != null) db.holdDustObservation(number(observed, "id"), reason);
             }
             if (!assigned && db.finishObservation(number(observed, "id"), "UNATTRIBUTED_HOLD",
                     currentOwners.size() == 1 ? "BEFORE_ALLOCATION" : "ADDRESS_UNATTRIBUTED") == 1) {
+                alertUnattributed(network, log.txid(), log.address(), number(observed, "id"));
                 db.holdPoolAddress(config.getProjectId(), network.chainId(), log.address());
-                db.blockProvisionGateAny();
             }
             return null;
         });
@@ -1336,7 +1500,7 @@ public class CregisDepositService {
         if (to >= from) {
             for (var observation : chain.scan(network,from, to, List.of(address))) {
                 if (!network.addressEquals(address,observation.address()))
-                    throw new IllegalStateException("CREGIS_CANDIDATE_SCAN_ADDRESS_MISMATCH");
+                    throw stopScan(network, "CREGIS_CANDIDATE_SCAN_ADDRESS_MISMATCH", observation.address());
                 observePoolLog(network,observation);
             }
             long next = Math.max(checkpoint, to + 1);
@@ -1344,12 +1508,15 @@ public class CregisDepositService {
             checkpoint = next;
         }
         if (checkpoint <= finalized) return;
+        if (!router.provider().addressBelongs(network.chainId(), address)) {
+            db.blockAddressIntegrity(config.getProjectId(), "ADDRESS_NOT_OWNED", network + "/" + address);
+            db.holdPoolAddress(config.getProjectId(), network.chainId(), address);
+            return;
+        }
         if (db.addressObservationCount(network,config.getProjectId(), address, finalized) != 0
-                || !router.provider().addressBelongs(network.chainId(), address)
                 || !router.provider().zeroAddressBalance(network.currency(), address)
                 || !chain.zeroUsdtBalance(network,address)) {
             db.holdPoolAddress(config.getProjectId(), network.chainId(), address);
-            db.blockProvisionGateAny();
             return;
         }
         transactions.executeWithoutResult(ignored -> {
@@ -1367,6 +1534,15 @@ public class CregisDepositService {
         });
     }
 
+    private void alertUnattributed(CregisNetwork network, String txid, String address, long id) {
+        db.insertChainRiskAlert(config.getProjectId(), "orphan-log-" + id, "P0", "PROVIDER_ORPHAN",
+                "observation=" + id, txid, address, network.network());
+    }
+
+    private boolean needsPrecisionReview(BigDecimal amount) {
+        return amount.stripTrailingZeros().scale() > 6 && !db.supportsEightDecimalDeposits();
+    }
+
     private static String dustReason(CregisNetwork network, BigDecimal amount, CregisDepositPolicy policy) {
         if (!CregisAmount.validReconciliationAmount(network, amount.stripTrailingZeros()))
             return "AMOUNT_PRECISION_EXCEEDED";
@@ -1379,15 +1555,20 @@ public class CregisDepositService {
         String txid = (String) observation.get("txid");
         String address = (String) observation.get("address");
         BigDecimal amount = new BigDecimal((String) observation.get("rawAmount"));
+        if (CregisAmount.isDust(amount)) {
+            recordDust(network, new BscDepositProof.Observation(txid, (int)number(observation,"logIndex"), address,
+                    amount, number(observation,"blockNumber")));
+            return;
+        }
         List<Map<String, Object>> owners = db.addressOwner(config.getProjectId(), network.chainId(), address);
         if (owners.size() != 1) {
-            holdUnattributedObservation(network, observationId, address, number(observation, "blockNumber"), "ADDRESS_UNATTRIBUTED");
+            holdUnattributedObservation(network, observationId, txid, address, number(observation, "blockNumber"), "ADDRESS_UNATTRIBUTED");
             return;
         }
         Map<String, Object> owner = owners.get(0);
         long height = ((Number) observation.get("blockNumber")).longValue();
         if (beforeAllocation(owner, height)) {
-            holdUnattributedObservation(network, observationId, address, height, "BEFORE_ALLOCATION");
+            holdUnattributedObservation(network, observationId, txid, address, height, "BEFORE_ALLOCATION");
             return;
         }
         var policy = policies.snapshot(network, config.getProjectId(), txid);
@@ -1396,7 +1577,7 @@ public class CregisDepositService {
             db.holdDustObservation(observationId, dust);
             return;
         }
-        var providerTrades = router.provider().depositsByTxid(network, txid);
+        var providerTrades = relatedTrades(network, txid, address, 0);
         var matching = providerTrades.stream().filter(t -> network.chainId().equals(t.chainId())
                 && network.tokenMatches(t.tokenId()) && network.addressEquals(t.address(), address)
                 && t.amount().compareTo(amount) == 0).toList();
@@ -1417,8 +1598,7 @@ public class CregisDepositService {
         try { proof = chain.verify(network,txid, address, amount, height).orElse(null); }
         catch (IllegalStateException failure) {
             if (java.util.Set.of("CREGIS_BSC_PROOF_UNAVAILABLE","CREGIS_TRON_PROOF_UNAVAILABLE").contains(String.valueOf(failure.getMessage()))) throw failure;
-            db.holdChainMismatch(((Number) observation.get("id")).longValue());
-            db.blockProvisionGateAny();
+            holdConflictingObservation(observationId, "CHAIN_MISMATCH_HOLD");
             return;
         }
         if (proof == null) {
@@ -1426,8 +1606,7 @@ public class CregisDepositService {
             return;
         }
         if (proof.logIndex() != ((Number) observation.get("logIndex")).intValue()) {
-            db.holdChainMismatch(observationId);
-            db.blockProvisionGateAny();
+            holdConflictingObservation(observationId, "CHAIN_MISMATCH_HOLD");
             return;
         }
         long cid = confirmed.get(0).cid();
@@ -1436,7 +1615,7 @@ public class CregisDepositService {
             db.touchObservation(observationId, "AWAITING_CONFIRMATIONS");
             return;
         }
-        if (amount.scale() > 6) {
+        if (needsPrecisionReview(amount)) {
             holdMatchedPrecision(network, 0, userId, cid, txid, address, amount, proof);
             return;
         }
@@ -1444,7 +1623,7 @@ public class CregisDepositService {
         transactions.executeWithoutResult(ignored -> {
             if (settleOrHold(network, 0, owner, cid, txid, address, amount, proof, anchorMismatch)) {
                 db.matchObservation(observationId);
-            } else if (db.disputedDeliveryCount(config.getProjectId(), cid) != 0) {
+            } else if (db.disputedTransfer(config.getProjectId(), network, cid, txid, address)) {
                 db.finishObservation(observationId, "CHAIN_MISMATCH_HOLD", "DISPUTED_RECEIPT");
             }
         });
@@ -1464,19 +1643,19 @@ public class CregisDepositService {
             return;
         }
         CregisNetwork network=CregisNetwork.fromAsset(String.valueOf(c.get("chain_id")),String.valueOf(c.get("token_id")));
-        BigDecimal amount = CregisAmount.parsePositive((String) c.get("amount"));
+        BigDecimal amount = CregisAmount.parseDeposit((String) c.get("amount"));
         long cid = ((Number) c.get("cid")).longValue();
         String address = network.normalizeAddress(String.valueOf(c.get("address")));
         String txid = network.normalizeTxid(String.valueOf(c.get("txid")));
         long blockHeight = Long.parseLong(String.valueOf(c.get("block_height")));
+        if (CregisAmount.isDust(amount)) {
+            if (closeDustTransfer(network, txid, address, amount, blockHeight)) db.finishDelivery(deliveryId, "DUST_CLOSED");
+            else db.waitForDeliveryConfirmations(deliveryId);
+            return;
+        }
         if ("DUST_PENDING".equals(delivery.get("reason")) && "1".equals(String.valueOf(c.get("status")))) {
-            // Keep the existing 6-place, below-minimum event review. Other dust has no wallet event.
             var rows = db.transferObservations(network, config.getProjectId(), txid, address, blockHeight, amount);
-            if (!rows.isEmpty() && rows.stream().allMatch(row -> "DUST_CLOSED".equals(row.get("status")))) {
-                db.finishDelivery(deliveryId, "DUST_CLOSED");
-                return;
-            }
-            if (amount.scale() > 6 || !CregisAmount.validReconciliationAmount(network, amount)) {
+            if (!CregisAmount.validReconciliationAmount(network, amount)) {
                 String reason = dustReason(network, amount, policies.snapshot(network, config.getProjectId(), txid));
                 if (resolveDust(rows, reason)) {
                     db.finishDelivery(deliveryId, "DUST_HOLD");
@@ -1488,17 +1667,10 @@ public class CregisDepositService {
         }
         if (amount.scale() > network.decimals() && finishUnrepresentableDelivery(network, deliveryId, cid)) return;
         if (!"1".equals(String.valueOf(c.get("status")))) {
-            List<Map<String, Object>> existing = db.lockEvent(network,config.getProjectId(), cid);
-            if (!existing.isEmpty() && "CREDITED".equals(existing.get(0).get("status"))) {
-                creditedIncident(network,Map.of("cid", cid), "PROVIDER_CONFLICT_HOLD");
-                db.finishDelivery(deliveryId, "PROVIDER_CONFLICT_HOLD");
-            } else transactions.executeWithoutResult(ignored -> {
-                db.blockProvisionGateAny();
-                db.finishDelivery(deliveryId, "PROVIDER_FAILED_HOLD");
-            });
+            holdDelivery(network, deliveryId, cid, txid, address, amount, blockHeight, "PROVIDER_FAILED_HOLD");
             return;
         }
-        if (db.disputedDeliveryCount(config.getProjectId(), cid) != 0) {
+        if (db.disputedTransfer(config.getProjectId(), network, cid, txid, address)) {
             db.finishDelivery(deliveryId, "DISPUTED_RECEIPT");
             return;
         }
@@ -1512,17 +1684,13 @@ public class CregisDepositService {
             finishUnattributedDelivery(network, deliveryId, txid, address, amount, blockHeight, "BEFORE_ALLOCATION");
             return;
         }
-        List<CregisGateway.DepositTrade> trades = router.provider().depositsByTxid(network,txid);
+        var trades = relatedTrades(network, txid, address, cid);
         boolean providerConfirmed = trades.size() == 1 && network.chainId().equals(trades.get(0).chainId()) && network.tokenMatches(trades.get(0).tokenId()) && trades.get(0).cid() == cid
                 && trades.get(0).status() == 1 && network.addressEquals(trades.get(0).address(),address)
                 && trades.get(0).amount().compareTo(amount) == 0;
         if (!providerConfirmed) {
             if (!trades.isEmpty()) {
-                List<Map<String, Object>> credited = db.lockEvent(network,config.getProjectId(), cid);
-                if (!credited.isEmpty() && "CREDITED".equals(credited.get(0).get("status")))
-                    creditedIncident(network,Map.of("cid", cid), "PROVIDER_CONFLICT_HOLD");
-                db.blockProvisionGateAny();
-                db.finishDelivery(deliveryId, "PROVIDER_MISMATCH_HOLD");
+                holdDelivery(network, deliveryId, cid, txid, address, amount, blockHeight, "PROVIDER_MISMATCH_HOLD");
                 return;
             }
             throw new IllegalStateException("CREGIS_TRADE_NOT_CONFIRMED");
@@ -1531,11 +1699,7 @@ public class CregisDepositService {
         try { proof = chain.verify(network,txid, address, amount, blockHeight).orElse(null); }
         catch (IllegalStateException failure) {
             if (java.util.Set.of("CREGIS_BSC_PROOF_UNAVAILABLE","CREGIS_TRON_PROOF_UNAVAILABLE").contains(String.valueOf(failure.getMessage()))) throw failure;
-            List<Map<String, Object>> credited = db.lockEvent(network,config.getProjectId(), cid);
-            if (!credited.isEmpty() && "CREDITED".equals(credited.get(0).get("status")))
-                creditedIncident(network,Map.of("cid", cid), "REORG_INVESTIGATING");
-            db.blockProvisionGateAny();
-            db.finishDelivery(deliveryId, "CHAIN_MISMATCH_HOLD");
+            holdDelivery(network, deliveryId, cid, txid, address, amount, blockHeight, "CHAIN_MISMATCH_HOLD");
             return;
         }
         if (proof == null || proof.confirmations() < policies.snapshot(network, config.getProjectId(), txid).confirmations()) {
@@ -1544,9 +1708,9 @@ public class CregisDepositService {
         }
         boolean anchorMismatch = !allocationAnchorMatches(network, owner);
         long userId = number(owner, "userId");
-        if (amount.scale() > 6) {
+        if (needsPrecisionReview(amount)) {
             if (anchorMismatch) {
-                db.blockProvisionGateAny();
+                db.blockAddressIntegrity(config.getProjectId(), "ALLOCATION_ANCHOR_MISMATCH", network + "/" + address);
                 db.finishDelivery(deliveryId, "CHAIN_MISMATCH_HOLD");
                 return;
             }
@@ -1577,19 +1741,21 @@ public class CregisDepositService {
         });
     }
 
-    private void holdUnattributedObservation(CregisNetwork network, long id, String address, long height, String reason) {
+    private void holdUnattributedObservation(CregisNetwork network, long id, String txid, String address, long height, String reason) {
         transactions.executeWithoutResult(ignored -> {
             lockDepositGate();
             var owners = db.addressOwner(config.getProjectId(), network.chainId(), address);
             if (owners.size() == 1 && !beforeAllocation(owners.get(0), height)) return;
-            if (db.finishObservation(id, "UNATTRIBUTED_HOLD", reason) == 1) db.blockProvisionGateAny();
+            if (owners.size() > 1) db.blockAddressIntegrity(config.getProjectId(), "MULTIPLE_OWNERS", network + "/" + address);
+            if (db.finishObservation(id, "UNATTRIBUTED_HOLD", reason) == 1)
+                alertUnattributed(network, txid, address, id);
         });
     }
 
     private void holdConflictingObservation(long id, String reason) {
         transactions.executeWithoutResult(ignored -> {
             lockDepositGate();
-            if (db.finishObservation(id, "CHAIN_MISMATCH_HOLD", reason) == 1) db.blockProvisionGateAny();
+            db.finishObservation(id, "CHAIN_MISMATCH_HOLD", reason);
         });
     }
 
@@ -1621,12 +1787,15 @@ public class CregisDepositService {
                 return;
             }
             var currentOwners = db.addressOwner(projectId, network.chainId(), address);
+            if (currentOwners.size() > 1) db.blockAddressIntegrity(projectId, "MULTIPLE_OWNERS", network + "/" + address);
             if (currentOwners.size() == 1 && !beforeAllocation(currentOwners.get(0), height)) {
                 db.markDeliveryRetry(id, "CREGIS_ADDRESS_OWNER_CHANGED");
                 return;
             }
             if (proof != null) {
                 Map<String, Object> observed = db.observationByLog(network, projectId, txid, proof.logIndex());
+                if (observationChanged(network, observed, address, amount, proof.blockNumber()))
+                    db.blockAddressIntegrity(projectId, "CREGIS_CHAIN_OBSERVATION_CONFLICT", network + "/" + txid);
                 if (observed == null) {
                     db.insertObservation(network, projectId, txid, proof.logIndex(), address, amount.toPlainString(),
                             proof.blockNumber(), "PROVIDER_MISSING");
@@ -1636,8 +1805,8 @@ public class CregisDepositService {
                         && amount.compareTo(new BigDecimal((String) observed.get("rawAmount"))) == 0
                         && proof.blockNumber() == number(observed, "blockNumber")) {
                     if (db.finishObservation(number(observed, "id"), "UNATTRIBUTED_HOLD", reason) == 1) {
+                        alertUnattributed(network, txid, address, number(observed, "id"));
                         db.holdPoolAddress(projectId, network.chainId(), address);
-                        db.blockProvisionGateAny();
                     }
                 }
             }
@@ -1656,25 +1825,36 @@ public class CregisDepositService {
 
     void discoverProviderRow(CregisGateway.DepositRow row) {
         CregisNetwork network=CregisNetwork.fromAsset(row.chainId(),row.tokenId());
+        if (CregisAmount.isDust(row.amount())) return;
         if(directPurchases!=null&&directPurchases.getObject().ownsCregisAddress(network,row.address()))return;
         policies.discover(network,config.getProjectId(),row.txid());
     }
 
     void holdAmbiguousTransfer(CregisNetwork network, CregisGateway.DepositRow row) {
-        transactions.executeWithoutResult(ignored -> {
-            lockDepositGate();
-            for (var observation : db.transferObservations(network, config.getProjectId(), row.txid(),
-                    row.address(), row.blockHeight(), row.amount()))
-                db.holdAmbiguousObservation(number(observation, "id"));
-            db.blockProvisionGateAny();
-        });
+        if (directPurchases != null && directPurchases.getObject().holdAmbiguousPayment(network, row)) return;
+        holdProviderConflict(network, row, "TRADE_AMBIGUOUS");
     }
 
-    private void requireEventCid(CregisNetwork network, CregisGateway.DepositRow row, Map<String, Object> observation) {
-        if (observation.get("eventCid") instanceof Number cid && cid.longValue() != row.cid()) {
-            holdAmbiguousTransfer(network, row);
-            throw new IllegalStateException("TRADE_AMBIGUOUS");
-        }
+    private boolean holdProviderConflict(CregisNetwork network, CregisGateway.DepositRow row, String reason) {
+        transactions.executeWithoutResult(ignored -> {
+            lockDepositGate();
+            long project = config.getProjectId();
+            holdTransferCredit(network, row.cid(), row.txid(), row.address(), row.amount(),
+                    row.blockHeight(), "PROVIDER_CONFLICT_HOLD");
+            for (var observation : db.transferObservations(network, project, row.txid(),
+                    row.address(), row.blockHeight(), row.amount())) {
+                if (observation.get("eventCid") instanceof Number cid && cid.longValue() != row.cid())
+                    holdRelatedCredit(network, cid.longValue(), "PROVIDER_CONFLICT_HOLD");
+                db.holdAmbiguousObservation(number(observation, "id"));
+            }
+            db.insertChainRiskAlert(project, "conflict-cid-" + row.cid(), "P1", "DEPOSIT_CONFLICT",
+                    reason + ",cid=" + row.cid(), row.txid(), row.address(), network.network());
+        });
+        return true;
+    }
+
+    private boolean conflictingCid(CregisGateway.DepositRow row, Map<String, Object> observation) {
+        return observation.get("eventCid") instanceof Number cid && cid.longValue() != row.cid();
     }
 
     // The window checks successful CIDs before materialization. Only a finalized scan
@@ -1695,8 +1875,10 @@ public class CregisDepositService {
     /** Reuses the same provider, allocation and BSC proof path for a missed callback. */
     boolean materializeProviderRow(CregisGateway.DepositRow row) {
         CregisNetwork network=CregisNetwork.fromAsset(row.chainId(),row.tokenId());
+        if (CregisAmount.isDust(row.amount()))
+            return closeDustTransfer(network, row.txid(), row.address(), row.amount(), row.blockHeight());
         if(directPurchases!=null){Boolean handled=directPurchases.getObject().materializeCregisProviderRow(row);if(handled!=null)return handled;}
-        if (row.status() == 2) return true;
+        if (row.status() == 2) return holdProviderConflict(network, row, "PROVIDER_FAILED_HOLD");
         var policy = policies.discover(network,config.getProjectId(), row.txid());
         String dust = dustReason(network, row.amount(), policy);
         if (row.status() == 0 && dust == null) return false;
@@ -1704,53 +1886,61 @@ public class CregisDepositService {
         if (dust != null) {
             var observations = db.transferObservations(network, config.getProjectId(), row.txid(),
                     row.address(), row.blockHeight(), row.amount());
-            for (var observation : observations) requireEventCid(network, row, observation);
+            if (observations.stream().anyMatch(o -> conflictingCid(row, o)))
+                return holdProviderConflict(network, row, "TRADE_AMBIGUOUS");
             if (owners.size() == 1 && !beforeAllocation(owners.get(0), row.blockHeight()))
                 return resolveDust(observations, dust);
             if (!observations.isEmpty() && observations.stream().allMatch(o ->
                     "DUST_CLOSED".equals(o.get("status")) || "DUST_HOLD".equals(o.get("status")))) return true;
         }
         if (row.status() == 0) return false;
-        if (owners.size() != 1) {
-            if (awaitingErc20Binding(network, row.address())) return false;
+        if (owners.size() > 1) throw stopScan(network, "MULTIPLE_OWNERS", row.address());
+        if (owners.isEmpty() || beforeAllocation(owners.get(0), row.blockHeight())) {
+            if (owners.isEmpty() && awaitingErc20Binding(network, row.address())) return false;
             db.insertChainRiskAlert(config.getProjectId(), "orphan-cid-" + row.cid(), "P0",
                     "PROVIDER_ORPHAN", "cid=" + row.cid() + ",txid=" + row.txid(),
                     row.txid(), row.address(), network.network());
-            db.blockProvisionGateAny();
-            return false;
+            db.holdPoolAddress(config.getProjectId(), network.chainId(), row.address());
+            return true;
         }
         Map<String, Object> owner = owners.get(0);
-        if (beforeAllocation(owner, row.blockHeight())) {
-            db.blockProvisionGateAny();
-            return false;
-        }
-        List<CregisGateway.DepositTrade> fresh = router.provider().depositsByTxid(network,row.txid());
+        var fresh = relatedTrades(network, row.txid(), row.address(), row.cid());
         if (fresh.size() != 1 || !network.chainId().equals(fresh.get(0).chainId()) || !network.tokenMatches(fresh.get(0).tokenId()) || fresh.get(0).cid() != row.cid()
-                || fresh.get(0).status() != 1 || !fresh.get(0).address().equals(row.address())
+                || fresh.get(0).status() != 1 || !network.addressEquals(fresh.get(0).address(), row.address())
                 || fresh.get(0).amount().compareTo(row.amount()) != 0) {
-            db.blockProvisionGateAny();
-            return false;
+            return holdProviderConflict(network, row, "PROVIDER_MISMATCH_HOLD");
         }
-        BscDepositProof.Proof proof = chain.verify(network,row.txid(), row.address(), row.amount(),
-                row.blockHeight()).orElse(null);
+        BscDepositProof.Proof proof;
+        try {
+            proof = chain.verify(network,row.txid(), row.address(), row.amount(), row.blockHeight()).orElse(null);
+        } catch (IllegalStateException failure) {
+            if (!Set.of("CREGIS_BSC_PROOF_INVALID","CREGIS_TRON_PROOF_INVALID").contains(String.valueOf(failure.getMessage())))
+                throw failure;
+            return holdProviderConflict(network, row, "CHAIN_MISMATCH_HOLD");
+        }
         if (proof == null) return false;
         Map<String, Object> observed = db.observationByLog(network,config.getProjectId(),
                 row.txid(), proof.logIndex());
-        if (observed == null || !network.addressEquals(row.address(),(String) observed.get("address"))
-                || row.amount().compareTo(new BigDecimal((String) observed.get("rawAmount"))) != 0
-                || row.blockHeight() != ((Number) observed.get("blockNumber")).longValue()) return false;
-        requireEventCid(network, row, observed);
+        if (observed == null) return false;
+        if (!network.addressEquals(row.address(),(String) observed.get("address")))
+            throw stopScan(network, "CREGIS_CHAIN_SCAN_ADDRESS_MISMATCH", row.txid());
+        if (row.amount().compareTo(new BigDecimal((String) observed.get("rawAmount"))) != 0
+                || row.blockHeight() != number(observed, "blockNumber"))
+            throw stopScan(network, "CREGIS_CHAIN_OBSERVATION_CONFLICT", row.txid());
+        if (conflictingCid(row, observed)) return holdProviderConflict(network, row, "TRADE_AMBIGUOUS");
+        if (db.disputedTransfer(config.getProjectId(), network, row.cid(), row.txid(), row.address())
+                || Set.of("CHAIN_MISMATCH_HOLD","UNATTRIBUTED_HOLD","REFUNDED").contains(observed.get("status"))) return true;
         String observationStatus = (String) observed.get("status");
-        if (row.amount().stripTrailingZeros().scale() > 6
+        if (needsPrecisionReview(row.amount())
                 && !"MATCHED".equals(observationStatus) && !"CREDITED".equals(observationStatus))
             return holdMatchedPrecision(network, 0, ((Number) owner.get("userId")).longValue(), row.cid(), row.txid(), row.address(), row.amount(), proof);
-        if (!"PROVIDER_MISSING".equals(observationStatus)
+        if (!"PROVIDER_MISSING".equals(observationStatus) && !"MATCHED_PRECISION_HOLD".equals(observationStatus)
+                && !"DUST_HOLD".equals(observationStatus)
                 && !"MATCHED".equals(observationStatus) && !"CREDITED".equals(observationStatus)) return false;
-        if (db.disputedDeliveryCount(config.getProjectId(), row.cid()) != 0) return false;
         boolean anchorMismatch = !allocationAnchorMatches(network, owner);
         return Boolean.TRUE.equals(transactions.execute(ignored -> {
             if (!settleOrHold(network, 0, owner, row.cid(), row.txid(), row.address(), row.amount(), proof, anchorMismatch))
-                return false;
+                return db.disputedTransfer(config.getProjectId(), network, row.cid(), row.txid(), row.address());
             db.matchObservation(number(observed, "id"));
             return true;
         }));
@@ -1763,7 +1953,7 @@ public class CregisDepositService {
         if (proof.confirmations() < policies.snapshot(network, projectId, txid).confirmations()) return false;
         return Boolean.TRUE.equals(transactions.execute(ignored -> {
             if (db.lockProvisionGate() == null) throw new IllegalStateException("CREGIS_DEPOSIT_RISK_GATE_MISSING");
-            if (db.disputedDeliveryCount(config.getProjectId(), cid) != 0) {
+            if (db.disputedTransfer(projectId, network, cid, txid, address)) {
                 if (deliveryId > 0) db.finishDelivery(deliveryId, "DISPUTED_RECEIPT");
                 return false;
             }
@@ -1782,11 +1972,9 @@ public class CregisDepositService {
                         proof.blockNumber(), status) != 1) throw new IllegalStateException("CREGIS_CHAIN_OBSERVATION_INSERT_FAILED");
             } else {
                 long observationId = ((Number) observation.get("id")).longValue();
-                if (!network.addressEquals(address, (String) observation.get("address"))
-                        || amount.compareTo(new BigDecimal((String) observation.get("rawAmount"))) != 0
-                        || proof.blockNumber() != ((Number) observation.get("blockNumber")).longValue()) {
+                if (observationChanged(network, observation, address, amount, proof.blockNumber())) {
                     db.holdChainMismatch(observationId);
-                    db.blockProvisionGateAny();
+                    db.blockAddressIntegrity(projectId, "CREGIS_CHAIN_OBSERVATION_CONFLICT", network + "/" + txid);
                     if (deliveryId > 0) db.finishDelivery(deliveryId, "CHAIN_MISMATCH_HOLD");
                     return false;
                 }
@@ -1796,7 +1984,6 @@ public class CregisDepositService {
                     String replay = db.dustReplayStatus(projectId, network.chainId(), cid, txid, address,
                             proof.blockNumber(), amount);
                     if (replay == null) {
-                        db.blockProvisionGateAny();
                         db.finishDelivery(deliveryId, "PROVIDER_MISMATCH_HOLD");
                         return false;
                     }
@@ -1825,19 +2012,18 @@ public class CregisDepositService {
             if(network!=auditedNetwork || !"CREDITED".equals(event.get("status"))) { afterId = eventId; continue; }
             long cid = ((Number) event.get("cid")).longValue();
             String txid = (String) event.get("txid");
-            List<CregisGateway.DepositTrade> trades = router.provider().depositsByTxid(network,txid);
+            var trades = relatedTrades(network, txid, (String)event.get("address"), cid);
             boolean exact = trades.size() == 1 && network.chainId().equals(trades.get(0).chainId()) && network.tokenMatches(trades.get(0).tokenId()) && trades.get(0).cid() == cid
                     && trades.get(0).status() == 1
                     && network.addressEquals(trades.get(0).address(),(String) event.get("address"))
                     && trades.get(0).amount().compareTo((BigDecimal) event.get("grossAmount")) == 0;
             if (exact) { afterId = eventId; remaining--; continue; }
             String key = "credited-provider-missing-" + cid;
-            if (db.insertChainRiskAlert(config.getProjectId(), key, "P0", "PLATFORM_ORPHAN",
-                    "cid=" + cid + ",txid=" + txid, txid, (String) event.get("address"), network.network()) == 0) {
-                Long age = db.riskAlertAgeSeconds(config.getProjectId(), key);
-                if (age != null && age >= 300) creditedIncident(network,Map.of("cid", cid), "PROVIDER_CONFLICT_HOLD");
-            }
-            throw new IllegalStateException("CREGIS_CREDITED_PROVIDER_MISMATCH");
+            creditedIncident(network, event, "PROVIDER_CONFLICT_HOLD");
+            db.insertChainRiskAlert(config.getProjectId(), key, "P0", "PLATFORM_ORPHAN",
+                    "cid=" + cid + ",txid=" + txid, txid, (String) event.get("address"), network.network());
+            afterId = eventId;
+            remaining--;
             }
         }
         creditAuditAfterId.put(auditedNetwork, afterId);
@@ -1940,6 +2126,7 @@ public class CregisDepositService {
         String txid = (String) event.get("txid"), address = (String) event.get("address");
         BigDecimal amount = (observed ? new BigDecimal((String) event.get("rawAmount"))
                 : (BigDecimal) event.get("grossAmount")).stripTrailingZeros();
+        if (CregisAmount.isDust(amount)) throw new BizException(409,"CREGIS_LOW_AMOUNT_REVIEW_INELIGIBLE");
         if (observed && !CregisAmount.validReconciliationAmount(network, amount))
             throw new BizException(409, "CREGIS_REVIEW_PRECISION_UNAVAILABLE");
         if (observed && directPurchases != null && directPurchases.getObject().ownsCregisAddress(network, address))
@@ -1958,7 +2145,7 @@ public class CregisDepositService {
         long blockNumber = ((Number) event.get("blockNumber")).longValue();
         if (observed && blockNumber <= allocationBlock)
             throw new BizException(409, "CREGIS_REVIEW_OWNER_MISMATCH");
-        List<CregisGateway.DepositTrade> trades = router.provider().depositsByTxid(network,txid);
+        var trades = relatedTrades(network, txid, address, observed ? 0 : number(event,"cid"));
         if (trades.size() != 1 || !network.chainId().equals(trades.get(0).chainId()) || !network.tokenMatches(trades.get(0).tokenId())
                 || trades.get(0).cid() <= 0 || (!observed && trades.get(0).cid() != ((Number) event.get("cid")).longValue()) || trades.get(0).status() != 1
                 || !network.addressEquals(trades.get(0).address(),address)
@@ -1974,7 +2161,7 @@ public class CregisDepositService {
         var policy = policies.snapshot(network,config.getProjectId(),txid);
         if (chainProof.confirmations() < policy.confirmations()) throw new IllegalStateException("CREGIS_REVIEW_CHAIN_NOT_FINAL");
         if (action == ReviewAction.CREDIT_DUST_HOLD
-                && (amount.compareTo(policy.minDepositUsdt()) >= 0 || amount.compareTo(policy.feeUsdt()) <= 0))
+                && (amount.compareTo(BigDecimal.valueOf(5)) >= 0 || amount.compareTo(policy.feeUsdt()) <= 0))
             throw new BizException(409, "CREGIS_LOW_AMOUNT_REVIEW_INELIGIBLE");
         if (observed && (amount.compareTo(policy.minDepositUsdt()) < 0 || amount.compareTo(policy.feeUsdt()) <= 0))
             throw new BizException(409, "CREGIS_TOPUP_PRINCIPAL_REQUIRES_EXCEPTION");
@@ -2054,14 +2241,10 @@ public class CregisDepositService {
             throw new IllegalStateException("CREGIS_REVIEW_EVENT_CHANGED");
         Map<String, Object> gate = db.lockProvisionGate();
         if (gate == null || !"IDLE".equals(gate.get("state")) || !on(gate, "creditEnabled")
-                || db.disputedDeliveryCount(config.getProjectId(), cid) != 0
-                || db.disputedDeliveryCountForProject(config.getProjectId()) != 0
-                || db.pendingAcceptedDeliveryCount(config.getProjectId(), 0) != 0
+                || db.disputedTransfer(config.getProjectId(), network, cid, proof.txid(), proof.address())
+                || isolatedObservation(network, proof.txid(), proof.logIndex())
                 || hasBlockingPendingDelivery(network, 0, cid, proof.txid(), proof.address(), proof.amount(), proof.blockNumber())
-                || db.openNonExposureCriticalAlertCount(config.getProjectId()) != 0
-                || db.criticalHeldDepositCount(config.getProjectId()) != 0
-                || !db.providerMissing(config.getProjectId()).isEmpty()
-                || !db.unattributedObservations(config.getProjectId()).isEmpty())
+                || db.hasPlatformDepositRisk(config.getProjectId()))
             throw new BizException(409, "CREGIS_DEPOSIT_RISK_GATE_BLOCKED");
         var exceptionSource = new CregisExceptionSourceService.Source(config.getProjectId(), cid,
                 (String) event.get("txid"), ((Number) event.get("logIndex")).intValue(),
@@ -2084,7 +2267,8 @@ public class CregisDepositService {
         var policy = policies.snapshot(network,config.getProjectId(),txid);
         if (policy.version()!=proof.policyVersion() || policy.feeUsdt().compareTo(proof.feeAmount()) != 0
                 || proof.confirmations() < policy.confirmations()) throw new BizException(409, "CREGIS_REVIEW_POLICY_CHANGED");
-        if (lowAmount && amount.compareTo(policy.minDepositUsdt()) >= 0)
+        if (CregisAmount.isDust(amount)) throw new BizException(409,"CREGIS_LOW_AMOUNT_REVIEW_INELIGIBLE");
+        if (lowAmount && amount.compareTo(BigDecimal.valueOf(5)) >= 0)
             throw new BizException(409, "CREGIS_LOW_AMOUNT_REVIEW_INELIGIBLE");
         if (!lowAmount && amount.compareTo(policy.minDepositUsdt()) < 0)
             throw new BizException(409,"CREGIS_TOPUP_PRINCIPAL_REQUIRES_EXCEPTION");
@@ -2118,6 +2302,24 @@ public class CregisDepositService {
         exceptionSources.complete(exceptionSource, "REVIEW", reviewSourceRef(cid), "CREDITED");
     }
 
+    private List<CregisGateway.DepositTrade> relatedTrades(CregisNetwork network, String txid, String address, long cid) {
+        return router.provider().depositsByTxid(network, txid).stream()
+                .filter(t -> !CregisAmount.isDust(t.amount()))
+                .filter(t -> t.cid() == cid || network.addressEquals(address,t.address())).toList();
+    }
+
+    private boolean observationChanged(CregisNetwork network, Map<String,Object> observed,
+                                       String address, BigDecimal amount, long block) {
+        return observed != null && (!network.addressEquals(address, (String)observed.get("address"))
+                || amount.compareTo(new BigDecimal((String)observed.get("rawAmount"))) != 0
+                || block != number(observed, "blockNumber"));
+    }
+
+    private boolean isolatedObservation(CregisNetwork network, String txid, int logIndex) {
+        var row = db.observationByLog(network, config.getProjectId(), txid, logIndex);
+        return row != null && Set.of("CHAIN_MISMATCH_HOLD","UNATTRIBUTED_HOLD","REFUNDED").contains(row.get("status"));
+    }
+
     private boolean settleOrHold(CregisNetwork network,long deliveryId, Map<String, Object> owner, long cid, String txid, String address,
                                  BigDecimal amount, BscDepositProof.Proof proof, boolean anchorMismatch) {
         // Lock first: an earlier consistent read would pin a stale REPEATABLE READ
@@ -2127,39 +2329,43 @@ public class CregisDepositService {
         var currentOwners = db.addressOwner(config.getProjectId(), network.chainId(), address);
         if (currentOwners.size() != 1 || !currentOwners.get(0).equals(owner))
             throw new IllegalStateException("CREGIS_ADDRESS_OWNER_CHANGED");
-        if (db.disputedDeliveryCount(config.getProjectId(), cid) != 0) {
+        var observed = db.observationByLog(network, config.getProjectId(), txid, proof.logIndex());
+        if (observationChanged(network, observed, address, amount, proof.blockNumber())) {
+            db.blockAddressIntegrity(config.getProjectId(), "CREGIS_CHAIN_OBSERVATION_CONFLICT", network + "/" + txid);
+            if (deliveryId > 0) db.finishDelivery(deliveryId, "CHAIN_MISMATCH_HOLD");
+            return false;
+        }
+        if (db.disputedTransfer(config.getProjectId(), network, cid, txid, address)
+                || isolatedObservation(network, txid, proof.logIndex())) {
             if (deliveryId > 0) db.finishDelivery(deliveryId, "DISPUTED_RECEIPT");
             return false;
         }
         List<Map<String, Object>> existing = db.lockEvent(network,config.getProjectId(), cid);
-        if (!existing.isEmpty())
-            return settleExisting(network, deliveryId, userId, cid, txid, address, amount, proof, existing.get(0));
-        if (amount.stripTrailingZeros().scale() > 6) return false;
+        var prior = existing.isEmpty() ? null : existing.get(0);
+        boolean formerMinimum = prior != null && "DUST_HOLD".equals(prior.get("status"))
+                && ("BELOW_MINIMUM".equals(prior.get("holdReason")) || prior.get("holdReason")==null && amount.compareTo(BigDecimal.valueOf(5))<0)
+                && number(prior,"userId")==userId
+                && txid.equalsIgnoreCase((String)prior.get("txid")) && network.addressEquals(address,(String)prior.get("address"))
+                && amount.compareTo((BigDecimal)prior.get("grossAmount"))==0 && proof.logIndex()==number(prior,"logIndex")
+                && proof.blockNumber()==number(prior,"blockNumber") && proof.blockHash().equalsIgnoreCase((String)prior.get("blockHash"));
+        if (prior != null && !formerMinimum)
+            return settleExisting(network, deliveryId, userId, cid, txid, address, amount, proof, prior);
+        if (CregisAmount.isDust(amount) || !CregisAmount.validReconciliationAmount(network,amount.stripTrailingZeros())) return false;
         var policy = policies.snapshot(network,config.getProjectId(), txid);
         if (proof.confirmations() < policy.confirmations()) {
             if (deliveryId > 0) db.waitForDeliveryConfirmations(deliveryId);
             return false;
         }
-        if (deliveryId > 0 && amount.compareTo(policy.minDepositUsdt()) < 0) {
-            var observed = db.observationByLog(network, config.getProjectId(), txid, proof.logIndex());
-            if (observed != null && "DUST_CLOSED".equals(observed.get("status"))) {
-                db.finishDelivery(deliveryId, "DUST_CLOSED");
-                return true;
-            }
-            if (observed != null && "DUST_HOLD".equals(observed.get("status"))
-                    && db.matchDustCallback(number(observed, "id")) != 1)
-                throw new IllegalStateException("CREGIS_DUST_OBSERVATION_CHANGED");
-        }
         String holdReason;
         if (anchorMismatch) {
-            db.blockProvisionGateAny();
+            db.blockAddressIntegrity(config.getProjectId(), "ALLOCATION_ANCHOR_MISMATCH", network + "/" + address);
             holdReason = "ALLOCATION_ANCHOR_MISMATCH";
         } else if (!Long.valueOf(userId).equals(db.lockActiveUser(userId))) {
             holdReason = "USER_NOT_ACTIVE";
         } else if (!db.walletExists(userId)) {
             holdReason = "WALLET_MISSING";
-        } else if (amount.compareTo(policy.minDepositUsdt()) < 0) {
-            holdReason = "BELOW_MINIMUM";
+        } else if (amount.compareTo(policy.feeUsdt()) <= 0) {
+            holdReason = "FEE_EXCEEDS_DEPOSIT";
         } else if (!depositEnabledLocked(network)) {
             holdReason = "NETWORK_DEPOSIT_OFF";
         } else if (!"IDLE".equals(gate.get("state"))) {
@@ -2168,13 +2374,15 @@ public class CregisDepositService {
             holdReason = "AUTO_CREDIT_OFF";
         } else if (hasBlockingPendingDelivery(network, deliveryId, cid, txid, address, amount, proof.blockNumber())) {
             holdReason = "CONFLICTING_RECEIPT";
-        } else if (policies.integerPrincipalRequired(network, config.getProjectId(), txid)
+        } else if (amount.compareTo(BigDecimal.valueOf(5)) >= 0 && policies.integerPrincipalRequired(network, config.getProjectId(), txid)
                 && amount.stripTrailingZeros().scale() > 0) {
             holdReason = "INTEGER_PRINCIPAL_REQUIRED";
         } else {
             holdReason = null;
         }
-        String status = holdReason == null ? "CREDITED" : "BELOW_MINIMUM".equals(holdReason) ? "DUST_HOLD" : "REVIEW_HOLD";
+        if (formerMinimum && (holdReason != null || db.pendingReviewCaseCount(config.getProjectId(),number(prior,"id"))!=0))
+            return false;
+        String status = holdReason == null ? "CREDITED" : "REVIEW_HOLD";
         boolean credit = "CREDITED".equals(status);
         var exceptionSource = new CregisExceptionSourceService.Source(config.getProjectId(), cid, txid,
                 proof.logIndex(), address, amount,network);
@@ -2184,7 +2392,10 @@ public class CregisDepositService {
                         String.valueOf(config.getProjectId())) : null;
         BigDecimal fee = credit ? policy.feeUsdt() : BigDecimal.ZERO;
         BigDecimal net = credit ? amount.subtract(fee) : BigDecimal.ZERO;
-        if (db.insertEvent(network,userId, config.getProjectId(), cid, txid, proof.logIndex(), address, amount, fee, net,
+        if (formerMinimum) {
+            if (db.releaseHeldEvent(number(prior,"id"), "DUST_HOLD", fee, net, proof.confirmations()) != 1)
+                throw new IllegalStateException("CREGIS_EVENT_RELEASE_FAILED");
+        } else if (db.insertEvent(network,userId, config.getProjectId(), cid, txid, proof.logIndex(), address, amount, fee, net,
                 proof.blockNumber(), proof.blockHash(), proof.confirmations(), status, holdReason) != 1)
             throw new IllegalStateException("CREGIS_EVENT_INSERT_FAILED");
         recordTransferSender(network,cid,proof);
@@ -2224,7 +2435,8 @@ public class CregisDepositService {
                 || ((BigDecimal) row.get("grossAmount")).compareTo(amount) != 0;
         if (conflict) {
             freezeLockedCreditedEvent(row, cid, "PROVIDER_CONFLICT_HOLD");
-            db.blockProvisionGateAny();
+            db.insertChainRiskAlert(config.getProjectId(), "conflict-cid-" + cid, "P1", "DEPOSIT_CONFLICT",
+                    "PROVIDER_CONFLICT_HOLD,cid=" + cid, txid, address, network.network());
             if (deliveryId > 0) db.finishDelivery(deliveryId, "PROVIDER_CONFLICT_HOLD");
             return false;
         }
@@ -2240,10 +2452,13 @@ public class CregisDepositService {
     /** Independent verified successes proceed; receipts sharing CID or transaction must match this credit. */
     private boolean hasBlockingPendingDelivery(CregisNetwork network,long deliveryId, long cid, String txid, String address,
                                                BigDecimal amount, long blockNumber) {
-        for (Map<String, Object> receipt : db.pendingAcceptedDeliveryEvidence(config.getProjectId(), deliveryId)) {
+        for (Map<String, Object> receipt : db.pendingTransferEvidence(config.getProjectId(), network, deliveryId, cid, txid, address)) {
             try {
                 Map<String, Object> callback = json.readValue((String) receipt.get("rawJson"), new TypeReference<>() { });
-                if (!valid(callback, false) || !"1".equals(String.valueOf(callback.get("status")))) return true;
+                if (!valid(callback, false)) return true;
+                BigDecimal pendingAmount = CregisAmount.parseDeposit((String) callback.get("amount"));
+                if (CregisAmount.isDust(pendingAmount)) continue;
+                if (!"1".equals(String.valueOf(callback.get("status")))) return true;
                 CregisNetwork receiptNetwork=CregisNetwork.fromAsset(String.valueOf(callback.get("chain_id")),String.valueOf(callback.get("token_id")));
                 if(receiptNetwork!=network) continue;
                 boolean sameCid = ((Number) callback.get("cid")).longValue() == cid;
@@ -2252,7 +2467,7 @@ public class CregisDepositService {
                 if (!sameCid && !sameTx) continue;
                 if (!sameCid || !sameTx
                         || !network.addressEquals(address,String.valueOf(callback.get("address")))
-                        || amount.compareTo(CregisAmount.parsePositive((String) callback.get("amount"))) != 0
+                        || amount.compareTo(pendingAmount) != 0
                         || Long.parseLong(String.valueOf(callback.get("block_height"))) != blockNumber) return true;
             } catch (Exception unverified) {
                 return true;
@@ -2267,7 +2482,8 @@ public class CregisDepositService {
 
     private void requireAllocationAnchor(CregisNetwork network, Map<String, Object> owner, boolean blockOnMismatch) {
         if (!allocationAnchorMatches(network, owner)) {
-            if (blockOnMismatch) db.blockProvisionGateAny();
+            if (blockOnMismatch) db.blockAddressIntegrity(config.getProjectId(), "ALLOCATION_ANCHOR_MISMATCH",
+                    network + "/block=" + owner.get("allocationBlock"));
             throw new IllegalStateException("CREGIS_ALLOCATION_ANCHOR_MISMATCH");
         }
     }

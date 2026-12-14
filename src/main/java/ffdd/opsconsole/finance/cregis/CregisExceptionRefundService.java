@@ -28,6 +28,7 @@ public class CregisExceptionRefundService {
 
     private final CregisExceptionRefundMapper db;
     private final CregisDepositMapper deposits;
+    @org.springframework.beans.factory.annotation.Autowired private CregisDepositService depositService;
     private final CregisExceptionOwnershipService ownership;
     private final CregisExceptionSourceService sources;
     private final CregisProperties config;
@@ -254,7 +255,7 @@ public class CregisExceptionRefundService {
             }
         }
         if(!restored) {
-            deposits.blockProvisionGateAny();
+            if (guard != null && "CREDITED".equals(guard.get("state"))) depositService.holdLateRefundCredit(source(old));
             deposits.insertRiskAlert(project(),"refund-late-"+caseNo,"P0","REFUND_LATE_EVIDENCE","Late evidence after another disposition: "+caseNo);
         }
         if(db.lateEvidence(caseNo)!=1)throw conflict();

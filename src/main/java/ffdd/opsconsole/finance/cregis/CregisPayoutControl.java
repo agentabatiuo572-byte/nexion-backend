@@ -30,7 +30,7 @@ public class CregisPayoutControl {
 
     /** The existing reconciliation/risk qualifications apply before reopening any real-money switch. */
     public String recoveryReason() {
-        String reason = riskReason();
+        String reason = platformRiskReason();
         if (reason != null) return reason;
         return db.recentCompleteReconcileCount(config.getProjectId()) == 1
                 ? null : "RECONCILIATION_REQUIRED";
@@ -38,20 +38,26 @@ public class CregisPayoutControl {
 
     /** First reconciliation needs the same risk checks without requiring its own prior success. */
     String riskReason() {
-        return riskReason(false);
-    }
-
-    private String riskReason(boolean withdrawal) {
+        if (platformRiskReason() != null) return "RISK_HOLD";
         if (db.criticalHeldDepositCount(config.getProjectId()) != 0
                 || db.disputedDeliveryCountForProject(config.getProjectId()) != 0
                 || db.pendingAcceptedDeliveryCount(0) != 0
                 || db.openCriticalAlertCountExceptManual(config.getProjectId()) != 0
                 || db.openAutoForwardUnknownAlertCount(config.getProjectId()) != 0
                 || !db.uncertainAddresses(config.getProjectId()).isEmpty()
-                || (withdrawal ? db.hasConflictingDepositObservation(config.getProjectId())
-                        : !db.providerMissing(config.getProjectId()).isEmpty())
+                || !db.providerMissing(config.getProjectId()).isEmpty()
                 || !db.failedDeliveries(config.getProjectId()).isEmpty()) return "RISK_HOLD";
         return null;
+    }
+
+    private String platformRiskReason() {
+        long project = config.getProjectId();
+        return db.hasPlatformDepositRisk(project) || db.openAutoForwardUnknownAlertCount(project) != 0
+                ? "RISK_HOLD" : null;
+    }
+
+    public java.math.BigDecimal uncoveredWithdrawalRisk(long userId) {
+        return db.uncoveredWithdrawalRisk(userId);
     }
 
     public Map<String, Object> capability() {
@@ -65,7 +71,7 @@ public class CregisPayoutControl {
             Map<String, Object> gate = db.provisionGate();
             reason = gate == null ? "PROVIDER_CAPABILITY_UNAVAILABLE"
                     : !"IDLE".equals(gate.get("state")) ? "RISK_HOLD"
-                    : !on(gate.get("payoutEnabled")) ? "SWITCH_OFF" : (withdrawal ? riskReason(true) : recoveryReason());
+                    : !on(gate.get("payoutEnabled")) ? "SWITCH_OFF" : (withdrawal ? platformRiskReason() : recoveryReason());
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("configured", configured);
@@ -106,6 +112,8 @@ public class CregisPayoutControl {
     }
 
     public Map<String,Object> sharedCapability(CregisNetwork network) {
+        if (configured(network) && riskReason() != null)
+            return capability(network, true, "RISK_HOLD", false);
         return capability(network, false);
     }
 

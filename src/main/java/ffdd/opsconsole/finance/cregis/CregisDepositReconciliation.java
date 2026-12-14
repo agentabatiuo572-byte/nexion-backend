@@ -87,7 +87,7 @@ public class CregisDepositReconciliation {
                         && network.chainId().equals(coin.chainId()) && network.tokenMatches(coin.tokenId())))
                     throw new IllegalStateException("CREGIS_BEP20_BOOTSTRAP_ASSET_UNAVAILABLE");
             } else if(bootstrap) {
-                if(config.getDepositConfirmations()<15 || db.hasNetworkActivity(network,config.getProjectId()) || payouts.recoveryReason()!=null
+                if(config.getDepositConfirmations()<15 || db.hasNetworkActivity(network,config.getProjectId()) || payouts.riskReason()!=null || payouts.recoveryReason()!=null
                         || db.unresolvedExposure(config.getProjectId(),false).signum()!=0
                         || router.provider().projectCoins().stream().noneMatch(coin->coin.addressEnabled()
                             && network.chainId().equals(coin.chainId()) && network.tokenMatches(coin.tokenId())))
@@ -113,16 +113,15 @@ public class CregisDepositReconciliation {
             // identity cannot independently consume a single chain observation.
             record Transfer(String txid, String address, long height, BigDecimal amount) {}
             Set<Transfer> successes = new HashSet<>();
+            Set<Transfer> ambiguous = new HashSet<>();
             for (var row : secondPass.rows) {
-                if (row.status() == 1 && !successes.add(new Transfer(row.txid(), row.address(),
-                        row.blockHeight(), row.amount().stripTrailingZeros()))) {
-                    deposits.holdAmbiguousTransfer(network, row);
-                    throw new IllegalStateException("TRADE_AMBIGUOUS");
-                }
+                var transfer = new Transfer(row.txid(), row.address(), row.blockHeight(), row.amount().stripTrailingZeros());
+                if (row.status() == 1 && !successes.add(transfer)) ambiguous.add(transfer);
             }
-            for (CregisGateway.DepositRow row : secondPass.rows) {
-                if (!deposits.materializeProviderRow(row))
-                    throw new IllegalStateException("CREGIS_RECONCILE_ROW_UNRESOLVED");
+            for (var row : secondPass.rows) {
+                var transfer = new Transfer(row.txid(), row.address(), row.blockHeight(), row.amount().stripTrailingZeros());
+                if (!CregisAmount.isDust(row.amount()) && ambiguous.contains(transfer)) deposits.holdAmbiguousTransfer(network, row);
+                else if (!deposits.materializeProviderRow(row)) deposits.deferProviderRow(network, row);
             }
             if(!bep20Bootstrap)deposits.auditCreditedProviderRows(network);
             TransactionTemplate tx = new TransactionTemplate(txManager);
@@ -136,7 +135,7 @@ public class CregisDepositReconciliation {
                             && db.advanceCursor(network,cursor,lockedCursor)!=1)
                         throw new IllegalStateException("CREGIS_RECONCILE_CHAIN_CURSOR_INCOMPLETE");
                 } else if(bootstrap && (config.getDepositConfirmations()<15 || db.lockProvisionGate()==null || db.hasNetworkActivity(network,config.getProjectId())
-                        || payouts.recoveryReason()!=null || db.unresolvedExposure(config.getProjectId(),false).signum()!=0))
+                        || payouts.riskReason()!=null || payouts.recoveryReason()!=null || db.unresolvedExposure(config.getProjectId(),false).signum()!=0))
                     throw new IllegalStateException("CREGIS_"+network.network()+"_BOOTSTRAP_NOT_EMPTY_OR_READY");
                 Long locked = db.lockReconcileWatermark(network);
                 if (locked == null || !locked.equals(prior))

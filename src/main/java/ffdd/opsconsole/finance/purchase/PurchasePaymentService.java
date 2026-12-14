@@ -60,6 +60,8 @@ public class PurchasePaymentService {
     private HostingCenterService hostingCenters;
     @org.springframework.beans.factory.annotation.Autowired
     private ffdd.opsconsole.finance.cregis.CregisDepositService depositService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.finance.mapper.CregisDepositMapper deposits;
 
     @Value("${PURCHASE_QUOTA_HOLD_ENABLED:false}")
     private boolean quotaHoldEnabled;
@@ -1170,21 +1172,45 @@ public class PurchasePaymentService {
     public boolean observeCregisCallback(Map<String,Object> callback){
         var network=CregisNetwork.fromAsset(text(callback.get("chain_id")),text(callback.get("token_id")));
         var row=db.one("SELECT * FROM nx_purchase_payment_intent WHERE address=? AND payment_method=? AND provider_project=?",network.normalizeAddress(text(callback.get("address"))),method(network),cr.getProjectId());
-        if(row==null)return false;refresh(row);return true;
+        if (row == null) return false;
+        if ("2".equals(text(callback.get("status")))) {
+            holdDirectConflict(network, row, network.normalizeTxid(text(callback.get("txid"))), "PROVIDER_FAILED_HOLD");
+        } else refresh(row);
+        return true;
     }
     public boolean ownsBscAddress(String address){return ownsCregisAddress(CregisNetwork.BEP20,address);}
     public boolean ownsCregisAddress(CregisNetwork network,String address){
         return db.one("SELECT intent_no FROM nx_purchase_payment_intent WHERE address=? AND payment_method=? AND provider_project=?",network.normalizeAddress(address),method(network),cr.getProjectId())!=null;
     }
+    public boolean holdAmbiguousPayment(CregisNetwork network, CregisGateway.DepositRow row) {
+        var intent = db.one("SELECT * FROM nx_purchase_payment_intent WHERE address=? AND payment_method=? AND provider_project=?",
+                row.address(), method(network), cr.getProjectId());
+        return intent != null && holdDirectConflict(network, intent, row.txid(), "TRADE_AMBIGUOUS");
+    }
+
     public Boolean materializeBscProviderRow(CregisGateway.DepositRow incoming){return materializeCregisProviderRow(incoming);}
     /** The provider asset selects the intent rail; the same hex address on another chain is a different owner. */
     public Boolean materializeCregisProviderRow(CregisGateway.DepositRow incoming){
         var network=CregisNetwork.fromAsset(incoming.chainId(),incoming.tokenId());
         var intent=db.one("SELECT * FROM nx_purchase_payment_intent WHERE address=? AND payment_method=? AND provider_project=?",incoming.address(),method(network),cr.getProjectId());
-        if(intent==null)return null;if(incoming.status()!=1)return incoming.status()!=0;
+        if (intent == null) return null;
+        if (CregisAmount.isDust(incoming.amount())) {
+            if (incoming.blockHeight() > chain.finalizedHeight(network, Math.max(15, cr.confirmations(network)))) return false;
+            for (var log : chain.scan(network, incoming.blockHeight(), incoming.blockHeight(), List.of(incoming.address()))) {
+                if (network.addressEquals(log.address(), incoming.address()) && log.txid().equalsIgnoreCase(incoming.txid())
+                        && log.amount().compareTo(incoming.amount())==0) depositService.recordDust(network, log);
+            }
+            return true;
+        }
+        if (incoming.status() == 0) return false;
+        if (incoming.status() == 2)
+            return holdDirectConflict(network, intent, incoming.txid(), "PROVIDER_FAILED_HOLD");
         var matching=chain.scan(network,incoming.blockHeight(),incoming.blockHeight(),List.of(incoming.address())).stream()
                 .filter(log->log.txid().equalsIgnoreCase(incoming.txid())&&log.amount().compareTo(incoming.amount())==0).toList();
-        if(matching.size()!=1)return false;
+        if (matching.size()!=1) {
+            if (incoming.blockHeight() > chain.finalizedHeight(network, Math.max(15, cr.confirmations(network)))) return false;
+            return holdDirectConflict(network, intent, incoming.txid(), "CHAIN_MISMATCH_HOLD");
+        }
         var log=matching.get(0);
         if (network == CregisNetwork.BEP20 && log.amount().scale() > CregisAmount.reconciliationScale(network)) {
             // A finalized dust log is evidence for operations only. Do not record a purchase arrival.
@@ -1202,12 +1228,12 @@ public class PurchasePaymentService {
             }
             return true;
         }
-        var proof=chain.verifyExact(network,log.txid(),log.logIndex(),incoming.address(),incoming.amount(),incoming.blockHeight());
-        if(proof==null)return false;
+        var proof=verifiedArrival(network,intent,log);
+        if(proof==null)return directConflict(network, log.txid());
         var fresh=crGateway.provider().depositsByTxid(network,incoming.txid()).stream().filter(row->row.cid()==incoming.cid()&&row.status()==1
                 &&network.addressEquals(row.address(),incoming.address())&&row.amount().compareTo(incoming.amount())==0
                 &&network.chainId().equals(row.chainId())&&network.tokenMatches(row.tokenId())).toList();
-        if(fresh.size()!=1)return false;
+        if(fresh.size()!=1)return holdDirectConflict(network, intent, incoming.txid(), "PROVIDER_MISMATCH_HOLD");
         recordBscArrival(intent,log,proof);refresh(db.one(SELECT,intent.get("intent_no")));return true;
     }
     public Map<String,Object> get(long owner,String no){
@@ -1231,7 +1257,9 @@ public class PurchasePaymentService {
                     if(row.get("receipt_json")!=null)auditCanonical(row);
                     observeBsc(row);
                 }else if(row.get("refund_receipt_json")==null && !allPayOrder(row))observeHd(row);
-            }catch(RuntimeException unavailable){}
+            } catch (RuntimeException unavailable) {
+                log.warn("Purchase payment recheck deferred for {}", row.get("intent_no"), unavailable);
+            }
             return;
         }
         try{
@@ -1363,24 +1391,74 @@ public class PurchasePaymentService {
         long from=number(row.get("scan_block")),head=chain.finalizedHeight(network,Math.max(15,cr.confirmations(network)));
         if(head<from)return;long to=Math.min(head,from+Math.min(399,cr.getChainScanBlocks()-1));
         for(var incoming:chain.scan(network,from,to,List.of(address))){
-            var proof=chain.verifyExact(network,incoming.txid(),incoming.logIndex(),address,incoming.amount(),incoming.blockNumber());if(proof==null)return;
+            if (!network.addressEquals(address, incoming.address())) {
+                deposits.blockAddressIntegrity(cr.getProjectId(), "CREGIS_DIRECT_SCAN_MISMATCH", network + "/" + address);
+                throw new IllegalStateException("CREGIS_DIRECT_SCAN_MISMATCH");
+            }
+            if (CregisAmount.isDust(incoming.amount())) {
+                depositService.recordDust(network, incoming);
+                continue;
+            }
+            if (incoming.amount().stripTrailingZeros().scale() > CregisAmount.reconciliationScale(network)) {
+                holdDirectConflict(network, row, incoming.txid(), "AMOUNT_PRECISION_EXCEEDED");
+                continue;
+            }
+            var proof = verifiedArrival(network, row, incoming);
+            if (proof == null) {
+                if (directConflict(network, incoming.txid())) continue;
+                return;
+            }
             var trades=crGateway.provider().depositsByTxid(network,incoming.txid()).stream().filter(t->t.status()==1&&network.chainId().equals(t.chainId())
                     &&network.tokenMatches(t.tokenId())&&network.addressEquals(address,t.address())&&incoming.amount().compareTo(t.amount())==0).toList();
-            if(trades.size()!=1)return;
+            if (trades.isEmpty()) return;
+            if (trades.size()!=1) {
+                holdDirectConflict(network, row, incoming.txid(), "TRADE_AMBIGUOUS");
+                continue;
+            }
             recordBscArrival(row,incoming,proof);
         }
         db.write("UPDATE nx_purchase_payment_intent SET scan_block=GREATEST(scan_block,?),updated_at=NOW(6) WHERE intent_no=?",to+1,row.get("intent_no"));
     }
+    private BscDepositProof.TransferProof verifiedArrival(CregisNetwork network, Map<String,Object> intent,
+                                                           BscDepositProof.Observation incoming) {
+        if (!network.addressEquals(text(intent.get("address")), incoming.address())) {
+            deposits.blockAddressIntegrity(cr.getProjectId(), "CREGIS_DIRECT_SCAN_MISMATCH", network + "/" + incoming.txid());
+            throw new IllegalStateException("CREGIS_DIRECT_SCAN_MISMATCH");
+        }
+        try {
+            return chain.verifyExact(network, incoming.txid(), incoming.logIndex(), incoming.address(),
+                    incoming.amount(), incoming.blockNumber());
+        } catch (IllegalStateException failure) {
+            if (!Set.of("CREGIS_BSC_PROOF_INVALID", "CREGIS_TRON_PROOF_INVALID").contains(String.valueOf(failure.getMessage())))
+                throw failure;
+            holdDirectConflict(network, intent, incoming.txid(), "CHAIN_MISMATCH_HOLD");
+            return null;
+        }
+    }
+
     private void recordBscArrival(Map<String,Object> intent,BscDepositProof.Observation incoming,BscDepositProof.TransferProof proof){
         var network=network(intent.get("payment_method"));
         String no=text(intent.get("intent_no"));
+        var allocation=db.one("SELECT allocation_block,allocation_hash FROM nx_cregis_deposit_address WHERE purchase_intent_no=? AND chain_id=? AND purpose='PURCHASE_DIRECT' AND state='DIRECT_PURCHASE'",no,network.chainId());
+        if (allocation==null || !text(allocation.get("allocation_hash")).equalsIgnoreCase(chain.blockHash(network,number(allocation.get("allocation_block"))))) {
+            deposits.blockAddressIntegrity(cr.getProjectId(), "CREGIS_DIRECT_ALLOCATION_ANCHOR_INVALID", no);
+            throw new BizException(409,"CREGIS_DIRECT_ALLOCATION_ANCHOR_INVALID");
+        }
+        if (incoming.blockNumber() <= number(allocation.get("allocation_block"))) {
+            deposits.insertChainRiskAlert(cr.getProjectId(), "direct-before-" + network.network() + "-" + incoming.txid()
+                    + "-" + incoming.logIndex(), "P0", "PROVIDER_ORPHAN", "BEFORE_ALLOCATION,intent=" + no,
+                    incoming.txid(), incoming.address(), network.network());
+            return;
+        }
         tx(()->{
             var locked=db.one(SELECT+" FOR UPDATE",no);
-            var allocation=db.one("SELECT allocation_block,allocation_hash FROM nx_cregis_deposit_address WHERE purchase_intent_no=? AND chain_id=? AND purpose='PURCHASE_DIRECT' AND state='DIRECT_PURCHASE'",no,network.chainId());
-            if(allocation==null||!text(allocation.get("allocation_hash")).equalsIgnoreCase(chain.blockHash(network,number(allocation.get("allocation_block")))))
-                throw new BizException(409,"CREGIS_DIRECT_ALLOCATION_ANCHOR_INVALID");
+            if (directConflict(network, incoming.txid())) return null;
             int inserted=db.write("INSERT IGNORE INTO nx_purchase_payment_arrival(intent_no,provider_project,chain_id,txid,log_index,amount,block_number,block_hash,confirmations,from_address,status) VALUES(?,?,?,?,?,?,?,?,?,?,'CONFIRMED')",no,cr.getProjectId(),network.chainId(),incoming.txid(),incoming.logIndex(),incoming.amount(),proof.blockNumber(),proof.blockHash(),proof.confirmations(),proof.fromAddress());
             if(inserted==1){
+                if ("PAYMENT_REORG_REVIEW".equals(locked.get("reason"))) {
+                    db.write("UPDATE nx_purchase_payment_arrival SET status='MANUAL_REVIEW' WHERE provider_project=? AND chain_id=? AND txid=? AND log_index=?",cr.getProjectId(),network.chainId(),incoming.txid(),incoming.logIndex());
+                    return null;
+                }
                 if(locked.get("refund_receipt_json")!=null){
                     db.write("UPDATE nx_purchase_payment_arrival SET status='MANUAL_REVIEW' WHERE provider_project=? AND chain_id=? AND txid=? AND log_index=?",cr.getProjectId(),network.chainId(),incoming.txid(),incoming.logIndex());
                     db.write("UPDATE nx_purchase_payment_intent SET status='MANUAL_REVIEW',reason='PAYMENT_AFTER_REFUND_REVIEW',reconciliation_status='REVIEW',version=version+1,updated_at=NOW(6) WHERE intent_no=?",no);
@@ -1389,7 +1467,7 @@ public class PurchasePaymentService {
                 }
                 Instant paidAt=chain.blockTime(network,proof.blockNumber(),proof.blockHash()),observedAt=now();
                 BigDecimal expected=new BigDecimal(text(parse(locked.get("quote_json")).get("totalUsdt")));
-                String reason=incoming.blockNumber()<=number(allocation.get("allocation_block"))?"PAYMENT_BEFORE_ALLOCATION":incoming.amount().compareTo(expected)!=0?"PAYMENT_AMOUNT_MISMATCH":arrivalReason(paymentDeadline(locked),graceEnd(locked.get("payment_method"),deadline(locked)),paidAt,observedAt);
+                String reason=incoming.amount().compareTo(expected)!=0?"PAYMENT_AMOUNT_MISMATCH":arrivalReason(paymentDeadline(locked),graceEnd(locked.get("payment_method"),deadline(locked)),paidAt,observedAt);
                 if(locked.get("confirmed_at")!=null)reason="PAYMENT_MULTIPLE_ARRIVALS";
                 reason = arrivalReasonAfterQuotaRelease(locked, reason);
                 if(!reason.isBlank())db.write("UPDATE nx_purchase_payment_arrival SET status='MANUAL_REVIEW' WHERE provider_project=? AND chain_id=? AND txid=? AND log_index=?",cr.getProjectId(),network.chainId(),incoming.txid(),incoming.logIndex());
@@ -1397,10 +1475,38 @@ public class PurchasePaymentService {
             }return null;
         });
     }
+    private boolean directConflict(CregisNetwork network, String txid) {
+        return db.one("SELECT id FROM nx_cregis_risk_alert WHERE project_id=? AND network=? AND txid=? "
+                + "AND kind IN ('DIRECT_CONFLICT','DEPOSIT_CONFLICT') AND resolved_at IS NULL LIMIT 1",
+                cr.getProjectId(),network.network(),txid) != null;
+    }
+
+    private boolean holdDirectConflict(CregisNetwork network, Map<String,Object> intent, String txid, String reason) {
+        tx(() -> {
+            deposits.lockProvisionGate();
+            db.one("SELECT id FROM nx_user WHERE id=? FOR UPDATE",intent.get("user_id"));
+            var locked = db.one(SELECT + " FOR UPDATE",intent.get("intent_no"));
+            deposits.insertChainRiskAlert(cr.getProjectId(), "direct-" + network.network() + "-" + txid, "P1",
+                    "DIRECT_CONFLICT", reason + ",intent=" + intent.get("intent_no"), txid, text(intent.get("address")), network.network());
+            db.write("UPDATE nx_purchase_payment_arrival SET status='MANUAL_REVIEW' WHERE intent_no=? AND txid=?",intent.get("intent_no"),txid);
+            if (locked.get("receipt_json") != null && !"PAYMENT_REORG_REVIEW".equals(locked.get("reason"))
+                    && text(locked.get("provider_reference")).startsWith(txid + ":")) {
+                db.write("UPDATE nx_purchase_payment_intent SET status='MANUAL_REVIEW',reason='PAYMENT_REORG_REVIEW',version=version+1,updated_at=NOW(6) WHERE intent_no=?",intent.get("intent_no"));
+                outcome(locked,"MANUAL_REVIEW");
+                audit.recordRequiredForTrustedActor(AuditLogWriteRequest.builder().action("PURCHASE_PAYMENT_REORG_REVIEW").resourceType("PURCHASE_PAYMENT_INTENT")
+                        .resourceId(text(intent.get("intent_no"))).userId(number(intent.get("user_id"))).actorType("SYSTEM").actorUsername("system:purchase-payment")
+                        .result("MANUAL_REVIEW").riskLevel("HIGH").detail(values("txid",txid,"reason",reason,"providerReference",locked.get("provider_reference"))).build());
+            }
+            return null;
+        });
+        return true;
+    }
+
     private void auditCanonical(Map<String,Object> intent){
         var network=network(intent.get("payment_method"));
         if("PAYMENT_REORG_REVIEW".equals(intent.get("reason")))return;
         for(var arrival:db.rows("SELECT * FROM nx_purchase_payment_arrival WHERE intent_no=?",intent.get("intent_no"))){
+            if (!text(intent.get("provider_reference")).equals(arrival.get("txid") + ":" + arrival.get("log_index"))) continue;
             var proof=chain.inspectCanonical(network,text(arrival.get("txid")),(int)number(arrival.get("log_index")),text(intent.get("address")),
                     new BigDecimal(text(arrival.get("amount"))),number(arrival.get("block_number")),text(arrival.get("block_hash")),
                     arrival.get("from_address")==null?null:text(arrival.get("from_address")));
@@ -1409,16 +1515,7 @@ public class PurchasePaymentService {
             boolean changed=proof.positivelyVerifiedAbsent()||current!=null&&(current.logIndex()!=number(arrival.get("log_index"))
                     ||current.blockNumber()!=number(arrival.get("block_number"))||!current.blockHash().equalsIgnoreCase(text(arrival.get("block_hash"))));
             if(!changed)continue;
-            // Positive chain evidence closes the existing financial risk gate; RPC failure alone never does.
-            db.write("UPDATE nx_cregis_provision_gate SET state='BLOCKED',assign_enabled=0,credit_enabled=0,payout_enabled=0,version=version+1,switch_reason='PURCHASE_PAYMENT_REORG',risk_pause_reason='PURCHASE_PAYMENT_REORG' WHERE id=1");
-            tx(()->{
-                db.write("UPDATE nx_purchase_payment_intent SET status='MANUAL_REVIEW',reason='PAYMENT_REORG_REVIEW',version=version+1,updated_at=NOW(6) WHERE intent_no=? AND receipt_json IS NOT NULL",intent.get("intent_no"));
-                db.write("UPDATE nx_purchase_payment_arrival SET status='MANUAL_REVIEW' WHERE id=?",arrival.get("id"));
-                outcome(intent,"MANUAL_REVIEW");
-                audit.recordRequiredForTrustedActor(AuditLogWriteRequest.builder().action("PURCHASE_PAYMENT_REORG_REVIEW").resourceType("PURCHASE_PAYMENT_INTENT")
-                        .resourceId(text(intent.get("intent_no"))).userId(number(intent.get("user_id"))).actorType("SYSTEM").actorUsername("system:purchase-payment")
-                        .result("MANUAL_REVIEW").riskLevel("HIGH").detail(values("txid",arrival.get("txid"),"logIndex",arrival.get("log_index"),"checkedHead",proof.checkedHead())).build());return null;
-            });
+            holdDirectConflict(network, intent, text(arrival.get("txid")), "CHAIN_REORG@" + proof.checkedHead());
         }
     }
     private String arrivalReasonAfterQuotaRelease(Map<String, Object> locked, String reason) {
@@ -1533,6 +1630,7 @@ public class PurchasePaymentService {
             var arrivals=db.rows("SELECT * FROM nx_purchase_payment_arrival WHERE intent_no=? AND chain_id=?",intent.get("intent_no"),network.chainId());
             if(arrivals.size()!=1||number(intent.get("provider_project"))!=cr.getProjectId())return false;
             var incoming=arrivals.get(0);String txid=text(incoming.get("txid"));BigDecimal amount=new BigDecimal(text(incoming.get("amount")));
+            if (directConflict(network, txid)) return false;
             var proof=chain.verifyExact(network,txid,(int)number(incoming.get("log_index")),text(intent.get("address")),amount,number(incoming.get("block_number")));
             if(proof==null||!proof.blockHash().equalsIgnoreCase(text(incoming.get("block_hash"))))return false;
             var trades=crGateway.provider().depositsByTxid(network,txid).stream().filter(t->t.status()==1&&network.chainId().equals(t.chainId())

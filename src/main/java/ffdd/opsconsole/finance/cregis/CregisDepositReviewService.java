@@ -289,7 +289,7 @@ public class CregisDepositReviewService {
         } catch (IllegalStateException failure) {
             // A gate update inside the rolled-back review transaction cannot remain effective.
             if (ALLOCATION_ANCHOR_MISMATCH.equals(failure.getMessage())) {
-                db.blockProvisionGateAny();
+                db.blockAddressIntegrity(config.getProjectId(), ALLOCATION_ANCHOR_MISMATCH, "review=" + caseId);
                 throw new BizException(409, ALLOCATION_ANCHOR_MISMATCH);
             }
             throw failure;

@@ -620,12 +620,63 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                AND kind<>'MANUAL_EMERGENCY_OFF' AND resolved_at IS NULL
             """)
     int openCriticalAlertCountExceptManual(@Param("projectId") long projectId);
+    // D1 keeps the evidence. Only unresolved platform incidents stop unrelated payments.
+    @Select("""
+            SELECT EXISTS (
+                SELECT 1 FROM nx_cregis_risk_alert a
+                 WHERE a.project_id=#{projectId} AND a.resolved_at IS NULL AND a.severity='P0'
+                   AND a.kind NOT IN ('MANUAL_EMERGENCY_OFF','PROVIDER_ORPHAN','REFUND_LATE_EVIDENCE')
+                   AND NOT (a.kind='PLATFORM_ORPHAN' AND EXISTS (
+                       SELECT 1 FROM nx_cregis_deposit_event e
+                         JOIN nx_cregis_reorg_resolution r ON r.event_id=e.id AND r.project_id=e.project_id
+                        WHERE e.project_id=a.project_id AND e.txid=a.txid
+                          AND a.alert_key=CONCAT('credited-provider-missing-',e.cid)))
+            ) OR EXISTS (
+                SELECT 1 FROM nx_cregis_deposit_address a
+                 WHERE a.project_id=#{projectId} AND (a.state='UNKNOWN'
+                    OR (a.state IN ('READY','VERIFYING','UNASSIGNED','UNATTRIBUTED_HOLD','RETIRED','RETIRED_HOLD')
+                        AND a.creation_block IS NULL)
+                    OR (a.state='READY' AND (a.user_id IS NULL OR a.allocation_block IS NULL OR a.allocation_hash IS NULL))
+                    OR (a.state='VERIFYING' AND EXISTS (
+                        SELECT 1 FROM nx_cregis_address_resolution_case c
+                         WHERE c.project_id=a.project_id AND c.address_id=a.id
+                           AND c.outcome='ADDRESS_CREATED' AND c.status='RESOLVED')))
+            )
+            """)
+    boolean hasPlatformDepositRisk(@Param("projectId") long projectId);
+
+    @Insert("""
+            INSERT INTO nx_cregis_risk_alert(project_id,alert_key,severity,kind,evidence)
+            VALUES(#{projectId},#{key},'P0','ADDRESS_INTEGRITY',#{evidence})
+            ON DUPLICATE KEY UPDATE resolved_at=NULL,evidence=#{evidence}
+            """)
+    int flagAddressIntegrity(@Param("projectId") long projectId, @Param("key") String key,
+                             @Param("evidence") String evidence);
+
+    default void blockAddressIntegrity(long projectId, String reason, String detail) {
+        blockProvisionGateAny();
+        flagAddressIntegrity(projectId, "integrity-" + reason, reason + ": " + detail);
+    }
+
     @Update("""
             UPDATE nx_cregis_risk_alert SET resolved_at=NOW()
              WHERE project_id=#{projectId} AND kind='MANUAL_EMERGENCY_OFF'
                AND resolved_at IS NULL
             """)
     int resolveManualEmergencyAlerts(@Param("projectId") long projectId);
+    @Select("""
+            SELECT id,evidence FROM nx_cregis_risk_alert
+             WHERE project_id=#{projectId} AND kind='DEPOSIT_PENDING' AND resolved_at IS NULL
+             ORDER BY id<=#{afterId},id LIMIT 20
+            """)
+    List<Map<String,Object>> pendingProviderRows(@Param("projectId") long projectId,@Param("afterId") long afterId);
+
+    @Update("""
+            UPDATE nx_cregis_risk_alert SET resolved_at=NOW()
+             WHERE project_id=#{projectId} AND id=#{id} AND kind='DEPOSIT_PENDING' AND resolved_at IS NULL
+            """)
+    int resolveProviderRow(@Param("projectId") long projectId,@Param("id") long id);
+
     @Select("SELECT id FROM nx_user WHERE id=#{userId} AND status='ACTIVE' AND is_deleted=0 FOR UPDATE")
     Long lockActiveUser(@Param("userId") long userId);
     @Select("SELECT EXISTS(SELECT 1 FROM nx_user WHERE id=#{userId} AND status='ACTIVE' AND is_deleted=0)")
@@ -664,6 +715,99 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
              ORDER BY id DESC LIMIT 50
             """)
     List<Map<String, Object>> matchedPrecisionHolds(@Param("projectId") long projectId);
+
+    @Select("""
+            <script>
+            SELECT CAST(o.id AS CHAR) AS observationId,
+                   CASE o.chain_id WHEN '2510' THEN 'BEP20' WHEN '60' THEN 'ERC20' WHEN '195' THEN 'TRC20' END AS network,
+                   o.txid,o.log_index AS logIndex,o.address,CAST(a.user_id AS CHAR) AS userId,
+                   e.transfer_from_address AS fromAddress,o.raw_amount AS rawAmount,
+                   COALESCE(e.created_at,o.checked_at) AS observedAt,
+                   IF(o.last_error='DUST_AUTO_CLOSED','AUTO_CLOSED','MANUAL_CLOSED') AS result,
+                   o.checked_at AS closedAt
+              FROM nx_cregis_chain_observation o
+              LEFT JOIN nx_cregis_deposit_address a ON a.project_id=o.project_id
+               AND a.chain_id=o.chain_id AND a.address=o.address AND o.block_number&gt;a.allocation_block
+              LEFT JOIN nx_cregis_deposit_event e ON e.project_id=o.project_id AND e.chain_id=o.chain_id
+               AND e.txid=o.txid AND e.log_index=o.log_index
+             WHERE o.project_id=#{projectId} AND o.status='DUST_CLOSED'
+              <if test='chainId != null'>AND o.chain_id=#{chainId}</if>
+              <if test='date.fromInclusive != null'>AND COALESCE(e.created_at,o.checked_at)&gt;=#{date.fromInclusive}</if>
+              <if test='date.toExclusive != null'>AND COALESCE(e.created_at,o.checked_at)&lt;#{date.toExclusive}</if>
+            """ + FinanceCustomerOrderSql.START + "a.user_id" + FinanceCustomerOrderSql.END + """
+               AND (#{cursor}=0 OR o.id &lt; #{cursor}) ORDER BY o.id DESC LIMIT 51
+            </script>
+            """)
+    List<Map<String,Object>> dustRecords(@Param("projectId") long projectId,@Param("chainId") String chainId,
+            @Param("date") BusinessDateWindow date,@Param("cursor") long cursor,
+            @Param("scope") ReadScope scope,@Param("advisorAdminId") Long advisorAdminId);
+
+    @Update("""
+            UPDATE nx_cregis_chain_observation o SET status='DUST_CLOSED',last_error='DUST_AUTO_CLOSED',checked_at=NOW()
+             WHERE o.project_id=#{projectId} AND o.id=#{id}
+               AND o.status IN ('PROVIDER_MISSING','DUST_HOLD','MATCHED_PRECISION_HOLD','UNATTRIBUTED_HOLD',
+                                'CHAIN_MISMATCH_HOLD','MATCHED')
+               AND CAST(o.raw_amount AS DECIMAL(65,18))>=0 AND CAST(o.raw_amount AS DECIMAL(65,18))<0.01
+               AND NOT EXISTS(SELECT 1 FROM nx_cregis_exception_source s WHERE s.project_id=o.project_id
+                      AND s.chain_id=o.chain_id AND s.txid=o.txid AND s.log_index=o.log_index AND s.state<>'AVAILABLE')
+               AND NOT EXISTS(SELECT 1 FROM nx_cregis_deposit_event e WHERE e.project_id=o.project_id
+                      AND e.chain_id=o.chain_id AND e.txid=o.txid AND e.log_index=o.log_index AND e.status<>'DUST_CLOSED')
+            """)
+    int autoCloseDust(@Param("projectId") long projectId,@Param("id") long id);
+
+    @Select("""
+            SELECT id,chain_id AS chainId,txid,log_index AS logIndex,address,raw_amount AS rawAmount,
+                   block_number AS blockNumber FROM nx_cregis_chain_observation
+             WHERE project_id=#{projectId} AND status IN ('DUST_HOLD','MATCHED_PRECISION_HOLD','UNATTRIBUTED_HOLD','CHAIN_MISMATCH_HOLD')
+               AND CAST(raw_amount AS DECIMAL(65,18))<0.01 ORDER BY id LIMIT 50
+            """)
+    List<Map<String,Object>> historicalDust(@Param("projectId") long projectId);
+
+    @Select("""
+            SELECT o.id,o.chain_id AS chainId,o.txid,o.log_index AS logIndex,o.address,o.raw_amount AS rawAmount,
+                   o.block_number AS blockNumber FROM nx_cregis_chain_observation o
+             WHERE o.project_id=#{projectId} AND o.status IN ('DUST_HOLD','MATCHED_PRECISION_HOLD')
+               AND CAST(o.raw_amount AS DECIMAL(65,18))>=0.01 AND CAST(o.raw_amount AS DECIMAL(65,18))<5
+               AND CAST(o.raw_amount AS DECIMAL(65,18))=CAST(o.raw_amount AS DECIMAL(20,8))
+               AND NOT EXISTS(SELECT 1 FROM nx_cregis_deposit_event e WHERE e.project_id=o.project_id
+                       AND e.chain_id=o.chain_id AND e.txid=o.txid AND e.log_index=o.log_index)
+               AND NOT EXISTS(SELECT 1 FROM nx_cregis_exception_source s WHERE s.project_id=o.project_id
+                       AND s.chain_id=o.chain_id AND s.txid=o.txid AND s.log_index=o.log_index AND s.state<>'AVAILABLE')
+             ORDER BY o.id<=#{afterId},o.id LIMIT 20
+            """)
+    List<Map<String,Object>> formerSmallObservations(@Param("projectId") long projectId,@Param("afterId") long afterId);
+
+    @Select("""
+            SELECT e.id,e.chain_id AS chainId,e.cid,e.txid,e.address,e.gross_amount AS grossAmount,
+                   e.block_number AS blockNumber,e.log_index AS logIndex,e.block_hash AS blockHash
+              FROM nx_cregis_deposit_event e
+             WHERE e.project_id=#{projectId} AND e.status='DUST_HOLD'
+               AND (e.hold_reason='BELOW_MINIMUM' OR (e.hold_reason IS NULL AND e.gross_amount<5))
+               AND e.ledger_id IS NULL AND NOT EXISTS (SELECT 1 FROM nx_cregis_review_case c
+                       WHERE c.event_id=e.id AND c.project_id=e.project_id AND c.status='MAKER_DONE')
+               AND NOT EXISTS(SELECT 1 FROM nx_cregis_exception_source s WHERE s.project_id=e.project_id
+                       AND s.chain_id=e.chain_id AND s.txid=e.txid AND s.log_index=e.log_index AND s.state<>'AVAILABLE')
+             ORDER BY e.id<=#{afterId},e.id LIMIT 20
+            """)
+    List<Map<String,Object>> formerMinimumHolds(@Param("projectId") long projectId,@Param("afterId") long afterId);
+
+    @Update("""
+            UPDATE nx_cregis_deposit_event SET status='DUST_CLOSED',hold_reason='DUST_AUTO_CLOSED'
+             WHERE id=#{id} AND status='DUST_HOLD' AND gross_amount<0.01 AND ledger_id IS NULL
+               AND NOT EXISTS(SELECT 1 FROM nx_cregis_exception_source s WHERE s.project_id=nx_cregis_deposit_event.project_id
+                       AND s.chain_id=nx_cregis_deposit_event.chain_id AND s.txid=nx_cregis_deposit_event.txid
+                       AND s.log_index=nx_cregis_deposit_event.log_index AND s.state<>'AVAILABLE')
+            """)
+    int closeFormerDustEvent(@Param("id") long id);
+
+    @Select("""
+            SELECT COUNT(*)=8 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND NUMERIC_SCALE>=8
+              AND (TABLE_NAME,COLUMN_NAME) IN (('nx_cregis_deposit_event','gross_amount'),('nx_cregis_deposit_event','net_amount'),
+                   ('nx_user_wallet','usdt_available'),('nx_wallet_ledger','amount'),('nx_deposit_order','amount'),
+                   ('nx_cregis_exception_source','gross_amount'),('nx_treasury_reserve_ledger','amount_usd'),
+                   ('nx_support_payment_attribution','amount'))
+            """)
+    boolean supportsEightDecimalDeposits();
 
     String DUST_OBSERVATION = """
             SELECT CAST(o.id AS CHAR) AS observationId,o.chain_id AS chainId,
@@ -785,6 +929,33 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
         return pendingAcceptedDeliveryEvidence(null, exceptId);
     }
     @Select("""
+            SELECT raw_json AS rawJson FROM nx_cregis_deposit_delivery
+             WHERE accepted=1 AND processed_at IS NULL AND id<>#{exceptId}
+               AND (received_project_id=#{projectId} OR received_project_id IS NULL)
+               AND (chain_id=#{network.chainId,javaType=java.lang.String} OR chain_id IS NULL)
+               AND (cid=#{cid} OR (txid=#{txid} AND address=#{address}))
+            """)
+    List<Map<String,Object>> pendingTransferEvidence(@Param("projectId") long projectId,
+            @Param("network") CregisNetwork network, @Param("exceptId") long exceptId,
+            @Param("cid") long cid, @Param("txid") String txid, @Param("address") String address);
+
+    @Select("""
+            SELECT EXISTS (
+                SELECT 1 FROM nx_cregis_deposit_delivery WHERE accepted=1
+                  AND (received_project_id=#{projectId} OR received_project_id IS NULL)
+                  AND (chain_id=#{network.chainId,javaType=java.lang.String} OR chain_id IS NULL)
+                  AND (cid=#{cid} OR (txid=#{txid} AND address=#{address}))
+                  AND reason IN ('PROVIDER_FAILED_HOLD','PROVIDER_MISMATCH_HOLD','CHAIN_MISMATCH_HOLD','PROVIDER_CONFLICT_HOLD')
+            ) OR EXISTS (
+                SELECT 1 FROM nx_cregis_risk_alert WHERE project_id=#{projectId} AND resolved_at IS NULL
+                  AND kind='DEPOSIT_CONFLICT' AND network=#{network.network,javaType=java.lang.String}
+                  AND (alert_key=CONCAT('conflict-cid-',#{cid}) OR (txid=#{txid} AND address=#{address}))
+            )
+            """)
+    boolean disputedTransfer(@Param("projectId") long projectId, @Param("network") CregisNetwork network,
+                             @Param("cid") long cid, @Param("txid") String txid, @Param("address") String address);
+
+    @Select("""
             SELECT COUNT(*) FROM nx_cregis_deposit_delivery
              WHERE cid=#{cid} AND reason IN
                ('PROVIDER_FAILED_HOLD','PROVIDER_MISMATCH_HOLD','CHAIN_MISMATCH_HOLD','PROVIDER_CONFLICT_HOLD')
@@ -865,6 +1036,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                  AND s.chain_id=CASE e.chain_id WHEN '60' THEN 'ETH' WHEN '195' THEN 'TRON' ELSE 'BSC' END AND s.token_id=CASE e.chain_id WHEN '60' THEN 'USDT-ERC20' WHEN '195' THEN 'USDT-TRC20' ELSE 'USDT-BEP20' END
                  AND s.txid=CASE WHEN e.chain_id='195' THEN LOWER(e.txid) WHEN LOWER(e.txid) LIKE '0x%' THEN LOWER(e.txid) ELSE CONCAT('0x',LOWER(e.txid)) END
                WHERE e.user_id=#{userId} AND e.project_id=#{projectId}
+                 AND e.status<>'DUST_CLOSED' AND NOT (e.status='DUST_HOLD' AND e.gross_amount<0.01)
               UNION ALL
               SELECT CONCAT('CR-',d.cid),d.txid,d.address,CASE d.chain_id WHEN '60' THEN 'ERC20' WHEN '195' THEN 'TRC20' ELSE 'BEP20' END,d.gross_amount,0,0,'CONFIRMING',
                      UNIX_TIMESTAMP(MIN(d.created_at))*1000,NULL,
@@ -875,7 +1047,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
                 LEFT JOIN nx_cregis_deposit_policy_snapshot s ON s.project_id=#{projectId}
                  AND s.chain_id=CASE d.chain_id WHEN '60' THEN 'ETH' WHEN '195' THEN 'TRON' ELSE 'BSC' END AND s.token_id=CASE d.chain_id WHEN '60' THEN 'USDT-ERC20' WHEN '195' THEN 'USDT-TRC20' ELSE 'USDT-BEP20' END
                  AND s.txid=CASE WHEN d.chain_id='195' THEN LOWER(d.txid) WHEN LOWER(d.txid) LIKE '0x%' THEN LOWER(d.txid) ELSE CONCAT('0x',LOWER(d.txid)) END
-               WHERE d.accepted=1 AND d.processed_at IS NULL AND d.cid IS NOT NULL AND d.reason<>'DUST_PENDING'
+               WHERE d.accepted=1 AND d.processed_at IS NULL AND d.cid IS NOT NULL AND d.reason<>'DUST_PENDING' AND d.gross_amount>=0.01
                  AND NOT EXISTS (SELECT 1 FROM nx_cregis_deposit_event e
                                   WHERE e.project_id=#{projectId} AND e.chain_id=d.chain_id AND e.cid=d.cid)
                GROUP BY d.cid,d.txid,d.address,d.chain_id,d.gross_amount,s.required_confirmations
@@ -1251,6 +1423,37 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
              WHERE user_id=#{userId} AND is_deleted=0 FOR UPDATE
             """)
     Map<String, Object> lockWallet(@Param("userId") long userId);
+
+    @Select("""
+            SELECT cid FROM nx_cregis_deposit_event
+             WHERE project_id=#{projectId} AND chain_id=#{network.chainId,javaType=java.lang.String}
+               AND status='CREDITED' AND txid=#{txid} AND address=#{address}
+               AND gross_amount=#{amount} AND block_number=#{height} FOR UPDATE
+            """)
+    List<Long> creditedTransferCids(@Param("projectId") long projectId, @Param("network") CregisNetwork network,
+                    @Param("txid") String txid, @Param("address") String address,
+                    @Param("amount") BigDecimal amount, @Param("height") long height);
+
+    default boolean withdrawalRiskCovered(long userId) {
+        BigDecimal uncovered = uncoveredWithdrawalRisk(userId);
+        if (uncovered.signum() <= 0) return true;
+        var wallet = lockWallet(userId);
+        return wallet != null && uncovered.compareTo((BigDecimal) wallet.get("usdtAvailable")) <= 0;
+    }
+
+    // The held part has already left usdt_available. Reserve only the uncovered remainder.
+    @Select("""
+            SELECT COALESCE((SELECT SUM(CASE WHEN status='INVESTIGATING'
+                                             THEN GREATEST(net_amount-held_amount,0) ELSE outstanding_debt END)
+                             FROM nx_cregis_reorg_resolution WHERE user_id=#{userId}),0)
+                 + COALESCE((SELECT SUM(a.amount) FROM nx_purchase_payment_intent i
+                              JOIN nx_purchase_payment_arrival a ON a.intent_no=i.intent_no
+                             WHERE i.user_id=#{userId} AND i.status='MANUAL_REVIEW'
+                               AND i.reason='PAYMENT_REORG_REVIEW' AND a.status='MANUAL_REVIEW'
+                               AND i.receipt_json IS NOT NULL AND i.provider_reference=CONCAT(a.txid,':',a.log_index)),0)
+            """)
+    BigDecimal uncoveredWithdrawalRisk(@Param("userId") long userId);
+
     @Select("SELECT EXISTS(SELECT 1 FROM nx_user_wallet WHERE user_id=#{userId} AND is_deleted=0)")
     boolean walletExists(@Param("userId") long userId);
     @Update("""
