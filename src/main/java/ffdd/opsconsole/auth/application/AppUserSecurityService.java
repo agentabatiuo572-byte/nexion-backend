@@ -116,6 +116,8 @@ public class AppUserSecurityService {
                     audience.name(), policy.maxVerifyAttempts());
             throw new PreWriteRejection(422, "USER_PHONE_BINDING_CODE_INVALID");
         }
+        // The OTP is tied to the submitted spelling. Store the same identity as registration.
+        phone = OtpPhoneCanonicalizer.nationalNumber(countryCode, phone);
         yieldRobotPhoneToVerifiedOwner(countryCode, phone);
         try {
             if (registrationMapper.bindPhone(userId, countryCode, phone) != 1)
