@@ -200,6 +200,20 @@ public class F5CommissionService {
         return ApiResult.ok(response);
     }
 
+    public ApiResult<Map<String, Object>> pricePendingPauses(F5CommissionQuery query) {
+        NormalizedQuery filter = normalizeQuery(query);
+        var rows = directReferrals.getObject().pricePendingPauses(
+                filter.kind(), filter.userId(), filter.cohort(), filter.cursor(), filter.limit() + 1);
+        var items = rows.stream().limit(filter.limit()).map(raw -> {
+            var group = new LinkedHashMap<>(raw);
+            group.put("ts", storageMillis(raw.get("ts")));
+            group.put("releaseAt", storageMillis(raw.get("releaseAt")));
+            return group;
+        }).toList();
+        String nextCursor = rows.size() > filter.limit() ? text(items.get(items.size() - 1).get("groupId")) : "";
+        return ApiResult.ok(linked("items", items, "nextCursor", nextCursor));
+    }
+
     public ApiResult<Map<String, Object>> commission(String commissionId) {
         Long id = parseEventId(commissionId);
         if (robotReads != null && RobotCommissionReads.reservedId(id)) {
@@ -965,6 +979,12 @@ public class F5CommissionService {
         return claimedAt == null ? null : claimedAt.atZone(StorageTime.ZONE).toInstant();
     }
 
+    private Long storageMillis(Object value) {
+        if (value == null) return null;
+        LocalDateTime time = value instanceof java.sql.Timestamp ts ? ts.toLocalDateTime() : (LocalDateTime) value;
+        return time.atZone(StorageTime.ZONE).toInstant().toEpochMilli();
+    }
+
     private Map<String, Object> eventView(Map<String, Object> raw) {
         Map<String, Object> row = new LinkedHashMap<>(raw);
         boolean robot = Boolean.TRUE.equals(raw.get("robot"));
@@ -1006,6 +1026,7 @@ public class F5CommissionService {
         } else {
             row.putAll(actionAvailability(grouped, text(row.get("rawStatus")), text(row.get("groupStatus")),
                     text(row.get("kind")), longValue(row.get("unlockAt")), flagValue(row.get("reversalRecorded"))));
+            row.put("eventUnlockAt", storageMillis(raw.get("eventUnlockAt")));
         }
         return row;
     }

@@ -667,6 +667,12 @@ public class DirectReferralService {
     public Map<String,Object> eventSnapshot(Long eventId){String no=mapper.groupForEvent(eventId);if(no==null)return Map.of();var value=view(mapper.group(no));value.put("groupStatus",text(value,"status"));if("network".equals(value.get("kind"))){var event=mapper.eventView(eventId);value.put("status",text(event,"status").toLowerCase(Locale.ROOT));value.put("operationScope","single_event");}else value.put("operationScope","dual_asset_group");return value;}
     public List<Map<String,Object>> pendingForOps(String kind,Long user,String cohort){var scope=policies.scope();return mapper.pendingForOps(scope.sourceEnvironment(),scope.runId(),kind,user,cohort).stream().map(this::view).toList();}
 
+    public List<Map<String,Object>> pricePendingPauses(String kind, Long userId, String cohort, Long cursor, int limit) {
+        var scope = policies.scope();
+        return mapper.pricePendingPauses(scope.sourceEnvironment(), scope.runId(), scope.sandbox(),
+                kind, userId, cohort, cursor, limit);
+    }
+
     @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Map<String,Object> insightsV2(Long userId,String period,long page,long pageSize,String rawSnapshot,String filter){
         if(!Set.of("all","purchase","device_earning","direct_device_earning").contains(filter))throw new BizException(422,"DIRECT_REFERRAL_QUERY_INVALID");

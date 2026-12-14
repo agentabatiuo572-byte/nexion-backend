@@ -51,6 +51,17 @@ public class F5CommissionController {
                 kind, currency, userId, status, cohort, cursor, limit), includeRobots);
     }
 
+    @GetMapping("/commissions/price-pending-pauses")
+    @PreAuthorize("hasAuthority('network_f5_read')")
+    public ApiResult<Map<String, Object>> pricePendingPauses(
+            @RequestParam(required = false) String kind,
+            @RequestParam(required = false) Long userId,
+            @RequestParam(required = false) String cohort,
+            @RequestParam(required = false) Long cursor,
+            @RequestParam(required = false) Integer limit) {
+        return service.pricePendingPauses(new F5CommissionQuery(kind, null, userId, null, cohort, cursor, limit));
+    }
+
     @GetMapping("/commissions/{commissionId}")
     @PreAuthorize("hasAuthority('network_f5_read')")
     public ApiResult<Map<String, Object>> commission(@PathVariable String commissionId) {

@@ -1640,6 +1640,10 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     int ensureWatermark(@Param("network") CregisNetwork network,@Param("second") long second);
     @Select("SELECT complete_through FROM nx_cregis_reconcile_watermark WHERE id=#{network.cursorId,javaType=int}")
     Long reconcileWatermark(@Param("network") CregisNetwork network);
+    @Select("SELECT credit_audit_after_id FROM nx_cregis_reconcile_watermark WHERE id=#{network.cursorId,javaType=int}")
+    long creditAuditAfterId(@Param("network") CregisNetwork network);
+    @Update("UPDATE nx_cregis_reconcile_watermark SET credit_audit_after_id=#{afterId} WHERE id=#{network.cursorId,javaType=int}")
+    int saveCreditAuditAfterId(@Param("network") CregisNetwork network, @Param("afterId") long afterId);
     /** A committed baseline can resume after inactivity; payout freshness is checked independently. */
     @Select("""
             SELECT w.complete_through FROM nx_cregis_reconcile_watermark w

@@ -29,6 +29,7 @@ public interface F5CommissionMapper {
                    e.status AS rawStatus,
                    e.version AS version,
                    e.frozen_from_status AS frozenFromStatus,
+                   e.unlock_at AS eventUnlockAt,
                    (
                      SELECT l.biz_no
                        FROM nx_wallet_ledger l IGNORE INDEX FOR ORDER BY (PRIMARY)

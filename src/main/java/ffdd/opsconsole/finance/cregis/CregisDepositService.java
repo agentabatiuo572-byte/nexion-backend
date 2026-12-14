@@ -2017,6 +2017,19 @@ public class CregisDepositService {
         }));
     }
 
+    // The in-memory cursor is only the current run's working copy. Reload after any rollback or restart.
+    long loadCreditAuditCursor(CregisNetwork network) {
+        long afterId = db.creditAuditAfterId(network);
+        creditAuditAfterId.put(network, afterId);
+        return afterId;
+    }
+
+    void saveCreditAuditCursor(CregisNetwork network, long previousId) {
+        long afterId = creditAuditAfterId.get(network);
+        if (afterId != previousId && db.saveCreditAuditAfterId(network, afterId) != 1)
+            throw new IllegalStateException("CREGIS_CREDIT_AUDIT_CURSOR_UPDATE_FAILED");
+    }
+
     /** A second, independent query detects locally credited rows missing at Cregis; each run re-checks a rotating batch so provider calls stay bounded as deposits grow. */
     void auditCreditedProviderRows(CregisNetwork auditedNetwork) {
         long afterId = creditAuditAfterId.getOrDefault(auditedNetwork, 0L);

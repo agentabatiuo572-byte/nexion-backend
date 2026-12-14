@@ -123,6 +123,7 @@ public class CregisDepositReconciliation {
                 if (!CregisAmount.isDust(row.amount()) && ambiguous.contains(transfer)) deposits.holdAmbiguousTransfer(network, row);
                 else if (!deposits.materializeProviderRow(row)) deposits.deferProviderRow(network, row);
             }
+            long previousAuditId = bep20Bootstrap ? 0 : deposits.loadCreditAuditCursor(network);
             if(!bep20Bootstrap)deposits.auditCreditedProviderRows(network);
             TransactionTemplate tx = new TransactionTemplate(txManager);
             if(bep20Bootstrap)tx.setIsolationLevel(TransactionDefinition.ISOLATION_SERIALIZABLE);
@@ -144,6 +145,7 @@ public class CregisDepositReconciliation {
                         secondPass.rows.size(), secondPass.hash, cursor, chainHash) != 1
                         || db.advanceReconcileWatermark(network,prior, end, runId) != 1)
                     throw new IllegalStateException("CREGIS_RECONCILE_COMMIT_FAILED");
+                if (!bep20Bootstrap) deposits.saveCreditAuditCursor(network, previousAuditId);
                 if(bep20Bootstrap)audit.recordRequired(ffdd.opsconsole.shared.audit.AuditLogWriteRequest.builder()
                         .action("CREGIS_BEP20_EMPTY_POOL_RECONCILED").resourceType("CREGIS_RECONCILE").resourceId(runId)
                         .actorType("SYSTEM").actorUsername("cregis-reconciliation").riskLevel("HIGH").result("SUCCESS")

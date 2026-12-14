@@ -319,6 +319,29 @@ public interface DirectReferralMapper extends BaseMapper<Object> {
         <if test="kind != null"> AND s.source_type=#{kind}</if><if test="user != null"> AND s.beneficiary_user_id=#{user}</if>
         <if test="cohort != null"> AND DATE_FORMAT(u.created_at,'%Y-%m')=#{cohort}</if> ORDER BY s.id DESC LIMIT 100</script>
         """) List<Map<String,Object>> pendingForOps(@Param("env") String env,@Param("runId") String run,@Param("kind") String kind,@Param("user") Long user,@Param("cohort") String cohort);
+    @Select("""
+        <script>
+        SELECT s.id AS groupId, s.settlement_no AS settlementNo, s.source_type AS kind,
+               s.beneficiary_user_id AS userId, s.source_ref AS sourceRef, s.layer_no AS layer,
+               LOWER(s.status) AS status, s.reason, s.created_at AS ts, s.release_at AS releaseAt
+          FROM nx_direct_referral_settlement s
+          JOIN nx_user u ON u.id=s.beneficiary_user_id AND u.sandbox=#{sandbox} AND u.is_deleted=0
+         WHERE s.source_environment=#{env} AND s.run_id=#{runId}
+           AND s.status='FROZEN' AND s.reason='SPONSOR_FROZEN_PRICE_PENDING'
+           AND s.nex_usdt_price IS NULL AND s.usdt_event_id IS NULL AND s.nex_event_id IS NULL
+           AND s.source_type IN ('direct_purchase','direct_device_earning','network')
+           <if test="kind != null">AND s.source_type=#{kind}</if>
+           <if test="userId != null">AND s.beneficiary_user_id=#{userId}</if>
+           <if test="cohort != null">AND DATE_FORMAT(u.created_at,'%Y-%m')=#{cohort}</if>
+           <if test="cursor != null">AND s.id &lt; #{cursor}</if>
+         ORDER BY s.id DESC LIMIT #{limit}
+        </script>
+        """)
+    List<Map<String,Object>> pricePendingPauses(
+            @Param("env") String env, @Param("runId") String runId, @Param("sandbox") int sandbox,
+            @Param("kind") String kind, @Param("userId") Long userId, @Param("cohort") String cohort,
+            @Param("cursor") Long cursor, @Param("limit") int limit);
+
     @Select("SELECT id FROM nx_user WHERE id=#{id} AND sandbox=#{sandbox} AND is_deleted=0")
     Long sourceMember(@Param("id") Long id,@Param("sandbox") int sandbox);
     @Update("UPDATE nx_direct_referral_settlement SET usdt_event_id=#{usdt},nex_event_id=#{nex} WHERE settlement_no=#{no}")
