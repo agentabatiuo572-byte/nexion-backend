@@ -8,9 +8,11 @@ import ffdd.opsconsole.user.application.RobotTeamReadService;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -23,7 +25,19 @@ public class AppTeamQuotaController {
     private RobotTeamReadService robotTeam;
 
     @GetMapping("/quota")
-    public ApiResult<Map<String, Object>> quota(Authentication authentication) {
+    public ResponseEntity<ApiResult<Map<String, Object>>> quota(Authentication authentication,
+            @RequestParam(name = "includeDisabled", defaultValue = "false") boolean includeDisabled) {
+        ApiResult<Map<String, Object>> result = snapshot(authentication);
+        if (result.getCode() != 0) return ResponseEntity.status(result.getCode()).body(result);
+        // Older installed clients show the entry on every code=0 and only hide it
+        // for this business signal. They accept the signal over HTTP 200.
+        if (!includeDisabled && Boolean.FALSE.equals(result.getData().get("enabled"))) {
+            return ResponseEntity.ok(ApiResult.fail(503, "TEAM_QUOTA_NOT_READY", result.getData()));
+        }
+        return ResponseEntity.ok(result);
+    }
+
+    private ApiResult<Map<String, Object>> snapshot(Authentication authentication) {
         if (RobotAppSessionService.isRobot(authentication)) {
             if (robotTeam == null) throw new BizException(403, "USER_SUBJECT_REQUIRED");
             return robotTeam.quota(Long.parseLong(authentication.getName()));

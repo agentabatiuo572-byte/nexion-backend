@@ -59,7 +59,12 @@ public class AppTeamQuotaService {
     private ApiResult<Map<String, Object>> buildSnapshot(Scope scope,
             Supplier<ApiResult<Map<String, Object>>> catalog, Supplier<Map<String, Object>> facts) {
         List<AppTeamQuotaMapper.QuotaRow> rows = mapper.quotaRows();
-        if (rows == null || rows.isEmpty()) return ApiResult.fail(503, "TEAM_QUOTA_NOT_READY");
+        if (rows == null) return ApiResult.fail(503, "TEAM_QUOTA_ROWS_UNAVAILABLE");
+        if (rows.isEmpty()) {
+            return ApiResult.ok(Map.of("source", "server", "sourceEnvironment", scope.sourceEnvironment(),
+                    "runId", scope.runId(), "generatedAt", Instant.now().toString(),
+                    "enabled", false, "tiers", List.of()));
+        }
         ApiResult<Map<String, Object>> catalogResult = catalog.get();
         if (catalogResult == null || catalogResult.getCode() != 0 || catalogResult.getData() == null) {
             return ApiResult.fail(503, "TEAM_QUOTA_CATALOG_NOT_READY");
@@ -113,7 +118,7 @@ public class AppTeamQuotaService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("source", "server"); result.put("sourceEnvironment", scope.sourceEnvironment());
         result.put("runId", scope.runId()); result.put("generatedAt", Instant.now().toString());
-        result.put("facts", factMap); result.put("tiers", tiers);
+        result.put("enabled", true); result.put("facts", factMap); result.put("tiers", tiers);
         return ApiResult.ok(result);
     }
 
