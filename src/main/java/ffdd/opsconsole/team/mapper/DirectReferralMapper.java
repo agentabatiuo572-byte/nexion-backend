@@ -100,6 +100,7 @@ public interface DirectReferralMapper extends BaseMapper<Object> {
                CASE WHEN r.earning_status='CREDITED' AND r.source_environment='PRODUCTION'
                  AND r.task_no IS NOT NULL AND r.task_no NOT LIKE 'DEV-TASK%'
                  AND d.source_environment='PRODUCTION' AND d.run_id='' AND d.user_id=r.user_id
+                 AND COALESCE(d.source_channel,'') NOT IN ('PROMOTION_GIFT','GIFT_CODE_TRIAL')
                  AND NOT EXISTS(SELECT 1 FROM nx_audit_log a WHERE a.resource_type='COMPUTE_TASK' AND a.resource_id=r.task_no
                        AND (a.actor_type='TEST_COMPUTE_WORKER' OR JSON_UNQUOTE(JSON_EXTRACT(a.detail_json,'$.proofMode'))='TEST_COMPUTE_WORKER'))
                  THEN 1 ELSE 0 END valid
