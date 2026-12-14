@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.cregis;
 
+import static ffdd.opsconsole.finance.cregis.DepositProofMismatch.masked;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.InputStream;
@@ -37,9 +38,13 @@ public final class TronDepositProof {
 
     private void validateNetwork() {
         JsonNode genesis = block(0);
-        if (!GENESIS.equals(genesis.path("blockID").asText())
-                || !GENESIS.equals(call("wallet/getblockbynum",Map.of("num",0)).path("blockID").asText())
-                || config.getDepositConfirmations()<15 || !constant("decimals()","",true).equals(BigInteger.valueOf(6))) throw invalid();
+        if (!GENESIS.equals(genesis.path("blockID").asText())) throw invalid("已确认节点的创世区块与配置的网络不一致。");
+        if (!GENESIS.equals(call("wallet/getblockbynum",Map.of("num",0)).path("blockID").asText()))
+            throw invalid("全节点的创世区块与配置的网络不一致。");
+        if (config.getDepositConfirmations()<15) throw invalid("充值确认数配置不足 15 次。");
+        BigInteger decimals = constant("decimals()","",true);
+        if (!decimals.equals(BigInteger.valueOf(6))) throw invalid("代币精度不一致。系统配置为 6 位小数，合约返回 "
+                + decimals + " 位。");
     }
 
     public Head head() {
@@ -48,7 +53,8 @@ public final class TronDepositProof {
     }
     public long finalizedHeight(int confirmations) {
         Head full=head(), solid=headOf(call("walletsolidity/getnowblock",Map.of()));
-        if (solid.number()>full.number()) throw invalid();
+        if (solid.number()>full.number()) throw invalid("区块高度异常。已确认高度为 " + solid.number()
+                + "，超过全节点最新高度 " + full.number() + "。");
         return Math.min(solid.number(),full.number()-Math.max(15,confirmations)+1);
     }
     public Head allocationHead() {
@@ -75,7 +81,7 @@ public final class TronDepositProof {
                 "contract_address",NETWORK.tokenId(),"function_selector",selector,"parameter",parameter,"visible",true));
         JsonNode results=value.path("constant_result");
         if(!value.path("result").path("result").asBoolean(false) || !results.isArray() || results.size()!=1
-                || !results.get(0).asText().matches("(?i)[0-9a-f]{64}"))throw invalid();
+                || !results.get(0).asText().matches("(?i)[0-9a-f]{64}"))throw invalid("代币合约的查询结果缺失或格式无效。");
         return new BigInteger(results.get(0).asText(),16);
     }
 
@@ -98,28 +104,43 @@ public final class TronDepositProof {
 
     public TransferProof verifyExact(String txid,int index,String address,BigDecimal amount,Long expectedBlock) {
         String id=NETWORK.normalizeTxid(txid), recipient=NETWORK.normalizeAddress(address);
-        if(index<0 || amount==null || amount.signum()<=0 || amount.stripTrailingZeros().scale()>6)throw invalid();
+        if(index<0)throw invalid("转账日志序号无效。");
+        if(amount==null || amount.signum()<=0)throw invalid("待核验的充值金额缺失或不大于零。");
+        if(amount.stripTrailingZeros().scale()>6)throw invalid("充值金额精度超限。最多支持 6 位小数，本次为 "
+                + amount.stripTrailingZeros().scale() + " 位。");
         long finalized=finalizedHeight(config.getDepositConfirmations());
         JsonNode body=call("walletsolidity/gettransactionbyid",Map.of("value",id));
         JsonNode receipt=call("walletsolidity/gettransactioninfobyid",Map.of("value",id));
         if(body.isEmpty() || receipt.isEmpty())return null;
         long height=receipt.path("blockNumber").asLong(-1);
-        if(height<0 || expectedBlock!=null && expectedBlock!=height || !id.equals(receipt.path("id").asText())
-                || !id.equals(body.path("txID").asText()))throw invalid();
+        if(height<0)throw invalid("回执区块高度缺失或格式无效。");
+        if(expectedBlock!=null && expectedBlock!=height)throw invalid("区块高度不一致。收款服务记录为 "
+                + expectedBlock + "，链上回执为 " + height + "。");
+        if(!id.equals(receipt.path("id").asText()))throw invalid("交易哈希不一致。收款服务记录为 "
+                + masked(id) + "，链上回执为 " + masked(receipt.path("id").asText()) + "。");
+        if(!id.equals(body.path("txID").asText()))throw invalid("交易哈希不一致。收款服务记录为 "
+                + masked(id) + "，链上交易为 " + masked(body.path("txID").asText()) + "。");
         if(height>finalized)return null;
-        if(!successful(receipt) || !"SUCCESS".equals(body.path("ret").path(0).path("contractRet").asText()))throw invalid();
+        if(!successful(receipt))throw invalid("交易状态不一致。收款服务显示成功，链上回执未确认成功。");
+        if(!"SUCCESS".equals(body.path("ret").path(0).path("contractRet").asText()))
+            throw invalid("交易状态不一致。链上回执显示成功，合约执行结果未确认成功。");
         JsonNode canonical=block(height);
-        if(!transactionIds(canonical).contains(id))throw invalid();
+        if(!transactionIds(canonical).contains(id))throw invalid("交易哈希不匹配。区块 " + height + " 中未找到该笔交易。");
         JsonNode logs=receipt.path("log");
-        if(!logs.isArray() || index>=logs.size())throw invalid();
+        if(!logs.isArray() || index>=logs.size())throw invalid("复查回执时未找到序号为 " + index + " 的转账日志。");
         Transfer transfer=transfer(logs.get(index));
-        if(transfer==null || !recipient.equals(transfer.to()) || amount.compareTo(transfer.amount())!=0)throw invalid();
+        if(transfer==null)throw invalid("复查回执时，该日志已无法匹配对应的代币转账。");
+        if(!recipient.equals(transfer.to()))throw invalid("收款地址不一致。收款服务记录为 " + masked(recipient)
+                + "，链上记录为 " + masked(transfer.to()) + "。");
+        if(amount.compareTo(transfer.amount())!=0)throw invalid("充值金额不一致。收款服务记录为 "
+                + DepositProofMismatch.amount(amount) + "，链上记录为 " + DepositProofMismatch.amount(transfer.amount()) + "。");
         JsonNode sender=call("walletsolidity/getaccount",Map.of("address",transfer.from(),"visible",true));
-        if(!NETWORK.addressEquals(transfer.from(),sender.path("address").asText()))throw invalid();
+        if(!NETWORK.addressEquals(transfer.from(),sender.path("address").asText()))throw invalid("付款地址不一致。转账日志为 "
+                + masked(transfer.from()) + "，链上账户为 " + masked(sender.path("address").asText()) + "。");
         boolean eoa=!"Contract".equalsIgnoreCase(sender.path("type").asText())
                 && !TronAddress.toHex(transfer.from()).equals("41"+"0".repeat(40));
         long full=headOf(call("wallet/getnowblock",Map.of())).number();
-        if(full<height)throw invalid();
+        if(full<height)throw invalid("区块高度异常。回执高度为 " + height + "，超过全节点最新高度 " + full + "。");
         return new TransferProof(index,height,headOf(canonical).hash(),
                 Math.toIntExact(Math.min(Integer.MAX_VALUE,full-height+1)),transfer.from(),recipient,amount,eoa);
     }
@@ -129,15 +150,23 @@ public final class TronDepositProof {
         JsonNode receipt=call("walletsolidity/gettransactioninfobyid",Map.of("value",id));
         if(receipt.isEmpty())return java.util.Optional.empty();
         JsonNode logs=receipt.path("log");
-        if(!logs.isArray())throw invalid();
+        if(!logs.isArray())throw invalid("链上回执缺少有效的转账日志列表。");
+        var transfers = new DepositProofMismatch.Transfers();
         Integer match=null;
         for(int i=0;i<logs.size();i++) {
             Transfer value=transfer(logs.get(i));
-            if(value!=null && NETWORK.addressEquals(address,value.to()) && value.amount().compareTo(amount)==0) {
-                if(match!=null)throw invalid(); match=i;
+            if(value==null)continue;
+            boolean sameRecipient = NETWORK.addressEquals(address,value.to());
+            transfers.observe(value.to(),sameRecipient);
+            if(!sameRecipient)continue;
+            if(value.amount().compareTo(amount)!=0) {
+                transfers.wrongAmount(value.amount());
+                continue;
             }
+            if(match!=null)throw invalid("转账记录不唯一。链上有多条收款地址和金额相同的转账日志。");
+            match=i;
         }
-        if(match==null)throw invalid();
+        if(match==null)throw invalid(transfers.missing(address,amount));
         TransferProof proof=verifyExact(id,match,address,amount,expectedBlock);
         return proof==null ? java.util.Optional.empty() : java.util.Optional.of(new Proof(proof.logIndex(),proof.blockNumber(),
                 proof.blockHash(),proof.confirmations(),proof.fromAddress()));
@@ -202,13 +231,15 @@ public final class TronDepositProof {
     private record Transfer(String from,String to,BigDecimal amount) { }
     private Transfer transfer(JsonNode log) {
         String contract=log.path("address").asText();
-        if(!contract.matches("(?i)[0-9a-f]{40}"))throw invalid();
+        if(!contract.matches("(?i)[0-9a-f]{40}"))throw invalid("转账日志的合约地址格式无效。");
         if(!TronAddress.toHex(NETWORK.tokenId()).substring(2).equalsIgnoreCase(contract))return null;
         JsonNode topics=log.path("topics");
         if(!topics.isArray() || topics.isEmpty() || !TRANSFER.equalsIgnoreCase(topics.get(0).asText()))return null;
         String data=log.path("data").asText();
-        if(topics.size()!=3 || !topics.get(1).asText().matches("(?i)0{24}[0-9a-f]{40}")
-                || !topics.get(2).asText().matches("(?i)0{24}[0-9a-f]{40}") || !data.matches("(?i)[0-9a-f]{64}"))throw invalid();
+        if(topics.size()!=3)throw invalid("转账日志的字段数量异常。");
+        if(!topics.get(1).asText().matches("(?i)0{24}[0-9a-f]{40}"))throw invalid("转账日志的付款地址格式无效。");
+        if(!topics.get(2).asText().matches("(?i)0{24}[0-9a-f]{40}"))throw invalid("转账日志的收款地址格式无效。");
+        if(!data.matches("(?i)[0-9a-f]{64}"))throw invalid("转账日志的金额格式无效。");
         return new Transfer(TronAddress.fromHex("41"+topics.get(1).asText().substring(24)),
                 TronAddress.fromHex("41"+topics.get(2).asText().substring(24)),new BigDecimal(new BigInteger(data,16),6));
     }
@@ -216,23 +247,24 @@ public final class TronDepositProof {
     private JsonNode block(long height) {
         if(height<0)throw invalid();
         JsonNode value=call("walletsolidity/getblockbynum",Map.of("num",height));
-        if(headOf(value).number()!=height)throw invalid();
+        long actual=headOf(value).number();
+        if(actual!=height)throw invalid("区块高度不一致。查询高度为 " + height + "，节点返回 " + actual + "。");
         return value;
     }
     private Head headOf(JsonNode value) {
         JsonNode number=value.path("block_header").path("raw_data").path("number");
         // protobuf JSON omits the zero-valued genesis number.
         long height=number.isMissingNode() && GENESIS.equals(value.path("blockID").asText()) ? 0 : number.asLong(-1);
-        if(height<0)throw invalid();
+        if(height<0)throw invalid("节点区块高度缺失或格式无效。");
         String hash=NETWORK.normalizeTxid(value.path("blockID").asText());
-        if(!hash.startsWith(String.format(java.util.Locale.ROOT,"%016x",height)))throw invalid();
+        if(!hash.startsWith(String.format(java.util.Locale.ROOT,"%016x",height)))throw invalid("节点返回的区块哈希与区块高度不一致。");
         return new Head(height,hash);
     }
     private Set<String> transactionIds(JsonNode block) {
         JsonNode transactions=block.path("transactions"); Set<String> ids=new HashSet<>();
         if(transactions.isMissingNode())return ids;
-        if(!transactions.isArray())throw invalid();
-        for(JsonNode transaction:transactions)if(!ids.add(NETWORK.normalizeTxid(transaction.path("txID").asText())))throw invalid();
+        if(!transactions.isArray())throw invalid("区块交易列表格式无效。");
+        for(JsonNode transaction:transactions)if(!ids.add(NETWORK.normalizeTxid(transaction.path("txID").asText())))throw invalid("区块交易列表存在重复的交易哈希。");
         return ids;
     }
     private synchronized JsonNode call(String path,Map<String,?> body) {
@@ -291,6 +323,9 @@ public final class TronDepositProof {
         } catch(java.time.DateTimeException | ArithmeticException invalid) { return 1000; }
     }
     private static IllegalStateException invalid() { return new IllegalStateException("CREGIS_TRON_PROOF_INVALID"); }
+    private static DepositProofMismatch invalid(String detail) {
+        return new DepositProofMismatch("CREGIS_TRON_PROOF_INVALID", detail);
+    }
     private static IllegalStateException unavailable() { return new IllegalStateException("CREGIS_TRON_PROOF_UNAVAILABLE"); }
     private static IllegalStateException unavailable(Throwable cause) { return new IllegalStateException("CREGIS_TRON_PROOF_UNAVAILABLE",cause); }
 }
