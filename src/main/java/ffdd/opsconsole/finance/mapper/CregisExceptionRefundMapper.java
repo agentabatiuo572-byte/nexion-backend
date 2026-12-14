@@ -1,6 +1,7 @@
 package ffdd.opsconsole.finance.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import ffdd.opsconsole.finance.cregis.CregisExceptionSourceService.Source;
 import java.util.List;
 import java.util.Map;
 import org.apache.ibatis.annotations.*;
@@ -76,6 +77,23 @@ public interface CregisExceptionRefundMapper extends BaseMapper<Object> {
     @Select("SELECT "+COLUMNS+" FROM nx_cregis_exception_refund WHERE id=#{id} AND project_id=#{project} FOR UPDATE")
     @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE)
     Map<String,Object> lockCase(@Param("project") long project,@Param("id") long id);
+    @Select("""
+            SELECT COUNT(*) FROM nx_cregis_exception_source
+             WHERE project_id=#{s.projectId} AND chain_id=#{s.network.chainId,javaType=java.lang.String}
+               AND cid=#{s.cid} AND state<>'AVAILABLE' AND (txid<>#{s.txid} OR log_index<>#{s.logIndex})
+            """)
+    int otherOccupiedSources(@Param("s") Source source);
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_cregis_exception_refund
+              WHERE project_id=#{s.projectId} AND chain_id=#{s.network.chainId,javaType=java.lang.String}
+                AND deposit_cid=#{s.cid} AND state='APPROVED' AND dispatch_intent_at IS NULL)
+            """)
+    boolean hasApprovedRefund(@Param("s") Source source);
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_cregis_exception_refund_callback WHERE case_no=#{caseNo})
+                OR EXISTS(SELECT 1 FROM nx_cregis_exception_refund_ledger WHERE case_no=#{caseNo})
+            """)
+    boolean hasPaymentEvidence(@Param("caseNo") String caseNo);
     @Select("SELECT "+COLUMNS+" FROM nx_cregis_exception_refund WHERE business_key=#{key} AND project_id=#{project}")
     Map<String,Object> byKey(@Param("project") long project,@Param("key") String key);
     @Select("SELECT "+COLUMNS+" FROM nx_cregis_exception_refund WHERE project_id=#{project} AND (#{before}=0 OR id<#{before}) ORDER BY id DESC LIMIT #{limit}")

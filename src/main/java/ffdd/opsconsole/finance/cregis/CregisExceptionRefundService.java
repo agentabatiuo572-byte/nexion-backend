@@ -104,6 +104,7 @@ public class CregisExceptionRefundService {
             if (!Boolean.TRUE.equals(snapshot.get("canPropose"))) throw new BizException(409,text(snapshot,"disabledReason"));
             if(!Objects.equals(evidenceHash,snapshot.get("evidenceHash"))) throw new BizException(409,"CREGIS_REFUND_EVIDENCE_CHANGED");
             String no="CR-RF-"+UUID.randomUUID().toString().replace("-","");
+            requireExclusiveSource(evidence.source());
             ownership.consume(verified,no);
             sources.reserve(evidence.source(),"REFUND",no);
             ownership.requireFresh(evidence);
@@ -137,7 +138,12 @@ public class CregisExceptionRefundService {
             checkLocks(source(row),number(row,"claimantUserId"));
             if("CANCEL".equals(decision)) { if(number(row,"makerId")!=actor) throw new BizException(403,"CREGIS_REFUND_MAKER_REQUIRED"); }
             else different(row,actor,"APPROVE".equals(decision));
-            if(evidence!=null) requireFresh(evidence,row);
+            if(evidence!=null) {
+                requireFresh(evidence,row);
+                requireExclusiveSource(source(row));
+            } else if(db.hasApprovedRefund(source(row))) {
+                throw new BizException(409,"CREGIS_EXCEPTION_SOURCE_OCCUPIED");
+            }
             String next="APPROVE".equals(decision)?"APPROVED":"CANCEL".equals(decision)?"CANCELLED":"REJECTED";
             if(db.state(id,version,"MAKER_DONE",next,actor,null)!=1)throw conflict();
             if(!"APPROVE".equals(decision))sources.release(source(row),"REFUND",text(row,"caseNo"));
@@ -145,6 +151,54 @@ public class CregisExceptionRefundService {
             return view(db.byId(project(),id));
         });
     }
+    // The gate serializes reservations and dispatch. One provider deposit may appear in multiple logs.
+    private void requireExclusiveSource(CregisExceptionSourceService.Source source) {
+        if(db.otherOccupiedSources(source)>0)throw new BizException(409,"CREGIS_EXCEPTION_SOURCE_OCCUPIED");
+    }
+
+    /** Release legacy conflicts together. Releasing just one approved case could dispatch its sibling. */
+    public Map<String,Object> rejectConflict(String key,long id,long version,Map<String,Long> others,String reason) {
+        long actor=admin(true); requireReason(reason);
+        if(others==null||others.isEmpty())throw invalid();
+        var versions=new TreeMap<Long,Long>();
+        versions.put(id,version);
+        others.forEach((other,expected)->{
+            if(expected==null||versions.put(positiveId(other),expected)!=null)throw invalid();
+        });
+        var request=map("rejectConflict",versions,"caseId",id,"reason",reason);
+        var replay=replay(actor,key,request);if(replay!=null)return replay;
+        return command(actor,key,request,()->{
+            lockGate();
+            var target=source(required(id));
+            if(db.otherOccupiedSources(target)!=versions.size()-1)throw conflict();
+            var rows=new ArrayList<Map<String,Object>>();
+            for(var entry:versions.entrySet()) {
+                var row=db.lockCase(project(),entry.getKey());
+                if(row==null||number(row,"version")!=entry.getValue()
+                        ||!Set.of("MAKER_DONE","APPROVED").contains(text(row,"state")))throw conflict();
+                var s=source(row);
+                if(s.network()!=target.network()||s.cid()!=target.cid())throw conflict();
+                String no=text(row,"caseNo");
+                different(row,actor,false);
+                checkLocks(s,number(row,"claimantUserId"));
+                sources.ensureReserved(s,"REFUND",no);
+                if(row.get("dispatchIntentAt")!=null||row.get("providerCid")!=null
+                        ||row.get("chainTxid")!=null||db.hasPaymentEvidence(no)
+                        ||deposits.unresolvedSourceRefund(s,entry.getKey()))throw conflict();
+                rows.add(row);
+            }
+            if(rows.stream().noneMatch(r->"APPROVED".equals(r.get("state"))))throw conflict();
+            for(var row:rows) {
+                String no=text(row,"caseNo");
+                Long checker=row.get("checkerId")==null?actor:null;
+                if(db.state(number(row,"id"),number(row,"version"),text(row,"state"),"REJECTED",checker,null)!=1)throw conflict();
+                sources.release(source(row),"REFUND",no);
+                record("REJECT_CONFLICT",no,actor,map("reason",reason,"cases",versions,"previousState",row.get("state")));
+            }
+            return map("state","REJECTED","caseIds",versions.keySet().stream().map(String::valueOf).toList());
+        });
+    }
+
     public Map<String,Object> retry(String key,long id,long version,String reason) {
         long actor=admin(true); requireReason(reason);var request=map("retryId",id,"version",version,"reason",reason);
         var replay=replay(actor,key,request);if(replay!=null)return replay;
@@ -158,6 +212,7 @@ public class CregisExceptionRefundService {
             lockGate(); sources.ensureReserved(source(before),"REFUND",text(before,"caseNo"));
             var old=db.lockCase(project(),id); requireRow(old,version,"FAILED_NO_TRANSFER"); requireFresh(proof,old);
             checkLocks(source(old),number(old,"claimantUserId"));
+            requireExclusiveSource(source(old));
             if(db.successCallback(previous)>0||db.successProgressCount(previous)>0
                     ||number(old,"providerCid")==0&&!db.callbackCids(previous).isEmpty())throw conflict();
             if(db.state(id,version,"FAILED_NO_TRANSFER","REPROPOSED",null,null)!=1)throw conflict();

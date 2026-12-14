@@ -44,7 +44,9 @@ public class CregisExceptionRefundController {
     public ApiResult<Map<String,Object>> propose(@RequestHeader("Idempotency-Key")String key,@RequestBody Proposal r){
         return ApiResult.ok(service.propose(key,r.challengeId(),r.signature(),r.evidenceHash(),r.reason()));}
     @PostMapping("/cases/{id}/decision") @PreAuthorize(WRITE)
-    public ApiResult<Map<String,Object>> decide(@PathVariable long id,@RequestHeader("Idempotency-Key")String key,@RequestBody Decision r){
+    public ApiResult<Map<String,Object>> decide(@PathVariable long id,@RequestHeader("Idempotency-Key")String key,@RequestBody RefundDecision r){
+        if ("REJECT_CONFLICT".equals(r.decision()))
+            return ApiResult.ok(service.rejectConflict(key,id,r.expectedVersion(),r.otherCaseVersions(),r.reason()));
         return ApiResult.ok(service.decide(key,id,r.expectedVersion(),r.decision(),r.reason()));}
     @PostMapping("/cases/{id}/recover") @PreAuthorize(WRITE)
     public ApiResult<Map<String,Object>> recover(@PathVariable long id,@RequestHeader("Idempotency-Key")String key,@RequestBody Recovery r){
@@ -54,6 +56,7 @@ public class CregisExceptionRefundController {
         return ApiResult.ok(service.retry(key,id,r.expectedVersion(),r.reason()));}
     public record PolicyProposal(long expectedVersion,String mode,String feeUsdt,String reason){}
     public record Decision(long expectedVersion,String decision,String reason){}
+    public record RefundDecision(long expectedVersion,String decision,String reason,Map<String,Long> otherCaseVersions){}
     public record Ownership(String challengeId,String signature){}
     public record Proposal(String challengeId,String signature,String evidenceHash,String reason){}
     public record Recovery(long expectedVersion,String providerCid,String reason){}
