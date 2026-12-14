@@ -157,6 +157,10 @@ public class AppPhoneNumberChangeService {
         if (mapper.targetOwners(userId, country, phone, alternate(country, phone)) > 0) {
             throw new BizException(409, "USER_PHONE_ALREADY_IN_USE");
         }
+        if ("84".equals(country)) {
+            country = "+84";
+            phone = OtpPhoneCanonicalizer.nationalNumber(country, phone);
+        }
         if (Integer.valueOf(0).equals(user.getSandbox())) securityService.yieldRobotPhoneToVerifiedOwner(country, phone);
         try {
             if (mapper.changeUserPhone(userId, user.getCountryCode(), user.getPhone(), country, phone) != 1) {
