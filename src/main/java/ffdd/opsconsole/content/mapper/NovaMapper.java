@@ -950,7 +950,7 @@ public interface NovaMapper extends BaseMapper<Object> {
                    l.created_at AS occurredAt
               FROM nx_user_level_log l
               LEFT JOIN nx_user u ON u.id = l.user_id AND u.is_deleted = 0
-             WHERE l.is_deleted = 0 AND l.level_type = 'V_RANK'
+             WHERE l.is_deleted = 0 AND l.level_type = 'VRANK'
                AND CAST(SUBSTRING(UPPER(l.to_code), 2) AS UNSIGNED)
                    > CAST(SUBSTRING(UPPER(COALESCE(l.from_code, 'V0')), 2) AS UNSIGNED)
                AND l.created_at >= #{since} AND l.created_at < #{until}
