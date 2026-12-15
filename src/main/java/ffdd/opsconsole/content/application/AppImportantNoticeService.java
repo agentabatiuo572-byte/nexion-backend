@@ -33,7 +33,8 @@ public class AppImportantNoticeService {
         for (var row : mapper.pending(userId)) {
             if ("FUNDS".equals(row.category()) && !events.eligible(userId, row.eventKey(),
                     row.sourceId(), row.sourceKey())) continue;
-            return ApiResult.ok(new Pending(render(userId, locale, row)));
+            Notice notice = render(userId, locale, row);
+            if (notice != null) return ApiResult.ok(new Pending(notice));
         }
         return ApiResult.ok(new Pending(null));
     }
@@ -55,7 +56,9 @@ public class AppImportantNoticeService {
             if (advisor != null) {
                 advisorId = advisor.advisorId();
                 action = Map.of("type", "IM", "imTool", advisor.imTool(), "url", advisor.imLink());
-            } else if (row.imLink() != null) {
+            } else {
+                // An unconfigured legacy IM button must never open the in-app chat.
+                if (row.imLink() == null || !SupportAgentIm.valid(row.imTool(), row.imLink())) return null;
                 action = Map.of("type", "IM", "imTool", row.imTool(), "url", row.imLink());
             }
         } else if ("PAGE".equals(target)) {

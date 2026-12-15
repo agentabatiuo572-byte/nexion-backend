@@ -128,18 +128,22 @@ public class OpsImportantNoticeTemplateService {
             return invalid("TARGET_NOT_ALLOWED", tool != null ? "imTool" : "imLink");
         }
         if (!"PAGE".equals(target) && route != null) return invalid("TARGET_NOT_ALLOWED", "pageRoute");
+        if ("IM".equals(target)) {
+            if (tool == null || tool.isBlank()) return invalid("CONTENT_INCOMPLETE", "imTool");
+            if (link == null || link.isBlank()) return invalid("CONTENT_INCOMPLETE", "imLink");
+        }
         if (!SupportAgentIm.valid(tool, link)) {
             return invalid("IM_LINK_INVALID", tool == null ? "imTool" : "imLink");
         }
         JsonNode input = request.path("content");
-        if (!input.isObject()) return invalid("CONTENT_INCOMPLETE", "translations.en.title");
+        if (!input.isObject()) return invalid("CONTENT_INCOMPLETE", "content.en.title");
         for (String language : InterfaceLanguages.BASE) {
             JsonNode text = input.get(language);
             if (text == null || text.isNull()) continue;
-            if (!text.isObject()) return invalid("CONTENT_INCOMPLETE", "translations." + language + ".title");
+            if (!text.isObject()) return invalid("CONTENT_INCOMPLETE", "content." + language + ".title");
             for (String field : TEXT_FIELDS) {
                 if (text.hasNonNull(field) && !text.path(field).isTextual()) {
-                    return invalid("CONTENT_INCOMPLETE", "translations." + language + "." + field);
+                    return invalid("CONTENT_INCOMPLETE", "content." + language + "." + field);
                 }
             }
         }
@@ -160,7 +164,7 @@ public class OpsImportantNoticeTemplateService {
             for (String language : InterfaceLanguages.BASE) {
                 Text copy = content.original(language);
                 if (copy.empty() && !"en".equals(language) && !required.contains(language)) continue;
-                String prefix = "translations." + language + ".";
+                String prefix = "content." + language + ".";
                 if (funds && !copy.reward().isEmpty()) return invalid("REWARD_NOT_ALLOWED", prefix + "reward");
                 if (copy.title().isEmpty()) return invalid("CONTENT_INCOMPLETE", prefix + "title");
                 if (copy.body().isEmpty()) return invalid("CONTENT_INCOMPLETE", prefix + "body");
