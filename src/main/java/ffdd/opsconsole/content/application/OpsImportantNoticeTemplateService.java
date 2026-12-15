@@ -41,7 +41,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class OpsImportantNoticeTemplateService {
     private static final String SCOPE = "I9_IMPORTANT_NOTICE_TEMPLATE_SAVE";
     private static final String STALE = "IMPORTANT_NOTICE_TEMPLATE_STALE_VERSION";
-    private static final List<String> TEXT_FIELDS = List.of("title", "body", "note", "buttonLabel");
+    private static final List<String> TEXT_FIELDS = List.of("title", "reward", "body", "note", "buttonLabel");
     private static final Pattern TOOL = Pattern.compile("(?iu:telegram|whats[ -]?app|zalo)|(?<![a-zA-Z])LINE(?![a-zA-Z])|电报|纸飞机");
     private static final Pattern VARIABLE = Pattern.compile("\\{[a-zA-Z_][a-zA-Z0-9_.]*}");
     private static final Pattern FUNDS_DETAIL = Pattern.compile(
@@ -128,9 +128,6 @@ public class OpsImportantNoticeTemplateService {
             return invalid("TARGET_NOT_ALLOWED", tool != null ? "imTool" : "imLink");
         }
         if (!"PAGE".equals(target) && route != null) return invalid("TARGET_NOT_ALLOWED", "pageRoute");
-        if (!SupportAgentIm.valid(tool, link)) {
-            return invalid("IM_LINK_INVALID", tool == null ? "imTool" : "imLink");
-        }
         JsonNode input = request.path("content");
         if (!input.isObject()) return invalid("CONTENT_INCOMPLETE", "content.en.title");
         for (String language : InterfaceLanguages.BASE) {
@@ -150,20 +147,42 @@ public class OpsImportantNoticeTemplateService {
                 && Objects.equals(tool, before.imTool()) && Objects.equals(link, before.imLink())
                 && Objects.equals(route, before.pageRoute());
         if (!onlyClosing) {
+            if ("IM".equals(target)) {
+                if (tool == null || tool.isBlank()) return invalid("CONTENT_INCOMPLETE", "imTool");
+                if (link == null || link.isBlank()) return invalid("CONTENT_INCOMPLETE", "imLink");
+            }
+            if (!SupportAgentIm.valid(tool, link)) {
+                return invalid("IM_LINK_INVALID", tool == null ? "imTool" : "imLink");
+            }
             // An operator can still switch off an unchanged template after its destination closes.
             if ("PAGE".equals(target) && pages().stream().noneMatch(page -> page.value().equals(route))) {
                 return invalid("PAGE_NOT_ALLOWED", "pageRoute");
             }
             List<String> required = experience.operatingLanguages();
+            boolean hasReward = false;
+            String firstMissingReward = null;
             for (String language : InterfaceLanguages.BASE) {
                 Text copy = content.original(language);
                 if (copy.empty() && !"en".equals(language) && !required.contains(language)) continue;
                 String prefix = "content." + language + ".";
+                if (funds && !copy.reward().isEmpty()) return invalid("REWARD_NOT_ALLOWED", prefix + "reward");
+                if (copy.title().isEmpty()) return invalid("CONTENT_INCOMPLETE", prefix + "title");
+                if (copy.body().isEmpty()) return invalid("CONTENT_INCOMPLETE", prefix + "body");
+                if (copy.buttonLabel().isEmpty()) return invalid("CONTENT_INCOMPLETE", prefix + "buttonLabel");
+                if (!copy.reward().isEmpty()) hasReward = true;
+                else if (firstMissingReward == null) firstMissingReward = prefix + "reward";
                 for (String field : TEXT_FIELDS) {
-                    String value = input.path(language).path(field).asText("");
+                    String value = switch (field) {
+                        case "title" -> copy.title();
+                        case "reward" -> copy.reward();
+                        case "body" -> copy.body();
+                        case "note" -> copy.note();
+                        default -> copy.buttonLabel();
+                    };
                     if (!"zh".equals(language)) AppDisplayText.requireNoHan(prefix + field, value);
                     int limit = switch (field) {
                         case "title" -> 60;
+                        case "reward" -> "zh".equals(language) ? 16 : 32;
                         case "buttonLabel" -> "zh".equals(language) ? 12 : 24;
                         default -> 300;
                     };
@@ -174,10 +193,8 @@ public class OpsImportantNoticeTemplateService {
                         return invalid("CONTENT_INCOMPLETE", prefix + field);
                     }
                 }
-                if (copy.title().isEmpty()) return invalid("CONTENT_INCOMPLETE", prefix + "title");
-                if (copy.body().isEmpty()) return invalid("CONTENT_INCOMPLETE", prefix + "body");
-                if (copy.buttonLabel().isEmpty()) return invalid("CONTENT_INCOMPLETE", prefix + "buttonLabel");
             }
+            if (hasReward && firstMissingReward != null) return invalid("CONTENT_INCOMPLETE", firstMissingReward);
         }
         if (mapper.save(eventKey, before.version(), enabled, encode(content), target, tool, link, route,
                 days.intValue(), actor) != 1) throw new BizException(409, STALE);

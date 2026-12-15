@@ -5,7 +5,7 @@ import java.util.regex.Pattern;
 
 /** Keep empty translations in storage. Resolve a whole language only when displaying it. */
 public record ImportantNoticeContent(Text zh, Text en, Text vi) {
-    private static final Text EMPTY = new Text("", "", "", "");
+    private static final Text EMPTY = new Text("", "", "", "", "");
 
     public ImportantNoticeContent {
         zh = zh == null ? EMPTY : zh;
@@ -13,11 +13,12 @@ public record ImportantNoticeContent(Text zh, Text en, Text vi) {
         vi = vi == null ? EMPTY : vi;
     }
 
-    public record Text(String title, String body, String note, String buttonLabel) {
+    public record Text(String title, String reward, String body, String note, String buttonLabel) {
         private static final Pattern BLANK = Pattern.compile("[\\s\\p{Z}\\uFEFF]*");
 
         public Text {
             title = value(title);
+            reward = value(reward);
             body = value(body);
             note = value(note);
             buttonLabel = value(buttonLabel);
@@ -28,7 +29,7 @@ public record ImportantNoticeContent(Text zh, Text en, Text vi) {
         }
 
         public boolean empty() {
-            return title.isEmpty() && body.isEmpty() && note.isEmpty() && buttonLabel.isEmpty();
+            return title.isEmpty() && reward.isEmpty() && body.isEmpty() && note.isEmpty() && buttonLabel.isEmpty();
         }
     }
 
