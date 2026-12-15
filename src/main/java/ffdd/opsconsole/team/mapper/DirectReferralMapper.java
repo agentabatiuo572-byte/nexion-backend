@@ -240,15 +240,28 @@ public interface DirectReferralMapper extends BaseMapper<Object> {
     List<SponsorChange> sponsorChanges(@Param("env") String env,@Param("runId") String runId,
                                        @Param("sandbox") int sandbox,@Param("cursor") long cursor);
 
-    record EventSponsor(Long userId, String kind, String status, String frozenFrom) {}
+    // Discover the beneficiary without taking an event lock before the user lock.
     @Select("""
-        SELECT e.user_id userId,LOWER(e.commission_type) kind,UPPER(u.status) status,e.frozen_from_status frozenFrom
-          FROM nx_commission_event e LEFT JOIN nx_user u ON u.id=e.user_id AND u.is_deleted=0
+        SELECT user_id FROM nx_commission_event
+         WHERE id=#{eventId} AND is_deleted=0
+           AND commission_type IN ('direct_purchase','network','direct_device_earning')
+        """)
+    Long eventSponsorId(Long eventId);
+
+    @Select("SELECT UPPER(status) FROM nx_user WHERE id=#{id} AND is_deleted=0 FOR UPDATE")
+    String lockLegacySponsorStatus(Long id);
+
+    record LegacyEvent(Long userId, String kind, String frozenFrom, String settlementNo) {}
+    @Select("""
+        SELECT e.user_id userId, LOWER(e.commission_type) kind, e.frozen_from_status frozenFrom,
+               (SELECT s.settlement_no FROM nx_direct_referral_settlement s
+                 WHERE s.usdt_event_id=e.id OR s.nex_event_id=e.id LIMIT 1) settlementNo
+          FROM nx_commission_event e
          WHERE e.id=#{eventId} AND e.is_deleted=0
            AND e.commission_type IN ('direct_purchase','network','direct_device_earning')
          FOR UPDATE
         """)
-    EventSponsor lockEventSponsor(Long eventId);
+    LegacyEvent lockLegacyEvent(Long eventId);
 
     @Update("""
         UPDATE nx_commission_event

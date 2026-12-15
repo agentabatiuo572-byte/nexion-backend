@@ -759,6 +759,13 @@ public class F5CommissionService {
             String reason,
             String operator,
             String idempotencyKey) {
+        var direct = directReferrals == null ? null : directReferrals.getIfAvailable();
+        List<String> directKinds = kinds.stream().filter(DirectReferralService.KINDS::contains).toList();
+        DirectReferralService.SuspensionBatch batch = null;
+        if (!directKinds.isEmpty()) {
+            if (direct == null) throw new BizException(503, "DIRECT_REFERRAL_UNAVAILABLE");
+            batch = direct.lockSuspensionBatch(userId, directKinds, suspended);
+        }
         int changed = 0;
         int frozen = 0;
         for (String kind : kinds) {
@@ -766,10 +773,8 @@ public class F5CommissionService {
                     ? mapper.suspendUserKind(userId, kind, reason, operator)
                     : mapper.resumeUserKind(userId, kind, reason, operator);
             changed += rows;
-            var direct = directReferrals == null ? null : directReferrals.getIfAvailable();
             if (DirectReferralService.KINDS.contains(kind)) {
-                if (direct == null) throw new ffdd.opsconsole.shared.exception.BizException(503, "DIRECT_REFERRAL_UNAVAILABLE");
-                int directChanged = direct.suspend(userId, kind, suspended);
+                int directChanged = direct.suspend(batch, kind);
                 if (suspended) frozen += directChanged;
             } else if (suspended) {
                 frozen += mapper.freezeOpenEventsForSuspension(userId, kind);
