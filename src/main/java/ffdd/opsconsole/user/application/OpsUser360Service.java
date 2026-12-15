@@ -42,8 +42,10 @@ import ffdd.opsconsole.user.domain.UserNotificationView;
 import ffdd.opsconsole.user.domain.UserOpsRepository;
 import ffdd.opsconsole.user.domain.UserPresenceView;
 import ffdd.opsconsole.user.domain.UserPresenceView.Window;
+import ffdd.opsconsole.user.domain.UserProfileListView;
 import ffdd.opsconsole.user.domain.UserSecurityStatusView;
 import ffdd.opsconsole.user.domain.UserTeamMemberView;
+import ffdd.opsconsole.user.mapper.UserOpsMapper;
 import ffdd.opsconsole.user.mapper.UserPresenceMapper;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -104,6 +106,8 @@ public class OpsUser360Service {
     private AdminObjectDisplayNameService adminDisplayNames;
     @org.springframework.beans.factory.annotation.Autowired
     private UserPresenceMapper presenceMapper;
+    @org.springframework.beans.factory.annotation.Autowired
+    private UserOpsMapper userMapper;
 
     public Map<Long, Map<String, Object>> profileFunds(List<Long> ids) {
         return financeSupport.listFunds(ids, true);
@@ -377,13 +381,14 @@ public class OpsUser360Service {
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public ApiResult<Map<String, Object>> profileInvitees(String userKey, String relation, int pageNum, String pageSize) {
         boolean scoped = supportOwnership.currentSupportReader();
-        if (!canReadTeam(scoped ? "SUPPORT" : text(roleResolver.resolveCode()))) {
+        String role = scoped ? "SUPPORT" : text(roleResolver.resolveCode());
+        if (!canReadTeam(role)) {
             throw new BizException(403, "USER_TEAM_READ_FORBIDDEN");
         }
         Long userId = userRepository.findUserIdByLookupKey(trim(userKey)).orElse(null);
         if (userId == null) return ApiResult.fail(404, "USER_NOT_FOUND");
         if (scoped) supportOwnership.requireRead(userId);
-        return ApiResult.ok(invitees(userId, relation, pageNum, pageSize, scoped, false));
+        return ApiResult.ok(invitees(userId, relation, pageNum, pageSize, role, scoped, false));
     }
 
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
@@ -392,11 +397,11 @@ public class OpsUser360Service {
             throw new BizException(403, "SUPPORT_TEAM_READ_FORBIDDEN");
         }
         supportOwnership.requireRead(customerId);
-        return invitees(customerId, relation, pageNum, pageSize, true, true);
+        return invitees(customerId, relation, pageNum, pageSize, "SUPPORT", true, true);
     }
 
     private Map<String, Object> invitees(long root, String relation, int pageNum, String requestedSize,
-                                        boolean scoped, boolean supportEntry) {
+                                        String role, boolean scoped, boolean supportEntry) {
         boolean direct = "DIRECT".equals(relation);
         if ((!direct && !"INDIRECT".equals(relation)) || pageNum < 1
                 || (requestedSize != null && !Set.of("20", "50", "100").contains(requestedSize))) {
@@ -409,19 +414,32 @@ public class OpsUser360Service {
             case COMPLETE, PARTIAL -> direct ? tree.direct() : tree.total() - tree.direct();
             case UNKNOWN, FAILED -> null;
         };
-        // Batch form of canRead for the current actor, evaluated only for this page.
-        var readable = scoped ? supportOwnership.readableCustomerIds(page.records().stream()
-                .map(Invitee::customerId).toList()) : Set.<Long>of();
+        var ids = page.records().stream().map(Invitee::customerId).toList();
+        var access = scoped ? supportOwnership.customerReadAccess(ids) : null;
+        boolean canReadFunds = scoped ? access.hasPersonalMode() : UserProfileListView.canReadFunds(role);
+        String fundsVisibility = !canReadFunds ? "NONE" : scoped ? "OWN_CUSTOMERS" : "ALL";
+        var fundIds = scoped ? access.personal() : ids;
+        var funds = canReadFunds && !fundIds.isEmpty() ? profileFunds(fundIds) : Map.<Long, Map<String, Object>>of();
+        boolean showLoginIp = !scoped && canReadSessions(role);
+        var profiles = ids.isEmpty() ? Map.<Long, UserOpsMapper.InviteeProfile>of() : userMapper.inviteeProfiles(ids);
+        var presence = ids.isEmpty() ? Map.<Long, UserPresenceView>of() : userService.profilePresence(ids, userService.presenceWindow());
+        var counts = invitationCounts(ids);
         var records = page.records().stream().map(row -> {
-            boolean navigable = !scoped || readable.contains(row.customerId());
+            Long id = row.customerId();
+            boolean navigable = !scoped || access.readable().contains(id);
+            var profile = profiles.get(id);
             var registeredAt = row.registeredAt() == null ? null : row.registeredAt().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
             var view = section("userNo", row.userNo(), "nickname", row.nickname(), "layer", row.layer(),
-                    "registeredAt", registeredAt, "status", row.status(), "navigable", navigable);
-            if (supportEntry && navigable) view.put("customerId", row.customerId());
+                    "registeredAt", registeredAt, "status", row.status(), "navigable", navigable,
+                    "userLevel", profile.userLevel(), "vRank", profile.vRank(), "lastLoginAt", profile.lastLoginAt(),
+                    "presence", presence.get(id), "invitationCounts", counts.get(id));
+            if (supportEntry && navigable) view.put("customerId", id);
+            if (navigable && funds.containsKey(id)) view.put("funds", funds.get(id));
+            if (showLoginIp) view.put("lastLoginIp", trustedLoginIp ? profile.lastLoginIp() : null);
             return view;
         }).toList();
         return section("relation", relation, "status", tree.countStatus(), "reasons", tree.countReasons(),
-                "total", total, "pageNum", pageNum, "pageSize", pageSize, "records", records);
+                "total", total, "pageNum", pageNum, "pageSize", pageSize, "fundsVisibility", fundsVisibility, "records", records);
     }
 
     private UserPresenceView.Acquisition acquisition(long userId) {

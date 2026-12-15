@@ -215,16 +215,31 @@ public class SupportOwnershipService {
      */
     @Transactional
     public Set<Long> readableCustomerIds(Collection<Long> customerIds) {
+        if (customerIds == null || customerIds.isEmpty()) return Set.of();
+        return customerReadAccess(customerIds).readable();
+    }
+
+    /** Personal assignments are a subset of readable customers, excluding managed or global access alone. */
+    public record CustomerReadAccess(Set<Long> readable, List<Long> personal, boolean hasPersonalMode) {}
+
+    @Transactional
+    public CustomerReadAccess customerReadAccess(Collection<Long> customerIds) {
         List<Long> ids = customerIds == null ? List.of() : customerIds.stream()
                 .filter(SupportOwnershipService::validScopeId)
                 .distinct()
                 .toList();
-        if (ids.isEmpty()) return Set.of();
+        // The account's mode determines column visibility even on an empty page.
+        var modes = availableReadModes();
+        boolean hasPersonalMode = modes.contains(ReadMode.PERSONAL);
+        if (ids.isEmpty()) return new CustomerReadAccess(Set.of(), List.of(), hasPersonalMode);
         Set<Long> readable = new HashSet<>();
-        for (ReadMode mode : availableReadModes()) {
-            readable.addAll(mapper.readableCustomers(queryScope(mode, null, null), ids));
+        List<Long> personal = List.of();
+        for (ReadMode mode : modes) {
+            var matches = mapper.readableCustomers(queryScope(mode, null, null), ids);
+            readable.addAll(matches);
+            if (mode == ReadMode.PERSONAL) personal = matches;
         }
-        return readable;
+        return new CustomerReadAccess(readable, personal, hasPersonalMode);
     }
 
     @Transactional
