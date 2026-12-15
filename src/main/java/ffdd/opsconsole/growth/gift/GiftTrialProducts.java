@@ -113,6 +113,8 @@ class GiftTrialProducts {
                 WHERE product_no=? AND stock>0 AND inventory_mode='FINITE' AND is_deleted=0
                 """, p.productNo());
         if (deducted != 1) throw new BizException(409, "GIFT_CODE_OUT_OF_STOCK");
+        // MySQL rounds DATETIME(0) up at 500 ms, which can put an immediately read device in the future.
+        LocalDateTime deviceTime = at.withNano(0);
         int inserted = db.update("""
                 INSERT INTO nx_user_device(user_id,product_id,product_code,product_tier,series_code,instance_no,
                     name,device_type,generation,gpu_model,vram_total_gb,base_power_w,dc_location,
@@ -121,7 +123,7 @@ class GiftTrialProducts {
                 SELECT ?,id,product_no,tier,series_code,?,name,product_type,generation,gpu_model,vram_total_gb,?,?,
                     0,'OWNED','GIFT_CODE_TRIAL','PRODUCTION','','ACTIVE',hashrate,estimated_daily_usdt,daily_nex,?,?,?,0,0,0
                 FROM nx_product WHERE product_no=? AND is_deleted=0
-                """, userId, allocation.instance(), p.power(), allocation.center(), at, at, at, p.productNo());
+                """, userId, allocation.instance(), p.power(), allocation.center(), deviceTime, deviceTime, deviceTime, p.productNo());
         if (inserted != 1) throw new BizException(409, "GIFT_CODE_PRODUCT_UNAVAILABLE");
         return db.queryForObject("SELECT id FROM nx_user_device WHERE user_id=? AND instance_no=?",
                 Long.class, userId, allocation.instance());
