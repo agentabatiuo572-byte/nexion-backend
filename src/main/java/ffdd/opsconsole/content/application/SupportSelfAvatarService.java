@@ -62,7 +62,14 @@ public class SupportSelfAvatarService {
     @Transactional
     public SupportAttachmentService.Content content(){Long actor=self();return avatars.contentSelf(actor);}
     @Transactional
-    public Map<String,Object> snapshot(){return snapshot(self());}
+    public Map<String,Object> snapshot() {
+        Long actor = self();
+        var result = snapshot(actor);
+        var contact = mapper.selfIm(actor);
+        result.put("imTool", contact == null ? null : contact.get("imTool"));
+        result.put("imLink", contact == null ? null : contact.get("imLink"));
+        return result;
+    }
 
     @Transactional
     public Map<String,Object> save(String key,SelfSave request) {

@@ -261,11 +261,23 @@ public class OpsSupportAgentService {
         }
         new java.util.TreeSet<>(java.util.List.of(ownership.actorId(), adminId)).forEach(ownership::lockAgent);
         SupportAgentProfileRecord currentProfile = repository.findProfile(adminId).orElse(null);
-        String currentSeat = currentProfile == null ? defaultSeatType()
-                : normalizeSeatType(currentProfile.seatType(), currentProfile.position());
-        ApiResult<SupportAgentProfileView> authorization = requireSeatMutationAuthorization(adminId, currentSeat);
-        if (authorization != null) {
-            return authorization;
+        if (request.includesIm()) {
+            ReadScope scope = ownership.defaultQueryScope(null, null);
+            if (!groups.imEditableAgentIds(List.of(adminId), scope).contains(adminId)) {
+                return ApiResult.fail(403, "SUPPORT_AGENT_IM_FORBIDDEN");
+            }
+            var tool = request.imTool();
+            var link = request.imLink();
+            if (tool == null || link == null || (!tool.isTextual() && !tool.isNull()) || (!link.isTextual() && !link.isNull())
+                    || !SupportAgentIm.valid(tool.textValue(), link.textValue())) {
+                return ApiResult.fail(422, "SUPPORT_AGENT_IM_LINK_INVALID");
+            }
+        }
+        if (!request.imOnly()) {
+            String currentSeat = currentProfile == null ? defaultSeatType()
+                    : normalizeSeatType(currentProfile.seatType(), currentProfile.position());
+            ApiResult<SupportAgentProfileView> authorization = requireSeatMutationAuthorization(adminId, currentSeat);
+            if (authorization != null) return authorization;
         }
         AdminAccountOverview.OperatorRecord operator = profileOperator(adminId).orElse(null);
         if (operator == null) {
@@ -274,7 +286,7 @@ public class OpsSupportAgentService {
         return idempotentCommand(
                 "M5_SUPPORT_AGENT_PROFILE_UPDATE",
                 idempotencyKey,
-                requestHash(String.valueOf(adminId), String.valueOf(request)),
+                requestHash(String.valueOf(adminId), request.idempotencyInput()),
                 () -> updateProfileOnce(adminId, idempotencyKey, request, operator));
     }
 
@@ -284,17 +296,18 @@ public class OpsSupportAgentService {
             SupportAgentProfileUpdateRequest request,
             AdminAccountOverview.OperatorRecord operator) {
         SupportAgentProfileRecord currentProfile = repository.findProfile(adminId).orElse(null);
-        if (currentProfile != null && !currentProfile.version().equals(request.expectedVersion())) {
+        if (currentProfile != null && !currentProfile.version().equals(request.expectedVersion())
+                || currentProfile == null && request.includesIm() && request.expectedVersion() != 1L) {
             return ApiResult.fail(409, "SUPPORT_AGENT_PROFILE_VERSION_CONFLICT");
         }
         String seatType = currentProfile == null
                 ? defaultSeatType()
                 : normalizeSeatType(currentProfile.seatType(), currentProfile.position());
         String position = positionForSeatType(seatType);
-        groups.validateLegacySeat(adminId,seatType);
-        ApiResult<SupportAgentProfileView> authorization = requireSeatMutationAuthorization(adminId, seatType);
-        if (authorization != null) {
-            return authorization;
+        if (!request.imOnly()) {
+            groups.validateLegacySeat(adminId,seatType);
+            ApiResult<SupportAgentProfileView> authorization = requireSeatMutationAuthorization(adminId, seatType);
+            if (authorization != null) return authorization;
         }
         if (invalidServiceTypes(request.serviceTypes())) {
             return ApiResult.fail(422, "SUPPORT_SERVICE_TYPE_INVALID");
@@ -307,30 +320,40 @@ public class OpsSupportAgentService {
             preserved.addAll(serviceTypes);
             serviceTypes = new ArrayList<>(preserved);
         }
-        List<String> tags = normalizeTags(request.tags());
+        boolean preserveOmitted = request.includesIm() && currentProfile != null;
+        List<String> tags = preserveOmitted && request.tags() == null ? currentProfile.tags() : normalizeTags(request.tags());
         Integer maxConcurrent = resolveMaxConcurrent(request.maxConcurrent(), request.maxConcurrentUnlimited(), currentProfile);
         repository.ensureDefaultProfile(adminId, seatType, position, serviceTypes, tags, maxConcurrent, now);
-        if (!repository.updateProfileCas(
-                adminId,
-                seatType,
-                position,
-                serviceTypes,
-                tags,
-                maxConcurrent,
-                !Boolean.FALSE.equals(request.enabled()),
-                !Boolean.FALSE.equals(request.transferable()),
-                Boolean.TRUE.equals(request.busy()),
-                currentProfile == null ? 1L : currentProfile.version(),
-                now)) {
+        long version = currentProfile == null ? 1L : currentProfile.version();
+        boolean enabled = preserveOmitted && request.enabled() == null
+                ? currentProfile.enabled() : !Boolean.FALSE.equals(request.enabled());
+        boolean transferable = preserveOmitted && request.transferable() == null
+                ? currentProfile.transferable() : !Boolean.FALSE.equals(request.transferable());
+        boolean busy = preserveOmitted && request.busy() == null
+                ? currentProfile.busy() : Boolean.TRUE.equals(request.busy());
+        boolean changed = request.includesIm()
+                ? repository.updateProfileWithImCas(new SupportAgentProfileRecord(adminId, seatType, position, serviceTypes, tags,
+                        maxConcurrent, enabled, transferable, busy, version, null, request.imTool().textValue(), request.imLink().textValue()),
+                        request.imOnly(), now)
+                : repository.updateProfileCas(adminId, seatType, position, serviceTypes, tags, maxConcurrent,
+                        enabled, transferable, busy, version, now);
+        if (!changed) {
             return ApiResult.fail(409, "SUPPORT_AGENT_PROFILE_VERSION_CONFLICT");
         }
         SupportAgentProfileView view = profileView(operator, repository.findProfile(adminId).orElseThrow());
-        audit("M5_SUPPORT_AGENT_PROFILE_CHANGED", "SUPPORT_AGENT_PROFILE", String.valueOf(adminId), request.operator(), Map.of(
+        Map<String, Object> detail = new LinkedHashMap<>(Map.of(
                 "reason", request.reason().trim(),
                 "idempotencyKey", idempotencyKey.trim(),
                 "position", view.position(),
                 "serviceTypes", view.serviceTypes(),
                 "maxConcurrent", maxConcurrent == null ? "不限制" : maxConcurrent));
+        if (request.includesIm()) {
+            detail.put("beforeImTool", currentProfile == null ? null : currentProfile.imTool());
+            detail.put("beforeImLink", currentProfile == null ? null : currentProfile.imLink());
+            detail.put("afterImTool", view.imTool());
+            detail.put("afterImLink", view.imLink());
+        }
+        audit("M5_SUPPORT_AGENT_PROFILE_CHANGED", "SUPPORT_AGENT_PROFILE", String.valueOf(adminId), request.operator(), detail);
         return ApiResult.ok(view);
     }
 
@@ -560,9 +583,10 @@ public class OpsSupportAgentService {
             repository.listProfiles(missingIds).forEach(profile -> profiles.put(profile.adminId(), profile));
         }
         Set<Long> assignmentEligibleIds = Set.copyOf(repository.listAssignmentEligibleAgentIds(adminIds, scope));
+        Set<Long> imEditableIds = groups.imEditableAgentIds(adminIds, scope);
         return operators.stream().filter(operator -> profiles.containsKey(operator.adminId()))
                 .map(operator -> profileView(operator, profiles.get(operator.adminId()), "support", operator.status(),scope,
-                        assignmentEligibleIds.contains(operator.adminId())))
+                        assignmentEligibleIds.contains(operator.adminId()), imEditableIds.contains(operator.adminId())))
                 .toList();
     }
 
@@ -595,11 +619,13 @@ public class OpsSupportAgentService {
     private SupportAgentProfileView profileView(
             SupportOperatorRecord operator, SupportAgentProfileRecord profile, String role, String status,ReadScope scope) {
         return profileView(operator, profile, role, status, scope,
-                repository.listAssignmentEligibleAgentIds(List.of(profile.adminId()), scope).contains(profile.adminId()));
+                repository.listAssignmentEligibleAgentIds(List.of(profile.adminId()), scope).contains(profile.adminId()),
+                groups.imEditableAgentIds(List.of(profile.adminId()), scope).contains(profile.adminId()));
     }
 
     private SupportAgentProfileView profileView(
-            SupportOperatorRecord operator, SupportAgentProfileRecord profile, String role, String status,ReadScope scope,boolean assignmentEligible) {
+            SupportOperatorRecord operator, SupportAgentProfileRecord profile, String role, String status,ReadScope scope,
+            boolean assignmentEligible, boolean imEditable) {
         Long adminId = profile.adminId();
         String seatType = SEAT_MANAGER.equals(normalizeSeatType(profile.seatType(), profile.position())) ? SEAT_MANAGER : SEAT_DEDICATED;
         return new SupportAgentProfileView(
@@ -620,7 +646,8 @@ public class OpsSupportAgentService {
                 repository.countActiveAssignments(adminId,scope),
                 profile.version(),
                 profile.updatedAt(),operator.avatarAssetId(),operator.avatarVersion(),
-                assignmentEligible && "enabled".equals(status) && Boolean.TRUE.equals(profile.enabled()));
+                assignmentEligible && "enabled".equals(status) && Boolean.TRUE.equals(profile.enabled()),
+                profile.imTool(), profile.imLink(), imEditable);
     }
 
     private List<Map<String, Object>> transferTargets(List<SupportAgentProfileView> agents) {

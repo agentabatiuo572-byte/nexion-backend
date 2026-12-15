@@ -444,6 +444,8 @@ public class AdminCommandInvestigationService {
                 && Set.of("I4_TRUST_DOCUMENT_UPLOADED", "I4_TRUST_DOCUMENT_RESTORED").contains(action);
         if (scope.startsWith("I7_COURSE_")) return i7CourseEvidence(scope, fact);
         if (scope.startsWith("M4_SUPPORT_FAQ_")) return m4FaqEvidence(scope, fact);
+        if ("I9_IMPORTANT_NOTICE_TEMPLATE_SAVE".equals(scope)) return "IMPORTANT_NOTICE_TEMPLATE".equals(fact.getResourceType())
+                && "I9_IMPORTANT_NOTICE_TEMPLATE_SAVED".equals(action);
         if (scope.startsWith("I3_NOTIFICATION_CAMPAIGN_")) return "NOTIFICATION_CAMPAIGN".equals(fact.getResourceType())
                 && i3CampaignActions(scope).contains(action);
         if (scope.startsWith("I6_I18N_")) return i6I18nEvidence(scope, fact);

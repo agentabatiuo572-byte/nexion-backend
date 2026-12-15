@@ -17,7 +17,14 @@ public record AppNotificationView(
         LocalDateTime createdAt,
         LocalDateTime readAt,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        Map<String,Object> earning) {
+        Map<String,Object> earning,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        String noticeNo) {
+    public AppNotificationView(Long id,String kind,String priority,String title,String body,String ctaLabel,
+            String ctaHref,LocalDateTime createdAt,LocalDateTime readAt,Map<String,Object> earning) {
+        this(id,kind,priority,title,body,ctaLabel,ctaHref,createdAt,readAt,earning,null);
+    }
+
     private static final Set<String> PROTECTED_KINDS = Set.of(
             "earning_first", "earning_realtime", "earning_daily", "earning_half_hourly");
     private static final String APP_TRIM_CHARACTERS = "[\\x{0009}-\\x{000D}\\x{0020}\\x{00A0}\\x{1680}\\x{2000}-\\x{200A}"

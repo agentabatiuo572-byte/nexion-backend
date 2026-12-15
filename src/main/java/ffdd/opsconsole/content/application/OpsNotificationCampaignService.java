@@ -861,6 +861,10 @@ public class OpsNotificationCampaignService {
                 "AND");
     }
 
+    static List<NotificationAudienceOption> campaignRoutes() {
+        return CTA_ROUTES;
+    }
+
     private NotificationDeliveryCatalog deliveryCatalog() {
         return new NotificationDeliveryCatalog(
                 List.of(
