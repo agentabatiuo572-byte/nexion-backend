@@ -4,7 +4,9 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.shared.outbox.EventOutboxMessage;
 import ffdd.opsconsole.shared.outbox.infrastructure.EventOutboxEntity;
 import java.time.LocalDateTime;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -296,6 +298,26 @@ public interface EventOutboxMapper extends BaseMapper<EventOutboxEntity> {
     int markPublished(@Param("id") long id, @Param("publishedStatus") String publishedStatus,
                       @Param("ownerId") long ownerId);
 
+    // Map each record-only operation to its producer. Other sources may still need delivery.
+    Map<String, String> RECORD_ONLY_SOURCES = Map.ofEntries(
+            Map.entry("trial.cancelled", "TRIAL"),
+            Map.entry("trial.extended", "TRIAL"),
+            Map.entry("voucher.redeemed", "ORDER"),
+            Map.entry("admin.device_paused", "E5_DEVICE_BATCH"),
+            Map.entry("admin.device_resumed", "E5_DEVICE_BATCH"),
+            Map.entry("admin.exchange_caps_changed", "EXCHANGE_CONFIG"),
+            Map.entry("admin.exchange_fee_changed", "EXCHANGE_CONFIG"),
+            Map.entry("admin.market_paused", "NEX_MARKET"),
+            Map.entry("admin.nex_price_overridden", "NEX_MARKET"),
+            Map.entry("admin.nex_market_override_changed", "NEX_MARKET"),
+            Map.entry("admin.repurchase_config_changed", "REPURCHASE_CONFIG"),
+            Map.entry("admin.repurchase_lottery_changed", "REPURCHASE_CONFIG"),
+            Map.entry("admin.repurchase_params_changed", "REPURCHASE_CONFIG"),
+            Map.entry("admin.trust_content_rolledback", "TRUST_SECTION"),
+            Map.entry("compute.param_changed", "E6_COMPUTE_CONFIG"),
+            Map.entry("disclosure.gated_action_blocked", "DISCLOSURE_GATE"),
+            Map.entry("risk.arbitrage_suspected", "RISK_ARBITRAGE_ROW"));
+
     String RETIREMENT_ELIGIBILITY = """
                o.is_deleted = 0
                AND o.status IN (#{pendingStatus}, #{failedStatus})
@@ -304,9 +326,40 @@ public interface EventOutboxMapper extends BaseMapper<EventOutboxEntity> {
                    #{eventType}
                </foreach>
                AND o.created_at &lt; DATE_SUB(NOW(), INTERVAL #{graceMinutes} MINUTE)
-               AND (o.event_type != 'admin.exchange_caps_changed'
-                    OR (o.aggregate_type = 'EXCHANGE_CONFIG'
-                        AND o.aggregate_id IN ('queueEtaHours', 'queueEtaCopy', 'queueEtaCopyZh', 'queueEtaCopyVi')))
+               <if test="!sources.isEmpty()">
+                 AND CASE
+                   WHEN o.event_type = 'admin.exchange_caps_changed' AND o.aggregate_type = 'EXCHANGE_CONFIG'
+                        AND o.aggregate_id IN ('queueEtaHours', 'queueEtaCopy', 'queueEtaCopyZh', 'queueEtaCopyVi')
+                     THEN TRUE
+                   WHEN o.event_type IN
+                     <foreach collection="sources" index="name" item="source" open="(" separator="," close=")">
+                       #{name}
+                     </foreach>
+                     THEN o.status = #{pendingStatus} AND o.retry_count = 0
+                      AND o.last_error IS NULL AND o.published_at IS NULL
+                      AND BINARY o.event_type = BINARY o.event_name
+                      AND (BINARY o.event_type, BINARY o.aggregate_type) IN
+                        <foreach collection="sources" index="name" item="source" open="(" separator="," close=")">
+                          (#{name}, #{source})
+                        </foreach>
+                      AND NOT EXISTS (SELECT 1 FROM nx_event_consumer_delivery d WHERE d.event_id = o.event_id)
+                      AND CASE o.event_type
+                        WHEN 'admin.exchange_caps_changed' THEN BINARY o.aggregate_id IN ('userDailyCap','platformDailyCap','queueMode')
+                        WHEN 'admin.exchange_fee_changed' THEN BINARY o.aggregate_id IN ('fee','feeMin')
+                        WHEN 'admin.market_paused' THEN BINARY o.aggregate_id = 'weekly'
+                        WHEN 'admin.nex_price_overridden' THEN BINARY o.aggregate_id = 'weekly'
+                        WHEN 'admin.nex_market_override_changed' THEN BINARY o.aggregate_id = 'weekly'
+                             AND JSON_UNQUOTE(JSON_EXTRACT(o.payload,'$.field')) = 'costBasis'
+                        WHEN 'admin.repurchase_config_changed' THEN BINARY o.aggregate_id IN ('apy','lockDays','nurture')
+                        WHEN 'admin.repurchase_lottery_changed' THEN BINARY o.aggregate_id = 'lottery'
+                        WHEN 'admin.repurchase_params_changed' THEN BINARY o.aggregate_id IN ('penalty','presets')
+                        WHEN 'compute.param_changed' THEN BINARY o.aggregate_id IN ('E.compute.yieldEstimate.topsBaseline',
+                             'E.compute.yieldEstimate.dailyUsdtPerBaseline','E.compute.yieldEstimate.nexPerUsdt')
+                        ELSE TRUE
+                      END
+                   ELSE TRUE
+                 END
+               </if>
                <if test="unlinkedC1Type != null">
                  AND BINARY o.event_type = BINARY #{unlinkedC1Type}
                  AND NOT EXISTS (
@@ -335,6 +388,7 @@ public interface EventOutboxMapper extends BaseMapper<EventOutboxEntity> {
             </script>
             """)
     List<Long> listRetirementCandidates(@Param("eventTypes") List<String> eventTypes,
+                                         @Param("sources") Map<String, String> sources,
                                          @Param("unlinkedC1Type") String unlinkedC1Type,
                                          @Param("graceMinutes") int graceMinutes, @Param("limit") int limit,
                                          @Param("pendingStatus") String pendingStatus, @Param("failedStatus") String failedStatus);
@@ -350,14 +404,17 @@ public interface EventOutboxMapper extends BaseMapper<EventOutboxEntity> {
             </script>
             """)
     int retireCandidatesById(@Param("ids") List<Long> ids, @Param("eventTypes") List<String> eventTypes,
+                             @Param("sources") Map<String, String> sources,
                              @Param("unlinkedC1Type") String unlinkedC1Type, @Param("graceMinutes") int graceMinutes,
                              @Param("reason") String reason, @Param("recordedStatus") String recordedStatus,
                              @Param("pendingStatus") String pendingStatus, @Param("failedStatus") String failedStatus);
 
     private int retirePending(List<String> eventTypes, String unlinkedC1Type, int graceMinutes, int limit,
                               String reason, String recordedStatus, String pendingStatus, String failedStatus) {
-        List<Long> ids = listRetirementCandidates(eventTypes, unlinkedC1Type, graceMinutes, limit, pendingStatus, failedStatus);
-        return ids.isEmpty() ? 0 : retireCandidatesById(ids, eventTypes, unlinkedC1Type, graceMinutes,
+        Map<String, String> sources = Collections.disjoint(eventTypes, RECORD_ONLY_SOURCES.keySet())
+                ? Map.of() : RECORD_ONLY_SOURCES;
+        List<Long> ids = listRetirementCandidates(eventTypes, sources, unlinkedC1Type, graceMinutes, limit, pendingStatus, failedStatus);
+        return ids.isEmpty() ? 0 : retireCandidatesById(ids, eventTypes, sources, unlinkedC1Type, graceMinutes,
                 reason, recordedStatus, pendingStatus, failedStatus);
     }
 
