@@ -772,7 +772,7 @@ public class RobotAccountService {
                 """, billNo, userId, asset, delta, after, category);
     }
 
-    private static final String VISIBLE_BILLS = """
+    static final String VISIBLE_BILLS = """
             WITH visible AS (
               SELECT id sort_id,0 sort_part,CAST(id AS CHAR) id,bill_no,user_id,asset,amount,balance_after,category,created_at,
                      'SUCCESS' bill_status

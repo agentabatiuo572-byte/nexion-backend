@@ -12,6 +12,10 @@ import org.apache.ibatis.annotations.*;
 
 /** All mutable customer operations lock nx_user first, then read current assignment. */
 public interface SupportBindingMapper extends BaseMapper<SupportAgentAssignmentEntity> {
+    record RobotAssignment(long agentId, boolean enabled) {}
+    @Select("SELECT support_agent_id agentId,enabled FROM nx_robot_account WHERE id=#{id} FOR SHARE")
+    RobotAssignment robotAssignment(long id);
+
     String UNIQUE_SCOPE_BINDING = """
         scope_binding.status='ACTIVE' AND scope_binding.is_deleted=0
         AND scope_binding.starts_at &lt;= UTC_TIMESTAMP(6) AND scope_binding.ends_at IS NULL

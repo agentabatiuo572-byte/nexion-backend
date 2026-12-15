@@ -1,14 +1,9 @@
 package ffdd.opsconsole.content.application;
 
-import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadMode;
-import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
-import ffdd.opsconsole.content.mapper.SupportGroupMapper;
 import ffdd.opsconsole.shared.config.StorageTime;
-import ffdd.opsconsole.shared.exception.BizException;
 import java.time.LocalDateTime;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -20,11 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class SupportGiftCodeQueries {
     private final ProductionSupportPathGuard guard;
     private final SupportOwnershipService ownership;
-    private final SupportGroupMapper groups;
     private final JdbcTemplate db;
-
-    @Value("${nexion.robot.enabled:false}")
-    private boolean robotEnabled;
 
     public record Claims(List<Claim> records, long total, long pageNum, int pageSize, String evaluatedAt) {}
     public record Claim(String claimNo, String claimedAt, String batchNo, String maskedCode, Boolean heldAtClaim,
@@ -38,24 +29,9 @@ public class SupportGiftCodeQueries {
     private boolean authorizeAndCheckRobot(long customer) {
         guard.requireOpsWriteAllowed();
         SupportWorkbenchService.requireSafeId(customer);
-        // Keep disabled robots distinct from IDs that may belong to a real customer.
-        List<Long> agents = robotEnabled ? db.queryForList("""
-                SELECT CASE WHEN enabled=1 THEN support_agent_id END
-                FROM nx_robot_account WHERE id=? FOR SHARE
-                """, Long.class, customer) : List.of();
-        if (agents.isEmpty()) {
-            ownership.requireRead(customer);
-            return false;
-        }
-
-        Long agent = agents.get(0);
-        if (agent != null) {
-            Long actor = ownership.actorId();
-            for (ReadMode mode : List.of(ReadMode.PERSONAL, ReadMode.MANAGED, ReadMode.ALL)) {
-                if (groups.readableAgent(new ReadScope(actor, mode, null, null), agent) == 1) return true;
-            }
-        }
-        throw new BizException(404, "SUPPORT_CUSTOMER_NOT_FOUND");
+        if (ownership.authorizeRobotIfPresent(customer)) return true;
+        ownership.requireRead(customer);
+        return false;
     }
 
     private LocalDateTime databaseNow() {

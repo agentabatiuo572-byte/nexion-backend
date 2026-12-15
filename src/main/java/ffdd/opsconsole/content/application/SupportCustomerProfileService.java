@@ -26,6 +26,8 @@ import org.springframework.transaction.annotation.Transactional;
 @ApplicationService
 @RequiredArgsConstructor(onConstructor_=@org.springframework.beans.factory.annotation.Autowired)
 public class SupportCustomerProfileService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.user.application.RobotSupportReadService robotReads;
     private final SupportOwnershipService ownership;
     private final SupportBindingMapper bindings;
     private final SupportCustomerProfileMapper mapper;
@@ -181,7 +183,9 @@ public class SupportCustomerProfileService {
 
     @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Map<String,Object> devices(Long customer,long page,int size) {
-        SupportWorkbenchService.requireSafeId(customer);SupportWorkbenchService.validatePage(page,size);ownership.requireRead(customer);
+        SupportWorkbenchService.requireSafeId(customer);SupportWorkbenchService.validatePage(page,size);
+        if (ownership.authorizeRobotIfPresent(customer)) return group(() -> robotReads.devices(customer, page, size));
+        ownership.requireRead(customer);
         return group(()-> {
             var response=devices.userDevicePage(customer,page,size);
             if(response.getCode()!=0)throw new BizException(response.getCode(),"SUPPORT_DEVICES_UNAVAILABLE");
@@ -251,6 +255,7 @@ public class SupportCustomerProfileService {
     @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Map<String,Object> fundSummary(Long customer) {
         SupportWorkbenchService.requireSafeId(customer);
+        if (ownership.authorizeRobotIfPresent(customer)) return robotReads.fundSummary(customer);
         ownership.requireRead(customer);
         return finance.fundSummary(customer);
     }
@@ -264,13 +269,19 @@ public class SupportCustomerProfileService {
     public Map<String,Object> flows(Long customer,long page,int size,String currency,String status,String from,String to,
             String kind, String group) {
         SupportWorkbenchService.requireSafeId(customer);
-        ownership.requireRead(customer);
-        return flowsForAuthorizedCustomer(customer, page, size, currency, status, from, to, kind, group);
+        boolean robot = ownership.authorizeRobotIfPresent(customer);
+        if (!robot) ownership.requireRead(customer);
+        return readFlows(customer, page, size, currency, status, from, to, kind, group, robot);
     }
 
     /** Shared B153/B159 selector, after the caller authorizes the same customer in its transaction. */
     public Map<String,Object> flowsForAuthorizedCustomer(Long customer,long page,int size,String currency,String status,
             String from,String to,String kind,String group) {
+        return readFlows(customer, page, size, currency, status, from, to, kind, group, false);
+    }
+
+    private Map<String,Object> readFlows(Long customer, long page, int size, String currency, String status,
+            String from, String to, String kind, String group, boolean robot) {
         SupportWorkbenchService.validatePage(page,size);
         if (kind != null && !Set.of("DEPOSIT", "WITHDRAWAL").contains(kind)
                 || group != null && !Set.of("CREDITED", "SUCCEEDED", "UNFINISHED").contains(group)) {
@@ -282,7 +293,9 @@ public class SupportCustomerProfileService {
             throw new BizException(422,"SUPPORT_FLOW_FILTER_INVALID");
         LocalDateTime start=parseTime(from),end=parseTime(to);
         if(start!=null && end!=null && !start.isBefore(end))throw new BizException(422,"SUPPORT_FLOW_RANGE_INVALID");
-        return SupportWorkbenchService.wire(group(()->finance.flows(customer,page,size,currency,status,start,end,groupKind,group)));
+        return SupportWorkbenchService.wire(group(() -> robot
+                ? robotReads.flows(customer, page, size, currency, status, start, end, groupKind, group)
+                : finance.flows(customer, page, size, currency, status, start, end, groupKind, group)));
     }
 
     @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)

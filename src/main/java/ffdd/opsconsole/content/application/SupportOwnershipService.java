@@ -25,6 +25,24 @@ public class SupportOwnershipService {
     private final SupportBindingMapper mapper;
     private final SupportGroupMapper groups;
 
+    @org.springframework.beans.factory.annotation.Value("${nexion.robot.enabled:false}")
+    private boolean robotEnabled;
+
+    /** Only the customer read endpoints that support both account types may use this selector.
+     * The caller keeps the assignment locked until the data has been read. */
+    public boolean authorizeRobotIfPresent(long customer) {
+        if (!robotEnabled) return false;
+        var assignment = mapper.robotAssignment(customer);
+        if (assignment == null) return false;
+        if (assignment.enabled()) {
+            Long actor = actorId();
+            for (ReadMode mode : List.of(ReadMode.PERSONAL, ReadMode.MANAGED, ReadMode.ALL)) {
+                if (groups.readableAgent(new ReadScope(actor, mode, null, null), assignment.agentId()) == 1) return true;
+            }
+        }
+        throw new BizException(404, "SUPPORT_CUSTOMER_NOT_FOUND");
+    }
+
     /** Support customer reads narrow this domain only; other domains retain their existing RBAC. */
     @Transactional
     public boolean currentSupportReader() {
