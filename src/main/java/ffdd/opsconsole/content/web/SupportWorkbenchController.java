@@ -10,6 +10,10 @@ import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadMode;
 import ffdd.opsconsole.content.dto.SupportMaintenancePreferenceRequest;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.user.application.TeamStatistics;
+import ffdd.opsconsole.user.application.TeamListing;
+import ffdd.opsconsole.user.application.TeamMemberReadService;
+import jakarta.servlet.http.HttpServletResponse;
 import ffdd.opsconsole.user.application.OpsUser360Service;
 import java.util.List;
 import java.util.Map;
@@ -21,6 +25,10 @@ import org.springframework.web.bind.annotation.*;
 public class SupportWorkbenchController {
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.beans.factory.ObjectProvider<ffdd.opsconsole.content.application.RobotSupportService> robotSupport;
+    @org.springframework.beans.factory.annotation.Autowired
+    private TeamStatistics teamStatistics;
+    @org.springframework.beans.factory.annotation.Autowired
+    private TeamMemberReadService teamMembers;
     private final SupportWorkbenchService workbench;
     private final SupportMaintenanceService maintenance;
     private final ProductionSupportPathGuard productionPathGuard;
@@ -35,6 +43,62 @@ public class SupportWorkbenchController {
             SupportOwnershipService ownership,OpsUser360Service user360) {
         this.workbench=workbench;this.maintenance=maintenance;this.productionPathGuard=productionPathGuard;
         this.profiles=profiles;this.analytics=analytics;this.ownership=ownership;this.user360=user360;
+    }
+
+    @GetMapping("/analytics/team-stats")
+    @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
+    public ApiResult<Map<String,Object>> teamAnalytics(@RequestParam org.springframework.util.MultiValueMap<String,String> parameters,
+            HttpServletResponse response) {
+        productionPathGuard.requireOpsWriteAllowed();
+        response.setHeader("Cache-Control", "no-store");
+        var raw = new org.springframework.util.LinkedMultiValueMap<>(parameters);
+        for (String name : List.of("teamSort", "teamDirection", "expectedTeamVersion")) {
+            if (raw.containsKey(name) && raw.remove(name).size() != 1) throw new BizException(400, "TEAM_SORT_INVALID");
+        }
+        var listing = TeamListing.open(teamStatistics, SupportOwnershipService.hasAuthority("service_customer_team_read"),
+                parameters.getFirst("teamSort"), parameters.getFirst("teamDirection"), parameters.getFirst("expectedTeamVersion"));
+        return ApiResult.ok(analytics.teamQuery(raw, listing));
+    }
+
+    @GetMapping("/customers/{customerId}/team-members")
+    @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
+    public ApiResult<Map<String,Object>> teamMembers(@PathVariable long customerId,
+            @ModelAttribute TeamMemberReadService.Query query, HttpServletResponse response) {
+        productionPathGuard.requireOpsWriteAllowed();
+        response.setHeader("Cache-Control", "no-store");
+        SupportWorkbenchService.requireSafeId(customerId);
+        return ApiResult.ok(teamMembers.support(customerId, query));
+    }
+
+    @SuppressWarnings("unchecked")
+    @GetMapping("/customers/team-stats")
+    @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
+    public ApiResult<Map<String,Object>> teamCustomers(@RequestParam(required=false) Long agentId,
+            @RequestParam(defaultValue="ALL") String filter,@RequestParam(required=false) String keyword,
+            @RequestParam(defaultValue="1") long pageNum,@RequestParam(defaultValue="20") int pageSize,
+            @RequestParam(required=false) String from,@RequestParam(required=false) String to,
+            @RequestParam(required=false) ReadMode mode,@RequestParam(required=false) Long groupId,
+            @RequestParam(defaultValue="false") boolean includeFunds,
+            @RequestParam(required=false) String teamSort,@RequestParam(required=false) String teamDirection,
+            @RequestParam(required=false) String expectedTeamVersion, HttpServletResponse response) {
+        productionPathGuard.requireOpsWriteAllowed();
+        response.setHeader("Cache-Control", "no-store");
+        var listing = TeamListing.open(teamStatistics, SupportOwnershipService.hasAuthority("service_customer_team_read"),
+                teamSort, teamDirection, expectedTeamVersion);
+        listing.requireVersion(pageNum);
+        var order = listing.order();
+        var result = workbench.snapshot(mode,groupId,agentId,filter,keyword,pageNum,pageSize,from,to,includeFunds,order);
+        var robots = robotSupport.getIfAvailable();
+        if (robots != null && order != null) robots.appendCustomersLast(result,agentId,filter,keyword,mode,groupId);
+        if (robots != null && order == null) robots.includeCustomers(result,agentId,filter,keyword,mode,groupId,
+                p -> workbench.snapshot(mode,groupId,agentId,filter,keyword,p,pageSize,from,to,includeFunds,null));
+        listing.metadata(result);
+        if (!listing.available()) return ApiResult.ok(withInvitationCounts(result));
+        var customers = (Map<String,Object>) result.get("customers");
+        for (var row : (List<Map<String,Object>>) customers.get("records")) {
+            if (!Boolean.TRUE.equals(row.get("robot"))) listing.project(row, ((Number) row.get("customerId")).longValue());
+        }
+        return ApiResult.ok(result);
     }
 
     @GetMapping("/analytics")
@@ -116,6 +180,21 @@ public class SupportWorkbenchController {
         if (isRobotCustomer(customerId)) return ApiResult.ok(robotSupport.getObject().customerDetail(customerId));
         return ApiResult.ok(workbench.detail(customerId));
     }
+    @GetMapping("/customers/{customerId}/full-profile/team-stats")
+    @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
+    @CustomerPhoneView("profile:id")
+    public ApiResult<Map<String,Object>> teamProfile(@PathVariable Long customerId,
+            @RequestParam(required=false) String expectedTeamVersion, HttpServletResponse response) {
+        productionPathGuard.requireOpsWriteAllowed();
+        response.setHeader("Cache-Control", "no-store");
+        SupportWorkbenchService.requireSafeId(customerId);
+        if (isRobotCustomer(customerId)) return ApiResult.ok(robotSupport.getObject().fullProfile(customerId));
+        ownership.requireRead(customerId);
+        var listing = TeamListing.open(teamStatistics, SupportOwnershipService.hasAuthority("service_customer_team_read"),
+                null, null, expectedTeamVersion);
+        return user360.teamDetail(customerId, true, listing);
+    }
+
     @GetMapping("/customers/{customerId}/full-profile")
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
     @CustomerPhoneView("profile:id")

@@ -36,6 +36,11 @@ public interface UserOpsRepository {
         throw new UnsupportedOperationException("Presence filtering requires a session-aware repository");
     }
 
+    default PageResult<UserAccountView> pageTeamProfiles(UserQueryRequest request, ReadScope scope, String presence,
+                                                         UserPresenceView.Window window, java.util.Comparator<Long> order) {
+        throw new UnsupportedOperationException("Team sorting requires a scoped profile repository");
+    }
+
     default List<UserAccountView> presenceExportProfiles(UserQueryRequest request, ReadScope scope, String presence,
                                                         UserPresenceView.Window window, int batchSize, int limit) {
         throw new UnsupportedOperationException("Presence exports require a session-aware repository");

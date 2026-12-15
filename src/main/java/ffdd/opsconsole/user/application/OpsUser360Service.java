@@ -115,14 +115,20 @@ public class OpsUser360Service {
 
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public ApiResult<Map<String, Object>> detail(String userKey) {
+        return teamDetail(userKey, null);
+    }
+
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public ApiResult<Map<String, Object>> teamDetail(String userKey, TeamListing listing) {
         String lookupKey = trim(userKey);
         if (lookupKey == null) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "USER_ID_REQUIRED");
         }
         Long existingUserId = userRepository.findUserIdByLookupKey(lookupKey).orElse(null);
         if (existingUserId != null) {
-            return detail(existingUserId);
+            return teamDetail(existingUserId, false, listing);
         }
+        if (listing != null && supportOwnership.currentSupportReader()) return ApiResult.fail(404, "SUPPORT_CUSTOMER_NOT_FOUND");
         return ApiResult.fail(404, "USER_NOT_FOUND");
     }
 
@@ -133,6 +139,11 @@ public class OpsUser360Service {
 
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public ApiResult<Map<String, Object>> detail(Long userId, boolean supportEntry) {
+        return teamDetail(userId, supportEntry, null);
+    }
+
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public ApiResult<Map<String, Object>> teamDetail(Long userId, boolean supportEntry, TeamListing listing) {
         if (userId == null || userId <= 0) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "USER_ID_REQUIRED");
         }
@@ -143,7 +154,8 @@ public class OpsUser360Service {
         // built-in labels.
         boolean full = canReadSessions(role);
         boolean canFinance = full || Set.of("FINANCE", "SUPPORT").contains(role);
-        boolean canGrowth = canReadTeam(role);
+        boolean canGrowth = canReadTeam(role) && (listing == null || listing.snapshot() != null);
+        if (listing != null && canGrowth) listing.requireVersion(1);
         boolean canDevices = full || "SUPPORT".equals(role);
         boolean canCommerce = full || Set.of("GROWTH", "SUPPORT").contains(role);
         ApiResult<UserAccountView> profileResult = userService.profile(userId);
@@ -219,16 +231,18 @@ public class OpsUser360Service {
         Read<UserLatestFundActivityView> latestWithdrawalRead = canFinance
                 ? read(() -> ApiResult.ok(latestFundActivityMapper.latestWithdrawal(userId)))
                 : Read.hiddenRead();
-        Map<String, Object> teamSection = canGrowth
-                ? safeSection(() -> team(userId))
+        Map<String, Object> rankBasis = canGrowth
+                ? safeSection(() -> team(userId, listing == null))
                 : hiddenSection();
+        Map<String, Object> teamSection = listing != null && canGrowth ? publicationTeam(userId, listing, rankBasis) : rankBasis;
         Map<String, Object> notificationSection = canGrowth
                 ? safeSection(() -> notifications(userId))
                 : hiddenSection();
         List<TreasuryLedgerBillView> ledgerRows = ledgerRows(ledger);
         Map<String, Object> earningsSection = earnings(ledgerRows, deviceSection);
         Map<String, Object> referralSection = referral(teamSection, ledgerRows);
-        Map<String, Object> vrankSection = vrank(profile, teamSection);
+        if (listing != null) referralSection.remove("members");
+        Map<String, Object> vrankSection = vrank(profile, rankBasis);
         Map<String, Object> financialSection = financial(profile, ledger, ledgerRows);
         financialSection.put("byCurrency",totals.get("byCurrency"));
         financialSection.put("totalsStatus",totalsRead.hidden()?"FORBIDDEN":totalsRead.ready()?"READY":"ERROR");
@@ -250,6 +264,11 @@ public class OpsUser360Service {
                 "notification", notificationSection);
 
         var summary = summary(profile, security, sessions, depositSection, withdrawalSection, deviceSection, risk, teamSection);
+        if (listing != null && canGrowth) {
+            listing.metadata(summary);
+            summary.put("teamVolumeUsd", teamSection.get("teamVolumeUsd"));
+            summary.put("teamStatus", teamSection.get("teamStatus"));
+        }
         if (full) {
             summary.put("onlineSessionCount", onlineSessionCount.value());
             summary.put("onlineSessionCountStatus", onlineSessionCount.ready() ? "READY" : "FAILED");
@@ -703,8 +722,35 @@ public class OpsUser360Service {
                 "riskBand", risk.get("bandLabel"));
     }
 
-    private Map<String, Object> team(Long userId) {
-        List<UserTeamMemberView> rows = userRepository.teamMembers(userId, 20);
+    private Map<String, Object> publicationTeam(long userId, TeamListing listing, Map<String, Object> legacy) {
+        var result = new LinkedHashMap<String, Object>();
+        listing.metadata(result);
+        if (!listing.available()) {
+            for (String key : List.of("teamSize", "directCount", "countStatus", "countReasons")) result.put(key, legacy.get(key));
+            result.put("sourceStatus", "UNAVAILABLE");
+            return result;
+        }
+        var stats = listing.snapshot().user(userId);
+        if (stats == null || stats.reason() != null) {
+            result.put("teamStatus", stats == null ? "PENDING" : "UNAVAILABLE");
+            result.put("countReasons", List.of(stats == null ? "PENDING" : stats.reason()));
+            result.put("sourceStatus", "UNAVAILABLE");
+            return result;
+        }
+        result.put("teamStats", stats);
+        result.put("teamSize", stats.total().count());
+        result.put("directCount", stats.direct().count());
+        result.put("withinRewardRange", stats.firstSeven().count());
+        result.put("beyondRewardRange", stats.beyondSeven().count());
+        result.put("countStatus", "AVAILABLE");
+        result.put("countReasons", List.of());
+        if (stats.total().amountUsdt() != null) result.put("teamVolumeUsd", stats.total().amountUsdt().toPlainString());
+        result.put("sourceStatus", "READY");
+        return result;
+    }
+
+    private Map<String, Object> team(Long userId, boolean includeSample) {
+        List<UserTeamMemberView> rows = includeSample ? userRepository.teamMembers(userId, 20) : List.of();
         BigDecimal volume = userRepository.sumTeamVolume(userId);
         Invitation tree = invitationTree(userId);
         boolean complete = tree.completeness() == Completeness.COMPLETE;

@@ -562,6 +562,14 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
                                  @Param("phoneKeyword") String phoneKeyword, @Param("scope") ReadScope scope,
                                  @Param("presence") String presence, @Param("window") Window window, @Param("limit") int limit);
 
+    @Select("<script>SELECT u.id " + PRESENCE_PROFILE_FROM + PROFILE_FILTER
+            + "<if test='scope != null'>" + SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE + "</if>"
+            + "<if test='presence != null'>" + UserPresenceMapper.PROFILE_PRESENCE_FILTER + "</if>"
+            + PRESENCE_PROFILE_ORDER + "</script>")
+    List<Long> teamProfileIds(@Param("query") UserQueryRequest query, @Param("statuses") List<String> statuses,
+                              @Param("phoneKeyword") String phoneKeyword, @Param("scope") ReadScope scope,
+                              @Param("presence") String presence, @Param("window") Window window);
+
     String EXPORT_IDS = "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>";
 
     @Select("<script>SELECT u.id, u.user_level AS userLevel, u.v_rank AS vRank, " + PROFILE_LOGIN_COLUMNS

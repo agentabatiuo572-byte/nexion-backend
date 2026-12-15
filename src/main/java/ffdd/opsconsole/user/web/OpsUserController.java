@@ -8,6 +8,10 @@ import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.security.AdminOperatorRoleResolver;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.common.api.OpsErrorCode;
+import ffdd.opsconsole.user.application.TeamStatistics;
+import ffdd.opsconsole.user.application.TeamListing;
+import ffdd.opsconsole.user.application.TeamMemberReadService;
+import jakarta.servlet.http.HttpServletResponse;
 import ffdd.opsconsole.user.application.OpsUser360Service;
 import ffdd.opsconsole.user.application.OpsUserService;
 import ffdd.opsconsole.user.application.RobotOpsReadService;
@@ -69,6 +73,10 @@ import org.springframework.security.core.context.SecurityContextHolder;
 @RequestMapping(OpsAdminApi.ADMIN_PREFIX + "/users")
 @RequiredArgsConstructor
 public class OpsUserController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private TeamStatistics teamStatistics;
+    @org.springframework.beans.factory.annotation.Autowired
+    private TeamMemberReadService teamMembers;
     private final OpsUserService userService;
     private final OpsUser360Service user360Service;
     private final AdminOperatorRoleResolver roleResolver;
@@ -111,6 +119,31 @@ public class OpsUserController {
         return overview(SecurityContextHolder.getContext().getAuthentication());
     }
 
+    @GetMapping("/profiles/{userKey}/team-members")
+    @PreAuthorize("hasAuthority('user_c1hub_read')")
+    public ApiResult<Map<String, Object>> teamMembers(@PathVariable String userKey,
+            @ModelAttribute TeamMemberReadService.Query query, HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        return ApiResult.ok(teamMembers.profile(userKey, query));
+    }
+
+    @GetMapping("/team-stats/profiles")
+    @org.springframework.transaction.annotation.Transactional(
+            isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    @PreAuthorize("hasAuthority('user_c1_read')")
+    @CustomerPhoneView(value = "records.*:userNo", search = CustomerPhoneView.Search.KEYWORD)
+    public ApiResult<PageResult<UserProfileListView>> teamProfiles(
+            @ModelAttribute UserQueryRequest request, Authentication authentication,
+            @RequestParam(defaultValue = "false") boolean includeRobots,
+            @RequestParam(required = false) String presence, @RequestParam(required = false) String teamSort,
+            @RequestParam(required = false) String teamDirection, @RequestParam(required = false) String expectedTeamVersion,
+            HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        var listing = TeamListing.open(teamStatistics, teamMembers.canReadTeam(), teamSort, teamDirection, expectedTeamVersion);
+        listing.requireVersion(request.pageNum() == null ? 1 : request.pageNum());
+        return profiles(request, authentication, includeRobots, presence, listing);
+    }
+
     @GetMapping("/profiles")
     @org.springframework.transaction.annotation.Transactional(
             isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
@@ -120,12 +153,19 @@ public class OpsUserController {
             @ModelAttribute UserQueryRequest request, Authentication authentication,
             @RequestParam(defaultValue = "false") boolean includeRobots,
             @RequestParam(required = false) String presence) {
+        return profiles(request, authentication, includeRobots, presence, null);
+    }
+
+    private ApiResult<PageResult<UserProfileListView>> profiles(UserQueryRequest request, Authentication authentication,
+            boolean includeRobots, String presence, TeamListing listing) {
         if (riskFilterForbidden(request == null ? null : request.riskMin(),
                 request == null ? null : request.riskBand(), authentication)) {
             return ApiResult.fail(403, "C1_RISK_FILTER_FORBIDDEN");
         }
         var presenceWindow = userService.presenceWindow();
-        ApiResult<PageResult<UserAccountView>> result = presence == null ? userService.profilePage(request)
+        ApiResult<PageResult<UserAccountView>> result = listing != null
+                ? userService.teamProfilePage(request, presence, presenceWindow, listing.order())
+                : presence == null ? userService.profilePage(request)
                 : userService.profilePage(request, presence, presenceWindow);
         if (result.getCode() != 0 || result.getData() == null) {
             return ApiResult.fail(result.getCode(), result.getMessage());
@@ -139,21 +179,31 @@ public class OpsUserController {
         var funds = UserProfileListView.canReadFunds(roleCode) ? user360Service.profileFunds(ids)
                 : Map.<Long, Map<String, Object>>of();
         var online = userService.profilePresence(ids, presenceWindow);
-        var invitationCounts = user360Service.profileInvitationCounts(ids, roleCode);
+        var invitationCounts = listing != null && (listing.available() || listing.snapshot() == null)
+                ? Map.<Long, Map<String, Object>>of() : user360Service.profileInvitationCounts(ids, roleCode);
         List<UserProfileListView> records = rows.stream()
                 .map(record -> UserProfileListView.from(record, roleCode, inviters.getOrDefault(record.id(),
                         UserInviterView.unknown(UserInviterView.Reason.SOURCE_READ_FAILED).withNavigation(false)),
                         advisors.get(record.id()), funds.get(record.id()), trustedLoginIp, online.get(record.id()),
-                        invitationCounts.get(record.id())))
+                        invitationCounts.get(record.id()), listing == null ? Map.of() : listing.fields(record.id())))
                 .toList();
         var exportOptions = userService.profileExportOptions();
         PageResult<UserProfileListView> projected = new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(), records);
         if (presence == null && includeRobots && robotReads != null) projected = robotReads.profiles(projected, request, roleCode);
-        return ApiResult.ok(exportOptions == null ? projected : new UserProfilePage(projected, exportOptions));
+        if (listing == null && exportOptions == null) return ApiResult.ok(projected);
+        var payload = new UserProfilePage(projected, exportOptions);
+        if (listing != null) listing.metadata(payload.teamMetadata);
+        return ApiResult.ok(payload);
     }
 
     public static final class UserProfilePage extends PageResult<UserProfileListView> {
         private final Map<String, Boolean> exportOptions;
+        private final Map<String, Object> teamMetadata = new java.util.LinkedHashMap<>();
+
+        @com.fasterxml.jackson.annotation.JsonAnyGetter
+        public Map<String, Object> teamMetadata() {
+            return teamMetadata;
+        }
 
         private UserProfilePage(PageResult<UserProfileListView> page, Map<String, Boolean> exportOptions) {
             super(page.getTotal(), page.getPageNum(), page.getPageSize(), page.getRecords());
@@ -248,11 +298,24 @@ public class OpsUserController {
         return userService.removeAccountList(userId, idempotencyKey, request);
     }
 
+    @GetMapping("/profiles/{userKey}/360/team-stats")
+    @PreAuthorize("hasAuthority('user_c1hub_read')")
+    @CustomerPhoneView("profile:id")
+    public ApiResult<Map<String, Object>> teamProfile(@PathVariable String userKey,
+            @RequestParam(required = false) String expectedTeamVersion, HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        var listing = TeamListing.open(teamStatistics, teamMembers.canReadTeam(), null, null, expectedTeamVersion);
+        return profileResult(userKey, user360Service.teamDetail(userKey, listing));
+    }
+
     @GetMapping("/profiles/{userKey}/360")
     @PreAuthorize("hasAuthority('user_c1hub_read')")
     @CustomerPhoneView("profile:id")
     public ApiResult<Map<String, Object>> profile360(@PathVariable String userKey) {
-        var result = user360Service.detail(userKey);
+        return profileResult(userKey, user360Service.detail(userKey));
+    }
+
+    private ApiResult<Map<String, Object>> profileResult(String userKey, ApiResult<Map<String, Object>> result) {
         if (result.getCode() == 404 && robotReads != null) {
             var robot = robotReads.profile(userKey, roleResolver.resolveCode());
             if (robot != null) return ApiResult.ok(robot);
