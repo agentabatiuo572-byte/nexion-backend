@@ -86,8 +86,7 @@ public class TeamStatistics {
         Map<Long, Node> nodes = new HashMap<>();
         long users = 0;
         for (var row : mapper.users()) {
-            UserIdentity identity = row.deleted() ? null : new UserIdentity(userNo(row.id()), row.nickname(),
-                    row.status(), row.registeredAt(), row.vRank());
+            UserIdentity identity = row.deleted() ? null : new UserIdentity(userNo(row.id()), row.nickname(), row.registeredAt());
             nodes.put(row.id(), new Node(row.id(), row.sponsorId(), row.sandbox(), identity, row.expected()));
             if (!row.deleted()) users++;
         }
@@ -163,7 +162,7 @@ public class TeamStatistics {
         }
     }
 
-    public record UserIdentity(String userNo, String nickname, String status, LocalDateTime registeredAt, String vRank) {}
+    public record UserIdentity(String userNo, String nickname, LocalDateTime registeredAt) {}
 
     public record Inviter(@JsonIgnore Long userId, String nickname, String status) {
         private static final Inviter UNKNOWN = new Inviter(null, null, "UNKNOWN");

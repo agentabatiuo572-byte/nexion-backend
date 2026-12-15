@@ -148,6 +148,7 @@ public class OpsUser360Service {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "USER_ID_REQUIRED");
         }
         String role = detailRole(userId);
+        if (supportEntry && listing != null) supportOwnership.requireCanonicalCustomer(userId);
         // The controller is the authorization boundary for C1: it requires user_c1hub_read.
         // A role code is only used below to choose the least-privilege projection, so a
         // valid custom role must not be rejected merely because it is not one of the

@@ -12,17 +12,19 @@ import org.apache.ibatis.annotations.Select;
 @SuppressWarnings("MybatisPlusBaseMapper")
 public interface TeamStatisticsMapper {
     record Cut(LocalDateTime observedAt, long users, long orders) {}
-    record UserRow(long id, long sponsorId, int sandbox, boolean deleted, String nickname, String status,
-                   LocalDateTime registeredAt, String vRank, long expected) {}
+    record UserRow(long id, long sponsorId, int sandbox, boolean deleted, String nickname,
+                   LocalDateTime registeredAt, long expected) {}
     record OrderRow(long userId, LocalDateTime paidAt, BigDecimal amountUsdt, boolean refunded,
                     BigDecimal refundedUsdt) {}
-    record CurrentUser(long id, Integer deleted, String nickname) {
+    record CurrentUser(long id, Integer deleted, String nickname, String status, String vRank) {
         public boolean active() { return Integer.valueOf(0).equals(deleted); }
     }
 
     @Select("""
             <script>
-            SELECT id, is_deleted AS deleted, CASE WHEN is_deleted = 0 THEN nickname END AS nickname
+            SELECT id, is_deleted AS deleted, CASE WHEN is_deleted = 0 THEN nickname END AS nickname,
+                   CASE WHEN is_deleted = 0 THEN COALESCE(status, 'ACTIVE') END AS status,
+                   CASE WHEN is_deleted = 0 THEN v_rank END AS vRank
               FROM nx_user
              WHERE sandbox = #{sandbox} AND id IN
                <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
@@ -45,7 +47,7 @@ public interface TeamStatisticsMapper {
     // Count the same candidate set independently, so a short order read affects only its owners.
     @Select("""
             SELECT u.id, COALESCE(u.sponsor_user_id, 0) AS sponsorId, u.sandbox, u.is_deleted AS deleted,
-                   u.nickname, u.status, u.created_at AS registeredAt, u.v_rank AS vRank,
+                   u.nickname, u.created_at AS registeredAt,
                    COALESCE(t.expected, 0) AS expected
               FROM nx_user u
               LEFT JOIN (SELECT o.user_id, COUNT(*) AS expected FROM nx_order o WHERE

@@ -29,6 +29,8 @@ public class SupportWorkbenchController {
     private TeamStatistics teamStatistics;
     @org.springframework.beans.factory.annotation.Autowired
     private TeamMemberReadService teamMembers;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.content.application.SupportPerformanceReadService performance;
     private final SupportWorkbenchService workbench;
     private final SupportMaintenanceService maintenance;
     private final ProductionSupportPathGuard productionPathGuard;
@@ -57,7 +59,8 @@ public class SupportWorkbenchController {
         }
         var listing = TeamListing.open(teamStatistics, SupportOwnershipService.hasAuthority("service_customer_team_read"),
                 parameters.getFirst("teamSort"), parameters.getFirst("teamDirection"), parameters.getFirst("expectedTeamVersion"));
-        return ApiResult.ok(analytics.teamQuery(raw, listing));
+        return ApiResult.ok(raw.containsKey("metricVersion")
+                ? performance.analytics(raw, listing) : analytics.teamQuery(raw, listing));
     }
 
     @GetMapping("/customers/{customerId}/team-members")

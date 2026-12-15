@@ -18,6 +18,7 @@ import ffdd.opsconsole.content.mapper.SupportLeaderboardMapper;
 import ffdd.opsconsole.shared.config.BusinessCalendar;
 import ffdd.opsconsole.platform.application.AdminObjectDisplayNameService;
 import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.user.application.TeamListing;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -55,6 +56,11 @@ public class SupportPerformanceReadService {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Map<String, Object> analytics(Map<String, List<String>> raw) {
+        return analytics(raw, null);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Map<String, Object> analytics(Map<String, List<String>> raw, TeamListing listing) {
         var parameters = parameters(raw);
         boolean eventsView = List.of("PERFORMANCE_EVENTS").equals(parameters.get("view"));
         boolean amountSort = List.of("PERFORMANCE_AMOUNT").equals(parameters.get("sortKey"));
@@ -62,6 +68,9 @@ public class SupportPerformanceReadService {
         if (amountSort) parameters.remove("sortKey");
         var query = SupportAnalyticsQueryRequest.fromParameters(parameters)
                 .normalize(SupportAnalyticsPrivateQueryService.CURRENCIES, SupportAnalyticsPrivateQueryService.SORTS);
+        if (listing != null && query.view() != View.CUSTOMERS) {
+            throw new BizException(422, "SUPPORT_ANALYTICS_QUERY_INVALID");
+        }
         boolean period = query.basis() == Basis.PERIOD_EVENT;
         boolean firstView = query.view() == View.FIRST_DEPOSITS || query.view() == View.FIRST_PURCHASES;
         boolean firstFilter = query.firstState() != SupportAnalyticsQueryRequest.First.ALL;
@@ -84,7 +93,8 @@ public class SupportPerformanceReadService {
         }
         if (query.basis() == Basis.CURRENT_ASSET) {
             if (firstDependent) throw new BizException(422, "SUPPORT_ANALYTICS_SORT_INVALID");
-            var independent = new LinkedHashMap<>(baseline.query(parameters));
+            var independent = new LinkedHashMap<>(listing == null
+                    ? baseline.query(parameters) : baseline.teamQuery(parameters, listing));
             independent.putAll(fields("metricVersion", SupportPerformance.DEFINITION_VERSION, "generation",
                     published().isPresent() ? "READY" : "UPGRADING", "performanceWindow", null));
             return independent;
@@ -97,7 +107,7 @@ public class SupportPerformanceReadService {
             if (query.expectedVersion() != null) throw new BizException(409, "SUPPORT_ANALYTICS_QUERY_CHANGED");
             if (eventsView || firstView) return fields("metricVersion", SupportPerformance.DEFINITION_VERSION,
                     "generation", "UPGRADING", "view", eventsView ? "PERFORMANCE_EVENTS" : query.view().name());
-            return upgradingAnalytics(parameters, query, scope, firstDependent, firstFilter);
+            return upgradingAnalytics(parameters, query, scope, firstDependent, firstFilter, listing);
         }
 
         var snapshot = current.get();
@@ -136,7 +146,7 @@ public class SupportPerformanceReadService {
                 amountSort ? id -> {
                     var sum = sumPerformance(historyByCustomer.getOrDefault(id, List.of()));
                     return sum == null && fullHistory ? BigDecimal.ZERO : sum;
-                } : null);
+                } : null, listing);
         Map<String, Object> original = originalPage.body();
         var selectedIds = originalPage.selectedCustomers();
         boolean scopedFirstComplete = snapshot.firstHistoryReady().containsAll(originalPage.eligibleCustomers())
@@ -274,6 +284,8 @@ public class SupportPerformanceReadService {
                 "detailSummary", eventsView ? details(selected, disclosed, disclosedIds, window, complete)
                         : firstView ? firstSummary : original.get("detailSummary"),
                 "exportReadiness", period ? exportReadiness(snapshot) : fields("state", "NOT_APPLICABLE", "reasonCodes", List.of()));
+        // Keep the performance query version independent of the pinned team publication.
+        if (listing != null && original.containsKey("teamStatus")) listing.metadata(result);
         if (firstUnavailable) {
             result.putAll(fields("pageNum", 1L, "records", List.of(), "recordsStatus", "UNKNOWN",
                     "total", null, "versionState", "UNKNOWN", "queryVersion", null, "canContinue", false,
@@ -284,14 +296,15 @@ public class SupportPerformanceReadService {
     }
 
     private Map<String, Object> upgradingAnalytics(Map<String, List<String>> parameters,
-            SupportAnalyticsQueryRequest.Normalized query, ReadScope scope, boolean firstDependent, boolean firstFilter) {
+            SupportAnalyticsQueryRequest.Normalized query, ReadScope scope, boolean firstDependent, boolean firstFilter,
+            TeamListing listing) {
         var independent = new LinkedHashMap<>(parameters);
         if (firstDependent) {
             independent.remove("firstState");
             independent.remove("sortKey");
         }
         var body = new LinkedHashMap<>(baseline.performanceBaseline(independent, id -> new SupportAnalyticsStats.FirstSelection(
-                null, SupportAnalyticsStats.Status.UNKNOWN, List.of("GENERATION_UPGRADING")), null).body());
+                null, SupportAnalyticsStats.Status.UNKNOWN, List.of("GENERATION_UPGRADING")), null, listing).body());
         boolean period = query.basis() == Basis.PERIOD_EVENT;
         var window = fields("definitionVersion", SupportPerformance.DEFINITION_VERSION, "sourceVersion", null,
                 "sourceScopeVersion", SupportPerformance.digest(scope.toString()), "month", period
