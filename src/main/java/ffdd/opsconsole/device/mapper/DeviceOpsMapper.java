@@ -41,7 +41,7 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
     String ACTIVATED_HARDWARE = " d.activated_at IS NOT NULL AND NOT " + PHONE_IDENTITY;
     String RECYCLE_PAUSE = " UPPER(TRIM(r.paused_reason)) = 'RECYCLE' ";
     String E5_SCOPE = " d.is_deleted = 0 AND d.source_environment = 'PRODUCTION' AND d.run_id = '' AND u.sandbox = 0 ";
-    String STORE_SCOPE = E5_SCOPE + " AND d.source_channel IN ('ORDER','TRADE_IN','TRIAL','PROMOTION_GIFT') AND NOT " + PHONE_IDENTITY;
+    String STORE_SCOPE = E5_SCOPE + " AND d.source_channel IN ('ORDER','TRADE_IN','TRIAL','PROMOTION_GIFT','GIFT_CODE_TRIAL') AND NOT " + PHONE_IDENTITY;
     String SIM_RUNTIME_JOIN = """
               LEFT JOIN nx_simulated_device_runtime sim ON sim.user_device_id = d.id
                    AND sim.user_id = d.user_id AND BINARY sim.instance_no = BINARY d.instance_no
@@ -412,7 +412,7 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
     String USER_PAUSE_CANDIDATE = " " + """
             d.status IN ('ONLINE','BUSY','RUNNING','OFFLINE','ACTIVE')
             AND (r.id IS NULL OR r.is_deleted = 1 OR COALESCE(r.ops_paused,0)=0)
-            """;
+            """ + AppTaskAssignmentMapper.TRIAL_WITHIN_TERM;
 
     // System pauses are written by other flows with these fixed values. An operator pause
     // stores the E5-A07 reason text instead. User-level resume only clears operator pauses on
@@ -425,7 +425,7 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
     String RESUMABLE_OPERATIONAL_PAUSE = E5_OCCUPIED_SLOT + """
             AND r.id IS NOT NULL AND r.is_deleted = 0
             AND COALESCE(r.ops_paused,0)=1
-            """;
+            """ + AppTaskAssignmentMapper.TRIAL_WITHIN_TERM;
 
     @Select("""
             SELECT d.id
@@ -531,7 +531,7 @@ public interface DeviceOpsMapper extends BaseMapper<UserDeviceEntity> {
                     THEN NULL
                   ELSE r.paused_reason END
             """;
-    String RESTORABLE_DEVICE = " (d.status = 'RECYCLED' OR (" + HISTORICAL_RECYCLE + ")) ";
+    String RESTORABLE_DEVICE = " (d.source_channel != 'GIFT_CODE_TRIAL' AND (d.status = 'RECYCLED' OR (" + HISTORICAL_RECYCLE + "))) ";
 
     @Select("""
             <script>

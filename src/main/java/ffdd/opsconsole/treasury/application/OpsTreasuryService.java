@@ -129,7 +129,8 @@ public class OpsTreasuryService {
             new GateSeed("exchange", "兑换开关"),
             new GateSeed("staking", "质押开关"),
             new GateSeed("genesis", "创世节点开关"),
-            new GateSeed("trial", "试用开关"));
+            new GateSeed("trial", "试用开关"),
+            new GateSeed("gift_code", "礼品码开关"));
     private final TreasuryLedgerRepository ledgerRepository;
     private final PlatformConfigFacade configFacade;
     private final AuditObjectLockMapper lockMapper;
@@ -1939,7 +1940,8 @@ public class OpsTreasuryService {
             String configKey = "killswitch." + key;
             String legacyKey = legacyKillSwitchKey(key);
             Optional<String> primary = controlValue(configKey).filter(StringUtils::hasText);
-            Optional<String> legacy = controlValue(legacyKey).filter(StringUtils::hasText);
+            if ("gift_code".equals(key) && primary.isEmpty()) continue;
+            Optional<String> legacy = "gift_code".equals(key) ? Optional.empty() : controlValue(legacyKey).filter(StringUtils::hasText);
             boolean on = KillSwitchState.enabled(primary, legacy);
             boolean configuredPresent = primary.isPresent() || legacy.isPresent();
             String sourceKey = primary.isPresent() ? configKey : legacy.isPresent() ? legacyKey : configKey;

@@ -151,7 +151,7 @@ public class MybatisDeviceOpsRepository implements DeviceOpsRepository {
                 "STOPPED", "UNBOUND", "ERROR", "SIM_OFF").contains(state))
             throw new BizException(422, "E5_SIM_STATE_INVALID");
         String source = normalizeUpper(request.source());
-        if (source != null && !Set.of("ORDER", "TRADE_IN", "TRIAL", "PROMOTION_GIFT").contains(source))
+        if (source != null && !Set.of("ORDER", "TRADE_IN", "TRIAL", "PROMOTION_GIFT", "GIFT_CODE_TRIAL").contains(source))
             throw new BizException(422, "E5_SOURCE_INVALID");
         String productCode = normalize(request.productCode());
         String keyword = normalize(request.keyword());

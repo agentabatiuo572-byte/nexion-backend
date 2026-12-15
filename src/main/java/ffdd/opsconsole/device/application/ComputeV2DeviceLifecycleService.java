@@ -241,6 +241,7 @@ public class ComputeV2DeviceLifecycleService {
         var row=mapper.lockDeviceForUserCommand(device);
         if(owner==null || owner.sandbox() || row==null || row.userId()!=user
                 || !"OWNED".equalsIgnoreCase(row.ownershipStatus()))throw error("DEVICE_FORBIDDEN");
+        if(row.giftTrial())throw error("GIFT_TRIAL_ACTION_FORBIDDEN");
         if(row.rowVersion()==null || expectedVersion!=null && !expectedVersion.equals(row.rowVersion()))
             throw error("DEVICE_VERSION_CONFLICT");
         if(!row.pendingDeactivate()) {

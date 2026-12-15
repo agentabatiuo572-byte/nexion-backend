@@ -177,7 +177,8 @@ public interface AppTeamInsightsMapper extends BaseMapper<Object> {
                    (SELECT COUNT(*) FROM nx_user c WHERE c.sponsor_user_id=u.id AND c.sandbox=u.sandbox
                      AND c.status='ACTIVE' AND c.is_deleted=0) directs,
                    (SELECT COUNT(*) FROM nx_team_member tm WHERE tm.user_id=u.id AND tm.is_deleted=0) teamSize,
-                   CASE WHEN EXISTS(SELECT 1 FROM nx_user_device d WHERE d.user_id=u.id AND d.is_deleted=0) THEN 1 ELSE 0 END hasDevice
+                   CASE WHEN EXISTS(SELECT 1 FROM nx_user_device d WHERE d.user_id=u.id AND d.is_deleted=0
+                       AND COALESCE(d.source_channel,'') != 'GIFT_CODE_TRIAL') THEN 1 ELSE 0 END hasDevice
               FROM ranked r JOIN nx_user u ON u.id=r.user_id
              ORDER BY r.rank_no LIMIT #{limit}
             </script>

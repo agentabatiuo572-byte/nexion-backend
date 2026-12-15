@@ -202,6 +202,9 @@ public interface AppUserSecurityMapper extends BaseMapper<AppUserSecurityEntity>
             """)
     int hasUnclearedUsableBalance(@Param("userId") Long userId);
 
+    @Select("SELECT id FROM nx_user WHERE id=#{userId} FOR UPDATE")
+    Long lockAccountForClosure(@Param("userId") Long userId);
+
     @Update("""
             UPDATE nx_user
                SET status='DISABLED',nickname=CONCAT('Deleted user ',id),

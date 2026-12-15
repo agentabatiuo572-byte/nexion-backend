@@ -302,6 +302,7 @@ public class RobotAppSessionService {
     }
 
     public static boolean allowsRequest(String method, String path) {
+        if ("GET".equals(method) && "/api/gift-codes/claims".equals(path)) return true;
         return ("GET".equals(method) && List.of("/api/app/security", "/api/app/profile", "/api/deposits", "/api/deposits/policy",
                 "/api/app/payments/config", "/api/app/deposits/vietqr/intents",
                 "/api/app/purchase-payment-policy", "/api/withdrawals", "/api/withdrawals/policy",

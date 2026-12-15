@@ -188,6 +188,7 @@ public class SupportCustomerProfileService {
             var rows=response.getData();if(rows==null)return null;
             var data=new LinkedHashMap<String,Object>();data.put("records",rows.getRecords().stream().map(row->{
                 var record=new LinkedHashMap<String,Object>();record.put("id",row.id());record.put("userId",row.userId());record.put("instanceNo",row.instanceNo());
+                record.put("sourceChannel",row.sourceChannel());
                 record.put("name",row.name());record.put("status",row.status());record.put("runtimeStatus",row.runtimeStatus());record.put("datacenter",row.dcLocation());
                 record.put("hashrate",null);record.put("hashrateUnit",null);record.put("storedHashrate",FinanceSupportReadService.decimal(row.hashrate()));
                 record.put("dailyUsdt",null);record.put("dailyNex",null);record.put("estimatedDailyUsdt",FinanceSupportReadService.decimal(row.dailyUsdt()));record.put("estimatedDailyNex",FinanceSupportReadService.decimal(row.dailyNex()));

@@ -13,6 +13,7 @@ public interface AppNetworkRankMapper extends BaseMapper<Object> {
             SELECT u.id AS userId, COALESCE(SUM(d.hashrate),0) AS hashrate
               FROM nx_user u
               LEFT JOIN nx_user_device d ON d.user_id=u.id AND d.is_deleted=0
+               AND COALESCE(d.source_channel,'') <> 'GIFT_CODE_TRIAL'
                AND UPPER(d.ownership_status)='OWNED'
                AND UPPER(d.status) IN ('ACTIVE','ONLINE','BUSY','RUNNING')
                AND d.deactivated_at IS NULL AND d.pending_deactivate=0
@@ -27,6 +28,7 @@ public interface AppNetworkRankMapper extends BaseMapper<Object> {
             SELECT u.id AS userId, COALESCE(SUM(d.hashrate),0) AS hashrate
               FROM nx_user u
               LEFT JOIN nx_user_device d ON d.user_id=u.id AND d.is_deleted=0
+               AND COALESCE(d.source_channel,'') <> 'GIFT_CODE_TRIAL'
                AND UPPER(d.ownership_status)='OWNED'
                AND UPPER(d.status) IN ('ACTIVE','ONLINE','BUSY','RUNNING')
                AND d.deactivated_at IS NULL AND d.pending_deactivate=0
@@ -41,6 +43,7 @@ public interface AppNetworkRankMapper extends BaseMapper<Object> {
             SELECT u.id AS userId, COALESCE(SUM(d.hashrate),0) AS hashrate
               FROM nx_user u
               LEFT JOIN nx_user_device d ON d.user_id=u.id AND d.is_deleted=0
+               AND COALESCE(d.source_channel,'') <> 'GIFT_CODE_TRIAL'
                AND UPPER(d.ownership_status)='OWNED'
                AND UPPER(d.status) IN ('ACTIVE','ONLINE','BUSY','RUNNING')
                AND d.deactivated_at IS NULL AND d.pending_deactivate=0

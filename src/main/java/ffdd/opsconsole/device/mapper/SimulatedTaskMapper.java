@@ -12,7 +12,9 @@ import org.apache.ibatis.annotations.*;
 public interface SimulatedTaskMapper {
     String REPLACEMENT_STOP_REASON = "DEVICE_REPLACED";
     String STOPPED_ERROR_WRITE_GUARD = " AND NOT (state='STOPPED' AND COALESCE(last_error,'') IN "
-            + "('PROMOTION_REFUND','ORDER_REFUND','" + REPLACEMENT_STOP_REASON + "'))";
+            + "('PROMOTION_REFUND','ORDER_REFUND','GIFT_TRIAL_ENDED','" + REPLACEMENT_STOP_REASON + "'))"
+            + " AND NOT (state='STOPPED' AND COALESCE(last_error,'')='DEVICE_PAUSED' AND EXISTS (SELECT 1 FROM nx_gift_code_claim c"
+            + " WHERE c.device_id=nx_simulated_device_runtime.user_device_id))";
 
     record TaskRow(String taskNo,String receiptNo,long userId,long deviceId,String instanceNo,long generation,
             Long productId,String productCode,String productTier,String deviceName,String deviceType,String gpuModel,Integer vramTotalGb,
@@ -77,7 +79,8 @@ public interface SimulatedTaskMapper {
     record DeviceRow(long deviceId,long userId,Long productId,String productCode,String productTier,String instanceNo,
             String deviceName,String deviceType,String gpuModel,Integer vramTotalGb,LocalDateTime purchasedAt,
             LocalDateTime activatedAt,LocalDateTime deactivatedAt,boolean pendingDeactivate,String status,
-            String pausedReason,boolean opsPaused,LocalDateTime updatedAt,LocalDateTime runtimeUpdatedAt,String seriesCode) { }
+            String pausedReason,boolean opsPaused,LocalDateTime updatedAt,LocalDateTime runtimeUpdatedAt,String seriesCode,
+            LocalDateTime giftTrialEndsAt) { }
     record RuntimeRow(long deviceId,long userId,String instanceNo,String productCode,boolean phone,long generation,
             LocalDateTime intervalStartedAt,LocalDateTime phoneValidUntil,LocalDateTime stopAt,boolean stopAfterCurrent,
             LocalDateTime finishAfterAt,LocalDateTime nextStartAt,String currentTaskNo,LocalDateTime nextActionAt,String state,String lastError) { }
@@ -91,12 +94,14 @@ public interface SimulatedTaskMapper {
               d.purchased_at purchasedAt,d.activated_at activatedAt,d.deactivated_at deactivatedAt,
               d.pending_deactivate pendingDeactivate,d.status,r.paused_reason pausedReason,
               COALESCE(r.ops_paused,0) opsPaused,
-              d.updated_at updatedAt,r.updated_at runtimeUpdatedAt,d.series_code seriesCode
+              d.updated_at updatedAt,r.updated_at runtimeUpdatedAt,d.series_code seriesCode,gc.trial_ends_at giftTrialEndsAt
             FROM nx_user_device d
             LEFT JOIN nx_user_device_runtime r ON r.user_device_id=d.id AND r.is_deleted=0
+            LEFT JOIN nx_gift_code_claim gc ON d.source_channel='GIFT_CODE_TRIAL' AND gc.device_id=d.id AND gc.user_id=d.user_id
 
             WHERE d.id=#{deviceId} AND d.user_id=#{userId} AND d.is_deleted=0
               AND d.source_environment='PRODUCTION' AND d.run_id=''
+              AND (d.source_channel!='GIFT_CODE_TRIAL' OR (gc.ended_at IS NULL AND gc.trial_ends_at IS NOT NULL))
             """;
     String REFUNDED_DEVICE="""
             (d.ownership_status='REFUNDED' AND d.deactivated_at IS NOT NULL
@@ -180,6 +185,7 @@ public interface SimulatedTaskMapper {
             STRAIGHT_JOIN nx_user_device d ON d.id=r.user_device_id AND d.user_id=r.user_id
             STRAIGHT_JOIN nx_user u ON u.id=r.user_id
             WHERE r.next_action_at<=#{now} AND d.is_deleted=0
+            """ + AppTaskAssignmentMapper.TRIAL_WITHIN_TERM + """
               AND (d.ownership_status='OWNED' OR (
             """+REFUNDED_DEVICE+" AND r.stop_after_current=1 AND r.stop_at IS NOT NULL)) ";
     // Take the account lock first, in the same order as device commands and wallet settlement.
@@ -203,6 +209,7 @@ public interface SimulatedTaskMapper {
               AND UPPER(d.ownership_status)='OWNED' AND UPPER(d.device_type) NOT IN ('PHONE','MOBILE')
               AND d.activated_at IS NOT NULL AND d.deactivated_at IS NULL AND d.pending_deactivate=0
               AND UPPER(d.status) IN ('ACTIVE','ONLINE','BUSY','RUNNING')
+            """ + AppTaskAssignmentMapper.TRIAL_WITHIN_TERM + """
               AND (r.user_device_id IS NULL OR (r.state IN ('STOPPED','EXPIRED') AND d.activated_at>r.interval_started_at)
                 OR (r.state='STOPPED' AND r.last_error='DEVICE_PAUSED')
                 OR (r.state IN ('RUNNING','WAITING_CONFIG') AND r.current_task_no IS NULL

@@ -37,6 +37,7 @@ public class PromotionEvaluationService {
                 SELECT d.*,r.rights_snapshot_json FROM nx_user_device d
                 LEFT JOIN nx_promotion_device_receipt r ON r.device_id=d.id
                 WHERE d.user_id=? AND d.is_deleted=0 AND d.ownership_status='OWNED'
+                  AND COALESCE(d.source_channel,'') <> 'GIFT_CODE_TRIAL'
                 """+(currentRead?" FOR UPDATE":""),id)) {
                 if(!((List<?>)p.get("sources")).contains(text(device.get("source_channel")))||
                    !((List<?>)p.get("states")).contains(text(device.get("status")))||

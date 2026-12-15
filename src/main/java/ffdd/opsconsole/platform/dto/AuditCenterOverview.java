@@ -79,6 +79,7 @@ public record AuditCenterOverview(
             @JsonInclude(JsonInclude.Include.NON_NULL) H3MissionTarget missionTarget,
             @JsonInclude(JsonInclude.Include.NON_NULL) String createRequestId,
             @JsonInclude(JsonInclude.Include.NON_NULL) String resultSkuId,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Map<String,Object> giftCodeBatch,
             @JsonInclude(JsonInclude.Include.NON_NULL) JsonNode sponsorChangeSnapshot,
             @JsonInclude(JsonInclude.Include.NON_NULL) JsonNode sponsorChangeResult,
             @JsonInclude(JsonInclude.Include.NON_NULL) JsonNode staleReasons) {
@@ -133,7 +134,7 @@ public record AuditCenterOverview(
                     fundEffect, refundOrderNo, retiredOperation, ruleTaskAction, ambassadorMaterialProposal,
                     originalAmountUsdt, refundAmountUsdt, canApprove, canReject, approveDeniedCode, approveDeniedMessage,
                     rejectDeniedCode, rejectDeniedMessage, objDisplayName, roleGrantsDiff, disclosureReview, evidence,
-                    v8PromotionSnapshot, changes, approvalFailureReason, null, null, null, null, null, null, null, null);
+                    v8PromotionSnapshot, changes, approvalFailureReason, null, null, null, null, null, null, null, null, null);
         }
 
         public AuditOperationTicket withViewerMetadata(boolean ownedByViewer, String code, FundEffect effect,
@@ -156,7 +157,7 @@ public record AuditCenterOverview(
                     reject.getCode() == 0 ? null : reject.getMessage(), objDisplayName, roleGrantsDiff,
                     authorizedDisclosureReview, authorizedEvidence, authorizedV8PromotionSnapshot, authorizedChanges,
                     approvalFailureReason, businessResult, authorizedLastApprovalAttemptResult, missionTarget,
-                    createRequestId, resultSkuId, null, null, null);
+                    createRequestId, resultSkuId, giftCodeBatch, null, null, null);
         }
     }
 

@@ -34,8 +34,12 @@ public interface NativePushMapper {
         }
     }
     record Notification(long id, String type, String ctaHref, String language, String title, String body,
-                        Integer updateBuild, java.time.LocalDateTime createdAt) {
+                        Integer updateBuild, java.time.LocalDateTime createdAt, boolean giftTrial) {
         @AutomapConstructor public Notification { }
+        public Notification(long id, String type, String ctaHref, String language, String title, String body,
+                            Integer updateBuild, java.time.LocalDateTime createdAt) {
+            this(id, type, ctaHref, language, title, body, updateBuild, createdAt, false);
+        }
         public Notification(long id, String type, String ctaHref, String language) {
             this(id, type, ctaHref, language, null, null, null, null);
         }
@@ -308,7 +312,7 @@ public interface NativePushMapper {
     @Select("""
         SELECT n.id,n.type,n.cta_href,u.language,n.title,n.body,
           CASE WHEN n.type='APP_UPDATE' THEN CAST(SUBSTRING_INDEX(n.biz_no,':',-1) AS UNSIGNED) END AS update_build,
-          n.created_at createdAt
+          n.created_at createdAt, (n.type='DEVICE_EXPIRY' AND n.biz_no LIKE 'NATIVE1:GIFT24:%') giftTrial
         FROM nx_notification n JOIN nx_user u ON u.id=n.user_id
         WHERE n.id=#{id} AND n.user_id=#{user} AND n.is_deleted=0
           AND n.biz_no NOT LIKE 'STATION1:%'

@@ -3465,6 +3465,9 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
                     if (expectedUserId != null && !expectedUserId.equals(before.userId())) {
                         return new TradeinActionResult(403, "C2_DEVICE_USER_MISMATCH", null);
                     }
+                    if ("GIFT_CODE_TRIAL".equals(before.sourceChannel())) {
+                        return new TradeinActionResult(409, "GIFT_TRIAL_ACTION_FORBIDDEN", null);
+                    }
                     if ("recycle".equals(normalizedOperation) || "replace".equals(normalizedOperation)) {
                         testCloudAdmission.lock();
                     }
@@ -3724,6 +3727,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         if (device == null) {
             throw new BizException(404, "DEVICE_NOT_FOUND");
         }
+        if ("GIFT_CODE_TRIAL".equals(device.sourceChannel())) throw new BizException(409, "GIFT_TRIAL_ACTION_FORBIDDEN");
         String after;
         if ("e5_device_unbind".equals(operation)) {
             after = "UNBOUND";
@@ -3764,6 +3768,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
             if (before == null) {
                 return ApiResult.fail(404, "DEVICE_NOT_FOUND");
             }
+            if ("GIFT_CODE_TRIAL".equals(before.sourceChannel())) return ApiResult.fail(409, "GIFT_TRIAL_ACTION_FORBIDDEN");
             // A trade-in/recycle writes ownership RECYCLED and an unbind writes UNBOUND; such a device
             // is no longer this user's, so putting it back into service would hand back what was given up.
             if (!"OWNED".equals(deviceRepository.ownershipStatus(deviceId).orElse(""))) {
@@ -3827,6 +3832,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
             if (before == null) {
                 return ApiResult.fail(404, "DEVICE_NOT_FOUND");
             }
+            if ("GIFT_CODE_TRIAL".equals(before.sourceChannel())) return ApiResult.fail(409, "GIFT_TRIAL_ACTION_FORBIDDEN");
             if (lockAndCheckPendingSlotReplacement(before)) {
                 return ApiResult.fail(409, "DEVICE_SLOT_REPLACEMENT_PENDING");
             }

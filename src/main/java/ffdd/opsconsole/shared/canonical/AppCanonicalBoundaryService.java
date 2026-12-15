@@ -40,6 +40,7 @@ import java.security.SecureRandom;
 import java.time.LocalDate;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -76,6 +77,8 @@ public class AppCanonicalBoundaryService {
     private AppTrialLifecycleService trialLifecycle;
     @Autowired
     private PhoneTaskRewards phoneTaskRewards;
+    @Autowired
+    private ffdd.opsconsole.device.application.GiftTrialDeviceService giftTrials;
 
     private static final ZoneId SERVER_ZONE = StorageTime.ZONE;
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -240,6 +243,7 @@ public class AppCanonicalBoundaryService {
         if (!userId.equals(device.userId()) || !"OWNED".equals(normalizeState(device.ownershipStatus(), ""))) {
             return ApiResult.fail(403, "DEVICE_FORBIDDEN");
         }
+        if (device.giftTrial()) return ApiResult.fail(409, "GIFT_TRIAL_ACTION_FORBIDDEN");
         if (!expectedVersion.equals(device.rowVersion())) return ApiResult.fail(409, "DEVICE_VERSION_CONFLICT");
         String status = normalizeState(device.status(), "");
         if ("RECYCLED".equals(status) || "RETIRED".equals(status)) {
@@ -331,6 +335,7 @@ public class AppCanonicalBoundaryService {
             if (oldDevice == null || newDevice == null || !userId.equals(oldDevice.userId())
                     || !userId.equals(newDevice.userId()) || !"OWNED".equals(oldDevice.ownershipStatus())
                     || !"OWNED".equals(newDevice.ownershipStatus())) return ApiResult.fail(403, "DEVICE_FORBIDDEN");
+            if (oldDevice.giftTrial() || newDevice.giftTrial()) return ApiResult.fail(409, "GIFT_TRIAL_ACTION_FORBIDDEN");
             if (!oldVersion.equals(oldDevice.rowVersion()) || !newVersion.equals(newDevice.rowVersion())) {
                 return ApiResult.fail(409, "DEVICE_VERSION_CONFLICT");
             }
@@ -395,6 +400,7 @@ public class AppCanonicalBoundaryService {
         if (!userId.equals(device.userId()) || !"OWNED".equals(normalizeState(device.ownershipStatus(), ""))) {
             return ApiResult.fail(403, "DEVICE_FORBIDDEN");
         }
+        if (device.giftTrial()) return ApiResult.fail(409, "GIFT_TRIAL_ACTION_FORBIDDEN");
         if ("DEACTIVATED".equals(normalizeState(device.status(), ""))) {
             return ApiResult.ok(linked("deviceId", device.id(), "instanceNo", device.instanceNo(), "status", "DEACTIVATED",
                     "rowVersion", device.rowVersion(), "alreadyDeactivated", true));
@@ -427,6 +433,9 @@ public class AppCanonicalBoundaryService {
         if (expectedVersion == null || expectedVersion < 0) return ApiResult.fail(422, "DEVICE_VERSION_REQUIRED");
         CanonicalStateMapper.UserDeviceCommandRow device = mapper.lockDeviceForUserCommand(deviceId);
         if (device == null) return ApiResult.fail(404, "DEVICE_NOT_FOUND");
+        if (userId.equals(device.userId()) && device.giftTrial()) {
+            return ApiResult.ok(giftTrials.stop(device, expectedVersion));
+        }
         if (!userId.equals(device.userId()) || !"OWNED".equals(normalizeState(device.ownershipStatus(), ""))) {
             return ApiResult.fail(403, "DEVICE_FORBIDDEN");
         }
@@ -532,13 +541,25 @@ public class AppCanonicalBoundaryService {
                 : developmentRuntime
                         ? mapper.developmentOwnedDevices(userId)
                         : mapper.ownedDevices(userId);
+        LocalDateTime capacityNow = LocalDateTime.now(SERVER_ZONE);
+        LocalDate today = capacityNow.toLocalDate();
         List<CanonicalStateMapper.OwnedDevice> visibleDevices = new ArrayList<>();
-        List<Long> recycledDeviceIds = new ArrayList<>();
+        Set<Long> hiddenDeviceIds = new HashSet<>();
+        Map<Long, CanonicalStateMapper.GiftTrial> activeTrials = new LinkedHashMap<>();
+        if (!sandboxRuntime && !developmentRuntime) {
+            for (var trial : mapper.giftTrialsForDay(userId, today.atStartOfDay())) {
+                if (trial.endedAt() != null || !trial.endsAt().isAfter(capacityNow)) {
+                    hiddenDeviceIds.add(trial.deviceId());
+                } else {
+                    activeTrials.put(trial.deviceId(), trial);
+                }
+            }
+        }
         if (rawDevices != null) {
             for (CanonicalStateMapper.OwnedDevice device : rawDevices) {
                 if (device != null && "RECYCLED".equals(normalizeState(device.status(), ""))) {
-                    recycledDeviceIds.add(device.id());
-                } else {
+                    hiddenDeviceIds.add(device.id());
+                } else if (device == null || !hiddenDeviceIds.contains(device.id())) {
                     visibleDevices.add(device);
                 }
             }
@@ -553,8 +574,17 @@ public class AppCanonicalBoundaryService {
                 return ApiResult.fail(invalid.getCode(), invalid.getMessage());
             }
         }
-        LocalDateTime capacityNow = LocalDateTime.now(SERVER_ZONE);
-        LocalDate today = capacityNow.toLocalDate();
+        List<String> trialProducts = visibleDevices.stream()
+                .filter(device -> "GIFT_CODE_TRIAL".equals(device.sourceChannel()))
+                .map(CanonicalStateMapper.OwnedDevice::productCode).distinct().toList();
+        Map<String, StorefrontProductReleasePolicy.Decision> releases = Map.of();
+        if (!trialProducts.isEmpty()) {
+            Map<String, String> phases = new LinkedHashMap<>();
+            for (var product : mapper.findPurchasableProducts(trialProducts)) {
+                phases.put(product.productNo(), product.unlockPhase());
+            }
+            releases = productReleasePolicy.evaluateBatch(phases);
+        }
         List<CanonicalStateMapper.DeviceRealizedToday> realizedRows = sandboxRuntime
                 ? List.of()
                 : developmentRuntime
@@ -576,7 +606,7 @@ public class AppCanonicalBoundaryService {
         Map<Long, DeviceSlotReplacementMapper.Pending> pendingReplacements = new LinkedHashMap<>();
         if (!sandboxRuntime && !developmentRuntime) {
             for (var pending : slotReplacements.pending(userId)) {
-                if (recycledDeviceIds.contains(pending.oldDeviceId()) || recycledDeviceIds.contains(pending.newDeviceId())) {
+                if (hiddenDeviceIds.contains(pending.oldDeviceId()) || hiddenDeviceIds.contains(pending.newDeviceId())) {
                     continue;
                 }
                 pendingReplacements.put(pending.oldDeviceId(), pending);
@@ -586,12 +616,26 @@ public class AppCanonicalBoundaryService {
         for (CanonicalStateMapper.OwnedDevice device : visibleDevices) {
             Map<String, Object> projection = projectE3Capacity(device, capacityConfig, capacityNow, !sandboxRuntime);
             if (projection == null) continue;
-            if (pendingReplacements.containsKey(device.id())) {
-                projection.put("replacement", pendingReplacements.get(device.id()));
-            }
-            if (!sandboxRuntime && !developmentRuntime && isSlotOccupyingActiveState(device.status())
-                    && device.activatedAt() != null && device.deactivatedAt() == null && !device.pendingDeactivate()) {
-                projection.put("slotReplacementTiming", slotReplacementTiming(userId, device));
+            if ("GIFT_CODE_TRIAL".equals(device.sourceChannel())) {
+                var trial = activeTrials.get(device.id());
+                if (trial == null) return ApiResult.fail(503, "GIFT_CODE_TRIAL_UNAVAILABLE");
+                var release = releases.get(device.productCode());
+                projection.put("source", device.sourceChannel());
+                projection.put("productNo", device.productCode());
+                projection.put("trialStartedAt", iso(trial.startedAt()));
+                projection.put("trialEndsAt", iso(trial.endsAt()));
+                projection.put("dailyUvt", trial.dailyUvt().toPlainString());
+                projection.put("dailyNex", trial.dailyUvt());
+                projection.put("availableActions", List.of("STOP_NOW"));
+                projection.put("sameProductPurchasable", release != null && release.available());
+            } else {
+                if (pendingReplacements.containsKey(device.id())) {
+                    projection.put("replacement", pendingReplacements.get(device.id()));
+                }
+                if (!sandboxRuntime && !developmentRuntime && isSlotOccupyingActiveState(device.status())
+                        && device.activatedAt() != null && device.deactivatedAt() == null && !device.pendingDeactivate()) {
+                    projection.put("slotReplacementTiming", slotReplacementTiming(userId, device));
+                }
             }
             CanonicalStateMapper.DeviceRealizedToday realized = realizedByDevice.get(device.id());
             projection.put("todayEarningsUsdt", realized == null
@@ -611,7 +655,7 @@ public class AppCanonicalBoundaryService {
         BigDecimal realizedTodayNex = devices.stream()
                 .map(device -> (BigDecimal) device.get("todayEarningsNex"))
                 .reduce(BigDecimal.ZERO, BigDecimal::add).setScale(6, RoundingMode.HALF_UP);
-        for (Long deviceId : recycledDeviceIds) {
+        for (Long deviceId : hiddenDeviceIds) {
             CanonicalStateMapper.DeviceRealizedToday realized = realizedByDevice.get(deviceId);
             if (realized != null) {
                 realizedTodayUsdt = realizedTodayUsdt.add(realized.todayEarningsUsdt().setScale(6, RoundingMode.HALF_UP));

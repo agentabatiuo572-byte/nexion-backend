@@ -493,6 +493,7 @@ public interface B5RiskRadarMapper {
                     UNION ALL SELECT 'genesis'
                     UNION ALL SELECT 'exchange'
                     UNION ALL SELECT 'trial'
+                    UNION ALL SELECT 'gift_code'
               ) gates
               LEFT JOIN nx_emergency_control_setting primary_gate
                 ON primary_gate.setting_key=CONCAT('killswitch.', gates.gateKey)
@@ -500,7 +501,8 @@ public interface B5RiskRadarMapper {
               LEFT JOIN nx_emergency_control_setting legacy_gate
                 ON legacy_gate.setting_key=CONCAT('J.killswitch.', gates.gateKey)
                AND legacy_gate.is_deleted=0
-             ORDER BY FIELD(gates.gateKey,'withdraw','staking','genesis','exchange','trial')
+             WHERE gates.gateKey <> 'gift_code' OR primary_gate.setting_key IS NOT NULL
+             ORDER BY FIELD(gates.gateKey,'withdraw','staking','genesis','exchange','trial','gift_code')
             """)
     List<Map<String, Object>> killSwitchStates();
 

@@ -107,7 +107,7 @@ public interface SupportDeviceReadMapper {
                     THEN 1 ELSE 0 END heartbeatFresh
           FROM nx_user_device d
           LEFT JOIN nx_user_device_runtime r ON r.user_device_id=d.id AND r.is_deleted=0
-         WHERE d.is_deleted=0 AND d.user_id IN
+         WHERE d.is_deleted=0 AND COALESCE(d.source_channel,'') != 'GIFT_CODE_TRIAL' AND d.user_id IN
          <foreach collection='customerIds' item='customer' open='(' separator=',' close=')'>#{customer}</foreach>
          ORDER BY d.id
         </script>

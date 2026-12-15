@@ -55,7 +55,8 @@ public class OpsKillSwitchService {
     public static final String RESTORE_OPERATION = "j1_gate_resume";
     public static final String RESTORE_AUTHORITY = "emergency_j1_gate_resume";
     private static final ObjectMapper AUDIT_JSON_READER = new ObjectMapper();
-    private static final List<String> ACTIVE_GATES = List.of("withdraw", "staking", "genesis", "exchange", "trial");
+    private static final List<String> NOTIFICATION_STOP_GATES = List.of("withdraw", "staking", "genesis", "exchange", "trial");
+    private static final String GIFT_CODE = "gift_code";
     private static final Set<String> RETIRED_GATES = Set.of("premium", "nexv2", "nex-v2", "points");
     private static final Set<String> TRIGGER_BASES = Set.of("监管点名", "挤兑风险", "安全事件", "其他");
     private static final Set<String> AUTO_CONFIRM_DECISIONS = Set.of("keep_disabled", "recommend_restore");
@@ -70,7 +71,9 @@ public class OpsKillSwitchService {
             new GateSeed("staking", "质押开关", "新增质押和高收益档位", "控制新增质押和以后要付的质押奖励", "恢复后，以后要付的质押奖励会增加", true, true, "delayed", ""),
             new GateSeed("genesis", "创世节点开关", "创世节点购买和转让市场", "控制节点购买、收益发放和交易", "恢复后，节点收益发放和交易会马上增加", true, true, "immediate", ""),
             new GateSeed("exchange", "兑换开关", "UVT 与 USDT 兑换", "控制兑换", "出现资金风险时一键停止兑换", true, true, "immediate", ""),
-            new GateSeed("trial", "试用开关", "试用权益发放和续期", "控制试用权益（不直接付钱）", "不直接付钱，但会影响拉新", false, false, "none", ""));
+            new GateSeed("trial", "试用开关", "试用权益发放和续期", "控制试用权益（不直接付钱）", "不直接付钱，但会影响拉新", false, false, "none", ""),
+            new GateSeed(GIFT_CODE, "礼品码开关", "礼品码领取", "暂停领取不影响审批、生成和试用设备到期收回", "恢复后，用户可领取仍有效的礼品码", true, true, "immediate", ""));
+    private static final List<String> ACTIVE_GATES = GATE_SEEDS.stream().map(GateSeed::key).toList();
 
     private static final List<EmergencySlaSeed> EMERGENCY_SLA_SEEDS = List.of(
             new EmergencySlaSeed("autoConfirmMins", "自动关停补录时限", "R1/R2 自动关停后，值班人员要在这个时间内补填处理原因", "30", "分钟", "number", true),
@@ -178,7 +181,7 @@ public class OpsKillSwitchService {
 
     public ApiResult<AuditReplayCommand> prepareRestoreProposal(AuditReplayCommand command) {
         AuditLockTarget target = restoreTarget(command);
-        if (target == null || !command.params().keySet().equals(Set.of("gateKey"))) {
+        if (target == null || !command.params().keySet().equals(Set.of("gateKey")) || !gateRegistered(target.id())) {
             return ApiResult.fail(422, "J1_RESTORE_TARGET_INVALID");
         }
         String key = target.id();
@@ -196,7 +199,8 @@ public class OpsKillSwitchService {
     public ApiResult<Map<String, Object>> restoreApproved(AuditReplayCommand command, String idempotencyKey,
                                                           String reason, String operator) {
         AuditLockTarget target = restoreTarget(command);
-        if (target == null || !(command.params().get("expectedLastChange") instanceof String expectedLastChange)) {
+        if (target == null || !(command.params().get("expectedLastChange") instanceof String expectedLastChange)
+                || !gateRegistered(target.id())) {
             return ApiResult.fail(409, "J1_RESTORE_TARGET_INVALID");
         }
         return toggle(target.id(), idempotencyKey, new KillSwitchToggleRequest("enabled", reason, operator), expectedLastChange);
@@ -433,6 +437,7 @@ public class OpsKillSwitchService {
             String reason,
             String sourceDomain) {
         String normalizedKey = normalizeGate(key);
+        if (GIFT_CODE.equals(normalizedKey)) return ApiResult.fail(409, "A2_CONFIRMATION_REQUIRED");
         GateSeed seed = gateSeed(normalizedKey);
         if (autoConfirmationPending(normalizedKey)) {
             return ApiResult.fail(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(), "AUTO_CONFIRMATION_REQUIRED");
@@ -889,7 +894,12 @@ public class OpsKillSwitchService {
     }
 
     private List<String> activeGateKeys() {
-        return ACTIVE_GATES;
+        return ACTIVE_GATES.stream().filter(this::gateRegistered).toList();
+    }
+
+    // The migration registers this gate only after the compatible PC release.
+    private boolean gateRegistered(String key) {
+        return !GIFT_CODE.equals(key) || activeValue(configKey(key)).isPresent();
     }
 
     private List<Map<String, Object>> retiredGates() {
@@ -1000,6 +1010,7 @@ public class OpsKillSwitchService {
     }
 
     private boolean gateEnabled(String key) {
+        if (GIFT_CODE.equals(key)) return KillSwitchState.enabled(activeValue(configKey(key)), Optional.empty());
         return KillSwitchState.enabled(activeValue(configKey(key)), activeValue(legacyConfigKey(key)));
     }
 
@@ -1011,7 +1022,7 @@ public class OpsKillSwitchService {
     public boolean notificationEmergencyStop() {
         if (KillSwitchState.enabled(activeValue(configKey("maintenance")),
                 activeValue(legacyConfigKey("maintenance")))) return true;
-        return ACTIVE_GATES.stream().allMatch(this::gateExplicitlyDisabled);
+        return NOTIFICATION_STOP_GATES.stream().allMatch(this::gateExplicitlyDisabled);
     }
 
     private boolean gateExplicitlyDisabled(String key) {
@@ -1050,6 +1061,7 @@ public class OpsKillSwitchService {
             return;
         }
         for (GateSeed seed : GATE_SEEDS) {
+            if (GIFT_CODE.equals(seed.key())) continue;
             ensureConfig(configKey(seed.key()), "enabled", "STRING", GROUP_KILL_SWITCH, "J1 active kill switch default");
             ensureConfig(emergencyFlagConfigKey(seed.key()), "false", "BOOLEAN", GROUP_KILL_SWITCH, "J1 emergency kill switch marker");
             ensureConfig(lastChangeConfigKey(seed.key()), seed.lastChange(), "STRING", GROUP_KILL_SWITCH, "J1 kill switch latest change");
@@ -1353,7 +1365,7 @@ public class OpsKillSwitchService {
     @Transactional
     public int repairLegacyLastChangeLabels() {
         int repaired = 0;
-        for (String key : ACTIVE_GATES) {
+        for (String key : activeGateKeys()) {
             if (emergencyRepository.repairLegacyLastChange(
                     lastChangeConfigKey(key), "system:j1-consistency-repair")) {
                 repaired++;
@@ -1366,7 +1378,7 @@ public class OpsKillSwitchService {
     @Transactional
     public int repairAutoConfirmationOrphans() {
         int repaired = 0;
-        for (String key : ACTIVE_GATES) {
+        for (String key : activeGateKeys()) {
             if (!isAutoConfirmationOrphan(key)) {
                 continue;
             }
@@ -1487,6 +1499,7 @@ public class OpsKillSwitchService {
     @Transactional
     public boolean autoDisable(String key, String ruleId, BigDecimal signalValue, BigDecimal threshold) {
         String normalizedKey = normalizeGate(key);
+        if (!gateRegistered(normalizedKey)) return false;
         gateSeed(normalizedKey);
         String operator = "system:j1-auto-trigger";
         if (!emergencyRepository.disableKillSwitchIfEnabled(
@@ -1568,7 +1581,7 @@ public class OpsKillSwitchService {
 
     private List<Map<String, Object>> autoConfirmationRows(LocalDateTime now) {
         List<Map<String, Object>> rows = new ArrayList<>();
-        for (String key : ACTIVE_GATES) {
+        for (String key : activeGateKeys()) {
             if (!autoConfirmationPending(key)) {
                 continue;
             }

@@ -371,6 +371,7 @@ public class AppWalletBillsService {
                 yield "referralReward";
             }
             case "COMPUTE_TASK_REWARD" -> "computeTaskReward";
+            case "GIFT_CODE_REWARD" -> "giftCodeReward";
             case "DAILY_CHECK_IN" -> "dailyCheckIn";
             case "TRIAL_CHARGE" -> "trialCharge";
             case "TRIAL_BONUS" -> "trialBonus";

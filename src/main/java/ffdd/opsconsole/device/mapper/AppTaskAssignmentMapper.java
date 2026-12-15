@@ -128,12 +128,20 @@ public interface AppTaskAssignmentMapper extends BaseMapper<UserDeviceEntity> {
     record TestWorkerRuntimeRow(String onlineStatus, String activeTaskNo, String clientName, String agentVersion,
                                 LocalDateTime heartbeatAt, String pausedReason) { }
 
+    // All task admission and E5 batch commands observe the deadline even between expiry sweeps.
+    String TRIAL_WITHIN_TERM = """
+            AND (d.source_channel != 'GIFT_CODE_TRIAL' OR EXISTS (
+                SELECT 1 FROM nx_gift_code_claim gc WHERE gc.device_id=d.id AND gc.user_id=d.user_id
+                AND gc.ended_at IS NULL AND gc.trial_ends_at > NOW(6)))
+            """;
+
     String OWNED_DEVICE = """
             SELECT d.id, d.instance_no AS instanceNo, d.device_type AS deviceType,
                    d.product_tier AS productTier, d.name, d.status,
                    d.product_code AS productCode, d.purchased_at AS purchasedAt, d.activated_at AS activatedAt,
                    d.vram_total_gb AS vramTotalGb, d.dc_location AS dcLocation,
-                   r.online_status AS onlineStatus, r.paused_reason AS pausedReason,
+                   CASE WHEN d.source_channel='GIFT_CODE_TRIAL' THEN NULLIF(r.online_status,'UNKNOWN')
+                        ELSE r.online_status END AS onlineStatus, r.paused_reason AS pausedReason,
                    COALESCE(r.ops_paused,0) AS opsPaused, d.series_code AS seriesCode
               FROM nx_user_device d
               JOIN nx_user u ON u.id = d.user_id AND u.status = 'ACTIVE' AND u.is_deleted = 0 AND u.sandbox = 0
@@ -143,6 +151,7 @@ public interface AppTaskAssignmentMapper extends BaseMapper<UserDeviceEntity> {
              WHERE d.id = #{deviceId} AND d.user_id = #{userId}
                AND d.is_deleted = 0 AND d.source_environment='PRODUCTION' AND d.run_id=''
                AND UPPER(d.ownership_status) = 'OWNED'
+            """ + TRIAL_WITHIN_TERM + """
              LIMIT 1
             """;
     @Select(OWNED_DEVICE)
@@ -165,6 +174,7 @@ public interface AppTaskAssignmentMapper extends BaseMapper<UserDeviceEntity> {
              WHERE d.user_id = #{userId} AND d.is_deleted = 0
                AND d.source_environment='PRODUCTION' AND d.run_id=''
                AND UPPER(d.ownership_status) = 'OWNED'
+            """ + TRIAL_WITHIN_TERM + """
              ORDER BY d.id
             """)
     List<DeviceRow> ownedDevices(@Param("userId") Long userId);
@@ -187,9 +197,11 @@ public interface AppTaskAssignmentMapper extends BaseMapper<UserDeviceEntity> {
                AND d.pending_deactivate = 0
                AND UPPER(d.status) IN ('ACTIVE','ONLINE')
                AND d.vram_total_gb IS NOT NULL AND d.vram_total_gb >= 0
+            """ + TRIAL_WITHIN_TERM + """
 
                AND COALESCE(TRIM(r.paused_reason), '') = ''
-               AND (r.online_status IS NULL OR UPPER(r.online_status) = 'ONLINE')
+               AND (r.online_status IS NULL OR UPPER(r.online_status) = 'ONLINE'
+                    OR (d.source_channel = 'GIFT_CODE_TRIAL' AND r.online_status = 'UNKNOWN' AND r.ops_paused=0))
                AND (UPPER(d.device_type) NOT IN ('MOBILE','PHONE')
                     OR (r.heartbeat_at >= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 120 SECOND)
                         AND r.battery_level >= 20 AND r.network_reachable = 1
@@ -731,6 +743,7 @@ public interface AppTaskAssignmentMapper extends BaseMapper<UserDeviceEntity> {
                                AND UPPER(d.ownership_status) = 'OWNED' AND d.activated_at IS NOT NULL
                                AND UPPER(d.status) IN ('ACTIVE','ONLINE','BUSY','RUNNING')
                                AND d.deactivated_at IS NULL AND d.pending_deactivate = 0
+            """ + TRIAL_WITHIN_TERM + """
                                AND (UPPER(d.device_type) NOT IN ('MOBILE','PHONE')
                                     OR EXISTS (SELECT 1 FROM nx_onboarding_calibration oc
                                                 WHERE oc.user_device_id=d.id AND oc.user_id=#{userId}
@@ -844,7 +857,9 @@ public interface AppTaskAssignmentMapper extends BaseMapper<UserDeviceEntity> {
                AND completion_nonce = #{proofNonce} AND proof_consumed_at IS NULL AND is_deleted = 0
                AND EXISTS (SELECT 1 FROM nx_user u WHERE u.id = #{userId}
                             AND u.status = 'ACTIVE' AND u.is_deleted = 0 AND u.sandbox = 0)
-            """)
+               AND EXISTS (SELECT 1 FROM nx_user_device d WHERE d.id=nx_compute_task.user_device_id
+                           AND d.user_id=#{userId}
+            """ + TRIAL_WITHIN_TERM + ")")
     int completeAssignment(@Param("userId") Long userId, @Param("taskNo") String taskNo,
                            @Param("proofNonce") String proofNonce,
                            @Param("sourceEnvironment") String sourceEnvironment,
@@ -1027,14 +1042,21 @@ public interface AppTaskAssignmentMapper extends BaseMapper<UserDeviceEntity> {
     record HardwareDailyUvt(BigDecimal dailyNex, LocalDateTime purchasedAt, LocalDateTime activatedAt, String seriesCode) {}
 
     String PAID_HARDWARE_DAILY_UVT = """
-            SELECT d.daily_nex dailyNex,d.purchased_at purchasedAt,d.activated_at activatedAt,d.series_code seriesCode
+            SELECT CASE WHEN d.source_channel='GIFT_CODE_TRIAL' THEN gc.daily_uvt ELSE d.daily_nex END dailyNex,
+                   d.purchased_at purchasedAt,d.activated_at activatedAt,d.series_code seriesCode
               FROM nx_user_device d
-              JOIN nx_order o ON o.order_no=d.source_order_no AND o.user_id=d.user_id AND o.is_deleted=0
+              LEFT JOIN nx_order o ON o.order_no=d.source_order_no AND o.user_id=d.user_id AND o.is_deleted=0
+              LEFT JOIN nx_gift_code_claim gc ON d.source_channel='GIFT_CODE_TRIAL' AND gc.device_id=d.id AND gc.user_id=d.user_id
              WHERE d.id=#{deviceId} AND d.user_id=#{userId} AND d.product_code=#{productCode}
                AND d.is_deleted=0 AND d.source_environment='PRODUCTION' AND d.run_id=''
-               AND (d.source_channel IN ('ORDER','TRADE_IN')
+               AND d.activated_at<=#{completedAt}
+               AND ((d.source_channel='GIFT_CODE_TRIAL' AND gc.daily_uvt>0 AND gc.ended_at IS NULL
+                     AND gc.claimed_at<=#{completedAt} AND gc.trial_ends_at>=#{completedAt}
+                     AND d.ownership_status='OWNED' AND d.deactivated_at IS NULL
+                     AND UPPER(d.status) IN ('ACTIVE','ONLINE','BUSY','RUNNING'))
+                OR ((d.source_channel IN ('ORDER','TRADE_IN')
                     OR (d.source_channel='TRIAL' AND o.order_type='TRIAL_CONVERT')) AND d.daily_nex>0
-               AND d.activated_at<=#{completedAt} AND o.paid_at<=#{completedAt}
+               AND o.paid_at<=#{completedAt}
                AND (o.product_id=d.product_id OR (o.order_type='BUNDLE' AND EXISTS (
                    SELECT 1 FROM nx_order_item oi WHERE oi.order_no=o.order_no
                      AND oi.product_id=d.product_id AND oi.is_deleted=0)))
@@ -1045,7 +1067,7 @@ public interface AppTaskAssignmentMapper extends BaseMapper<UserDeviceEntity> {
                           AND (d.source_channel='ORDER' OR (d.source_channel='TRADE_IN' AND o.order_type='TRADE_IN')))))
                  OR (d.ownership_status='REFUNDED' AND d.deactivated_at>=#{completedAt}
                      AND o.payment_status='REFUNDED' AND o.order_status='REFUNDED'
-                     AND o.order_type<>'TRIAL_CONVERT'))
+                     AND o.order_type<>'TRIAL_CONVERT'))))
             """;
 
     @Select(PAID_HARDWARE_DAILY_UVT + " FOR UPDATE OF d")

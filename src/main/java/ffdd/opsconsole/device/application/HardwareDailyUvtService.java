@@ -11,7 +11,7 @@ import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-/** Paid hardware uses its purchase snapshot and the E3 policy effective at completion. */
+/** Paid and gift-trial hardware use their original daily amount and the E3 policy effective at completion. */
 @Service
 public class HardwareDailyUvtService {
     private static final Set<String> HARDWARE_CAPACITY_KEYS = Set.of(
@@ -49,7 +49,7 @@ public class HardwareDailyUvtService {
         return E3DeviceCapacityPolicy.applyCapacity(device.dailyNex(), capacity);
     }
 
-    boolean appliesTo(String seriesCode) {
+    public boolean appliesTo(String seriesCode) {
         String capacityKey = E3DeviceCapacityPolicy.classify(seriesCode, null);
         return capacityKey != null && HARDWARE_CAPACITY_KEYS.contains(capacityKey);
     }

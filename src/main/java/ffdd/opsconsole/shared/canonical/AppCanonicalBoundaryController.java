@@ -34,6 +34,8 @@ import org.springframework.security.access.prepost.PreAuthorize;
 @RequiredArgsConstructor
 public class AppCanonicalBoundaryController {
     private final AppCanonicalBoundaryService service;
+    @Autowired
+    private ffdd.opsconsole.device.application.GiftTrialDeviceService giftTrials;
     private final AppTrialLifecycleService trialLifecycleService;
     private RobotTrialService robotTrials;
     private final H3WeeklyParticipationObservationService h3WeeklyParticipationObservationService;
@@ -120,6 +122,12 @@ public class AppCanonicalBoundaryController {
         }
         Long userId = userId(authentication);
         return userId == null ? forbidden() : service.productPhase(userId, clientPinned, devMode);
+    }
+
+    @GetMapping("/api/devices/gift-trials/{deviceId}")
+    public ApiResult<Map<String, Object>> giftTrial(@PathVariable Long deviceId, Authentication authentication) {
+        Long userId = userId(authentication);
+        return userId == null ? forbidden() : ApiResult.ok(giftTrials.detail(userId, deviceId));
     }
 
     @PostMapping("/api/devices/activate")

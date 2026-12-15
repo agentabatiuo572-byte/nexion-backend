@@ -408,7 +408,8 @@ public class SimulatedTaskService implements SchedulingConfigurer {
                 if(stopping)return null;
                 var device=owned(candidate.userId(),candidate.deviceId());
                 var runtime=mapper.lockRuntime(candidate.deviceId());
-                if(!active(device) || device.pendingDeactivate())return null;
+                if(!active(device) || device.pendingDeactivate()
+                        || device.giftTrialEndsAt()!=null && !now().isBefore(device.giftTrialEndsAt()))return null;
                 if(runtime!=null)requireIdentity(device,runtime);
                 if(runtime!=null && (!Set.of("STOPPED","EXPIRED").contains(runtime.state())
                         || !"DEVICE_PAUSED".equals(runtime.lastError()) && !device.activatedAt().isAfter(runtime.intervalStartedAt())))return null;
@@ -490,6 +491,9 @@ public class SimulatedTaskService implements SchedulingConfigurer {
         LocalDateTime directSuccessorStart=null;
         boolean settledPredecessor=false;
         for(int n=0;n<CATCH_UP_LIMIT;n++) {
+            // Expiry owns cancellation, including overdue tasks that have not posted yet.
+            if(device.giftTrialEndsAt()!=null && !now().isBefore(device.giftTrialEndsAt()))
+                throw error(409,"GIFT_TRIAL_EXPIRED");
             TaskRow insertedTask=null;
             if(runtime.currentTaskNo()==null) {
                 if(runtime.stopAfterCurrent() && !runtime.finishAfterAt().isAfter(observed))
@@ -608,6 +612,8 @@ public class SimulatedTaskService implements SchedulingConfigurer {
                         runtime.phone()?reward:type.baseReward(),reward,multiplier,daily,
                         phoneNex,rates==null?null:rates.baseRateUsdt(),rates==null?null:rates.baseRateNex(),
                         wallet.walletId(),wallet.incarnation(),runtime.nextStartAt(),dueAt,"RUNNING",null,null,null,target==null?null:target.cycleStart(),target==null?null:target.snapshotJson());
+                if(device.giftTrialEndsAt()!=null && !now().isBefore(device.giftTrialEndsAt()))
+                    throw error(409,"GIFT_TRIAL_EXPIRED");
                 if(mapper.insertTask(task)!=1)throw error(409,"SIMULATED_TASK_CREATION_CONFLICT");
                 insertedTask=task;
                 runtime=save(runtime,runtime.nextStartAt(),task.taskNo(),earlier(task.dueAt(),cutoff),"RUNNING",null);
@@ -658,6 +664,8 @@ public class SimulatedTaskService implements SchedulingConfigurer {
 
     private void settleDueTask(DeviceRow device, TaskRow task, boolean accountLockedBeforeSnapshot) {
         LocalDateTime posted = now();
+        if(device.giftTrialEndsAt()!=null && (!posted.isBefore(device.giftTrialEndsAt())
+                || task.dueAt().isAfter(device.giftTrialEndsAt())))throw error(409,"GIFT_TRIAL_EXPIRED");
         // Resolve against the completion date, including tasks dispatched before B52.
         BigDecimal daily = task.phoneRewardNex()==null && hardwareDailyUvt.appliesTo(device.seriesCode())
                 ? hardwareDailyUvt.amount(task.userId(), task.deviceId(), task.productCode(), device.seriesCode(), task.dueAt())

@@ -124,7 +124,7 @@ public interface SupportPaymentSourceMapper {
            AND l.created_at &gt;= #{from} AND l.created_at &lt; #{to}
            AND l.asset='USDT' AND l.direction='IN' AND l.status='SUCCESS' AND l.amount&gt;0 AND l.is_deleted=0
            AND l.biz_type IN ('MANUAL_CREDIT','ADMIN_MANUAL_CREDIT','COMPUTE_TASK_REWARD','TRIAL_BONUS',
-                              'DAILY_CHECK_IN','TEAM_COMMISSION','REFERRAL_REWARD','MILESTONE_REWARD')
+                              'DAILY_CHECK_IN','TEAM_COMMISSION','REFERRAL_REWARD','MILESTONE_REWARD','GIFT_CODE_REWARD')
            AND NOT EXISTS (SELECT 1 FROM nx_simulated_task t WHERE t.user_id=l.user_id
                  AND t.task_no COLLATE utf8mb4_0900_ai_ci=l.biz_no COLLATE utf8mb4_0900_ai_ci)
          ORDER BY l.id

@@ -48,6 +48,12 @@ SELECT r.id, p.id FROM nx_admin_role r JOIN nx_admin_permission p
 WHERE r.role_code='RISK'
   AND p.permission_code IN ('platform_a2_read', 'platform_a2_proposal_create')
   AND p.status=1 AND p.is_deleted=0;
+-- B294 仅允许增长运营按本人业务权限发起、撤回，审批权限不随之授予。
+INSERT IGNORE INTO nx_admin_role_permission (role_id, permission_id)
+SELECT r.id, p.id FROM nx_admin_role r JOIN nx_admin_permission p
+WHERE r.role_code='GROWTH' AND r.status=1 AND r.is_deleted=0
+  AND p.permission_code IN ('platform_a2_read', 'platform_a2_proposal_create')
+  AND p.status=1 AND p.is_deleted=0;
 -- B 域通用看板（B1/B2 由下方精确矩阵接管）
 INSERT IGNORE INTO nx_admin_role_permission (role_id, permission_id)
 SELECT r.id, p.id FROM nx_admin_role r JOIN nx_admin_permission p ON p.permission_code LIKE 'overview_%'

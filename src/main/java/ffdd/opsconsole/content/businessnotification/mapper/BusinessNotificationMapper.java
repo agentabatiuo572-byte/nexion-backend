@@ -314,6 +314,55 @@ public interface BusinessNotificationMapper {
         """)
     List<BusinessNotificationFact> trialDeadlines();
 
+    record GiftTrial(long deviceId, long userId, String deviceName, java.time.LocalDateTime endsAt,
+                     String language, String userZone, String appZone) {}
+
+    String GIFT_TRIAL = """
+        SELECT c.device_id deviceId, c.user_id userId, d.name deviceName, c.trial_ends_at endsAt,
+               REPLACE(u.language,'_','-') language, u.timezone userZone,
+               (SELECT i.time_zone FROM nx_native_push_installation i
+                WHERE i.user_id=u.id AND i.active=1 AND i.time_zone IS NOT NULL
+                ORDER BY i.updated_at DESC, i.installation_id LIMIT 1) appZone
+        FROM nx_gift_code_claim c
+        JOIN nx_gift_code_batch b ON b.id=c.batch_id AND b.trial_days>1
+        JOIN nx_user_device d ON d.id=c.device_id AND d.user_id=c.user_id
+          AND d.source_channel='GIFT_CODE_TRIAL' AND d.is_deleted=0
+        JOIN nx_user u ON u.id=c.user_id AND u.is_deleted=0 AND u.status='ACTIVE'
+        WHERE c.ended_at IS NULL AND c.trial_ends_at>NOW(6)
+          AND c.trial_ends_at<=DATE_ADD(NOW(6), INTERVAL 24 HOUR)
+        """;
+
+    @Select(GIFT_TRIAL + """
+          AND c.reminded_at IS NULL
+        ORDER BY c.trial_ends_at,c.device_id LIMIT 100
+        """)
+    List<GiftTrial> giftTrialDeadlines();
+
+    @Update("""
+        UPDATE nx_gift_code_claim SET reminded_at=NOW(6)
+        WHERE device_id=#{deviceId} AND user_id=#{userId} AND reminded_at IS NULL
+          AND ended_at IS NULL AND trial_ends_at>NOW(6)
+          AND EXISTS (SELECT 1 FROM nx_user WHERE id=#{userId} AND status='ACTIVE' AND is_deleted=0)
+        """)
+    int markGiftTrialReminder(GiftTrial trial);
+
+    @Insert("""
+        INSERT INTO nx_notification(biz_no,user_id,type,priority,title,body,cta_label,cta_href,
+          read_flag,push_status,push_attempts,pushed_at,created_at,updated_at,is_deleted)
+        VALUES (#{bizNo},#{trial.userId},'DEVICE_EXPIRY','high',#{title},#{body},#{details},
+          CONCAT('/pages/earn/device-detail?id=',#{trial.deviceId}),0,'DELIVERED',0,NOW(),NOW(),NOW(),0)
+        """)
+    int notifyGiftTrial(@Param("trial") GiftTrial trial, @Param("bizNo") String bizNo,
+                        @Param("title") String title, @Param("body") String body, @Param("details") String details);
+
+    @Select(GIFT_TRIAL + """
+          AND c.user_id=#{userId} AND c.reminded_at IS NOT NULL
+          AND c.device_id=(SELECT CAST(SUBSTRING_INDEX(n.biz_no,':',-1) AS UNSIGNED)
+                           FROM nx_notification n WHERE n.id=#{notificationId} AND n.user_id=#{userId}
+                             AND n.biz_no LIKE 'NATIVE1:GIFT24:%' AND n.is_deleted=0)
+        """)
+    GiftTrial giftTrialForPush(@Param("notificationId") long notificationId, @Param("userId") long userId);
+
     @Insert("INSERT IGNORE INTO nx_business_notification_fact(fact_key,notification_biz_no,user_id) VALUES(#{factKey},#{bizNo},#{userId})")
     int receipt(@Param("factKey") String factKey,@Param("bizNo") String bizNo,@Param("userId") Long userId);
 

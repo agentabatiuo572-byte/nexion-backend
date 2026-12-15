@@ -20,6 +20,8 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class UserAccountControlFacadeAdapter implements UserAccountControlFacade {
     private final UserOpsRepository userRepository;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.device.application.GiftTrialDeviceService giftTrials;
     private final FinanceWithdrawalControlFacade withdrawalControlFacade;
     private final AuditLogService auditLogService;
     private final EventOutboxService outboxService;
@@ -49,6 +51,7 @@ public class UserAccountControlFacadeAdapter implements UserAccountControlFacade
             String normalizedSourceRef = StringUtils.hasText(sourceRef) ? sourceRef.trim() : "K1";
             if (!userRepository.freezeUserStatusWithSource(
                     userId, "ACTIVE", normalizedReason, actor, "K1_MULTI_ACCOUNT_CLUSTER", normalizedSourceRef)) continue;
+            giftTrials.freeze(userId);
             userRepository.revokeUserSessions(userId, normalizedReason);
             int withdrawalsFrozen = withdrawalControlFacade.freezePendingWithdrawalsForUser(userId, normalizedReason, actor);
             Map<String, Object> detail = Map.of(

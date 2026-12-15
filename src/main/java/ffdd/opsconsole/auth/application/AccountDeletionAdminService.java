@@ -25,6 +25,8 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class AccountDeletionAdminService {
     private final AppUserSecurityMapper mapper;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.device.application.GiftTrialDeviceService giftTrials;
     private final AuthSessionMapper sessionMapper;
     private final AuditLogService auditLogService;
     private final AdminIdempotencyService idempotency;
@@ -111,6 +113,8 @@ public class AccountDeletionAdminService {
         long version = number(row, "version");
         requireExpected(version, request.expectedVersion());
         Long userId = numberObject(row, "userId");
+        // Serialize with redemption and task settlements before checking the closing balance.
+        mapper.lockAccountForClosure(userId);
         boolean balanceNotCleared;
         boolean unsettled;
         try {
@@ -127,6 +131,7 @@ public class AccountDeletionAdminService {
         if (unsettled) {
             return blocked(requestNo, from, version, "UNSETTLED_FUNDS_OR_ORDERS");
         }
+        giftTrials.beforeAccountClosure(userId);
         int disabled = mapper.disableAndAnonymizeUser(userId);
         mapper.anonymizeUserProfile(userId);
         int revoked = revocations.revokeAll(userId);

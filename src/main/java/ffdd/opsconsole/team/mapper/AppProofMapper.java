@@ -21,6 +21,7 @@ public interface AppProofMapper extends BaseMapper<Object> {
     @Select("""
             SELECT COUNT(*) FROM nx_user_device
              WHERE user_id = #{userId} AND is_deleted = 0
+               AND COALESCE(source_channel,'') <> 'GIFT_CODE_TRIAL'
                AND status IN ('ONLINE', 'BUSY', 'ACTIVE', 'RUNNING')
             """)
     long onlineDevices(@Param("userId") Long userId);

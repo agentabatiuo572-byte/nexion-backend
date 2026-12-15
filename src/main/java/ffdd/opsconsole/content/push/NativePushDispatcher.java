@@ -1,5 +1,6 @@
 package ffdd.opsconsole.content.push;
 
+import ffdd.opsconsole.content.businessnotification.GiftTrialNotifications;
 import ffdd.opsconsole.content.push.mapper.NativePushMapper;
 import ffdd.opsconsole.content.push.mapper.NativePushMapper.Delivery;
 import ffdd.opsconsole.platform.application.PlatformExperienceConfigService;
@@ -36,6 +37,7 @@ public class NativePushDispatcher {
     @Autowired private OpsKillSwitchService killSwitch;
     @Autowired private NativePushService pushService;
     @Autowired private PlatformExperienceConfigService experienceConfig;
+    @Autowired(required = false) private GiftTrialNotifications giftTrials;
 
     public NativePushDispatcher(NativePushMapper mapper, AuthSessionMapper sessions, UserAccountBlocklistVerifier blocklist,
             PlatformConfigFacade config, DirectPushClient provider, Environment env, PlatformTransactionManager transactions) {
@@ -184,6 +186,15 @@ public class NativePushDispatcher {
                 String language = ffdd.opsconsole.shared.i18n.InterfaceLanguages.baseCode(notification.language());
                 result = provider.sendProductionAndroidSupport(delivery.id(), notification.id(), installation.clientId(),
                         DirectPushClient.supportReply("zh".equals(language) ? "vi" : language));
+            } else if (notification.giftTrial()) {
+                var alert = giftTrials == null || killSwitch.notificationEmergencyStop() ? null
+                        : giftTrials.push(notification.id(), delivery.userId(), installation.timeZone());
+                if (alert == null) {
+                    finish(delivery, "CANCELLED", "GIFT_TRIAL_REMINDER_INELIGIBLE", null, 0);
+                    return;
+                }
+                result = provider.send(delivery.id(), notification.id(), installation.provider(), installation.clientId(),
+                        alert.copy(), installation.apnsTopic(), true, alert.expiresAt(), null);
             } else if (appUpdate && "android".equals(installation.platform())) {
                 result = provider.sendAndroidUpdate(delivery.id(), notification.id(), installation.clientId(),
                         Map.of("title", notification.title(), "body", notification.body()),

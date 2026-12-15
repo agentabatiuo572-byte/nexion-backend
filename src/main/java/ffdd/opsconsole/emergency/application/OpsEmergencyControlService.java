@@ -128,7 +128,7 @@ public class OpsEmergencyControlService implements ffdd.opsconsole.platform.doma
             "恢复", "解封", "放行", "开启", "启用", "restore", "release", "enable", "resume");
     private static final Set<String> J1_CANONICAL_GATE_SETTINGS = Set.of(
             "killswitch.withdraw", "killswitch.staking", "killswitch.genesis",
-            "killswitch.exchange", "killswitch.trial");
+            "killswitch.exchange", "killswitch.trial", "killswitch.gift_code");
 
     private final PlatformConfigFacade configFacade;
     private final ContentNotificationDispatchFacade notificationDispatchFacade;

@@ -280,6 +280,8 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
 
     @org.springframework.beans.factory.annotation.Autowired
     private ffdd.opsconsole.device.application.DeviceMonthlyTargetReadService monthlyTargetReads;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.device.application.GiftTrialDeviceService giftTrials;
     private final UserOpsRepository userRepository;
     private final ffdd.opsconsole.user.mapper.UserAccountActionMapper accountActionMapper;
     private final TreasuryCoverageFacade coverageFacade;
@@ -1899,6 +1901,7 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
         int withdrawalsRestored = 0;
         boolean riskSignalRecorded = false;
         if (sessionsRevoked) {
+            giftTrials.freeze(userId);
             userRepository.revokeUserSessions(userId, request.reason().trim());
             withdrawalsFrozen = financeWithdrawalControlFacade.freezePendingWithdrawalsForUser(
                     userId,

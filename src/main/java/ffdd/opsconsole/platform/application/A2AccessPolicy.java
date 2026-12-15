@@ -14,6 +14,7 @@ import ffdd.opsconsole.finance.application.WithdrawalConfigApproval;
 import ffdd.opsconsole.device.application.E2TaskPricingApproval;
 import ffdd.opsconsole.growth.application.H8RewardParamApproval;
 import ffdd.opsconsole.growth.application.H5GrowthApproval;
+import ffdd.opsconsole.growth.gift.GiftCodeBatches;
 import ffdd.opsconsole.growth.application.H3GrowthApproval;
 import ffdd.opsconsole.growth.application.H4GrowthApproval;
 import ffdd.opsconsole.growth.application.H7VoucherDisposition;
@@ -139,6 +140,7 @@ public class A2AccessPolicy {
                 || grants.contains("emergency_j4_playbook_execute")
                 || grants.contains(H8RewardParamApproval.MAKER_AUTHORITY)
                 || grants.contains(H5GrowthApproval.MAKER_AUTHORITY)
+                || (grants.contains(GiftCodeBatches.SUBMIT) && grants.contains("platform_a2_proposal_create"))
                 || grants.contains(H3GrowthApproval.MAKER_AUTHORITY)
                 || grants.contains(H4GrowthApproval.MAKER_AUTHORITY) || grants.contains(H4GrowthApproval.GUARD_AUTHORITY)
                 || H7VoucherDisposition.canRecover(grants)
@@ -344,6 +346,8 @@ public class A2AccessPolicy {
             authority = H4GrowthApproval.makerAuthority(command);
         } else if (H3GrowthApproval.supports(command)) {
             authority = H3GrowthApproval.MAKER_AUTHORITY;
+        } else if (GiftCodeBatches.supports(command)) {
+            authority = GiftCodeBatches.SUBMIT;
         } else if (H5GrowthApproval.supports(command)) {
             authority = H5GrowthApproval.MAKER_AUTHORITY;
         } else if (K1RiskApproval.supports(command)) {
@@ -372,6 +376,7 @@ public class A2AccessPolicy {
                     && grants.contains("growth_h4_read"));
         return makerId instanceof Number && Long.toString(actorId).equals(makerId.toString())
                 && authorityGranted
+                && (!GiftCodeBatches.supports(command) || grants.contains("platform_a2_proposal_create"))
                 && (!K1RiskApproval.supports(command) || proposalAuthority);
     }
 

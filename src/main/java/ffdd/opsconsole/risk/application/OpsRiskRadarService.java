@@ -70,7 +70,7 @@ public class OpsRiskRadarService {
             "(?U)\\A[\\s\\x00-\\x20]+|(?<![\\s\\x00-\\x20])[\\s\\x00-\\x20]+\\z");
     private static final String SUBSCRIPTION_SCOPE = "B5_ALERT_SUBSCRIPTION";
     private static final String TRIAGE_SCOPE = "B5_TRIAGE";
-    private static final List<String> GATES = List.of("withdraw", "staking", "genesis", "exchange", "trial");
+    private static final List<String> GATES = List.of("withdraw", "staking", "genesis", "exchange", "trial", "gift_code");
     private static final List<String> BACKLOG_STATES = List.of("submitted", "review-passed", "processing");
     private static final ObjectMapper EVIDENCE_JSON = new ObjectMapper();
     private static final ObjectReader STRICT_EVIDENCE_JSON = EVIDENCE_JSON.reader()
@@ -798,10 +798,11 @@ public class OpsRiskRadarService {
             String key = text(row.get("gateKey"));
             if (key != null) states.put(key, text(row.get("settingValue")));
         }
-        if (!states.keySet().containsAll(GATES)) {
-            throw new BizException(503, "B5_KILL_SWITCH_SOURCE_UNAVAILABLE");
-        }
         for (String gate : GATES) {
+            if (!states.containsKey(gate)) {
+                if ("gift_code".equals(gate)) continue; // Not registered until the PC-compatible rollout.
+                throw new BizException(503, "B5_KILL_SWITCH_SOURCE_UNAVAILABLE");
+            }
             String rawValue = states.get(gate);
             boolean defaulted = rawValue == null;
             String value = defaulted ? "" : rawValue.toLowerCase(Locale.ROOT);

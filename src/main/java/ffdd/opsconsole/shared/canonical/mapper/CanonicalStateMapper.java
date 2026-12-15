@@ -357,7 +357,7 @@ public interface CanonicalStateMapper extends BaseMapper<CanonicalUserEntity>, T
             SELECT d.id, d.user_id AS userId, d.instance_no AS instanceNo, d.status,
                    d.ownership_status AS ownershipStatus, d.row_version AS rowVersion,
                    d.pending_deactivate AS pendingDeactivate,d.device_type AS deviceType,
-                   d.activated_at AS activatedAt,d.deactivated_at AS deactivatedAt
+                   d.activated_at AS activatedAt,d.deactivated_at AS deactivatedAt,d.source_channel AS sourceChannel
               FROM nx_user_device d
               JOIN nx_user u ON u.id=d.user_id AND COALESCE(u.sandbox,0)=0
              WHERE d.id = #{deviceId} AND d.is_deleted = 0
@@ -606,6 +606,19 @@ public interface CanonicalStateMapper extends BaseMapper<CanonicalUserEntity>, T
             @Param("start") LocalDateTime start,
             @Param("end") LocalDateTime end);
 
+    // Returned trials leave the fleet, but today's posted earnings still belong to the user.
+    @Select("""
+            SELECT device_id AS deviceId, claimed_at AS startedAt, trial_ends_at AS endsAt,
+                   ended_at AS endedAt, daily_uvt AS dailyUvt
+              FROM nx_gift_code_claim
+             WHERE user_id=#{userId} AND device_id IS NOT NULL
+               AND (ended_at IS NULL OR ended_at>=#{dayStart})
+            """)
+    List<GiftTrial> giftTrialsForDay(@Param("userId") Long userId, @Param("dayStart") LocalDateTime dayStart);
+
+    record GiftTrial(Long deviceId, LocalDateTime startedAt, LocalDateTime endsAt,
+                     LocalDateTime endedAt, BigDecimal dailyUvt) { }
+
     @Select("""
             SELECT COUNT(*)
               FROM nx_user u
@@ -658,7 +671,7 @@ public interface CanonicalStateMapper extends BaseMapper<CanonicalUserEntity>, T
                    d.vram_total_gb AS vramTotalGb,
                    d.base_power_w AS basePowerW,
                    d.dc_location AS location,
-                   CASE WHEN UPPER(COALESCE(d.source_channel,'')) = 'PROMOTION_GIFT' THEN 0
+                   CASE WHEN UPPER(COALESCE(d.source_channel,'')) IN ('PROMOTION_GIFT','GIFT_CODE_TRIAL') THEN 0
                         ELSE COALESCE(NULLIF(CASE WHEN o.quantity > 0 THEN o.amount_usdt / o.quantity END, 0),
                                       NULLIF(d.price_usdt_snapshot, 0), p.price_usdt, 0)
                    END AS actualPaidUsdt,
@@ -748,7 +761,7 @@ public interface CanonicalStateMapper extends BaseMapper<CanonicalUserEntity>, T
                    d.vram_total_gb AS vramTotalGb,
                    d.base_power_w AS basePowerW,
                    d.dc_location AS location,
-                   CASE WHEN UPPER(COALESCE(d.source_channel,'')) = 'PROMOTION_GIFT' THEN 0
+                   CASE WHEN UPPER(COALESCE(d.source_channel,'')) IN ('PROMOTION_GIFT','GIFT_CODE_TRIAL') THEN 0
                         ELSE COALESCE(NULLIF(CASE WHEN o.quantity > 0 THEN o.amount_usdt / o.quantity END, 0),
                                       NULLIF(d.price_usdt_snapshot, 0), p.price_usdt, 0)
                    END AS actualPaidUsdt,
@@ -1241,7 +1254,18 @@ public interface CanonicalStateMapper extends BaseMapper<CanonicalUserEntity>, T
 
     record UserDeviceCommandRow(
             Long id, Long userId, String instanceNo, String status, String ownershipStatus, Long rowVersion,
-            boolean pendingDeactivate, String deviceType, LocalDateTime activatedAt, LocalDateTime deactivatedAt) {
+            boolean pendingDeactivate, String deviceType, LocalDateTime activatedAt, LocalDateTime deactivatedAt,
+            String sourceChannel) {
+        @org.apache.ibatis.annotations.AutomapConstructor
+        public UserDeviceCommandRow {}
+
+        public boolean giftTrial() { return "GIFT_CODE_TRIAL".equals(sourceChannel); }
+        public UserDeviceCommandRow(Long id, Long userId, String instanceNo, String status, String ownershipStatus,
+                                    Long rowVersion, boolean pendingDeactivate, String deviceType,
+                                    LocalDateTime activatedAt, LocalDateTime deactivatedAt) {
+            this(id, userId, instanceNo, status, ownershipStatus, rowVersion, pendingDeactivate, deviceType,
+                    activatedAt, deactivatedAt, null);
+        }
         public UserDeviceCommandRow(Long id, Long userId, String instanceNo, String status,
                                     String ownershipStatus, Long rowVersion, boolean pendingDeactivate, String deviceType) {
             this(id, userId, instanceNo, status, ownershipStatus, rowVersion, pendingDeactivate, deviceType, null, null);

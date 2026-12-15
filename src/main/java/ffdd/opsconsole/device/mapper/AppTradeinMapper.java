@@ -162,7 +162,7 @@ public interface AppTradeinMapper extends BaseMapper<UserDeviceEntity>, ffdd.ops
                     OR (UPPER(d.status) IN ('INACTIVE','INVENTORY','DEACTIVATED','PENDING_ACTIVATION')
                         AND d.activated_at IS NULL))
                AND UPPER(COALESCE(NULLIF(d.device_type,''),'DEVICE')) <> 'SHARE'
-               AND UPPER(COALESCE(d.source_channel,'')) <> 'PROMOTION_GIFT'
+               AND UPPER(COALESCE(d.source_channel,'')) NOT IN ('PROMOTION_GIFT','GIFT_CODE_TRIAL')
                AND d.source_environment='PRODUCTION' AND d.run_id='' AND d.pending_deactivate=0
                AND NOT EXISTS (SELECT 1 FROM nx_device_slot_replacement swap WHERE swap.new_device_id=d.id)
              LIMIT 1
@@ -193,7 +193,7 @@ public interface AppTradeinMapper extends BaseMapper<UserDeviceEntity>, ffdd.ops
                     OR (UPPER(d.status) IN ('INACTIVE','INVENTORY','DEACTIVATED','PENDING_ACTIVATION')
                         AND d.activated_at IS NULL))
                AND UPPER(COALESCE(NULLIF(d.device_type,''),'DEVICE')) <> 'SHARE'
-               AND UPPER(COALESCE(d.source_channel,'')) <> 'PROMOTION_GIFT'
+               AND UPPER(COALESCE(d.source_channel,'')) NOT IN ('PROMOTION_GIFT','GIFT_CODE_TRIAL')
                AND d.source_environment='PRODUCTION' AND d.run_id='' AND d.pending_deactivate=0
                AND NOT EXISTS (SELECT 1 FROM nx_device_slot_replacement swap WHERE swap.new_device_id=d.id FOR SHARE)
              LIMIT 1 FOR UPDATE OF d
@@ -224,7 +224,7 @@ public interface AppTradeinMapper extends BaseMapper<UserDeviceEntity>, ffdd.ops
                     OR (UPPER(d.status) IN ('INACTIVE','INVENTORY','DEACTIVATED','PENDING_ACTIVATION')
                         AND d.activated_at IS NULL))
                AND UPPER(COALESCE(NULLIF(d.device_type,''),'DEVICE')) <> 'SHARE'
-               AND UPPER(COALESCE(d.source_channel,'')) <> 'PROMOTION_GIFT'
+               AND UPPER(COALESCE(d.source_channel,'')) NOT IN ('PROMOTION_GIFT','GIFT_CODE_TRIAL')
                AND d.source_environment='PRODUCTION' AND d.run_id='' AND d.pending_deactivate=0
                AND NOT EXISTS (SELECT 1 FROM nx_device_slot_replacement swap WHERE swap.new_device_id=d.id)
              ORDER BY d.id
@@ -252,7 +252,7 @@ public interface AppTradeinMapper extends BaseMapper<UserDeviceEntity>, ffdd.ops
                AND UPPER(d.ownership_status)='OWNED'
                AND UPPER(d.status) IN ('ACTIVE','ONLINE')
                AND UPPER(COALESCE(NULLIF(d.device_type,''),'DEVICE')) <> 'SHARE'
-               AND UPPER(COALESCE(d.source_channel,'')) <> 'PROMOTION_GIFT'
+               AND UPPER(COALESCE(d.source_channel,'')) NOT IN ('PROMOTION_GIFT','GIFT_CODE_TRIAL')
                AND d.deactivated_at IS NULL AND d.pending_deactivate=0
                AND NOT EXISTS (
                  SELECT 1 FROM nx_compute_task t
@@ -284,7 +284,7 @@ public interface AppTradeinMapper extends BaseMapper<UserDeviceEntity>, ffdd.ops
                AND UPPER(d.ownership_status)='OWNED'
                AND UPPER(d.status) IN ('ACTIVE','ONLINE')
                AND UPPER(COALESCE(NULLIF(d.device_type,''),'DEVICE')) <> 'SHARE'
-               AND UPPER(COALESCE(d.source_channel,'')) <> 'PROMOTION_GIFT'
+               AND UPPER(COALESCE(d.source_channel,'')) NOT IN ('PROMOTION_GIFT','GIFT_CODE_TRIAL')
                AND d.deactivated_at IS NULL AND d.pending_deactivate=0
                AND NOT EXISTS (
                  SELECT 1 FROM nx_compute_task t
@@ -498,7 +498,7 @@ public interface AppTradeinMapper extends BaseMapper<UserDeviceEntity>, ffdd.ops
              WHERE id=#{deviceId} AND user_id=#{userId} AND is_deleted=0
                AND UPPER(ownership_status)='OWNED' AND UPPER(status) IN ('ACTIVE','ONLINE')
                AND UPPER(COALESCE(NULLIF(device_type,''),'DEVICE')) <> 'SHARE'
-               AND UPPER(COALESCE(source_channel,'')) <> 'PROMOTION_GIFT'
+               AND UPPER(COALESCE(source_channel,'')) NOT IN ('PROMOTION_GIFT','GIFT_CODE_TRIAL')
                AND deactivated_at IS NULL AND pending_deactivate=0
                AND NOT EXISTS (
                  SELECT 1 FROM nx_compute_task t
@@ -518,7 +518,7 @@ public interface AppTradeinMapper extends BaseMapper<UserDeviceEntity>, ffdd.ops
                AND activated_at IS NULL AND pending_deactivate=0
                AND source_environment='PRODUCTION' AND run_id=''
                AND UPPER(COALESCE(NULLIF(device_type,''),'DEVICE')) <> 'SHARE'
-               AND UPPER(COALESCE(source_channel,'')) <> 'PROMOTION_GIFT'
+               AND UPPER(COALESCE(source_channel,'')) NOT IN ('PROMOTION_GIFT','GIFT_CODE_TRIAL')
                AND NOT EXISTS (SELECT 1 FROM nx_compute_task t
                                 WHERE t.user_id=nx_user_device.user_id AND t.user_device_id=nx_user_device.id
                                   AND t.is_deleted=0 AND UPPER(t.status) IN ('CLAIMED','RUNNING'))
@@ -533,7 +533,7 @@ public interface AppTradeinMapper extends BaseMapper<UserDeviceEntity>, ffdd.ops
              WHERE id=#{deviceId} AND user_id=#{userId} AND is_deleted=0
                AND UPPER(ownership_status)='OWNED' AND UPPER(status) IN ('ACTIVE','ONLINE')
                AND UPPER(COALESCE(NULLIF(device_type,''),'DEVICE')) <> 'SHARE'
-               AND UPPER(COALESCE(source_channel,'')) <> 'PROMOTION_GIFT'
+               AND UPPER(COALESCE(source_channel,'')) NOT IN ('PROMOTION_GIFT','GIFT_CODE_TRIAL')
                AND deactivated_at IS NULL AND pending_deactivate=0
                AND NOT EXISTS (
                  SELECT 1 FROM nx_compute_task t

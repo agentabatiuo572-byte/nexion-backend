@@ -14,6 +14,7 @@ import ffdd.opsconsole.finance.application.WithdrawalConfigApproval;
 import ffdd.opsconsole.growth.application.H3GrowthApproval;
 import ffdd.opsconsole.growth.application.H4GrowthApproval;
 import ffdd.opsconsole.growth.application.H5GrowthApproval;
+import ffdd.opsconsole.growth.gift.GiftCodeBatches;
 import ffdd.opsconsole.growth.application.OpsGrowthService;
 import ffdd.opsconsole.market.application.G2G7ParamApproval;
 import ffdd.opsconsole.market.application.G3MarketApproval;
@@ -100,6 +101,7 @@ final class AuditApprovalRechecks {
     }
 
     static boolean confirmed(AuditReplayCommand command, int code, String reason) {
+        if (GiftCodeBatches.supports(command)) return GiftCodeBatches.recheck(code, reason);
         if (command == null || command.op() == null || reason == null || (code != 404 && code != 409 && code != 422)) {
             return false;
         }

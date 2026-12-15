@@ -1,9 +1,9 @@
--- 域 G+H · 金融+增长 · 54 权限点
--- 收敛自 docs/superpowers/specs/rbac-classic/GH.md（12 READ + 12 WRITE + 30 HIGH）
+-- 域 G+H · 金融+增长 · 61 权限点
+-- 收敛自 docs/superpowers/specs/rbac-classic/GH.md，含 B294（13 READ + 12 WRITE + 36 HIGH）
 -- 幂等 INSERT：重复执行只更新不报错。不含 role_permission（后续统一处理）。
 
 INSERT INTO nx_admin_permission (permission_code, permission_name, resource_type, resource_path, perm_type, amplifies, status, is_deleted) VALUES
-  -- ===== G 域 · 金融产品（finprod，30 点）=====
+  -- ===== G 域 · 金融产品（finprod，33 点）=====
 
   -- G1 质押产品配置 /finance-products/staking（6 点）
   ('finprod_g1_read',                'G1 Staking 页面读',           'API', '/finance-products/staking',    'READ',  0, 1, 0),
@@ -48,7 +48,7 @@ INSERT INTO nx_admin_permission (permission_code, permission_name, resource_type
   ('finprod_g7_apy_write',           'G7 锁定计划参考年奖励率(调高放大流出·过B1)', 'API', '/finance-products/repurchase', 'HIGH',  1, 1, 0),
   ('finprod_g7_nurture_write',       'G7 好友升级奖励倍率(调高放大奖励负债·过B1)', 'API', '/finance-products/repurchase', 'HIGH',  1, 1, 0),
 
-  -- ===== H 域 · 增长与运营节奏（growth，18 点）=====
+  -- ===== H 域 · 增长与运营节奏（growth、gift，28 点）=====
 
   -- H1 Phase 调度器 /growth/phase（4 点）
   ('growth_h1_read',                 'H1 Phase 调度器页面读',        'API', '/growth/phase',                'READ',  0, 1, 0),
@@ -75,6 +75,15 @@ INSERT INTO nx_admin_permission (permission_code, permission_name, resource_type
   ('growth_h5_read',                 'H5 签到&NEX页面读',            'API', '/growth/daily',                'READ',  0, 1, 0),
   ('growth_h5_write',               'H5 签到常规写(里程碑/Power-Up/收益/间隔)', 'API', '/growth/daily',                'WRITE', 0, 1, 0),
   ('growth_h5_rule_write',           'H5 签到规则Lucky概率(升概率放大NEX派发)', 'API', '/growth/daily',                'HIGH',  1, 1, 0),
+
+  -- H6 礼品码。重试、查看、复制、导出和作废均不匹配增长前缀和审计员 READ 授权。
+  ('growth_h6_gift_read','礼品码普通读取','API','/api/admin/growth/gift-codes','READ',0,1,0),
+  ('growth_h6_gift_submit','提交礼品码批次','API','/api/admin/growth/gift-codes/batches','HIGH',1,1,0),
+  ('gift_h6_retry','重试礼品码生成','API','/api/admin/growth/gift-codes/batches/*/retry','HIGH',1,1,0),
+  ('gift_h6_view','查看礼品码原码','API','/api/admin/growth/gift-codes/batches/*/codes/*/plaintext','HIGH',0,1,0),
+  ('gift_h6_copy','复制礼品码原码','API','/api/admin/growth/gift-codes/batches/*/codes/*/plaintext','HIGH',0,1,0),
+  ('gift_h6_export','导出礼品码','API','/api/admin/growth/gift-codes/batches/*/exports','HIGH',0,1,0),
+  ('gift_h6_void','作废礼品码','API','/api/admin/growth/gift-codes/batches/**/void','HIGH',0,1,0),
 
   -- H7 代金券 /growth/vouchers（2 点）
   ('growth_h7_read',                 'H7 代金券页面读',              'API', '/growth/vouchers',              'READ',  0, 1, 0),
