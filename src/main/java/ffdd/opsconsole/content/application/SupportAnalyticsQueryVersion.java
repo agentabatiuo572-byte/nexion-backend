@@ -336,6 +336,12 @@ public final class SupportAnalyticsQueryVersion {
     }
 
     /** HTTP layer translates this fixed code into 409; authorization must run before invoking it. */
+    static Version withTeamSort(Version base, String sort, String direction) {
+        if (base.status() != Status.READY || "DEFAULT".equals(sort)) return base;
+        String input = base.value() + "|" + sort + "|" + direction;
+        return new Version(Status.READY, "saq-v1:" + sha256(input.getBytes(StandardCharsets.UTF_8)));
+    }
+
     public static void requireExpected(Normalized query, Version observed) {
         if (query.expectedVersion() == null) {
             if (query.pageNum() > 1) throw new IllegalArgumentException("SUPPORT_ANALYTICS_VERSION_REQUIRED");

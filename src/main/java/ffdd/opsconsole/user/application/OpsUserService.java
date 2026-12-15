@@ -442,6 +442,17 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
 
     private ApiResult<PageResult<UserAccountView>> profilePage(UserQueryRequest request, boolean supportPhoneSearch,
             boolean forceSupportScope, String presence, Window window) {
+        return profilePage(request, supportPhoneSearch, forceSupportScope, presence, window, null);
+    }
+
+    @Transactional
+    public ApiResult<PageResult<UserAccountView>> teamProfilePage(UserQueryRequest request, String presence, Window window,
+                                                                 java.util.Comparator<Long> order) {
+        return profilePage(request, false, false, presence, window, order);
+    }
+
+    private ApiResult<PageResult<UserAccountView>> profilePage(UserQueryRequest request, boolean supportPhoneSearch,
+            boolean forceSupportScope, String presence, Window window, java.util.Comparator<Long> order) {
         boolean scopedRead = supportPhoneSearch || forceSupportScope || supportReader();
         if (!validPresenceFilter(presence)) return ApiResult.fail(400, "USER_PRESENCE_FILTER_INVALID");
         String validationError = validateProfileQuery(request, supportPhoneSearch, scopedRead);
@@ -450,7 +461,9 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
         }
         var scope = scopedRead ? supportOwnership.defaultQueryScope(null, null) : null;
         PageResult<UserAccountView> page;
-        if (presence != null) {
+        if (order != null) {
+            page = userRepository.pageTeamProfiles(request, scope, presence, window, order);
+        } else if (presence != null) {
             page = userRepository.pagePresenceProfiles(request, scope, presence, window);
         } else {
             page = scopedRead ? userRepository.pageSupportProfiles(request, scope) : userRepository.pageProfiles(request);

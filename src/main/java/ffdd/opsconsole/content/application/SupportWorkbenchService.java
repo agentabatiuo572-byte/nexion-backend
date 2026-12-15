@@ -63,6 +63,16 @@ public class SupportWorkbenchService {
 
     public Map<String,Object> snapshot(ReadMode mode,Long groupId,Long agentId,String filter,String keyword,long page,int size,
                                       String from,String to,boolean includeFunds) {
+        return snapshot(mode, groupId, agentId, filter, keyword, page, size, from, to, includeFunds, false, null);
+    }
+
+    public Map<String,Object> snapshot(ReadMode mode,Long groupId,Long agentId,String filter,String keyword,long page,int size,
+                                      String from,String to,boolean includeFunds,Comparator<Long> teamOrder) {
+        return snapshot(mode, groupId, agentId, filter, keyword, page, size, from, to, includeFunds, true, teamOrder);
+    }
+
+    private Map<String,Object> snapshot(ReadMode mode,Long groupId,Long agentId,String filter,String keyword,long page,int size,
+                                       String from,String to,boolean includeFunds,boolean teamView,Comparator<Long> teamOrder) {
         validatePage(page,size);
         String selected=filter==null?"ALL":filter;
         if(!FILTERS.contains(selected)) throw new BizException(422,"SUPPORT_FILTER_INVALID");
@@ -81,6 +91,7 @@ public class SupportWorkbenchService {
             requirePersonalFundsScope(personalOnly, scopedAgent);
             SupportRules rules=bindings.rules();
             var q=query(scopedAgent,null,rules,coverage);
+            if (teamView) q.put("teamView", true);
             q.put("filter",selected); q.put("keyword",keyword==null || keyword.isBlank()?null:keyword.trim());
             q.put("offset",Math.multiplyExact(page-1,size)); q.put("limit",size);
             var totals=new LinkedHashMap<>(mapper.overview(q));
@@ -93,8 +104,25 @@ public class SupportWorkbenchService {
             pageData.put("filter",selected); pageData.put("available",available(selected,rules));
             List<Map<String, Object>> pageRows;
             try {
-                pageData.put("total", mapper.count(q));
-                pageRows = mapper.customers(q);
+                if (teamOrder == null) {
+                    pageData.put("total", mapper.count(q));
+                    pageRows = mapper.customers(q);
+                } else {
+                    // Preserve the workbench's own order among customers without a sortable value.
+                    var ids = new ArrayList<>(mapper.matchingCustomerIds(q));
+                    ids.sort(teamOrder);
+                    pageData.put("total", (long) ids.size());
+                    var selectedIds = ids.stream().skip(number(q.get("offset"))).limit(size).toList();
+                    if (selectedIds.isEmpty()) {
+                        pageRows = List.of();
+                    } else {
+                        q.put("teamPageIds", selectedIds);
+                        q.put("offset", 0L);
+                        pageRows = mapper.customers(q).stream()
+                                .sorted(Comparator.comparingInt(row -> selectedIds.indexOf(number(row.get("customerId")))))
+                                .toList();
+                    }
+                }
             } catch (DataAccessException ex) {
                 if (!withdrawing) throw ex;
                 log.warn("B153 withdrawing customer filter unavailable", ex);

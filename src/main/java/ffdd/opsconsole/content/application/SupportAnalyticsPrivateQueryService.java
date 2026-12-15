@@ -12,6 +12,7 @@ import ffdd.opsconsole.device.facade.SupportDeviceReadFacade.DeviceEvidence;
 import ffdd.opsconsole.finance.facade.SupportPaymentFacts;
 import ffdd.opsconsole.finance.facade.SupportFundsReadFacade;
 import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.user.application.TeamListing;
 import ffdd.opsconsole.user.domain.UserInviterView;
 import ffdd.opsconsole.user.domain.UserOpsRepository;
 import java.math.BigDecimal;
@@ -21,6 +22,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.MultiValueMap;
 
 /** Private authorized query only. Evidence and canonical identities never cross this HTTP projection. */
 @ApplicationService
@@ -50,7 +52,13 @@ public class SupportAnalyticsPrivateQueryService {
 
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Map<String,Object> query(Map<String,List<String>> raw) {
-        try {return execute(raw, true, null, null).body();}
+        try {return execute(raw, true, null, null, null).body();}
+        catch(DataAccessException ex){throw unavailable();}
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Map<String,Object> teamQuery(MultiValueMap<String,String> raw, TeamListing listing) {
+        try {return execute(raw, true, null, null, Objects.requireNonNull(listing)).body();}
         catch(DataAccessException ex){throw unavailable();}
     }
     record PerformancePage(Map<String,Object> body, Set<Long> eligibleCustomers, Set<Long> selectedCustomers) { }
@@ -58,13 +66,14 @@ public class SupportAnalyticsPrivateQueryService {
     PerformancePage performanceBaseline(Map<String,List<String>> raw,
             java.util.function.LongFunction<FirstSelection> first,
             java.util.function.LongFunction<BigDecimal> amount) {
-        try {return execute(raw, false, first, amount);}
+        try {return execute(raw, false, first, amount, null);}
         catch(DataAccessException ex){throw unavailable();}
     }
     private PerformancePage execute(Map<String,List<String>> raw, boolean verifyVersion,
             java.util.function.LongFunction<FirstSelection> first,
-            java.util.function.LongFunction<BigDecimal> amount) {
+            java.util.function.LongFunction<BigDecimal> amount, TeamListing listing) {
         var q=SupportAnalyticsQueryRequest.fromParameters(raw).normalize(CURRENCIES,SORTS);
+        if(listing!=null && q.view()!=View.CUSTOMERS)throw new BizException(422,"SUPPORT_ANALYTICS_QUERY_INVALID");
         validateView(q);
         ReadScope scope=ownership.defaultQueryScope(q.groupId(),q.agentId());
         var grants=grants(scope.actorId());
@@ -72,12 +81,12 @@ public class SupportAnalyticsPrivateQueryService {
         boolean directory=grants.stream().anyMatch(g->"platform_a1_read".equals(g.permissionCode()));
         final SupportAnalyticsService.QueryEvaluation evaluation;
         final Sources sources;
-        final SupportAnalyticsQueryVersion.Version version;
+        final SupportAnalyticsQueryVersion.Version baseVersion;
         try {
             evaluation=stats.evaluateForQuery(q.toStatsQuery(scope),scope,directory);
             var c=evaluation.evidence();if(c.currentFailed || c.eventFailed)throw unavailable();
             sources=readSources(scope,c,grants,groups);
-            version=SupportAnalyticsQueryVersion.evaluate(q,evidence(q,evaluation,sources));
+            baseVersion=SupportAnalyticsQueryVersion.evaluate(q,evidence(q,evaluation,sources));
         } catch(DataAccessException | IllegalArgumentException | IllegalStateException | NullPointerException ex) {
             reauthorize(q,scope,grants,groups);throw unavailable();
         } catch(BizException ex) {
@@ -85,9 +94,13 @@ public class SupportAnalyticsPrivateQueryService {
         }
         // Reauthorization always precedes version comparison, including unverifiable/failed sources.
         reauthorize(q,scope,grants,groups);
+        var teams=listing!=null && SupportOwnershipService.hasAuthority("service_customer_team_read")?listing:null;
+        var version=teams!=null && teams.available()
+                ?SupportAnalyticsQueryVersion.withTeamSort(baseVersion,teams.sort(),teams.direction()):baseVersion;
         if(version.status()==SupportAnalyticsQueryVersion.Status.FAILED){throw unavailable();}
         try {if(verifyVersion) SupportAnalyticsQueryVersion.requireExpected(q,version);}
         catch(SupportAnalyticsQueryVersion.VersionConflict ex){throw new BizException(409,ex.getMessage());}
+        if(teams!=null)teams.requireVersion(q.pageNum());
         if(q.filter()!=ServiceFilter.ALL && q.filter()!=ServiceFilter.WINDOW_ACTIVE && sources.taskRead()!=SupportAnalyticsQueryVersion.ReadState.COMPLETE)throw unavailable();
         if((q.filter()==ServiceFilter.ACTIVE || q.filter()==ServiceFilter.DORMANT) && sources.rules().dormantDays()==null)throw unavailable();
         var customers=evaluation.result().currentCustomers();
@@ -96,27 +109,66 @@ public class SupportAnalyticsPrivateQueryService {
         var eligible=customers.stream().filter(row->matches(q,row,sources)).toList();
         var selected=q.firstState()==First.ALL?eligible:eligible.stream()
                 .filter(row->q.firstState().name().equals(row.first().state().name())).toList();
-        var rows=FINANCIAL_DETAILS.contains(q.view())?new ArrayList<Row>():rows(q,evaluation,sources,selected,amount);
+        Comparator<Long> teamOrder=null;
+        var orderQuery=q;
+        if(teams!=null && teams.available()) {
+            teamOrder=teams.order();
+            if(teamOrder==null && (q.sortKey()==Sort.TEAM_CUSTOMER_COUNT || q.sortKey()==Sort.DIRECT_INVITATION_COUNT)) {
+                String metric=q.sortKey()==Sort.TEAM_CUSTOMER_COUNT?"TEAM_COUNT":"DIRECT_COUNT";
+                teamOrder=TeamListing.comparator(teams.snapshot(),metric,q.direction().name(),id->true);
+            }
+            // Unknown team values retain the normal customer order for this filter, never the older invitation counts.
+            if(teamOrder!=null && (raw.containsKey("sortKey") || raw.containsKey("direction"))) {
+                var defaults=new LinkedHashMap<>(raw);
+                defaults.remove("sortKey");
+                defaults.remove("direction");
+                orderQuery=SupportAnalyticsQueryRequest.fromParameters(defaults).normalize(CURRENCIES,SORTS);
+            }
+        }
+        var rows=FINANCIAL_DETAILS.contains(q.view())?new ArrayList<Row>():rows(orderQuery,evaluation,sources,selected,amount);
         var detailSummary=FINANCIAL_DETAILS.contains(q.view())?financialDetails(q,evaluation,sources,rows):null;
-        rows.sort(rowOrder(q.direction()));
+        var normalOrder=rowOrder(orderQuery.direction());
+        rows.sort(teamOrder==null?normalOrder:Comparator.comparing(Row::id,teamOrder).thenComparing(normalOrder));
         long offset=(q.pageNum()-1)*q.pageSize();
         int start=(int)Math.min(offset,rows.size()),end=(int)Math.min(offset+q.pageSize(),rows.size());
         // The inviter batch read only covers the rows that are actually returned; filtering,
         // ordering and paging stay ahead of it and an empty page issues no query.
         var pageRows=pageInviters(rows.subList(start,end),q.view(),customers,sources);
         var payload=map("view",q.view().name(),"basis",q.basis().name(),"businessZone",SupportAnalyticsQueryRequest.BUSINESS_ZONE.getId(),
-            "pageNum",q.pageNum(),"pageSize",q.pageSize(),"total",version.status()==SupportAnalyticsQueryVersion.Status.READY?(long)rows.size():null,"observedTotal",(long)rows.size(),"records",pageRows.stream().map(Row::body).toList(),
+            "pageNum",q.pageNum(),"pageSize",q.pageSize(),"total",version.status()==SupportAnalyticsQueryVersion.Status.READY?(long)rows.size():null,"observedTotal",(long)rows.size(),"records",pageRows.stream().map(row->pageBody(row,teams)).toList(),
             "versionState",version.status().name(),"queryVersion",version.value(),"canContinue",version.status()==SupportAnalyticsQueryVersion.Status.READY && end<rows.size(),
             "recordsStatus",q.view()==View.AGENTS?evaluation.result().personnel().status().name():version.status().name(),
             "selectedCustomerCount",(long)selected.size(),"selectedCurrent",current(stats.selectedCurrent(evaluation,selected)),
             "scopeSummary",scopeSummary(evaluation.result(),sources),"funds",selectedFunds(sources,selected));
         // asOf is display-only; no request clock enters the version.
         payload.put("asOf",evaluation.result().asOf().toString());
+        if(teams!=null)teams.metadata(payload);
         if(detailSummary!=null)payload.put("detailSummary",detailSummary);
         if(q.view()==View.AGENTS && evaluation.result().personnel().status()!=SupportAnalyticsStats.Status.AVAILABLE)payload.put("total",null);
         stats.requireFresh(evaluation);
         return new PerformancePage(payload, verifyVersion?Set.of():customerIds(eligible),
                 verifyVersion?Set.of():customerIds(selected));
+    }
+
+    private static Map<String,Object> pageBody(Row row,TeamListing teams) {
+        var body=row.body();
+        if(teams==null || !teams.available())return body;
+        teams.project(body,row.id());
+        var team=teams.snapshot().user(row.id());
+        String reason=team==null?"PENDING":team.reason();
+        // Keep invitation deposits on the M1 financial cut and currency, independent of lifetime USDT team amounts.
+        var invitations=(Map<?,?>)body.get("invitations");
+        body.put("invitations",map("direct",teamCount(team==null?null:team.direct().count()),
+                "withinRewardRange",teamCount(team==null?null:team.firstSeven().count()),
+                "beyondRewardRange",teamCount(team==null?null:team.beyondSeven().count()),
+                "descendants",teamCount(team==null?null:team.total().count()),
+                "status",reason==null?"AVAILABLE":"UNKNOWN","reasons",reason==null?List.of():List.of(reason),
+                "deposits",invitations.get("deposits")));
+        return body;
+    }
+
+    private static Map<String,Object> teamCount(Long value) {
+        return count(new Count(value,value,value==null?Status.UNKNOWN:Status.AVAILABLE));
     }
 
     private static Set<Long> customerIds(List<Customer> customers) {

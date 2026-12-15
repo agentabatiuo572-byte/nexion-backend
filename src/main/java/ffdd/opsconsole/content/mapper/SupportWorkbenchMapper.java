@@ -46,6 +46,12 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
           WHERE u.is_deleted=0
         """ + SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE + """
           <if test='customerId != null'>AND u.id=#{customerId}</if>
+          <if test="_parameter.containsKey('teamView') and teamView">
+            AND u.sandbox=0
+            <if test='teamPageIds != null'>
+              AND u.id IN <foreach collection='teamPageIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>
+            </if>
+          </if>
         ), classified AS (
           SELECT facts.*,(pendingReplyCount&gt;0) waitingReply,
             CASE WHEN #{dormantCutoff} IS NOT NULL AND lastEffectiveAt &gt; #{dormantCutoff} THEN 'ACTIVE'
@@ -103,6 +109,9 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
     long count(Map<String,Object> query);
 
     String CUSTOMER_ORDER = " ORDER BY waitingReply DESC,nextDueAt IS NOT NULL,nextDueAt,customerId";
+
+    @Select("<script>" + PROJECTION + "SELECT customerId FROM customers " + FILTER + CUSTOMER_ORDER + "</script>")
+    List<Long> matchingCustomerIds(Map<String,Object> query);
 
     @Select("<script>" + PROJECTION + ", page_rows AS (SELECT * FROM customers " + FILTER + CUSTOMER_ORDER + """
           LIMIT #{limit} OFFSET #{offset})

@@ -342,9 +342,20 @@ public class RobotSupportService {
                 "registeredAt", row.registeredAt().toString()));
     }
 
-    @SuppressWarnings("unchecked")
+    public void appendCustomersLast(Map<String, Object> result, Long agentId, String filter, String keyword,
+                                    ReadMode mode, Long groupId) {
+        includeCustomers(result, agentId, filter, keyword, mode, groupId, null, true);
+    }
+
     public void includeCustomers(Map<String, Object> result, Long agentId, String filter, String keyword,
                                  ReadMode mode, Long groupId, java.util.function.LongFunction<Map<String, Object>> realPageAt) {
+        includeCustomers(result, agentId, filter, keyword, mode, groupId, realPageAt, false);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void includeCustomers(Map<String, Object> result, Long agentId, String filter, String keyword,
+                                  ReadMode mode, Long groupId, java.util.function.LongFunction<Map<String, Object>> realPageAt,
+                                  boolean robotsLast) {
         if (!"ALL".equalsIgnoreCase(filter) || !applicable(mode, groupId)) return;
         long actor = ownership.actorId();
         if (agentId != null && agentId != actor) return;
@@ -357,6 +368,13 @@ public class RobotSupportService {
         long offset = (((Number) page.get("pageNum")).longValue() - 1) * ((Number) page.get("pageSize")).longValue();
         int size = ((Number) page.get("pageSize")).intValue();
         var records = new ArrayList<>((List<Map<String, Object>>) page.get("records"));
+        if (robotsLast) {
+            long first = Math.max(0, offset - total.longValue());
+            records.addAll(rows.stream().skip(first).limit(size - records.size()).toList());
+            page.put("records", records);
+            page.put("total", total.longValue() + rows.size());
+            return;
+        }
         if (offset < rows.size()) {
             records = new ArrayList<>(rows.stream().skip(offset).limit(size).toList());
         } else {

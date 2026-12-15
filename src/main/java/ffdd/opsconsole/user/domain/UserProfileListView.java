@@ -75,6 +75,13 @@ public record UserProfileListView(
     public static UserProfileListView from(UserAccountView value, String roleCode, UserInviterView inviter,
                                            Map<String, Object> supportAdvisor, Map<String, Object> funds, boolean trustedIp,
                                            UserPresenceView presence, Map<String, Object> invitationCounts) {
+        return from(value, roleCode, inviter, supportAdvisor, funds, trustedIp, presence, invitationCounts, Map.of());
+    }
+
+    public static UserProfileListView from(UserAccountView value, String roleCode, UserInviterView inviter,
+                                           Map<String, Object> supportAdvisor, Map<String, Object> funds, boolean trustedIp,
+                                           UserPresenceView presence, Map<String, Object> invitationCounts,
+                                           Map<String, Object> teamFields) {
         String role = roleCode == null ? "" : roleCode.trim().toUpperCase(Locale.ROOT);
         boolean full = Set.of("SUPER_ADMIN", "RISK", "AUDITOR").contains(role);
         boolean canFinance = canReadFunds(role);
@@ -82,6 +89,7 @@ public record UserProfileListView(
         boolean canSeeDevices = full || "SUPPORT".equals(role);
         Map<String, Object> fields = new LinkedHashMap<>();
         fields.put("robot", false);
+        fields.putAll(teamFields);
         fields.put("presence", presence == null ? NullNode.getInstance() : presence);
         if (invitationCounts != null) fields.put("invitationCounts", invitationCounts);
         if (full) fields.put("lastLoginIp", trustedIp ? value.lastLoginIp() : null);

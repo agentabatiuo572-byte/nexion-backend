@@ -144,6 +144,22 @@ public class MybatisUserOpsRepository implements UserOpsRepository {
     }
 
     @Override
+    public PageResult<UserAccountView> pageTeamProfiles(UserQueryRequest request, ReadScope scope, String presence,
+                                                        Window window, java.util.Comparator<Long> order) {
+        int pageNum = page(request.pageNum());
+        Integer requestedSize = request.pageSize();
+        int pageSize = scope == null ? profilePageSize(requestedSize)
+                : requestedSize == null ? 20 : Math.max(1, Math.min(200, requestedSize));
+        var query = normalizeProfileQuery(request, pageNum, pageSize);
+        var ids = mapper.teamProfileIds(query, statusList(request.status()),
+                scope == null ? null : supportPhoneKeyword(request.keyword()), scope, presence, window);
+        ids.sort(order);
+        var selected = ids.stream().skip(((long) pageNum - 1) * pageSize).limit(pageSize).toList();
+        List<UserAccountView> records = selected.isEmpty() ? List.of() : mapper.presenceExportRows(selected);
+        return new PageResult<>(ids.size(), pageNum, pageSize, records);
+    }
+
+    @Override
     public List<UserAccountView> presenceExportProfiles(UserQueryRequest request, ReadScope scope, String presence,
                                                        Window window, int batchSize, int limit) {
         UserQueryRequest query = normalizeProfileQuery(request, 1, batchSize);
