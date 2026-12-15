@@ -24,6 +24,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /** L1 pure read-model calculator over schema-accepted A4 KPI event facts. */
 public final class L1KpiAnalytics {
@@ -80,7 +81,7 @@ public final class L1KpiAnalytics {
         String normalizedWindow = range.label();
         LocalDateTime from = range.from();
         LocalDateTime end = range.to();
-        List<EventFact> all = facts(rawRows);
+        EventIndex all = EventIndex.of(facts(rawRows));
         Predicate<EventFact> dimensions = dimensions(cohort, phase, locale, ref);
         long windowSeconds = Math.max(1, ChronoUnit.SECONDS.between(from, end));
         LocalDateTime previousFrom = from.minusSeconds(windowSeconds);
@@ -125,7 +126,7 @@ public final class L1KpiAnalytics {
                 "filters", linked("cohort", emptyToNull(cohort), "phase", emptyToNull(phase),
                         "locale", emptyToNull(locale), "ref", emptyToNull(ref)),
                 "kpis", kpis, "weeks", sparkLabels(from, end),
-                "phaseSwitchIndex", phaseSwitchIndex(all.stream()
+                "phaseSwitchIndex", phaseSwitchIndex(all.ordered().stream()
                         .filter(event -> within(event, from, end))
                         .filter(dimensions)
                         .toList(), from, end),
@@ -210,15 +211,16 @@ public final class L1KpiAnalytics {
         member.bucket().addRegistration(!registrations.isEmpty(), historyCovered);
         if (!historyCovered) return;
         EventFact registration = registrations.stream().filter(dimensions).findFirst().orElse(null);
+        EventIndex index = EventIndex.of(events);
         for (int id : REGISTRATION_COHORT_KPI_IDS) {
             KpiValue result = null;
             Boolean mature = null;
             if (id >= 3) {
-                result = value(id, events, member.registeredAt(), end, dimensions, day0WindowSeconds, collectionFrom);
+                result = value(id, index, member.registeredAt(), end, dimensions, day0WindowSeconds, collectionFrom);
             } else if (registration != null && id == 1) {
                 mature = !registration.at().plusSeconds(day0WindowSeconds).isAfter(end);
                 if (mature) {
-                    result = value(id, events, member.registeredAt(), end, dimensions, day0WindowSeconds, collectionFrom);
+                    result = value(id, index, member.registeredAt(), end, dimensions, day0WindowSeconds, collectionFrom);
                 }
             } else if (registration != null) {
                 LocalDate registrationDay = businessDay(registration.at());
@@ -406,15 +408,16 @@ public final class L1KpiAnalytics {
 
     private static KpiValue value(
             int id,
-            List<EventFact> events,
+            EventIndex index,
             LocalDateTime from,
             LocalDateTime end,
             Predicate<EventFact> dimensions,
             int day0WindowSeconds, LocalDate collectionFrom) {
+        List<EventFact> events = index.ordered();
         return switch (id) {
             case 1 -> orderedRatio(
                     anchors(events, "auth.register_completed", from, end, dimensions),
-                    events,
+                    index.byActor(),
                     event -> event.name().equals("device.first_yield_received")
                             && event.latencySec() != null && event.latencySec() <= day0WindowSeconds,
                     (long) day0WindowSeconds,
@@ -423,14 +426,14 @@ public final class L1KpiAnalytics {
             case 2 -> day7(events, from, end, dimensions, collectionFrom);
             case 3 -> orderedRatio(
                     anchors(events, "auth.register_completed", from, end, dimensions),
-                    events, named("store.viewed"), null, end, "NO_REGISTRATION_DENOMINATOR").withNumeratorSample();
+                    index.byActor(), named("store.viewed"), null, end, "NO_REGISTRATION_DENOMINATOR").withNumeratorSample();
             case 4 -> orderedRatio(
                     anchors(events, "store.viewed", from, end, dimensions),
-                    events, named("checkout.completed"), null, end, "NO_STORE_VIEW_DENOMINATOR");
+                    index.byActor(), named("checkout.completed"), null, end, "NO_STORE_VIEW_DENOMINATOR");
             case 5 -> orderedRatio(
                     anchors(events, Set.of("device.purchase_completed", "device.first_yield_received"),
                             from, end, dimensions),
-                    events, named("referral.invite_sent"), null, end, "NO_DEVICE_HOLDER_DENOMINATOR");
+                    index.byActor(), named("referral.invite_sent"), null, end, "NO_DEVICE_HOLDER_DENOMINATOR");
             case 7 -> directReferralCommissionRate(
                     anchors(events, "referral.bound", from, end, dimensions),
                     events, end);
@@ -494,7 +497,7 @@ public final class L1KpiAnalytics {
 
     private static KpiValue orderedRatio(
             List<EventFact> denominatorEvents,
-            List<EventFact> allEvents,
+            Map<String, List<EventFact>> byActor,
             Predicate<EventFact> numeratorPredicate,
             Long maxLatencySeconds,
             LocalDateTime observationEnd,
@@ -502,8 +505,7 @@ public final class L1KpiAnalytics {
         Map<String, EventFact> anchors = firstByActor(denominatorEvents);
         Set<String> matched = new LinkedHashSet<>();
         anchors.forEach((actor, anchor) -> {
-            boolean found = allEvents.stream().anyMatch(event -> event.actor().equals(actor)
-                    && numeratorPredicate.test(event)
+            boolean found = byActor.get(actor).stream().anyMatch(event -> numeratorPredicate.test(event)
                     && !event.at().isBefore(anchor.at())
                     && !event.at().isAfter(observationEnd)
                     && (maxLatencySeconds == null
@@ -523,7 +525,6 @@ public final class L1KpiAnalytics {
                 .filter(event -> event.name().equals("commission.paid"))
                 .filter(event -> event.commissionKind().equalsIgnoreCase("network"))
                 .filter(event -> !event.at().isAfter(observationEnd))
-                .sorted(Comparator.comparing(EventFact::at))
                 .forEach(event -> {
                     EventFact referral = referrals.get(event.sourceActor());
                     if (referral != null && event.at().isAfter(referral.at())) {
@@ -560,7 +561,7 @@ public final class L1KpiAnalytics {
 
     private static Trend spark(
             int id,
-            List<EventFact> events,
+            EventIndex events,
             LocalDateTime from,
             LocalDateTime to,
             Predicate<EventFact> dimensions,
@@ -637,9 +638,7 @@ public final class L1KpiAnalytics {
 
     private static Map<String, EventFact> firstByActor(List<EventFact> events) {
         Map<String, EventFact> result = new LinkedHashMap<>();
-        events.stream()
-                .sorted(Comparator.comparing(EventFact::at))
-                .forEach(event -> result.putIfAbsent(event.actor(), event));
+        for (EventFact event : events) result.putIfAbsent(event.actor(), event);
         return result;
     }
 
@@ -832,6 +831,13 @@ public final class L1KpiAnalytics {
     private record EventFact(String eventId, String name, String actor, String sourceActor,
                              String commissionKind, LocalDateTime at, String cohort,
                              String phase, String locale, String ref, Double latencySec, long quantity) { }
+    // facts() 去重并稳定按时间排序。各窗口按原顺序选首个事件，后续转化只查同一人的完整记录。
+    private record EventIndex(List<EventFact> ordered, Map<String, List<EventFact>> byActor) {
+        static EventIndex of(List<EventFact> ordered) {
+            return new EventIndex(ordered, ordered.stream().collect(Collectors.groupingBy(EventFact::actor)));
+        }
+    }
+
     private record Trend(List<Double> values, List<Boolean> suppressed, List<String> reasons) { }
 
     private record CohortBucket(L1RegistrationCohortQuery.Bucket bucket, CohortTally tally) { }
