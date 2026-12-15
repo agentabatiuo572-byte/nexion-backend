@@ -309,6 +309,28 @@ public class RobotPaymentPasswordService {
         return "PINFAIL-" + RobotAppOtpService.digest(userId + "|" + credential.version()).substring(0, 16) + "-";
     }
 
+    public record SupportLock(Instant startedAt, Instant lockedUntil, int failedAttempts) {}
+
+    /** Caller holds the account assignment lock. A C7 reset can leave a previous PIN version in storage. */
+    public SupportLock activeSupportLock(long userId) {
+        var pin = credential(userId);
+        return db.query("""
+                SELECT g.expires_at,g.attempts,
+                       (SELECT MAX(f.expires_at) FROM nx_robot_otp_challenge f
+                        WHERE f.user_id=g.user_id AND f.challenge_no LIKE ?) last_failure_expiry
+                FROM nx_robot_otp_challenge g
+                WHERE g.user_id=? AND g.challenge_no=? AND g.consumed=1 AND g.expires_at>?
+                """, (row, index) -> {
+            var failure = row.getObject("last_failure_expiry", LocalDateTime.class);
+            if (failure == null) throw new BizException(503, "PAYMENT_PASSWORD_RECORD_UNAVAILABLE");
+            // Failure times are stored as expiry after the maximum supported policy window.
+            return new SupportLock(failure.atZone(clock.getZone()).toInstant().minusSeconds(MAX_WINDOW_SECONDS),
+                    row.getObject("expires_at", LocalDateTime.class).atZone(clock.getZone()).toInstant(),
+                    row.getInt("attempts"));
+        }, failurePrefix(userId, pin) + "%", userId, guardKey(userId, pin), dbTime(clock.instant()))
+                .stream().findFirst().orElse(null);
+    }
+
     private void clearPinFailures(long userId) {
         db.update("""
                 DELETE FROM nx_robot_otp_challenge WHERE user_id=?
