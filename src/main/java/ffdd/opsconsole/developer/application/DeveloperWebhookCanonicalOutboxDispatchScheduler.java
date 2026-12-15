@@ -42,9 +42,11 @@ public class DeveloperWebhookCanonicalOutboxDispatchScheduler {
     public void dispatchPending() {
         if (closing) return;
         logHeartbeat();
-        for (String eventType : DeveloperWebhookCanonicalEventBridge.supportedCanonicalEventTypes()) {
+        List<String> types = DeveloperWebhookCanonicalEventBridge.supportedCanonicalEventTypes().stream()
+                .filter(type -> !ComputeOutboxDispatchScheduler.EVENT_TYPES.contains(type)).toList();
+        if (closing || dispatcher.noDueEvents(types, true)) return;
+        for (String eventType : types) {
             if (closing) break;
-            if (ComputeOutboxDispatchScheduler.EVENT_TYPES.contains(eventType)) continue;
             List<EventOutboxMessage> pending;
             try {
                 pending = nextBatch(eventType);
@@ -64,9 +66,13 @@ public class DeveloperWebhookCanonicalOutboxDispatchScheduler {
     private List<EventOutboxMessage> nextBatch(String eventType) {
         Map<String, EventOutboxMessage> merged = new LinkedHashMap<>();
         // The head always makes room for older facts and retries behind the cursor.
-        append(merged, safeRead(eventType, 0L, BATCH_SIZE / 2));
+        List<EventOutboxMessage> head = safeRead(eventType, 0L, BATCH_SIZE / 2);
+        append(merged, head);
         long cursor = cursors.getOrDefault(eventType, 0L);
-        append(merged, safeRead(eventType, cursor, BATCH_SIZE - BATCH_SIZE / 2));
+        // At cursor zero both reads are identical. Keep the second attempt on failure.
+        if (cursor != 0L || head == null) {
+            append(merged, safeRead(eventType, cursor, BATCH_SIZE - BATCH_SIZE / 2));
+        }
         long next = merged.values().stream().map(EventOutboxMessage::getId).filter(java.util.Objects::nonNull)
                 .mapToLong(Long::longValue).max().orElse(cursor);
         if (next > cursor) cursors.put(eventType, next);
@@ -79,7 +85,7 @@ public class DeveloperWebhookCanonicalOutboxDispatchScheduler {
         } catch (RuntimeException ex) {
             log.warn("developer webhook canonical outbox read failed eventType={} cursor={} error={}",
                     eventType, cursor, ex.getMessage());
-            return List.of();
+            return null;
         }
     }
 

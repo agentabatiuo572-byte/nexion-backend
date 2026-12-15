@@ -6,6 +6,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -53,8 +54,23 @@ public class EventOutboxDispatcher {
         }
     }
 
+    public boolean noDueEvents(List<String> types, boolean includeNames) {
+        return noDueEvents(types, includeNames, 0, 0);
+    }
+
+    private boolean noDueEvents(List<String> types, boolean includeNames, int laneCount, int lane) {
+        try {
+            return mapper.noDueEvents(types, includeNames, laneCount, lane);
+        } catch (RuntimeException ex) {
+            // Failure to check for work must not suppress a normal dispatch attempt.
+            log.warn("Outbox availability check failed, using normal scan: {}", ex.getMessage());
+            return false;
+        }
+    }
+
     void dispatchComputeLane(String eventType, int laneCount, int lane) {
         if (closing) return;
+        if (noDueEvents(List.of(eventType), true, laneCount, lane) || closing) return;
         String laneKey = eventType + ":" + lane;
         try (Connection connection = dataSource.getConnection()) {
             try {
