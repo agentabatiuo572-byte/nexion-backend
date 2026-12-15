@@ -22,7 +22,7 @@ public class AppImportantNoticeService {
 
     public record Pending(Notice pending) {}
     public record Detail(Notice notice) {}
-    public record Notice(String noticeNo, String eventKey, String category, String title, String body,
+    public record Notice(String noticeNo, String eventKey, String category, String title, String reward, String body,
                          String note, String buttonLabel, Map<String, String> action,
                          @JsonInclude(JsonInclude.Include.NON_NULL) Long advisorId,
                          LocalDateTime createdAt, LocalDateTime expiresAt) {}
@@ -62,7 +62,7 @@ public class AppImportantNoticeService {
             action = Map.of("type", "PAGE", "route", row.pageRoute());
         }
         return new Notice(row.noticeNo(), row.eventKey(), row.category(),
-                text.title(), text.body(), text.note(), text.buttonLabel(), action, advisorId,
+                text.title(), "FUNDS".equals(row.category()) ? "" : text.reward(), text.body(), text.note(), text.buttonLabel(), action, advisorId,
                 row.createdAt(), row.expiresAt());
     }
 
