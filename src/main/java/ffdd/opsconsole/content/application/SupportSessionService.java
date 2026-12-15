@@ -63,6 +63,7 @@ public class SupportSessionService {
             // Robot conversations belong exclusively to their adviser. FREE enables sending in M3.
             long actor = ownership.actorId();
             if (agent != actor) throw new BizException(403, "SUPPORT_WRITE_FORBIDDEN");
+            ownership.requireEligibleAgent();
             return view(actor, null);
         }
         requireBoundRead(customer);
