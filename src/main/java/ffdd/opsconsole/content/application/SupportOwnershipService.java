@@ -369,6 +369,10 @@ public class SupportOwnershipService {
         if (!canRead(actorId(), customer)) throw new BizException(404, "SUPPORT_CUSTOMER_NOT_FOUND");
     }
 
+    public void requireCanonicalCustomer(Long customer) {
+        if (mapper.canonicalCustomer(customer) != 1) throw new BizException(404, "SUPPORT_CUSTOMER_NOT_FOUND");
+    }
+
     public void requireEligibleAgent() {
         if (mapper.eligibleAgent(actorId()) != 1) throw new BizException(403,"SUPPORT_AGENT_UNAVAILABLE");
     }
@@ -424,7 +428,7 @@ public class SupportOwnershipService {
     /** Only human message/receipt paths allow a manager to speak in their own identity. */
     public SupportAssignment requireMessageWriter(Long customer) {
         lockCustomer(customer);
-        if(mapper.canonicalCustomer(customer)!=1) throw new BizException(404,"SUPPORT_CUSTOMER_NOT_FOUND");
+        requireCanonicalCustomer(customer);
         Long actor=actorId();
         lockAgent(actor);
         if (!hasAuthority("service_m3_write") || mapper.writerGrant(actor).isEmpty())

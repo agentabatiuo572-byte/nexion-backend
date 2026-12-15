@@ -22,7 +22,6 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.util.MultiValueMap;
 
 /** Private authorized query only. Evidence and canonical identities never cross this HTTP projection. */
 @ApplicationService
@@ -57,7 +56,7 @@ public class SupportAnalyticsPrivateQueryService {
     }
 
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
-    public Map<String,Object> teamQuery(MultiValueMap<String,String> raw, TeamListing listing) {
+    public Map<String,Object> teamQuery(Map<String,List<String>> raw, TeamListing listing) {
         try {return execute(raw, true, null, null, Objects.requireNonNull(listing)).body();}
         catch(DataAccessException ex){throw unavailable();}
     }
@@ -65,8 +64,8 @@ public class SupportAnalyticsPrivateQueryService {
 
     PerformancePage performanceBaseline(Map<String,List<String>> raw,
             java.util.function.LongFunction<FirstSelection> first,
-            java.util.function.LongFunction<BigDecimal> amount) {
-        try {return execute(raw, false, first, amount, null);}
+            java.util.function.LongFunction<BigDecimal> amount, TeamListing listing) {
+        try {return execute(raw, false, first, amount, listing);}
         catch(DataAccessException ex){throw unavailable();}
     }
     private PerformancePage execute(Map<String,List<String>> raw, boolean verifyVersion,
@@ -125,7 +124,7 @@ public class SupportAnalyticsPrivateQueryService {
                 orderQuery=SupportAnalyticsQueryRequest.fromParameters(defaults).normalize(CURRENCIES,SORTS);
             }
         }
-        var rows=FINANCIAL_DETAILS.contains(q.view())?new ArrayList<Row>():rows(orderQuery,evaluation,sources,selected,amount);
+        var rows=FINANCIAL_DETAILS.contains(q.view())?new ArrayList<Row>():rows(orderQuery,evaluation,sources,selected,teamOrder==null?amount:null);
         var detailSummary=FINANCIAL_DETAILS.contains(q.view())?financialDetails(q,evaluation,sources,rows):null;
         var normalOrder=rowOrder(orderQuery.direction());
         rows.sort(teamOrder==null?normalOrder:Comparator.comparing(Row::id,teamOrder).thenComparing(normalOrder));

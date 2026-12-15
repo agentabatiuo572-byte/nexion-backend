@@ -158,7 +158,7 @@ public class TeamMemberReadService {
             int layer = entry.getValue();
             if (("DIRECT".equals(q.relation()) && layer != 1) || ("INDIRECT".equals(q.relation()) && layer == 1)
                     || (q.layer() != null && q.layer() != layer)) continue;
-            if (q.vRank() != null && !q.vRank().equals(snapshot.identity(entry.getKey()).vRank())) continue;
+            if (q.vRank() != null && !q.vRank().equals(member.vRank())) continue;
             candidates.add(entry.getKey());
         }
 
@@ -207,16 +207,17 @@ public class TeamMemberReadService {
         var rows = new ArrayList<Map<String, Object>>();
         for (Long id : page) {
             var profile = profiles.get(id);
+            var member = current.get(id);
             var identity = snapshot.identity(id);
             boolean navigable = profile != null && (!scoped || pageScope.readable().contains(id));
             var row = new LinkedHashMap<String, Object>();
             row.put("userNo", identity.userNo());
-            row.put("nickname", current.get(id).nickname());
+            row.put("nickname", member.nickname());
             row.put("layer", layers.get(id));
-            row.put("status", identity.status());
+            row.put("status", member.status());
             row.put("registeredAt", identity.registeredAt() == null ? null
                     : identity.registeredAt().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME));
-            row.put("vRank", identity.vRank());
+            row.put("vRank", member.vRank());
             row.put("userLevel", profile == null ? null : profile.userLevel());
             row.put("lastLoginAt", profile == null ? null : profile.lastLoginAt());
             row.put("presence", presence.get(id));
