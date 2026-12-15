@@ -1,9 +1,14 @@
 package ffdd.opsconsole.content.application;
 
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadMode;
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
+import ffdd.opsconsole.content.mapper.SupportGroupMapper;
 import ffdd.opsconsole.shared.config.StorageTime;
+import ffdd.opsconsole.shared.exception.BizException;
 import java.time.LocalDateTime;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -15,7 +20,11 @@ import org.springframework.transaction.annotation.Transactional;
 public class SupportGiftCodeQueries {
     private final ProductionSupportPathGuard guard;
     private final SupportOwnershipService ownership;
+    private final SupportGroupMapper groups;
     private final JdbcTemplate db;
+
+    @Value("${nexion.robot.enabled:false}")
+    private boolean robotEnabled;
 
     public record Claims(List<Claim> records, long total, long pageNum, int pageSize, String evaluatedAt) {}
     public record Claim(String claimNo, String claimedAt, String batchNo, String maskedCode, Boolean heldAtClaim,
@@ -26,16 +35,38 @@ public class SupportGiftCodeQueries {
     public record Attempts(List<Attempt> items, String lockedUntil, String evaluatedAt) {}
     public record Attempt(String attemptedAt, String category, boolean countsAsError, String lockedUntil) {}
 
-    private LocalDateTime authorize(long customer) {
+    private boolean authorizeAndCheckRobot(long customer) {
         guard.requireOpsWriteAllowed();
         SupportWorkbenchService.requireSafeId(customer);
-        ownership.requireRead(customer);
+        // Keep disabled robots distinct from IDs that may belong to a real customer.
+        List<Long> agents = robotEnabled ? db.queryForList("""
+                SELECT CASE WHEN enabled=1 THEN support_agent_id END
+                FROM nx_robot_account WHERE id=? FOR SHARE
+                """, Long.class, customer) : List.of();
+        if (agents.isEmpty()) {
+            ownership.requireRead(customer);
+            return false;
+        }
+
+        Long agent = agents.get(0);
+        if (agent != null) {
+            Long actor = ownership.actorId();
+            for (ReadMode mode : List.of(ReadMode.PERSONAL, ReadMode.MANAGED, ReadMode.ALL)) {
+                if (groups.readableAgent(new ReadScope(actor, mode, null, null), agent) == 1) return true;
+            }
+        }
+        throw new BizException(404, "SUPPORT_CUSTOMER_NOT_FOUND");
+    }
+
+    private LocalDateTime databaseNow() {
         return db.queryForObject("SELECT NOW(6)", LocalDateTime.class);
     }
 
     public Claims claims(long customer, long page, int size) {
-        LocalDateTime now = authorize(customer);
+        boolean robot = authorizeAndCheckRobot(customer);
         SupportWorkbenchService.validatePage(page, size);
+        LocalDateTime now = databaseNow();
+        if (robot) return new Claims(List.of(), 0, page, size, iso(now));
         long total = db.queryForObject("SELECT COUNT(*) FROM nx_gift_code_claim WHERE user_id=?", Long.class, customer);
         var rows = db.query("""
                 SELECT h.claim_no,h.claimed_at,h.usdt_status,h.device_id,h.trial_ends_at,h.ended_at,h.end_reason,
@@ -90,7 +121,9 @@ public class SupportGiftCodeQueries {
     }
 
     public Attempts attempts(long customer) {
-        LocalDateTime now = authorize(customer);
+        boolean robot = authorizeAndCheckRobot(customer);
+        LocalDateTime now = databaseNow();
+        if (robot) return new Attempts(List.of(), null, iso(now));
         var locked = db.queryForObject("""
                 SELECT MAX(locked_until) FROM nx_gift_code_attempt WHERE user_id=? AND locked_until>?
                 """, LocalDateTime.class, customer, now);
