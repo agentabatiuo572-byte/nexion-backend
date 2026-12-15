@@ -415,10 +415,10 @@ public class OpsUser360Service {
             case UNKNOWN, FAILED -> null;
         };
         var ids = page.records().stream().map(Invitee::customerId).toList();
-        var readable = scoped ? supportOwnership.readableCustomerIds(ids) : Set.<Long>of();
+        var access = scoped ? supportOwnership.customerReadAccess(ids) : null;
         boolean canReadFunds = scoped || UserProfileListView.canReadFunds(role);
         String fundsVisibility = scoped ? "OWN_CUSTOMERS" : canReadFunds ? "ALL" : "NONE";
-        var fundIds = scoped ? ids.stream().filter(readable::contains).toList() : ids;
+        var fundIds = scoped ? access.personal() : ids;
         var funds = canReadFunds && !fundIds.isEmpty() ? profileFunds(fundIds) : Map.<Long, Map<String, Object>>of();
         boolean showLoginIp = !scoped && canReadSessions(role);
         var profiles = ids.isEmpty() ? Map.<Long, UserOpsMapper.InviteeProfile>of() : userMapper.inviteeProfiles(ids);
@@ -426,7 +426,7 @@ public class OpsUser360Service {
         var counts = invitationCounts(ids);
         var records = page.records().stream().map(row -> {
             Long id = row.customerId();
-            boolean navigable = !scoped || readable.contains(id);
+            boolean navigable = !scoped || access.readable().contains(id);
             var profile = profiles.get(id);
             var registeredAt = row.registeredAt() == null ? null : row.registeredAt().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
             var view = section("userNo", row.userNo(), "nickname", row.nickname(), "layer", row.layer(),
@@ -434,7 +434,7 @@ public class OpsUser360Service {
                     "userLevel", profile.userLevel(), "vRank", profile.vRank(), "lastLoginAt", profile.lastLoginAt(),
                     "presence", presence.get(id), "invitationCounts", counts.get(id));
             if (supportEntry && navigable) view.put("customerId", id);
-            if (canReadFunds && navigable) view.put("funds", funds.get(id));
+            if (navigable && funds.containsKey(id)) view.put("funds", funds.get(id));
             if (showLoginIp) view.put("lastLoginIp", trustedLoginIp ? profile.lastLoginIp() : null);
             return view;
         }).toList();

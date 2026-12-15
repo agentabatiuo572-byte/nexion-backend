@@ -215,16 +215,27 @@ public class SupportOwnershipService {
      */
     @Transactional
     public Set<Long> readableCustomerIds(Collection<Long> customerIds) {
+        return customerReadAccess(customerIds).readable();
+    }
+
+    /** Personal assignments are a subset of readable customers, excluding managed or global access alone. */
+    public record CustomerReadAccess(Set<Long> readable, List<Long> personal) {}
+
+    @Transactional
+    public CustomerReadAccess customerReadAccess(Collection<Long> customerIds) {
         List<Long> ids = customerIds == null ? List.of() : customerIds.stream()
                 .filter(SupportOwnershipService::validScopeId)
                 .distinct()
                 .toList();
-        if (ids.isEmpty()) return Set.of();
+        if (ids.isEmpty()) return new CustomerReadAccess(Set.of(), List.of());
         Set<Long> readable = new HashSet<>();
+        List<Long> personal = List.of();
         for (ReadMode mode : availableReadModes()) {
-            readable.addAll(mapper.readableCustomers(queryScope(mode, null, null), ids));
+            var matches = mapper.readableCustomers(queryScope(mode, null, null), ids);
+            readable.addAll(matches);
+            if (mode == ReadMode.PERSONAL) personal = matches;
         }
-        return readable;
+        return new CustomerReadAccess(readable, personal);
     }
 
     @Transactional
