@@ -63,7 +63,8 @@ public class OpsImportantNoticeTemplateService {
     public record Template(String eventKey, String category, boolean enabled, ImportantNoticeContent content,
                            String targetType, String imTool, String imLink, String pageRoute, int validDays,
                            long version, LocalDateTime enabledAt, Long updatedBy, String updatedByName,
-                           LocalDateTime updatedAt, long generatedUsers, long shownUsers, long actedUsers) {}
+                           String updatedByUsername, LocalDateTime updatedAt, long generatedUsers,
+                           long shownUsers, long actedUsers) {}
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ApiResult<Overview> list() {
@@ -213,7 +214,8 @@ public class OpsImportantNoticeTemplateService {
             return new Template(row.getEventKey(), row.getCategory(), row.isEnabled(),
                     json.readValue(row.getContentJson(), ImportantNoticeContent.class), row.getTargetType(),
                     row.getImTool(), row.getImLink(), row.getPageRoute(), row.getValidDays(), row.getVersion(),
-                    row.getEnabledAt(), row.getUpdatedBy(), row.getUpdatedByName(), row.getUpdatedAt(),
+                    row.getEnabledAt(), row.getUpdatedBy(), row.getUpdatedByName(), row.getUpdatedByUsername(),
+                    row.getUpdatedAt(),
                     stats == null ? 0 : stats.generatedUsers(),
                     stats == null ? 0 : stats.shownUsers(), stats == null ? 0 : stats.actedUsers());
         } catch (JsonProcessingException ex) {
