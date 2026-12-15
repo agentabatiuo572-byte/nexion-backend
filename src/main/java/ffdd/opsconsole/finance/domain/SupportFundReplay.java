@@ -68,6 +68,7 @@ public final class SupportFundReplay {
         var byId=new HashMap<Long,Operation>();var eventOwners=new HashMap<String,Operation>();
         var edges=new HashMap<Long,Set<Long>>();var degrees=new HashMap<Long,Integer>();
         var revisions=new HashMap<String,TreeMap<Long,Operation>>();
+        var checkpointHistory=new HashMap<Long,TreeSet<Long>>();
         for(var op:operations) {
             require(op.id()>0 && byId.put(op.id(),op)==null && !op.parties().isEmpty()
                     && component.containsAll(op.parties()),Gap.RECEIPT);
@@ -93,6 +94,7 @@ public final class SupportFundReplay {
                         && checkpoint.previousOperationId()<op.id(),Gap.CAUSAL_ORDER);
                     require(checkpoint.phase()==ZeroPhase.RELEASE? !op.events().isEmpty() && op.events().stream().allMatch(e->e.action()==Action.RELEASE)
                         :op.events().isEmpty(),Gap.CASH_TRACE);
+                    checkpointHistory.computeIfAbsent(checkpoint.customerId(),id->new TreeSet<>());
                 }
             }
         }
@@ -107,6 +109,11 @@ public final class SupportFundReplay {
                 if(prior!=null && prior.id()!=op.id())edge(prior.id(),op.id(),edges,degrees);prior=op;
             }
         }
+        // The locked-writer predecessor is by operation ID, independent of input or replay order.
+        if(!checkpointHistory.isEmpty())for(var op:operations)for(long party:op.parties()) {
+            var history=checkpointHistory.get(party);
+            if(history!=null)history.add(op.id());
+        }
         for(var op:operations)for(var checkpoint:op.checkpoints()) {
             var rows=revisions.get(checkpoint.incarnation());require(rows!=null,Gap.RAW_HISTORY);
             var prior=rows.floorEntry(checkpoint.revision());var next=rows.higherEntry(checkpoint.revision());
@@ -116,24 +123,29 @@ public final class SupportFundReplay {
             if(next!=null)edge(op.id(),next.getValue().id(),edges,degrees);
             var predecessor=byId.get(checkpoint.previousOperationId());
             require(predecessor!=null && predecessor.parties().contains(checkpoint.customerId()),Gap.CAUSAL_ORDER);
-            long latest=operations.stream().filter(p->p.id()<op.id() &&p.parties().contains(checkpoint.customerId())).mapToLong(Operation::id).max().orElse(0);
-            require(latest==predecessor.id(),Gap.CAUSAL_ORDER);
+            Long latest=checkpointHistory.get(checkpoint.customerId()).lower(op.id());
+            require(Objects.equals(latest,predecessor.id()),Gap.CAUSAL_ORDER);
             boolean sameCheckpoint=predecessor.checkpoints().stream().anyMatch(p->p.customerId()==checkpoint.customerId()
                 &&p.incarnation().equals(checkpoint.incarnation()) &&p.revision()==checkpoint.revision() &&p.cash().equals(checkpoint.cash()));
             boolean sameCashTail=predecessor.points().stream().anyMatch(p->p.customerId()==checkpoint.customerId()
                 &&p.incarnation().equals(checkpoint.incarnation()) &&p.revision()==checkpoint.revision() &&p.after().equals(checkpoint.cash()));
             require(sameCheckpoint ||sameCashTail,Gap.CASH_TRACE);edge(predecessor.id(),op.id(),edges,degrees);
         }
-        // Unordered operations touching one participant can change FIFO, even with equal timestamps.
-        for(int i=0;i<operations.size();i++)for(int j=i+1;j<operations.size();j++) {
-            var a=operations.get(i);var b=operations.get(j);
-            if(!Collections.disjoint(a.parties(),b.parties()))require(reachable(a.id(),b.id(),edges,new HashSet<>())
-                    ||reachable(b.id(),a.id(),edges,new HashSet<>()),Gap.CAUSAL_ORDER);
-        }
         var queue=new PriorityQueue<Long>();degrees.forEach((id,d)->{if(d==0)queue.add(id);});
         var ordered=new ArrayList<Operation>();
         while(!queue.isEmpty()) {long id=queue.remove();ordered.add(byId.get(id));for(long next:edges.get(id))if(degrees.compute(next,(k,v)->v-1)==0)queue.add(next);}
         require(ordered.size()==operations.size(),Gap.CAUSAL_ORDER);
+        // In a DAG paths only go forward in topological order. For each participant, proving
+        // each consecutive pair proves all pairs by transitivity. Queue order alone is no proof.
+        var lastByParty=new HashMap<Long,Long>();
+        var earlier=new HashSet<Long>();
+        for(var op:ordered) {
+            for(long party:op.parties()) {
+                Long prior=lastByParty.put(party,op.id());
+                if(prior!=null && prior!=op.id())require(reachable(prior,op.id(),edges,earlier),Gap.CAUSAL_ORDER);
+            }
+            earlier.add(op.id());
+        }
         var allocation=new SupportFundAllocation();var origins=new LinkedHashMap<String,Origin>();
         var changes=new ArrayList<ConfirmedChange>();var totals=new HashMap<Long,Map<String,BigDecimal>>();
         for(long id:component)totals.put(id,new HashMap<>(Map.of("USDT",BigDecimal.ZERO,"UVT",BigDecimal.ZERO)));
@@ -192,8 +204,17 @@ public final class SupportFundReplay {
     private static void edge(long a,long b,Map<Long,Set<Long>> edges,Map<Long,Integer> degrees) {
         if(edges.get(a).add(b))degrees.merge(b,1,Integer::sum);
     }
-    private static boolean reachable(long a,long b,Map<Long,Set<Long>> edges,Set<Long> seen) {
-        if(!seen.add(a))return false;for(long next:edges.get(a))if(next==b || reachable(next,b,edges,seen))return true;return false;
+    private static boolean reachable(long from,long to,Map<Long,Set<Long>> edges,Set<Long> earlier) {
+        if(edges.get(from).contains(to))return true;
+        var pending=new ArrayDeque<Long>();var seen=new HashSet<Long>();
+        pending.push(from);
+        while(!pending.isEmpty()) {
+            for(long next:edges.get(pending.pop())) {
+                if(next==to)return true;
+                if(earlier.contains(next) && seen.add(next))pending.push(next);
+            }
+        }
+        return false;
     }
     private static Result unknown(List<Gap> gaps) {return new Result(State.UNKNOWN,gaps.stream().distinct().toList(),Map.of(),List.of(),Map.of());}
     private static void require(boolean valid,Gap gap) {if(!valid)throw new ReplayFailure(gap);}

@@ -21,11 +21,13 @@ import org.springframework.stereotype.Service;
 @Service
 public class SupportLeaderboardCache {
     static final String KEY="uvel:support:leaderboard:v1:snapshot", LOCK="uvel:support:leaderboard:v1:lock";
+    private static final String VERSION_KEY=KEY+":version";
     private static final String ACCOUNTS_KEY="uvel:support:leaderboard:v1:sample-accounts";
     static final Duration LEASE=Duration.ofMinutes(10);
     static final DefaultRedisScript<Long> PUBLISH=new DefaultRedisScript<>("""
         if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-        if KEYS[3] then redis.call('SET', KEYS[3], ARGV[3]) end
+        if KEYS[4] then redis.call('SET', KEYS[4], ARGV[3]) end
+        redis.call('SET', KEYS[3], ARGV[1])
         redis.call('SET', KEYS[2], ARGV[2])
         return 1
         """,Long.class);
@@ -35,7 +37,7 @@ public class SupportLeaderboardCache {
     private final ObjectMapper json=new ObjectMapper().registerModule(new JavaTimeModule())
         .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final AtomicReference<Decoded> decoded=new AtomicReference<>();
-    private record Decoded(String payload,String accounts,Generation generation) { }
+    private record Decoded(SupportSnapshotRedis.Revision revision,String payload,String accounts,Generation generation) { }
     public record Entry(Publication publication,boolean refreshFailed) { }
     public record Generation(Map<String,Entry> entries,@JsonIgnore Map<String,Map<Long,String>> sampleAccounts) {
         public Generation(Map<String,Entry> entries) { this(entries,Map.of()); }
@@ -53,20 +55,28 @@ public class SupportLeaderboardCache {
         }
     }
     public SupportLeaderboardCache(StringRedisTemplate redis){this.redis=redis;}
+    @org.springframework.beans.factory.annotation.Autowired
+    SupportLeaderboardCache(SupportSnapshotRedis snapshots){this(snapshots.template);}
     boolean agentAccountEnabled(){return agentAccountEnabled;}
-    public Generation current() {
-        String payload, accounts=null;
+    public synchronized Generation current() {
+        String payload, accounts=null,version;
+        var keys=agentAccountEnabled?List.of(VERSION_KEY,KEY,ACCOUNTS_KEY):List.of(VERSION_KEY,KEY);
+        Decoded previous=decoded.get();
         try {
+            version=SupportSnapshotRedis.version(redis,keys);
+            if(previous!=null && previous.revision().matches(version))return previous.generation();
             if(agentAccountEnabled) {
                 var values=redis.opsForValue().multiGet(List.of(KEY,ACCOUNTS_KEY));
                 if(values==null)throw unavailable();
                 payload=values.get(0);accounts=values.get(1);
             } else payload=redis.opsForValue().get(KEY);
+            if(version!=null && !version.equals(SupportSnapshotRedis.version(redis,keys)))version=null;
         }catch(DataAccessException ex){throw unavailable();}
         if(payload==null)throw new BizException(503,"SUPPORT_LEADERBOARD_CACHE_NOT_READY");
-        Decoded previous=decoded.get();
-        if(previous!=null && previous.payload().equals(payload) && Objects.equals(previous.accounts(),accounts))
+        if(previous!=null && payload.equals(previous.payload()) && Objects.equals(previous.accounts(),accounts)) {
+            if(version!=null)decoded.set(new Decoded(new SupportSnapshotRedis.Revision(version),null,null,previous.generation()));
             return previous.generation();
+        }
         try {
             Generation generation=json.readValue(payload,Generation.class);
             for(var entry:generation.entries().entrySet()) {
@@ -86,7 +96,8 @@ public class SupportLeaderboardCache {
                     .compare(a,b)>=0?a:b));
             // Keep the original legacy generation readable by a rolled-back backend.
             generation=new Generation(current,accounts==null?Map.of():json.readValue(accounts,new TypeReference<>(){}));
-            decoded.set(new Decoded(payload,accounts,generation));return generation;
+            decoded.set(new Decoded(new SupportSnapshotRedis.Revision(version),version==null?payload:null,
+                    version==null?accounts:null,generation));return generation;
         }catch(java.io.IOException | IllegalArgumentException | NullPointerException ex){throw new BizException(503,"SUPPORT_LEADERBOARD_CACHE_INVALID");}
     }
     public String tryLock() {
@@ -109,9 +120,9 @@ public class SupportLeaderboardCache {
             String accounts=agentAccountEnabled?json.writeValueAsString(generation.sampleAccounts()):null;
             beforeWrite.run();
             boolean published=Long.valueOf(1).equals(accounts==null
-                    ? redis.execute(PUBLISH,List.of(LOCK,KEY),token,payload)
-                    : redis.execute(PUBLISH,List.of(LOCK,KEY,ACCOUNTS_KEY),token,payload,accounts));
-            if(published)decoded.set(new Decoded(payload,accounts,generation));return published;
+                    ? redis.execute(PUBLISH,List.of(LOCK,KEY,VERSION_KEY),token,payload)
+                    : redis.execute(PUBLISH,List.of(LOCK,KEY,VERSION_KEY,ACCOUNTS_KEY),token,payload,accounts));
+            if(published)decoded.set(new Decoded(new SupportSnapshotRedis.Revision(null),payload,accounts,generation));return published;
         }catch(java.io.IOException ex){throw new IllegalArgumentException("Invalid cache generation",ex);}
         catch(DataAccessException ex){throw unavailable();}
     }

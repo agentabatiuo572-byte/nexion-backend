@@ -43,7 +43,8 @@ public class SupportAnalyticsFactSampler implements SmartInitializingSingleton {
 
     @EventListener(ContextClosedEvent.class)
     public void contextClosed() { closing=true; }
-    private record Decoded(String json,SupportAnalyticsFactSnapshot snapshot) { }
+    private record Decoded(SupportSnapshotRedis.Revision revision,String legacyJson,
+                           SupportAnalyticsFactSnapshot snapshot) { }
     private record Sampled(SupportAnalyticsFactSnapshot legacy,
                            SupportPerformanceCache.DaySnapshot performance) { }
     public SupportAnalyticsFactSampler(SupportAnalyticsFactMapper mapper,FinanceSupportPaymentFactsFacade payments,
@@ -123,11 +124,18 @@ public class SupportAnalyticsFactSampler implements SmartInitializingSingleton {
             throw failure;
         } finally {store.release(token);}
     }
-    public SupportAnalyticsFactSnapshot current() {
+    public synchronized SupportAnalyticsFactSnapshot current() {
+        String version=store.version();
+        var previous=decoded.get();
+        if(previous!=null && previous.revision().matches(version))return previous.snapshot();
         String json=store.read();
         if(json==null)throw new BizException(503,"SUPPORT_ANALYTICS_CACHE_NOT_READY");
-        var previous=decoded.get();if(previous!=null&&previous.json().equals(json))return previous.snapshot();
-        var snapshot=codec.decode(json);decoded.set(new Decoded(json,snapshot));return snapshot;
+        if(version==null && previous!=null && json.equals(previous.legacyJson()))return previous.snapshot();
+        var snapshot=codec.decode(json);
+        // A concurrent publication can replace the value between the version probe and GET.
+        if(version==null || version.equals(store.version()))
+            decoded.set(new Decoded(new SupportSnapshotRedis.Revision(version),version==null?json:null,snapshot));
+        return snapshot;
     }
     public void requireFresh(SupportAnalyticsFactSnapshot snapshot) { /* Stale completed data keeps its true asOf. */ }
 }
