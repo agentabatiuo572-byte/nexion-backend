@@ -145,6 +145,32 @@ public interface EventOutboxMapper extends BaseMapper<EventOutboxEntity> {
             """)
     List<EventOutboxMessage> listPending(@Param("limit") int limit);
 
+    // A negative result skips the payload unions for this tick only. Use the same
+    // indexed keys and retry clock as the readers, including canonical aliases.
+    String DUE_FILTER = """
+            IN <foreach collection="types" item="type" open="(" separator="," close=")">LOWER(#{type})</foreach>
+            AND is_deleted = 0 AND status IN ('PENDING', 'FAILED')
+            AND (next_retry_at IS NULL OR next_retry_at &lt;= NOW())
+            <if test="laneCount > 0">AND MOD(id DIV 2, #{laneCount}) = #{lane}</if>
+            """;
+
+    @Select("""
+            <script>
+            SELECT NOT EXISTS (SELECT 1 FROM nx_event_outbox FORCE INDEX (idx_outbox_canonical_type)
+                                WHERE canonical_event_type
+            """ + DUE_FILTER + """
+            )
+            <if test="includeNames">
+              AND NOT EXISTS (SELECT 1 FROM nx_event_outbox FORCE INDEX (idx_outbox_canonical_name)
+                               WHERE canonical_event_name
+            """ + DUE_FILTER + """
+              )
+            </if>
+            </script>
+            """)
+    boolean noDueEvents(@Param("types") List<String> types, @Param("includeNames") boolean includeNames,
+                        @Param("laneCount") int laneCount, @Param("lane") int lane);
+
     @Select("""
             <script>
             SELECT

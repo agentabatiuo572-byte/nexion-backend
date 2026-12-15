@@ -173,12 +173,14 @@ public class EventOutboxDispatchScheduler {
         for (String eventType : H3_BINDING_WAIT_EVENT_TYPES) {
             outboxService.requeuePublishedPendingBinding(eventType, "h3-quest-completion");
         }
+        List<String> types = supportedEventTypes.stream().distinct()
+                .filter(type -> !ComputeOutboxDispatchScheduler.EVENT_TYPES.contains(type)).toList();
+        if (closing || dispatcher.noDueEvents(types, false)) return;
         int scanned = 0;
         int published = 0;
         int failed = 0;
-        for (String eventType : supportedEventTypes.stream().distinct().toList()) {
+        for (String eventType : types) {
             if (closing) break;
-            if (ComputeOutboxDispatchScheduler.EVENT_TYPES.contains(eventType)) continue;
             List<EventOutboxMessage> pending = outboxService.listPendingByEventType(eventType, BATCH_SIZE);
             if (pending == null || pending.isEmpty()) {
                 continue;
