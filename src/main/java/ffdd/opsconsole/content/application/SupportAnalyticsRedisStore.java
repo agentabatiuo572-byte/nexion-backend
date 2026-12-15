@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class SupportAnalyticsRedisStore {
     static final String SNAPSHOT_KEY="uvel:support:analytics:v1:snapshot";
+    private static final String VERSION_KEY=SNAPSHOT_KEY+":version";
     static final String LOCK_KEY="uvel:support:analytics:v1:lock";
     static final Duration LOCK_LEASE=Duration.ofSeconds(120);
     static final DefaultRedisScript<Long> RENEW=new DefaultRedisScript<>("""
@@ -22,6 +23,7 @@ public class SupportAnalyticsRedisStore {
     static final DefaultRedisScript<Long> PUBLISH=new DefaultRedisScript<>("""
         if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
         redis.call('SET', KEYS[2], ARGV[2])
+        redis.call('SET', KEYS[2] .. ':version', ARGV[1])
         redis.call('DEL', KEYS[1])
         return 1
         """,Long.class);
@@ -32,6 +34,13 @@ public class SupportAnalyticsRedisStore {
     private final StringRedisTemplate redis;
     public SupportAnalyticsRedisStore(StringRedisTemplate redis) {this.redis=redis;}
 
+    @org.springframework.beans.factory.annotation.Autowired
+    SupportAnalyticsRedisStore(SupportSnapshotRedis snapshots) {this(snapshots.template);}
+
+    String version() {
+        try {return SupportSnapshotRedis.version(redis,List.of(VERSION_KEY,SNAPSHOT_KEY));}
+        catch(DataAccessException failure) {throw unavailable();}
+    }
     public String read() {
         try {return redis.opsForValue().get(SNAPSHOT_KEY);}
         catch(DataAccessException failure) {throw unavailable();}

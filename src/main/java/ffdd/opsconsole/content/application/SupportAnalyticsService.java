@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.transaction.annotation.Isolation;
@@ -667,20 +668,36 @@ public class SupportAnalyticsService {
         if(c.currentFailed || c.eventFailed || c.attributionFailed || c.deviceFailed || c.activityWindow.status()==Status.FAILED
             || raw.payments().issues().stream().anyMatch(i->i.reason().contains("READ_FAILED")))
             throw new ffdd.opsconsole.shared.exception.BizException(503,"SUPPORT_ANALYTICS_COMPUTATION_FAILED");
+        // Index this capture only. Each customer still has an independent proof and gap status.
+        var paymentsByCustomer=raw.payments().facts().stream().collect(Collectors.groupingBy(
+            Fact::customerId,Collectors.toMap(Fact::factId,f->f)));
+        var customers=raw.contributions().customers().stream().collect(Collectors.toMap(NetCustomer::customerId,row->row));
+        var origins=raw.contributions().origins().stream().collect(Collectors.groupingBy(ContributionOrigin::customerId));
+        var changes=raw.contributions().changes().stream().collect(Collectors.groupingBy(ContributionChange::originCustomerId));
+        var attributions=c.validAttributions.entrySet().stream().collect(Collectors.groupingBy(
+            entry->entry.getValue().customerId(),Collectors.toMap(Map.Entry::getKey,Map.Entry::getValue)));
+        var originIds=raw.contributions().origins().stream().map(ContributionOrigin::paymentFactId)
+            .filter(Objects::nonNull).collect(Collectors.toSet());
+        // The sampler's ALL scope admits the same attributions for every root. Keep duplicate proofs for validation.
+        var proofs=raw.proofs(originIds,scope,Set.of(),Set.of()).stream().collect(Collectors.groupingBy(AttributionProof::factId));
         var perRootNet=new TreeMap<Long,NetRead>();
         for(long id:raw.subjects()) {
-            var proof=new QueryCapture();proof.financialIds=Set.of(id);proof.snapshot=raw.payments(Set.of(id));
-            proof.facts=raw.payments().facts().stream().filter(f->f.customerId()==id).collect(java.util.stream.Collectors.toMap(Fact::factId,f->f));
-            proof.net=raw.contributions(Set.of(id));proof.validAttributions=c.validAttributions.entrySet().stream().filter(e->e.getValue().customerId()==id).collect(java.util.stream.Collectors.toMap(Map.Entry::getKey,Map.Entry::getValue));
-            var originIds=proof.net.origins().stream().filter(Objects::nonNull).map(ContributionOrigin::paymentFactId)
-                .filter(Objects::nonNull).filter(proof.facts::containsKey).distinct().sorted().toList();
-            proof.netAttributionProofs=raw.proofs(originIds,scope,Set.of(),Set.of(id));
+            var proof=new QueryCapture();proof.financialIds=Set.of(id);
+            proof.snapshot=raw.payments(); // NetRead.observe reads only the shared business zone from this snapshot.
+            proof.facts=paymentsByCustomer.getOrDefault(id,Map.of());
+            proof.net=new NetSnapshot(List.of(customers.get(id)),origins.getOrDefault(id,List.of()),changes.getOrDefault(id,List.of()));
+            proof.validAttributions=attributions.getOrDefault(id,Map.of());
+            proof.netAttributionProofs=proof.net.origins().stream().map(ContributionOrigin::paymentFactId)
+                .filter(Objects::nonNull).filter(proof.facts::containsKey).distinct().sorted()
+                .flatMap(key->proofs.getOrDefault(key,List.of()).stream()).toList();
             perRootNet.put(id,NetRead.observe(proof,raw.asOf()));
         }
+        var currentFacts=c.facts.values().stream().collect(Collectors.groupingBy(Fact::customerId));
         var views=new TreeMap<String,List<Customer>>();
         for(String currency:List.of("*","USDT","UVT"))for(boolean asset:List.of(false,true)) {
             var q=new Query(ReadMode.ALL,null,null,asset?Basis.CURRENT_ASSET:Basis.CURRENT_CUSTOMER_HISTORY,null,null,SupportAnalyticsQueryRequest.BUSINESS_ZONE.getId(),currency.equals("*")?null:currency);
-            views.put((asset?"ASSET:":"HISTORY:")+currency,result.currentCustomers().stream().map(old->compileCustomer(old,q,c,perRootNet.get(old.customerId()))).toList());
+            views.put((asset?"ASSET:":"HISTORY:")+currency,result.currentCustomers().stream().map(old->
+                compileCustomer(old,q,c,perRootNet.get(old.customerId()),currentFacts.getOrDefault(old.customerId(),List.of()))).toList());
         }
         var roots=c.current.keySet();var rules=factMapper.queryRules();
         if(rules==null)throw new ffdd.opsconsole.shared.exception.BizException(503,"SUPPORT_ANALYTICS_RULES_NOT_READY");
@@ -704,9 +721,9 @@ public class SupportAnalyticsService {
             profiles,tags,wallet,rules,identities,tasks,pending);
         return new SupportAnalyticsFactSnapshot(raw.asOf(),raw.subjects(),raw.payments(),raw.contributions(),raw.attributions(),raw.proofs(),0L,compiled);
     }
-    private static Customer compileCustomer(Customer old,Query q,QueryCapture c,NetRead net) {
+    private static Customer compileCustomer(Customer old,Query q,QueryCapture c,NetRead net,List<Fact> ownFacts) {
         boolean asset=q.basis()==Basis.CURRENT_ASSET;
-        var money=lifetime(c.facts.values(),Set.of(old.customerId()),q.currency(),c.snapshot,false,asset);
+        var money=lifetime(ownFacts,Set.of(old.customerId()),q.currency(),c.snapshot,false,asset);
         Status state=asset?Status.UNAVAILABLE:money.stream().anyMatch(x->x.deposits().status()==Status.FAILED||x.purchases().status()==Status.FAILED)?Status.FAILED:
             !money.isEmpty()&&money.stream().allMatch(x->x.deposits().status()==Status.AVAILABLE&&x.purchases().status()==Status.AVAILABLE)?Status.AVAILABLE:
             money.stream().anyMatch(x->Set.of(Status.AVAILABLE,Status.PARTIAL).contains(x.deposits().status())||Set.of(Status.AVAILABLE,Status.PARTIAL).contains(x.purchases().status()))?Status.PARTIAL:Status.UNKNOWN;
