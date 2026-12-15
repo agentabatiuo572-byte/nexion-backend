@@ -19,6 +19,7 @@ import java.time.*;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -136,6 +137,11 @@ public class DirectReferralService {
         var row = change.settlementNo() == null ? null : lock(change.settlementNo());
         if (row != null && !Set.of("COOLING","FROZEN").contains(text(row,"status"))) return;
         String account = mapper.lockSponsorStatus(change.userId(), policies.scope().sandbox());
+        if (row == null) {
+            var event = mapper.lockLegacyEvent(change.eventId());
+            if (event == null || event.settlementNo() != null || !change.userId().equals(event.userId())
+                    || !change.kind().equals(event.kind())) return;
+        }
         if ("FROZEN".equals(account)) {
             if (row == null) mapper.pauseForSponsor(change.eventId(), null);
             else pauseGroup(row);
@@ -507,16 +513,20 @@ public class DirectReferralService {
     }
 
     String legacySponsorBlockReason(Long eventId, String target, boolean automatic) {
-        var sponsor = mapper.lockEventSponsor(eventId);
-        if (sponsor == null) return null; // Other commission kinds retain their own release rules.
-        if ("FROZEN".equals(sponsor.status())) {
+        Long userId = mapper.eventSponsorId(eventId);
+        if (userId == null) return null; // Other commission kinds retain their own release rules.
+        // Match syncSponsor. The event must still be ungrouped and owned by the locked user.
+        String account = mapper.lockLegacySponsorStatus(userId);
+        var event = mapper.lockLegacyEvent(eventId);
+        if (event == null || event.settlementNo() != null || !userId.equals(event.userId())) throw conflict();
+        if ("FROZEN".equals(account)) {
             if (automatic) mapper.pauseForSponsor(eventId, null);
             return "DIRECT_REFERRAL_SPONSOR_FROZEN";
         }
         // Resuming cooling removes the marker. Recheck all holds at the actual payout.
-        if ("UNLOCKED".equals(target) || sponsor.frozenFrom() != null && sponsor.frozenFrom().startsWith("SPONSOR:")) {
-            if (!"ACTIVE".equals(sponsor.status())) return "DIRECT_REFERRAL_SPONSOR_UNAVAILABLE";
-            if (held(sponsor.userId(), sponsor.kind())) return "DIRECT_REFERRAL_SPONSOR_FROZEN";
+        if ("UNLOCKED".equals(target) || event.frozenFrom() != null && event.frozenFrom().startsWith("SPONSOR:")) {
+            if (!"ACTIVE".equals(account)) return "DIRECT_REFERRAL_SPONSOR_UNAVAILABLE";
+            if (held(userId, event.kind())) return "DIRECT_REFERRAL_SPONSOR_FROZEN";
         }
         return null;
     }
@@ -640,17 +650,41 @@ public class DirectReferralService {
         return new GroupReversal(result, assets);
     }
 
-    @Transactional(rollbackFor=Exception.class)
-    public int suspend(Long id,String kind,boolean suspended){
-        var expected=policies.scope();int changed=0;
-        for(String no:mapper.openGroups(id,kind,expected.sourceEnvironment(),expected.runId())){
-            var row=lock(no);
-            if(!Set.of("COOLING","FROZEN").contains(text(row,"status")))continue;
-            // Keep account ownership of the pause until the last blocking condition clears.
-            if(ACCOUNT_PAUSE.equals(text(row,"reason")) || UNPRICED_PAUSE.equals(text(row,"reason")))continue;
-            String status=suspended?"FROZEN":"COOLING";
-            if(!suspended&&held(id,kind))continue;
-            if(!suspended && "FROZEN".equals(mapper.lockSponsorStatus(id,expected.sandbox()))) {
+    record SuspensionBatch(Long userId, boolean suspended, boolean accountFrozen,
+                           Map<String, List<Map<String, Object>>> groups) {}
+
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    SuspensionBatch lockSuspensionBatch(Long id, List<String> directKinds, boolean suspended) {
+        var expected = policies.scope();
+        var groups = new HashMap<String, List<Map<String, Object>>>();
+        // Match syncSponsor's group-before-user order across the entire approval.
+        // openGroups returns settlement id order within each kind.
+        for (String kind : directKinds.stream().sorted().toList()) {
+            var rows = new ArrayList<Map<String, Object>>();
+            for (String no : mapper.openGroups(id, kind, expected.sourceEnvironment(), expected.runId())) {
+                var row = lock(no);
+                if (!id.equals(number(row, "beneficiary_user_id")) || !kind.equals(text(row, "source_type"))) throw conflict();
+                if (!Set.of("COOLING", "FROZEN").contains(text(row, "status"))) continue;
+                // Keep account ownership of the pause until the last blocking condition clears.
+                if (ACCOUNT_PAUSE.equals(text(row, "reason")) || UNPRICED_PAUSE.equals(text(row, "reason"))) continue;
+                rows.add(row);
+            }
+            if (!rows.isEmpty()) groups.put(kind, rows);
+        }
+        boolean accountFrozen = !suspended && !groups.isEmpty()
+                && "FROZEN".equals(mapper.lockSponsorStatus(id, expected.sandbox()));
+        return new SuspensionBatch(id, suspended, accountFrozen, groups);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    int suspend(SuspensionBatch batch, String kind) {
+        boolean suspended = batch.suspended();
+        String status = suspended ? "FROZEN" : "COOLING";
+        int changed = 0;
+        for (var row : batch.groups().getOrDefault(kind, List.of())) {
+            String no = text(row, "settlement_no");
+            if (!suspended && held(batch.userId(), kind)) continue;
+            if (batch.accountFrozen()) {
                 if ("COOLING".equals(text(row,"status"))) pauseGroup(row);
                 else {
                     mapper.groupStatus(no,"FROZEN",ACCOUNT_PAUSE);
