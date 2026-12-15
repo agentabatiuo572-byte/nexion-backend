@@ -2,6 +2,8 @@ package ffdd.opsconsole.content.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.content.domain.SupportAgentAssignmentView;
+import ffdd.opsconsole.content.domain.SupportAgentProfileRecord;
+import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import ffdd.opsconsole.content.domain.DedicatedAdvisorBindingView;
 import ffdd.opsconsole.content.domain.SupportAgentRepository.SupportOperatorRecord;
 import ffdd.opsconsole.content.domain.SupportAgentRepository.SupportOperatorScope;
@@ -134,6 +136,52 @@ public interface SupportAgentMapper extends BaseMapper<SupportAgentProfileEntity
         """)
     ffdd.opsconsole.content.domain.AppSupportAdvisorView findAppAdvisor(Long userId);
 
+    record AdvisorImRow(long advisorId, String imTool, String imLink) {}
+
+    // Same account and SERVICE qualification as the App projection. Busy agents keep their bindings.
+    @Select("<script>SELECT DISTINCT a.id advisorId, p.im_tool imTool, p.im_link imLink "
+            + SupportBindingMapper.ELIGIBLE_AGENT_BASE_FROM + SupportGroupMapper.UNIQUE_QUALIFICATION_SNAPSHOT + """
+            AND EXISTS (SELECT 1 FROM nx_support_agent_user_assignment x
+                        WHERE x.user_id=#{userId} AND x.agent_admin_id=a.id AND x.status='ACTIVE'
+                          AND x.is_deleted=0 AND x.ends_at IS NULL AND x.starts_at &lt;= UTC_TIMESTAMP(6))
+            </script>
+            """)
+    AdvisorImRow currentAdvisorIm(@Param("userId") long userId);
+
+    // A qualified account can be missing a profile until the first roster read.
+    String IM_SERVICE_ACCOUNTS = """
+            FROM nx_admin scope_agent
+            JOIN nx_support_account_qualification_history scope_q ON scope_q.admin_id=scope_agent.id
+            LEFT JOIN nx_support_agent_profile p ON p.admin_id=scope_agent.id
+            WHERE scope_agent.status=1 AND scope_agent.is_deleted=0 AND (p.id IS NULL OR p.is_deleted=0)
+              AND scope_q.qualification_kind='SERVICE' AND scope_q.state='ENABLED' AND
+            """ + SupportGroupMapper.UNIQUE_QUALIFICATION_SNAPSHOT + """
+              AND EXISTS (SELECT 1 FROM nx_admin_role_relation rr JOIN nx_admin_role r ON r.id=rr.role_id
+                          WHERE rr.admin_id=scope_agent.id AND rr.is_deleted=0 AND r.is_deleted=0
+                            AND r.status=1 AND r.role_code IN ('SUPPORT','SUPER_ADMIN'))
+            """;
+
+    @Select("<script>SELECT COUNT(*) " + IM_SERVICE_ACCOUNTS + """
+              AND (NULLIF(TRIM(p.im_tool),'') IS NULL OR NULLIF(TRIM(p.im_link),'') IS NULL)
+            </script>
+            """)
+    int countMissingImLinks();
+
+    @Select("<script>SELECT scope_agent.id " + IM_SERVICE_ACCOUNTS + """
+              AND scope_agent.id != #{scope.actorId}
+              AND scope_agent.id IN
+              <foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>
+            """ + SupportGroupMapper.AGENT_SCOPE_PREDICATE + """
+              <if test="scope.mode.name() == 'MANAGED'">
+                AND NOT EXISTS (SELECT 1 FROM nx_support_account_qualification_history supervisor
+                                WHERE supervisor.admin_id=scope_agent.id AND supervisor.qualification_kind='SUPERVISOR'
+                                  AND supervisor.state='ENABLED' AND supervisor.starts_at &lt;= UTC_TIMESTAMP(6)
+                                  AND (supervisor.ends_at IS NULL OR supervisor.ends_at &gt; UTC_TIMESTAMP(6)) FOR SHARE)
+              </if>
+            FOR SHARE</script>
+            """)
+    List<Long> imEditableAgentIds(@Param("ids") List<Long> ids, @Param("scope") ReadScope scope);
+
     @Select("SELECT COUNT(*) FROM (SELECT user_id FROM nx_support_agent_user_assignment WHERE status='ACTIVE' AND is_deleted=0 GROUP BY user_id HAVING COUNT(*) > 1) conflicts")
     long countDuplicateActiveCustomers();
     @Select("""
@@ -156,6 +204,8 @@ public interface SupportAgentMapper extends BaseMapper<SupportAgentProfileEntity
               enabled TINYINT NOT NULL DEFAULT 1,
               transferable TINYINT NOT NULL DEFAULT 1,
               busy TINYINT NOT NULL DEFAULT 0,
+              im_tool VARCHAR(16) NULL,
+              im_link VARCHAR(500) NULL,
               version BIGINT NOT NULL DEFAULT 1,
               created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
               updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -308,7 +358,8 @@ public interface SupportAgentMapper extends BaseMapper<SupportAgentProfileEntity
                    transferable,
                    busy,
                    version,
-                   DATE_FORMAT(updated_at, '%Y-%m-%dT%H:%i:%s') AS updatedAt
+                   DATE_FORMAT(updated_at, '%Y-%m-%dT%H:%i:%s') AS updatedAt,
+                   im_tool AS imTool, im_link AS imLink
               FROM nx_support_agent_profile
              WHERE is_deleted=0
              <choose>
@@ -338,7 +389,8 @@ public interface SupportAgentMapper extends BaseMapper<SupportAgentProfileEntity
                    transferable,
                    busy,
                    version,
-                   DATE_FORMAT(updated_at, '%Y-%m-%dT%H:%i:%s') AS updatedAt
+                   DATE_FORMAT(updated_at, '%Y-%m-%dT%H:%i:%s') AS updatedAt,
+                   im_tool AS imTool, im_link AS imLink
               FROM nx_support_agent_profile
              WHERE is_deleted=0 AND admin_id=#{adminId}
              LIMIT 1
@@ -391,11 +443,16 @@ public interface SupportAgentMapper extends BaseMapper<SupportAgentProfileEntity
                       @Param("now") LocalDateTime now);
 
     @Update("""
+            <script>
             UPDATE nx_support_agent_profile
-               SET seat_type=#{seatType}, position=#{position}, service_types=#{serviceTypes}, tags=#{tags},
+               SET <if test='!imOnly'>
+                   seat_type=#{seatType}, position=#{position}, service_types=#{serviceTypes}, tags=#{tags},
                    max_concurrent=#{maxConcurrent,jdbcType=INTEGER}, enabled=#{enabled}, transferable=#{transferable}, busy=#{busy},
+                   </if>
+                   <if test='im != null'>im_tool=#{im.imTool,jdbcType=VARCHAR}, im_link=#{im.imLink,jdbcType=VARCHAR},</if>
                    version=version+1, updated_at=#{now}, is_deleted=0
              WHERE admin_id=#{adminId} AND version=#{expectedVersion} AND is_deleted=0
+            </script>
             """)
     int updateProfileCas(@Param("adminId") Long adminId,
                          @Param("seatType") String seatType,
@@ -407,7 +464,9 @@ public interface SupportAgentMapper extends BaseMapper<SupportAgentProfileEntity
                          @Param("transferable") int transferable,
                          @Param("busy") int busy,
                          @Param("expectedVersion") long expectedVersion,
-                         @Param("now") LocalDateTime now);
+                         @Param("now") LocalDateTime now,
+                         @Param("im") SupportAgentProfileRecord im,
+                         @Param("imOnly") boolean imOnly);
 
     @Select("""
             SELECT COUNT(1)
@@ -688,6 +747,8 @@ public interface SupportAgentMapper extends BaseMapper<SupportAgentProfileEntity
             Integer transferable,
             Integer busy,
             Long version,
-            String updatedAt) {
+            String updatedAt,
+            String imTool,
+            String imLink) {
     }
 }

@@ -25,6 +25,9 @@ public interface SupportAdminAvatarMapper {
     Map<String,Object> reference(Long admin);
     @Select("SELECT avatar_asset_id AS assetId,avatar_version AS avatarVersion,avatar_gender AS avatarGender FROM nx_admin_account_state WHERE admin_id=#{admin} AND is_deleted=0 FOR UPDATE")
     Map<String,Object> selfReference(Long admin);
+    @Select("<script>SELECT DISTINCT p.im_tool imTool, p.im_link imLink "
+            + SupportBindingMapper.ELIGIBLE_AGENT_FROM + " AND a.id=#{admin} FOR SHARE</script>")
+    Map<String,Object> selfIm(@Param("admin") Long admin);
     @Select("SELECT admin_id FROM nx_support_agent_profile WHERE admin_id=#{admin} AND enabled=1 AND is_deleted=0 FOR SHARE")
     Long enabledServiceProfile(Long admin);
     @Select("""

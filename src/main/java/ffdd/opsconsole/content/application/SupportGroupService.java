@@ -34,6 +34,12 @@ public class SupportGroupService {
     private final SupportAgentMapper profiles;
     private final A2RuntimePolicy reasonPolicy;
 
+    public Set<Long> imEditableAgentIds(List<Long> ids, ReadScope scope) {
+        if (ids.isEmpty() || scope.mode() == ReadMode.PERSONAL || !SupportOwnershipService.hasAuthority("service_m1_write"))
+            return Set.of();
+        return Set.copyOf(profiles.imEditableAgentIds(ids, scope));
+    }
+
     @Transactional
     public List<GroupDirectory> groups() {
         authority("service_m1_read");

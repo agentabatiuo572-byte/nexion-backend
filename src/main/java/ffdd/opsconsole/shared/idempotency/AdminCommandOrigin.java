@@ -188,6 +188,7 @@ public record AdminCommandOrigin(long actorId, String method, String path, Strin
         if (h4DirectScope(scope)) return "growth_h4_read";
         if (scope.startsWith("K1")) return "risk_k1_read";
         if ("J3_ALERT_CONFIG".equals(scope)) return "emergency_j3_read";
+        if ("I9_IMPORTANT_NOTICE_TEMPLATE_SAVE".equals(scope)) return "content_i9_read";
         if (scope.startsWith("I3_NOTIFICATION_CAMPAIGN_")) return "content_i3_read";
         if (scope.startsWith("I6_I18N_")) return "content_i6_read";
         if (i7CourseWrite(scope)) return "content_i7_read";
@@ -235,6 +236,7 @@ public record AdminCommandOrigin(long actorId, String method, String path, Strin
                 || "A1_PERMISSION_REGISTER".equals(scope)
                 || platformRoleMenuWrite(scope)
                 || "A4_EVENT_RETENTION_RUN".equals(scope)
+                || "I9_IMPORTANT_NOTICE_TEMPLATE_SAVE".equals(scope)
                 || scope.startsWith("I3_NOTIFICATION_CAMPAIGN_") || scope.startsWith("I6_I18N_")
                 || i7CourseWrite(scope)
                 || scope.startsWith("M4_SUPPORT_FAQ_")

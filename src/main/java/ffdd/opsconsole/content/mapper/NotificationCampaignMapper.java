@@ -420,7 +420,8 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
                    CASE WHEN LOWER(n.type)='earning_credited' THEN (
             """ + AppTaskAssignmentMapper.EARNING_TASK_CLASS_BY_RECEIPT + """
                         AND r.user_id=n.user_id AND r.receipt_no=SUBSTRING_INDEX(n.cta_href,'receiptNo=',-1)
-                   ) END AS earningTaskClass
+                   ) END AS earningTaskClass,
+                   CASE WHEN n.type='system' AND n.biz_no LIKE 'B303-%' THEN n.biz_no END AS noticeNo
               FROM nx_notification n
               LEFT JOIN nx_user_preference pref
                 ON pref.user_id = n.user_id AND pref.is_deleted = 0
@@ -478,10 +479,20 @@ public interface NotificationCampaignMapper extends BaseMapper<NotificationCampa
 
     record NotificationPageRow(Long id,String kind,String priority,String title,String body,String ctaLabel,String ctaHref,
                                LocalDateTime createdAt,LocalDateTime readAt,String earningReceiptNo,BigDecimal earningUsdt,
-                               BigDecimal earningUvt,String earningDeviceName,String earningTaskClass) {
+                               BigDecimal earningUvt,String earningDeviceName,String earningTaskClass,String noticeNo) {
+        @org.apache.ibatis.annotations.AutomapConstructor
+        public NotificationPageRow {}
+
+        public NotificationPageRow(Long id,String kind,String priority,String title,String body,String ctaLabel,
+                                   String ctaHref,LocalDateTime createdAt,LocalDateTime readAt,String earningReceiptNo,
+                                   BigDecimal earningUsdt,BigDecimal earningUvt,String earningDeviceName,String earningTaskClass) {
+            this(id,kind,priority,title,body,ctaLabel,ctaHref,createdAt,readAt,earningReceiptNo,
+                    earningUsdt,earningUvt,earningDeviceName,earningTaskClass,null);
+        }
+
         public AppNotificationView view() {
             Map<String,Object> earning=earningReceiptNo==null?null:earningMap();
-            return new AppNotificationView(id,kind,priority,title,body,ctaLabel,ctaHref,createdAt,readAt,earning);
+            return new AppNotificationView(id,kind,priority,title,body,ctaLabel,ctaHref,createdAt,readAt,earning,noticeNo);
         }
         private Map<String,Object> earningMap() {
             Map<String,Object> out=new java.util.LinkedHashMap<>();

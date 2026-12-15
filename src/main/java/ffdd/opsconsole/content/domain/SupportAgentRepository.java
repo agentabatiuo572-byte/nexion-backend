@@ -82,6 +82,11 @@ public interface SupportAgentRepository {
             long expectedVersion,
             LocalDateTime now);
 
+    /** IM is an explicit replacement, including when both values are null. */
+    default boolean updateProfileWithImCas(SupportAgentProfileRecord profile, boolean imOnly, LocalDateTime now) {
+        throw new UnsupportedOperationException("SUPPORT_AGENT_IM_UPDATE_UNAVAILABLE");
+    }
+
     long countActiveAssignments(Long agentAdminId);
 
     long countActiveAssignments(Long agentAdminId, SupportGroupFacts.ReadScope scope);

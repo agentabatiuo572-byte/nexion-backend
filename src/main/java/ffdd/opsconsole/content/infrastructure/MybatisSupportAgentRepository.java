@@ -155,7 +155,15 @@ public class MybatisSupportAgentRepository implements SupportAgentRepository {
             long expectedVersion, LocalDateTime now) {
         return mapper.updateProfileCas(
                 adminId, seatType, position, join(serviceTypes), join(tags), maxConcurrent,
-                enabled ? 1 : 0, transferable ? 1 : 0, busy ? 1 : 0, expectedVersion, now) == 1;
+                enabled ? 1 : 0, transferable ? 1 : 0, busy ? 1 : 0, expectedVersion, now, null, false) == 1;
+    }
+
+    @Override
+    public boolean updateProfileWithImCas(SupportAgentProfileRecord profile, boolean imOnly, LocalDateTime now) {
+        return mapper.updateProfileCas(
+                profile.adminId(), profile.seatType(), profile.position(), join(profile.serviceTypes()), join(profile.tags()),
+                profile.maxConcurrent(), profile.enabled() ? 1 : 0, profile.transferable() ? 1 : 0,
+                profile.busy() ? 1 : 0, profile.version(), now, profile, imOnly) == 1;
     }
 
     @Override
@@ -266,7 +274,9 @@ public class MybatisSupportAgentRepository implements SupportAgentRepository {
                 row.transferable() != null && row.transferable() == 1,
                 row.busy() != null && row.busy() == 1,
                 row.version() == null ? 1L : row.version(),
-                row.updatedAt());
+                row.updatedAt(),
+                row.imTool(),
+                row.imLink());
     }
 
     private String join(List<String> values) {
