@@ -336,7 +336,7 @@ public class EventOutboxService {
      * alert, and every H3 binding-wait fact (those are requeued from PUBLISHED
      * back to PENDING when a binding appears, so they must stay dispatchable).
      */
-    static final Set<String> RECORD_ONLY_EVENT_TYPES = Set.of(
+    private static final Set<String> UNRESTRICTED_RECORD_TYPES = Set.of(
             "E2_TASK_POOL_RANDOM_ADDED",
             "E2_TASK_POOL_STATUS_CHANGED",
             "E2_TASK_POOL_TASK_CREATED",
@@ -399,7 +399,6 @@ public class EventOutboxService {
             "admin.device_deactivation_requested",
             "admin.emergency_playbook_edited",
             "admin.emergency_playbook_executed",
-            "admin.exchange_caps_changed",
             "admin.exchange_paused",
             "admin.exchange_queue_batch_processed",
             "admin.exchange_queue_cancelled",
@@ -485,6 +484,10 @@ public class EventOutboxService {
             "trial.started",
             "voucher.claimed",
             "wallet.reinvest");
+
+    static final Set<String> RECORD_ONLY_EVENT_TYPES = java.util.stream.Stream.concat(
+            UNRESTRICTED_RECORD_TYPES.stream(), EventOutboxMapper.RECORD_ONLY_SOURCES.keySet().stream())
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
 
     /** A record-only fact is left dispatchable for this long before retiring. */
     static final int RECORD_ONLY_GRACE_MINUTES = 15;
