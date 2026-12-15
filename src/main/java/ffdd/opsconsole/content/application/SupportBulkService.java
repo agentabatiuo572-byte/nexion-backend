@@ -58,8 +58,8 @@ public class SupportBulkService {
         production.requireOpsWriteAllowed();
         if(request==null) throw invalid("SUPPORT_BULK_SELECTION_INVALID");
         long page=request.pageNum()==null?1:request.pageNum();int size=request.pageSize()==null?10:request.pageSize();
+        if(size!=10 && size!=20 && size!=50 && size!=100) throw new BizException(400,"SUPPORT_PAGE_INVALID");
         SupportWorkbenchService.validatePage(page,size);
-        if(size!=10) throw invalid("SUPPORT_PAGE_INVALID");
         var filters=request.filters();validateFilters(filters);
         Long actor=authenticatedActor();ownership.requireSendingActor(actor);
         var coverage=activity.checkpoint();var rules=bindings.rules();

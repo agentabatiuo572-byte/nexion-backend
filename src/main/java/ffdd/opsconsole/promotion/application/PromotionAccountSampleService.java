@@ -19,14 +19,23 @@ public class PromotionAccountSampleService {
             throw new BizException(403,"PROMOTION_ACCOUNT_SAMPLE_FORBIDDEN");
     }
     public Map<String,Object> search(String keyword,String accountId,int pageNum) {
+        return search(keyword,accountId,pageNum,null);
+    }
+    public Map<String,Object> search(String keyword,String accountId,int pageNum,String pageSize) {
         requirePermissions();
+        int size=switch(pageSize==null?"20":pageSize) {
+            case "20" -> 20;
+            case "50" -> 50;
+            case "100" -> 100;
+            default -> throw new BizException(400,"PROMOTION_SAMPLE_PAGE_SIZE_INVALID");
+        };
         if(keyword!=null&&keyword.length()>200)throw new BizException(422,"PROMOTION_SAMPLE_QUERY_TOO_LONG");
         Long id=null;
         if(accountId!=null&&!accountId.isBlank())try{
             if(!accountId.matches("[1-9][0-9]{0,18}"))throw new NumberFormatException();
             id=Long.valueOf(accountId);if(id<1)throw new NumberFormatException();
         }catch(NumberFormatException invalid){throw new BizException(422,"C1_USER_ID_INVALID");}
-        var query=new UserQueryRequest(keyword,null,null,pageNum,20,null,id,null,null,null,null,null,null,null,null,null,null,null,null,null,null);
+        var query=new UserQueryRequest(keyword,null,null,pageNum,size,null,id,null,null,null,null,null,null,null,null,null,null,null,null,null,null);
         var result=users.profilePage(query);
         if(result.getCode()!=0)throw new BizException(result.getCode(),result.getMessage());
         var page=result.getData();

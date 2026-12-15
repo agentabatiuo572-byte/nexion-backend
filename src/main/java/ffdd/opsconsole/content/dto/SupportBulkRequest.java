@@ -16,7 +16,19 @@ public final class SupportBulkRequest {
             String registeredFrom, String registeredTo, String activityFrom, String activityTo,
             String depositMin, String depositMax, String withdrawalMin, String withdrawalMax,
             String currency, Boolean includeUnknown, String keyword) {}
-    public record Candidates(Filters filters, Long pageNum, Integer pageSize) {}
+    public record Candidates(Filters filters, Long pageNum,
+            @JsonDeserialize(using=CandidatePageSize.class) Integer pageSize) {}
+    public static final class CandidatePageSize extends JsonDeserializer<Integer> {
+        @Override public Integer deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+            if (!parser.hasToken(JsonToken.VALUE_NUMBER_INT))
+                return context.reportInputMismatch(Integer.class,"Expected an integer page size");
+            return parser.getIntValue();
+        }
+        @Override public Integer getAbsentValue(DeserializationContext context) { return null; }
+        @Override public Integer getNullValue(DeserializationContext context) throws JsonMappingException {
+            return context.reportInputMismatch(Integer.class,"Expected an integer page size");
+        }
+    }
     public record Preview(Filters filters,
             @JsonDeserialize(contentUsing=SupportBindingRequest.StrictId.class) List<Long> customerIds,
             @JsonDeserialize(contentUsing=SupportBindingRequest.StrictId.class) List<Long> excludedIds,
