@@ -571,7 +571,7 @@ public class OpsAuditCenterService {
                 ticket.setOperatorRole(normalizeOptionalText(accessPolicy.current().roleCode(), "运营员", 32));
             } else if (AuditReplayBusinessPermissionGuard.isE4Refund(command) || e5Restore) {
                 ticket.setOperatorRole(accessPolicy.authenticatedOperatorRoleLabel());
-            } else if (H7VoucherDisposition.isOperation(command)) {
+            } else if (H7VoucherDisposition.isOperation(command) || GiftCodeBatches.supports(command)) {
                 ticket.setOperatorRole(accessPolicy.authenticatedOperatorRoleLabel());
             } else if ("F5".equals(descriptor.sourceDomain())) {
                 String actualRole = accessPolicy.current().roleCode();

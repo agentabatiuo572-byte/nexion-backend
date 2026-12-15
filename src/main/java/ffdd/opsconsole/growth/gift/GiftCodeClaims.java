@@ -115,7 +115,7 @@ public class GiftCodeClaims {
         BigDecimal dailyUvt = null;
         LocalDateTime end = null;
         if (batch.product() != null) {
-            var allocation = trials.reserve(userId,batch.product(),id);
+            var allocation = trials.reserve(userId,batch.product(),id,now);
             if (allocation.refusal() != null) return reject(userId,request,now,allocation.refusal(),false,null);
             device = trials.deliver(userId,allocation,now);
             dailyUvt = allocation.product().dailyUvt();

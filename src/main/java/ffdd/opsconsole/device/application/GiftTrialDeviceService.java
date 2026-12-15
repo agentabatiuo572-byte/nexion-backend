@@ -104,9 +104,46 @@ public class GiftTrialDeviceService {
         for (Trial trial : lockTrials(user, null)) cancelWork(trial, true);
     }
 
+    /** The earnings and claim transactions already hold this user's account lock. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public LocalDateTime expireForAccount(long user, LocalDateTime asOf) {
+        var cutoff = asOf == null ? db.queryForObject("SELECT NOW(6)", LocalDateTime.class) : asOf;
+        var devices = db.queryForList("""
+                SELECT device_id FROM nx_gift_code_claim
+                 WHERE user_id=? AND ended_at IS NULL AND trial_ends_at<=?
+                 ORDER BY device_id
+                """, Long.class, user, cutoff);
+        for (long device : devices) expireLocked(user, device);
+        return cutoff;
+    }
+
+    private record Due(long user, long device) {}
+
+    /** Only a sold-out claim needs another owner's return. Never wait on a second account lock. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void expireForStock(String productNo, LocalDateTime cutoff) {
+        var due = db.query("""
+                SELECT c.user_id,c.device_id
+                  FROM nx_product p
+                  JOIN nx_user_device d ON d.product_id=p.id AND d.source_channel='GIFT_CODE_TRIAL'
+                  JOIN nx_gift_code_claim c ON c.device_id=d.id AND c.user_id=d.user_id
+                  JOIN nx_user u ON u.id=c.user_id
+                 WHERE p.product_no=? AND p.stock=0 AND p.inventory_mode='FINITE' AND p.is_deleted=0
+                   AND d.ownership_status='OWNED' AND d.is_deleted=0
+                   AND c.ended_at IS NULL AND c.trial_ends_at<=?
+                 LIMIT 1 FOR UPDATE OF u SKIP LOCKED
+                """, (rs, n) -> new Due(rs.getLong(1), rs.getLong(2)), productNo, cutoff);
+        for (Due item : due) expireLocked(item.user(), item.device());
+    }
+
+    private void expireLocked(long user, long device) {
+        var rows = lockTrials(user, device);
+        if (rows.isEmpty()) throw new BizException(409, "GIFT_TRIAL_DEVICE_MISSING");
+        finish(rows.get(0), "EXPIRED");
+    }
+
     @Scheduled(fixedDelayString = "${nexion.gift-code.expiry-delay-ms:5000}")
     public void expire() {
-        record Due(long user, long device) {}
         var due = db.query("""
                 SELECT user_id,device_id FROM nx_gift_code_claim
                  WHERE ended_at IS NULL AND trial_ends_at<=NOW(6)
@@ -117,9 +154,7 @@ public class GiftTrialDeviceService {
             try {
                 transactions.executeWithoutResult(status -> {
                     db.queryForList("SELECT id FROM nx_user WHERE id=? FOR UPDATE", Long.class, item.user());
-                    var rows = lockTrials(item.user(), item.device());
-                    if (rows.isEmpty()) throw new BizException(409, "GIFT_TRIAL_DEVICE_MISSING");
-                    finish(rows.get(0), "EXPIRED");
+                    expireLocked(item.user(), item.device());
                 });
             } catch (RuntimeException failure) {
                 log.error("Gift trial expiry rolled back for device {}, will retry", item.device(), failure);

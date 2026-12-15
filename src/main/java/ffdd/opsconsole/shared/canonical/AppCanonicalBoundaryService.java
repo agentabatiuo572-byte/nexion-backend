@@ -521,6 +521,8 @@ public class AppCanonicalBoundaryService {
                     "客户端设备/收益造数参数不被服务端采信，服务端拒绝按客户端状态修改设备收益",
                     "/api/devices/earnings", "DEV_SEED_STATE_REJECTED");
         }
+        LocalDateTime capacityNow = sandboxRuntime || developmentRuntime
+                ? LocalDateTime.now(SERVER_ZONE) : giftTrials.expireForAccount(userId, null);
         List<CanonicalStateMapper.E3CapacityConfig> configRows = mapper.e3CapacityConfig();
         Map<String, String> capacityConfig = configRows == null ? Map.of() : configRows.stream()
                 .collect(Collectors.toMap(
@@ -541,7 +543,6 @@ public class AppCanonicalBoundaryService {
                 : developmentRuntime
                         ? mapper.developmentOwnedDevices(userId)
                         : mapper.ownedDevices(userId);
-        LocalDateTime capacityNow = LocalDateTime.now(SERVER_ZONE);
         LocalDate today = capacityNow.toLocalDate();
         List<CanonicalStateMapper.OwnedDevice> visibleDevices = new ArrayList<>();
         Set<Long> hiddenDeviceIds = new HashSet<>();
