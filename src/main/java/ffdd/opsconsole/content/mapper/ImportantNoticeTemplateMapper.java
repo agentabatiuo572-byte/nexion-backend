@@ -12,9 +12,10 @@ public interface ImportantNoticeTemplateMapper extends BaseMapper<ImportantNotic
             SELECT t.event_key eventKey, t.category, t.enabled, t.content_json contentJson,
                    t.target_type targetType, t.im_tool imTool, t.im_link imLink, t.page_route pageRoute,
                    t.valid_days validDays, t.version, t.enabled_at enabledAt, t.updated_by updatedBy,
-                   (SELECT COALESCE(NULLIF(TRIM(a.nickname), ''), a.username) FROM nx_admin a
-                     WHERE a.id=t.updated_by AND a.is_deleted=0) updatedByName, t.updated_at updatedAt
+                   COALESCE(NULLIF(TRIM(a.nickname), ''), a.username) updatedByName,
+                   a.username updatedByUsername, t.updated_at updatedAt
               FROM nx_important_notice_template t
+              LEFT JOIN nx_admin a ON a.id=t.updated_by AND a.is_deleted=0
             """;
 
     @Select(TEMPLATE + """
@@ -24,7 +25,7 @@ public interface ImportantNoticeTemplateMapper extends BaseMapper<ImportantNotic
             """)
     List<ImportantNoticeTemplateEntity> templates();
 
-    @Select(TEMPLATE + " WHERE t.event_key=#{eventKey} FOR UPDATE")
+    @Select(TEMPLATE + " WHERE t.event_key=#{eventKey} FOR UPDATE OF t")
     ImportantNoticeTemplateEntity lock(@Param("eventKey") String eventKey);
 
     record Counts(String eventKey, long generatedUsers, long shownUsers, long actedUsers) {}

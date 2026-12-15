@@ -25,5 +25,7 @@ public class ImportantNoticeTemplateEntity {
     private Long updatedBy;
     @TableField(exist = false)
     private String updatedByName;
+    @TableField(exist = false)
+    private String updatedByUsername;
     private LocalDateTime updatedAt;
 }
