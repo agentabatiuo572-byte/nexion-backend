@@ -416,8 +416,8 @@ public class OpsUser360Service {
         };
         var ids = page.records().stream().map(Invitee::customerId).toList();
         var access = scoped ? supportOwnership.customerReadAccess(ids) : null;
-        boolean canReadFunds = scoped || UserProfileListView.canReadFunds(role);
-        String fundsVisibility = scoped ? "OWN_CUSTOMERS" : canReadFunds ? "ALL" : "NONE";
+        boolean canReadFunds = scoped ? access.hasPersonalMode() : UserProfileListView.canReadFunds(role);
+        String fundsVisibility = !canReadFunds ? "NONE" : scoped ? "OWN_CUSTOMERS" : "ALL";
         var fundIds = scoped ? access.personal() : ids;
         var funds = canReadFunds && !fundIds.isEmpty() ? profileFunds(fundIds) : Map.<Long, Map<String, Object>>of();
         boolean showLoginIp = !scoped && canReadSessions(role);
