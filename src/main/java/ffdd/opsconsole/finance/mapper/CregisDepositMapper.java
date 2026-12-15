@@ -763,6 +763,39 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             """)
     int autoCloseDust(@Param("projectId") long projectId,@Param("id") long id);
 
+    // Direct purchase addresses leave the pool scan and have their own next block after allocation.
+    @Select("""
+            SELECT EXISTS(
+                SELECT 1 FROM nx_cregis_deposit_address a
+                  LEFT JOIN nx_cregis_chain_cursor c ON c.id=#{network.cursorId,javaType=int}
+                  LEFT JOIN nx_purchase_payment_intent p ON p.intent_no=a.purchase_intent_no
+                       AND p.provider_project=a.project_id AND p.address=a.address
+                       AND p.payment_method=CASE a.chain_id WHEN '2510' THEN 'CREGIS_USDT_BSC'
+                           WHEN '60' THEN 'CREGIS_USDT_ERC20' WHEN '195' THEN 'CREGIS_USDT_TRC20' END
+                 WHERE a.project_id=#{projectId} AND a.chain_id=#{network.chainId,javaType=java.lang.String}
+                   AND a.address=#{address} AND a.creation_block<=#{height}
+                   AND ((a.state IN ('VERIFYING','UNASSIGNED','READY','UNATTRIBUTED_HOLD','RETIRED','RETIRED_HOLD')
+                         AND c.next_block>#{height})
+                     OR (a.state='DIRECT_PURCHASE' AND a.allocation_block<#{height} AND p.scan_block>#{height})))
+            """)
+    boolean dustAddressScanned(@Param("projectId") long projectId, @Param("network") CregisNetwork network,
+                               @Param("address") String address, @Param("height") long height);
+
+    // A saved first CID already proves a complete scan. Replays never move the closure time.
+    @Update("""
+            UPDATE nx_cregis_chain_observation o
+               SET dust_first_cid=COALESCE(dust_first_cid,#{cid}),
+                   dust_changed_cid=IF(dust_first_cid<>#{cid},#{cid},NULL),
+                   dust_cid_changed_at=IF(dust_first_cid<>#{cid},NOW(3),NULL)
+             WHERE o.project_id=#{projectId} AND o.id=#{id} AND o.status='DUST_CLOSED'
+               AND o.dust_changed_cid IS NULL
+               AND ((#{scanned} AND o.dust_first_cid IS NULL) OR o.dust_first_cid<>#{cid})
+               AND NOT EXISTS(SELECT 1 FROM nx_cregis_deposit_event e WHERE e.project_id=o.project_id
+                      AND e.chain_id=o.chain_id AND e.txid=o.txid AND e.log_index=o.log_index)
+            """)
+    int recordDustCid(@Param("projectId") long projectId, @Param("id") long id,
+                      @Param("cid") long cid, @Param("scanned") boolean scanned);
+
     @Select("""
             SELECT id,chain_id AS chainId,txid,log_index AS logIndex,address,raw_amount AS rawAmount,
                    block_number AS blockNumber FROM nx_cregis_chain_observation
@@ -1172,7 +1205,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     boolean hasDepositEvidence(@Param("projectId") long projectId, @Param("chainId") String chainId,
                                @Param("cid") long cid, @Param("txid") String txid);
 
-    // CID lives on the signed receipt, not the observation. Compare the original amount,
+    // Replay authorization still requires the signed receipt. Compare the original amount,
     // since the inbox DECIMAL may have lost digits or be NULL for an oversized transfer.
     @Select("""
             SELECT CASE WHEN COUNT(*)=1 THEN MAX(o.status) END
