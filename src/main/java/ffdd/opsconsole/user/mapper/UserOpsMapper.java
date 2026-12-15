@@ -22,8 +22,10 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Delete;
+import org.apache.ibatis.annotations.MapKey;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -410,6 +412,14 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
             """)
     String activeUserNo(@Param("userId") Long userId);
 
+    String PROFILE_LOGIN_COLUMNS = """
+                   login_session.created_at AS lastLoginAt,
+                   CASE WHEN INET6_ATON(login_session.client_ip) IS NOT NULL
+                          AND login_session.client_ip NOT LIKE '127.%'
+                          AND login_session.client_ip NOT LIKE '::ffff:127.%'
+                          AND INET6_ATON(login_session.client_ip) &lt;&gt; INET6_ATON('::1')
+                        THEN login_session.client_ip END AS lastLoginIp
+            """;
     String PROFILE_SELECT = """
             SELECT u.id,
                    CONCAT('U', LPAD(u.id, GREATEST(8, LENGTH(CAST(u.id AS CHAR))), '0')) AS userNo,
@@ -436,13 +446,7 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
                    (SELECT COUNT(*) FROM nx_user_device d WHERE d.user_id = u.id AND d.is_deleted = 0) AS deviceCount,
                    (SELECT COUNT(*) FROM nx_user_device d WHERE d.user_id = u.id AND d.is_deleted = 0 AND d.status IN ('ONLINE','BUSY','ACTIVE','RUNNING')) AS activeDeviceCount,
                    u.created_at AS registeredAt,
-                   login_session.created_at AS lastLoginAt,
-                   CASE WHEN INET6_ATON(login_session.client_ip) IS NOT NULL
-                          AND login_session.client_ip NOT LIKE '127.%'
-                          AND login_session.client_ip NOT LIKE '::ffff:127.%'
-                          AND INET6_ATON(login_session.client_ip) &lt;&gt; INET6_ATON('::1')
-                        THEN login_session.client_ip END AS lastLoginIp
-            """;
+            """ + PROFILE_LOGIN_COLUMNS;
     String PROFILE_JOINS = """
               LEFT JOIN nx_user_security s ON s.user_id = u.id AND s.is_deleted = 0
               LEFT JOIN nx_user_wallet w ON w.user_id = u.id AND w.is_deleted = 0
@@ -559,6 +563,13 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
                                  @Param("presence") String presence, @Param("window") Window window, @Param("limit") int limit);
 
     String EXPORT_IDS = "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>";
+
+    @Select("<script>SELECT u.id, u.user_level AS userLevel, u.v_rank AS vRank, " + PROFILE_LOGIN_COLUMNS
+            + " FROM nx_user u " + PROFILE_LOGIN_JOIN + " WHERE u.is_deleted=0 AND u.id IN " + EXPORT_IDS + "</script>")
+    @MapKey("id")
+    Map<Long, InviteeProfile> inviteeProfiles(@Param("ids") List<Long> ids);
+
+    record InviteeProfile(Long id, String userLevel, String vRank, LocalDateTime lastLoginAt, String lastLoginIp) {}
 
     @Select("<script>" + PROFILE_SELECT + PROFILE_FROM + PROFILE_LOGIN_JOIN + " WHERE u.is_deleted=0 AND u.id IN "
             + EXPORT_IDS + " ORDER BY FIELD(u.id," + "<foreach collection='ids' item='id' separator=','>#{id}</foreach>)</script>")
