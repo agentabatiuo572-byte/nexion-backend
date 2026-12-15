@@ -81,7 +81,13 @@ public class SupportPerformanceCache {
             .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,
                     DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final AtomicReference<Decoded> decoded = new AtomicReference<>();
-    private record Decoded(String payload, DaySnapshot publication) { }
+    private final AtomicReference<Decoded> previousDay = new AtomicReference<>();
+    private record Decoded(String key, SupportSnapshotRedis.Revision revision, String payload, DaySnapshot publication) { }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    SupportPerformanceCache(SupportSnapshotRedis snapshots, Clock clock) {
+        this(snapshots.template, clock);
+    }
 
     public SupportPerformanceCache(StringRedisTemplate redis, Clock clock) {
         this.redis = redis;
@@ -102,9 +108,8 @@ public class SupportPerformanceCache {
 
     DaySnapshot priorDay(LocalDate day, Board board) {
         try {
-            String prior = redis.opsForValue().get(DAY_PREFIX + day.minusDays(1) + ":" + board.name());
-            if (prior == null) prior = redis.opsForValue().get(PREVIOUS_DAY_PREFIX + day.minusDays(1) + ":" + board.name());
-            return prior == null ? null : json.readValue(prior, DaySnapshot.class);
+            String suffix = day.minusDays(1) + ":" + board.name();
+            return readPublication(DAY_PREFIX + suffix, PREVIOUS_DAY_PREFIX + suffix, previousDay);
         } catch (java.io.IOException | DataAccessException unavailable) {
             return null;
         }
@@ -216,22 +221,39 @@ public class SupportPerformanceCache {
     }
 
     Optional<DaySnapshot> currentPublication() {
-        String payload;
         try {
-            payload = redis.opsForValue().get(SNAPSHOT_KEY);
-            if (payload == null) payload = redis.opsForValue().get(PREVIOUS_SNAPSHOT);
-        }
-        catch (DataAccessException failure) { throw unavailable(); }
-        if (payload == null) return Optional.empty();
-        Decoded previous = decoded.get();
-        if (previous != null && previous.payload().equals(payload)) return Optional.of(previous.publication());
-        try {
-            var publication = json.readValue(payload, DaySnapshot.class);
-            if (publication.snapshot().asOf().isAfter(Instant.now().plusSeconds(5))) throw invalid();
-            decoded.set(new Decoded(payload, publication));
-            return Optional.of(publication);
-        } catch (java.io.IOException | RuntimeException failure) {
+            return Optional.ofNullable(readPublication(SNAPSHOT_KEY, PREVIOUS_SNAPSHOT, decoded));
+        } catch (DataAccessException failure) { throw unavailable(); }
+        catch (java.io.IOException | RuntimeException failure) {
             throw new BizException(503, "SUPPORT_PERFORMANCE_CACHE_INVALID");
+        }
+    }
+
+    private DaySnapshot readPublication(String key, String fallback, AtomicReference<Decoded> memo)
+            throws java.io.IOException {
+        // Only one full load per process on a version change. Keep one prior day, not one per board.
+        synchronized (memo) {
+            boolean current = key.equals(SNAPSHOT_KEY);
+            var keys = current ? List.of(CUTOFF_KEY, key) : List.of(key);
+            String version = SupportSnapshotRedis.version(redis, keys);
+            Decoded previous = memo.get();
+            if (previous != null && previous.key().equals(key) && previous.revision().matches(version)) {
+                return previous.publication();
+            }
+            String payload = redis.opsForValue().get(key);
+            if (payload == null) {
+                payload = redis.opsForValue().get(fallback);
+                version = null;
+            }
+            if (payload == null) return null;
+            var publication = previous != null && payload.equals(previous.payload())
+                    ? previous.publication() : json.readValue(payload, DaySnapshot.class);
+            if (current && publication.snapshot().asOf().isAfter(Instant.now().plusSeconds(5))) throw invalid();
+            if (version == null || version.equals(SupportSnapshotRedis.version(redis, keys))) {
+                memo.set(new Decoded(key, new SupportSnapshotRedis.Revision(version),
+                        version == null ? payload : null, publication));
+            }
+            return publication;
         }
     }
 
@@ -258,7 +280,8 @@ public class SupportPerformanceCache {
                     sameDay ? "1" : "0", sameDay && booked != null
                             && booked.amountCoverage(month.from(), month.to()) == SupportPerformance.Coverage.COMPLETE ? "1" : "0",
                     sameDay && booked != null ? "1" : "0"));
-            if (published) decoded.set(new Decoded(payload, publication));
+            if (published) decoded.set(new Decoded(SNAPSHOT_KEY, new SupportSnapshotRedis.Revision(null),
+                    payload, publication));
             return published;
         } catch (java.io.IOException failure) {
             throw new IllegalArgumentException("SUPPORT_PERFORMANCE_GENERATION_INVALID", failure);
