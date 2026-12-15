@@ -1406,20 +1406,32 @@ public class CregisDepositService {
     }
 
     // All three inputs use the finalized log index. Neither a callback nor a provider row can invent a log.
-    private boolean closeDustTransfer(CregisNetwork network, String txid, String address, BigDecimal amount, long height) {
-        var known = db.transferObservations(network, config.getProjectId(), txid, address, height, amount);
-        if (!known.isEmpty() && known.stream().allMatch(o -> "DUST_CLOSED".equals(o.get("status")))) return true;
-        if (height > chain.finalizedHeight(network, config.getDepositConfirmations())) return false;
-        boolean found = false;
-        for (var log : chain.scan(network, height, height, List.of(address))) {
-            if (!network.addressEquals(address, log.address()))
-                throw stopScan(network, "CREGIS_CHAIN_SCAN_ADDRESS_MISMATCH", txid);
-            if (txid.equalsIgnoreCase(log.txid()) && log.blockNumber()==height && log.amount().compareTo(amount)==0) {
-                recordDust(network, log);
-                found = true;
+    private boolean closeDustTransfer(CregisNetwork network, String txid, String address, BigDecimal amount,
+                                      long height, Long successfulCid) {
+        long project = config.getProjectId();
+        // Scanners commit logs one at a time, then advance their cursor. Read progress before counting logs.
+        boolean scanned = successfulCid != null && db.dustAddressScanned(project, network, address, height);
+        var known = db.transferObservations(network, project, txid, address, height, amount);
+        if (known.isEmpty() || known.stream().anyMatch(o -> !"DUST_CLOSED".equals(o.get("status")))) {
+            if (height > chain.finalizedHeight(network, config.getDepositConfirmations())) return false;
+            boolean found = false;
+            for (var log : chain.scan(network, height, height, List.of(address))) {
+                if (!network.addressEquals(address, log.address()))
+                    throw stopScan(network, "CREGIS_CHAIN_SCAN_ADDRESS_MISMATCH", txid);
+                if (txid.equalsIgnoreCase(log.txid()) && log.blockNumber()==height && log.amount().compareTo(amount)==0) {
+                    recordDust(network, log);
+                    found = true;
+                }
             }
+            if (!found) return false;
+            if (successfulCid == null) return true;
+            scanned = true;
+            known = db.transferObservations(network, project, txid, address, height, amount);
         }
-        return found;
+        // The provider supplies no log index. Never assign one CID to several identical logs.
+        if (successfulCid != null && known.size() == 1)
+            db.recordDustCid(project, number(known.get(0), "id"), successfulCid, scanned);
+        return true;
     }
 
     public void recordDust(CregisNetwork network, BscDepositProof.Observation log) {
@@ -1652,7 +1664,9 @@ public class CregisDepositService {
         String txid = network.normalizeTxid(String.valueOf(c.get("txid")));
         long blockHeight = Long.parseLong(String.valueOf(c.get("block_height")));
         if (CregisAmount.isDust(amount)) {
-            if (closeDustTransfer(network, txid, address, amount, blockHeight)) db.finishDelivery(deliveryId, "DUST_CLOSED");
+            Long successfulCid = "1".equals(String.valueOf(c.get("status"))) ? cid : null;
+            if (closeDustTransfer(network, txid, address, amount, blockHeight, successfulCid))
+                db.finishDelivery(deliveryId, "DUST_CLOSED");
             else db.waitForDeliveryConfirmations(deliveryId);
             return;
         }
@@ -1879,7 +1893,8 @@ public class CregisDepositService {
     boolean materializeProviderRow(CregisGateway.DepositRow row) {
         CregisNetwork network=CregisNetwork.fromAsset(row.chainId(),row.tokenId());
         if (CregisAmount.isDust(row.amount()))
-            return closeDustTransfer(network, row.txid(), row.address(), row.amount(), row.blockHeight());
+            return closeDustTransfer(network, row.txid(), row.address(), row.amount(), row.blockHeight(),
+                    row.status() == 1 ? row.cid() : null);
         if(directPurchases!=null){Boolean handled=directPurchases.getObject().materializeCregisProviderRow(row);if(handled!=null)return handled;}
         if (row.status() == 2) return holdProviderConflict(network, row, "PROVIDER_FAILED_HOLD",
                 "交易状态异常。收款服务的对账记录显示交易失败。");
