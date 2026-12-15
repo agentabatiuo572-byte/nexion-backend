@@ -128,13 +128,6 @@ public class OpsImportantNoticeTemplateService {
             return invalid("TARGET_NOT_ALLOWED", tool != null ? "imTool" : "imLink");
         }
         if (!"PAGE".equals(target) && route != null) return invalid("TARGET_NOT_ALLOWED", "pageRoute");
-        if ("IM".equals(target)) {
-            if (tool == null || tool.isBlank()) return invalid("CONTENT_INCOMPLETE", "imTool");
-            if (link == null || link.isBlank()) return invalid("CONTENT_INCOMPLETE", "imLink");
-        }
-        if (!SupportAgentIm.valid(tool, link)) {
-            return invalid("IM_LINK_INVALID", tool == null ? "imTool" : "imLink");
-        }
         JsonNode input = request.path("content");
         if (!input.isObject()) return invalid("CONTENT_INCOMPLETE", "content.en.title");
         for (String language : InterfaceLanguages.BASE) {
@@ -154,6 +147,13 @@ public class OpsImportantNoticeTemplateService {
                 && Objects.equals(tool, before.imTool()) && Objects.equals(link, before.imLink())
                 && Objects.equals(route, before.pageRoute());
         if (!onlyClosing) {
+            if ("IM".equals(target)) {
+                if (tool == null || tool.isBlank()) return invalid("CONTENT_INCOMPLETE", "imTool");
+                if (link == null || link.isBlank()) return invalid("CONTENT_INCOMPLETE", "imLink");
+            }
+            if (!SupportAgentIm.valid(tool, link)) {
+                return invalid("IM_LINK_INVALID", tool == null ? "imTool" : "imLink");
+            }
             // An operator can still switch off an unchanged template after its destination closes.
             if ("PAGE".equals(target) && pages().stream().noneMatch(page -> page.value().equals(route))) {
                 return invalid("PAGE_NOT_ALLOWED", "pageRoute");
