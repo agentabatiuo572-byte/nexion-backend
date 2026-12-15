@@ -31,13 +31,17 @@ public class SupportOwnershipService {
     /** Only the customer read endpoints that support both account types may use this selector.
      * The caller keeps the assignment locked until the data has been read. */
     public boolean authorizeRobotIfPresent(long customer) {
-        if (!robotEnabled) return false;
+        return readableRobotAgent(customer) != null;
+    }
+
+    Long readableRobotAgent(long customer) {
+        if (!robotEnabled) return null;
         var assignment = mapper.robotAssignment(customer);
-        if (assignment == null) return false;
+        if (assignment == null) return null;
         if (assignment.enabled()) {
             Long actor = actorId();
             for (ReadMode mode : List.of(ReadMode.PERSONAL, ReadMode.MANAGED, ReadMode.ALL)) {
-                if (groups.readableAgent(new ReadScope(actor, mode, null, null), assignment.agentId()) == 1) return true;
+                if (groups.readableAgent(new ReadScope(actor, mode, null, null), assignment.agentId()) == 1) return assignment.agentId();
             }
         }
         throw new BizException(404, "SUPPORT_CUSTOMER_NOT_FOUND");

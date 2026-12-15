@@ -10,6 +10,7 @@ import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
 import ffdd.opsconsole.shared.config.BusinessCalendar;
+import ffdd.opsconsole.user.application.RobotPaymentPasswordService;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
@@ -33,6 +34,8 @@ public class OpsPaymentSecurityService {
     private final AuditLogService audit;
     private final ObjectMapper json;
     private final Clock clock;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RobotPaymentPasswordService robotPasswords;
 
     public record Values(Integer maxAttempts,Integer windowMinutes,Integer lockMinutes) {}
     public record PolicyRequest(Values values,Long expectedVersion,String reason,Boolean confirmed) {}
@@ -88,7 +91,12 @@ public class OpsPaymentSecurityService {
                 "updatedAt",row==null?null:time(row.get("changed_at")),"lockedUntil",locked?time(until):null,"observedAt",clock.instant());
     }
 
+    @Transactional(readOnly = true)
     public Map<String,Object> summary(long userId,boolean support) {
+        if (support && ownership.authorizeRobotIfPresent(userId)) {
+            var record = robotRecord(userId, null);
+            return map("userId", String.valueOf(userId), "observedAt", clock.instant(), "record", record);
+        }
         authorize(userId,support); Map<String,Object> row=repo.latest(userId);
         return map("userId",String.valueOf(userId),"observedAt",clock.instant(),"record",row==null?null:view(row));
     }
@@ -105,15 +113,46 @@ public class OpsPaymentSecurityService {
                 "total",repo.count(userId,term,filter,start,end,now),"pageNum",page,"pageSize",size);
     }
 
+    @Transactional(readOnly = true)
     public Map<String,Object> detail(String record,Long scopedUser,boolean support) {
+        if (support && scopedUser != null && ownership.authorizeRobotIfPresent(scopedUser)) {
+            return map("record", robotRecord(scopedUser, record), "attempts", robotAttempts(scopedUser, 1, 10),
+                    "audit", List.of());
+        }
         Map<String,Object> row=ownedRecord(record,scopedUser,support,false); long user=number(row,"user_id");
         List<Map<String,Object>> events=repo.audits(record).stream().map(a -> map("id",a.get("audit_no"),"occurredAt",time(a.get("occurred_at")),
                 "operator",a.get("operator"),"action",a.get("action"),"reason",a.get("reason"))).toList();
         return map("record",view(row),"attempts",attempts(user,support,1,10),"audit",events);
     }
 
+    @Transactional(readOnly = true)
     public Map<String,Object> recordAttempts(String record,Long scopedUser,boolean support,int page,int size) {
+        if (support && scopedUser != null && ownership.authorizeRobotIfPresent(scopedUser)) {
+            robotRecord(scopedUser, record);
+            return robotAttempts(scopedUser, page, size);
+        }
         return attempts(number(ownedRecord(record,scopedUser,support,false),"user_id"),support,page,size);
+    }
+
+    private Map<String,Object> robotRecord(long user, String expectedId) {
+        var lock = robotPasswords.activeSupportLock(user);
+        String id = lock == null ? null : "RLOCK-" + user + "-" + lock.startedAt().toEpochMilli();
+        if (expectedId != null && !expectedId.equals(id)) {
+            throw new BizException(404, "PAYMENT_PASSWORD_RECORD_NOT_FOUND");
+        }
+        if (lock == null) return null;
+        return map("id", id, "userId", String.valueOf(user), "userLabel", "user:" + user,
+                "type", "PAYMENT_PASSWORD_LOCK", "state", "ACTIVE", "version", null,
+                "reason", "支付密码连续错误达到限制", "startedAt", lock.startedAt(), "lockedUntil", lock.lockedUntil(),
+                "failedAttempts", lock.failedAttempts(), "windowMinutes", null,
+                "capabilities", map("releaseAllowed", false, "disabledReason", "机器人请在机器人管理中操作。",
+                        "effectDescription", null));
+    }
+
+    private static Map<String,Object> robotAttempts(long user, int page, int size) {
+        paging(page, size);
+        // Robot guards count failures but do not store payment attempt channels or purposes.
+        return map("userId", String.valueOf(user), "records", List.of(), "total", 0, "pageNum", page, "pageSize", size);
     }
 
     public Map<String,Object> attempts(long user,boolean support,int page,int size) {
