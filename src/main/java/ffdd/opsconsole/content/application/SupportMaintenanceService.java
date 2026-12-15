@@ -142,9 +142,13 @@ public class SupportMaintenanceService {
 
     @Transactional(readOnly=true)
     public Map<String,Object> history(Long customer, long pageNum, int pageSize) {
-        ownership.requireRead(customer);
+        boolean robot = ownership.authorizeRobotIfPresent(customer);
+        if (!robot) ownership.requireRead(customer);
         if(!safeId(customer) || pageNum<1 || pageNum>9007199254740991L || pageSize<1 || pageSize>100 || pageNum>Long.MAX_VALUE/pageSize)
             throw new BizException(422,"SUPPORT_PAGE_INVALID");
+        // Maintenance cycles and executions are created only for real assignments.
+        if (robot) return Map.of("customerId", customer, "cycles", List.of(), "executions", List.of(),
+                "totalCycles", 0, "totalExecutions", 0, "pageNum", pageNum, "pageSize", pageSize);
         long offset=(pageNum-1)*pageSize;
         List<Map<String,Object>> cycles=mapper.cycles(customer,offset,pageSize).stream().map(c->{
             Map<String,Object> row=new LinkedHashMap<>();

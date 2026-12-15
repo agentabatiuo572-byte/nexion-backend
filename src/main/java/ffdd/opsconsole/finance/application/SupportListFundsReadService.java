@@ -117,6 +117,18 @@ public class SupportListFundsReadService {
                 "fieldStatuses", fields.statuses, "reasons", fields.reasons);
     }
 
+    /** Robot wallets have no deposit channel. Only USDT has simulated withdrawals. */
+    public static Map<String, Object> robotSummary(Map<String, Object> facts) {
+        var usdt = CurrencyFacts.from(true, decimal(facts.get("usdt")), Map.of(), facts);
+        var uvt = CurrencyFacts.from(true, decimal(facts.get("uvt")), Map.of(), Map.of());
+        return object("evaluatedAt", Instant.now().toString(), "currencies",
+                List.of(projectCurrency("USDT", usdt), projectCurrency("UVT", uvt)));
+    }
+
+    public static Map<String, Object> robotFlows(Map<String, Object> query, List<Map<String, Object>> rows, long total) {
+        return flowPage(query, formatFlows(rows, true), total);
+    }
+
     private static Map<String, Object> projectCurrency(String currency, CurrencyFacts facts) {
         Fields fields = new Fields();
         return object("currency", currency, "available", fields.put("available", facts.available()),

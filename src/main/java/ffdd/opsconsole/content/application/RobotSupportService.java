@@ -306,17 +306,30 @@ public class RobotSupportService {
         }
     }
 
+    @Transactional(readOnly = true)
     public Map<String, Object> customerDetail(long user) {
+        if (!ownership.authorizeRobotIfPresent(user)) throw new BizException(404, "SUPPORT_CUSTOMER_NOT_FOUND");
         var row = customer(user);
-        if (row.agent() != ownership.actorId()) throw missing();
         String evaluatedAt = clock.instant().toString();
         var customer = workbenchRow(row, evaluatedAt);
         customer.put("effectiveLanguage", "en-US");
+        if (row.agent() != ownership.actorId()) {
+            customer.put("conversationNo", null);
+            customer.put("lastMessageAt", null);
+        }
         var annotations = profile(row);
-        return map("customer", customer, "evaluatedAt", evaluatedAt, "robot", true, "profile", map("identity",
-                map("status", "READY", "data", map("customerId", row.user(), "userNo", "U" + row.user(),
-                "nickname", row.nickname(), "vlevel", row.rank(), "robot", true)),
-                "annotations", map("status", "READY", "data", map("customTags", annotations.customTags(), "notes", annotations.notes()))));
+        var unknown = map("status", "UNKNOWN", "data", null, "evaluatedAt", evaluatedAt);
+        var identity = map("customerId", row.user(), "userNo", "U" + row.user(), "nickname", row.nickname(),
+                "vlevel", row.rank(), "vRank", row.rank(), "robot", true, "registeredAt",
+                row.registeredAt().atZone(StorageTime.ZONE).toInstant().toString());
+        var groups = map(
+                "identity", map("status", "READY", "evaluatedAt", evaluatedAt, "data", identity),
+                "annotations", map("status", "READY", "evaluatedAt", evaluatedAt, "data", map(
+                        "systemTags", annotations.systemTags(), "customTags", annotations.customTags(), "notes", annotations.notes())),
+                "service", map("status", "READY", "evaluatedAt", evaluatedAt, "data", map(
+                        "agentName", row.adviser(), "agentAdminId", row.agent(), "assignmentSource", "ROBOT_ADMIN")),
+                "devices", unknown, "finance", unknown, "risk", unknown, "actions", Map.of());
+        return map("customer", customer, "evaluatedAt", evaluatedAt, "robot", true, "profile", groups);
     }
 
     public List<ffdd.opsconsole.user.domain.UserProfileListView> users(ffdd.opsconsole.user.dto.UserQueryRequest q) {
