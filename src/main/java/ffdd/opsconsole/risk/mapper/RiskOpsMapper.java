@@ -685,10 +685,16 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
     int insertSignal(@Param("signalNo") String signalNo, @Param("userId") Long userId, @Param("signalType") String signalType,
                      @Param("severity") String severity, @Param("evidence") String evidence, @Param("operator") String operator);
 
+    // An unchanged duplicate can count as a matched row. Exclude live signals before automatic K2 writes.
     @Insert("""
             INSERT INTO nx_risk_signal (
                 signal_no, user_id, signal_type, severity, evidence, created_by, created_at, updated_at, is_deleted
-            ) VALUES (#{signalNo}, #{userId}, #{signalType}, #{severity}, #{evidence}, #{operator}, NOW(), NOW(), 0)
+            )
+            SELECT #{signalNo}, #{userId}, #{signalType}, #{severity}, #{evidence}, #{operator}, NOW(), NOW(), 0
+              FROM (SELECT COUNT(*) AS active_count FROM nx_risk_signal
+                     WHERE signal_no = #{signalNo} AND is_deleted = 0
+                       AND #{operator} = 'K2_PROJECTION') matched
+             WHERE matched.active_count = 0
             ON DUPLICATE KEY UPDATE
                 updated_at = IF(is_deleted = 1, NOW(), updated_at),
                 user_id = IF(is_deleted = 1, VALUES(user_id), user_id),
