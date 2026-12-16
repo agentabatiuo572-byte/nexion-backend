@@ -145,18 +145,21 @@ public final class SupportListFundsSql {
             AND l.amount&gt;0 AND (a.historyStart IS NULL OR l.created_at&gt;=a.historyStart)
         """ + CREDIT_EVIDENCE;
 
-    // DISTINCT includes the ledger PK. Materialize the candidate set once for totals and anomaly checks,
-    // keeping separate entries with the same business number and non-positive amounts for anomaly evidence.
-    // Reject only byte-exact reward codes before running the deposit anomaly pattern.
-    static final String LIST_CREDITS = """
-        , ledger_candidates AS (
-          SELECT DISTINCT l.id,l.user_id,l.biz_no,l.biz_type,l.asset,l.amount,l.created_at,a.historyStart
+    // The C1 source check must see every candidate, including duplicates and non-positive amounts.
+    static final String LIST_LEDGER_SOURCE = """
           FROM nx_wallet_ledger l JOIN accounts a ON a.customerId=l.user_id
           WHERE l.is_deleted=0 AND l.direction='IN' AND l.status='SUCCESS'
             AND CAST(l.biz_type AS BINARY) NOT IN ('TEAM_COMMISSION','COMPUTE_TASK_REWARD')
             AND (a.historyStart IS NULL OR l.created_at&gt;=a.historyStart)
             AND (l.biz_type IN ('CHAIN_TOPUP','DEPOSIT','TOPUP','CARD_TOPUP','VIETQR_DEPOSIT')
                  OR (a.historyStart IS NOT NULL AND l.asset='USDT' AND UPPER(l.biz_type) REGEXP 'DEPOSIT|TOPUP|RECHARGE'))
+        """;
+
+    // DISTINCT includes the ledger PK. Materialize candidates once for totals and anomaly checks.
+    static final String LIST_CREDITS = """
+        , ledger_candidates AS (
+          SELECT DISTINCT l.id,l.user_id,l.biz_no,l.biz_type,l.asset,l.amount,l.created_at,a.historyStart
+        """ + LIST_LEDGER_SOURCE + """
         ), credits AS (
           SELECT l.id,l.user_id,l.biz_no,l.biz_type,l.asset,l.amount,l.created_at
           FROM ledger_candidates l WHERE l.amount&gt;0

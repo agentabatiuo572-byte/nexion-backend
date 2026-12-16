@@ -34,11 +34,20 @@ public class SupportListFundsReadService {
     }
 
     public Map<Long, Map<String, Object>> listFunds(List<Long> ids, boolean profileWallets) {
+        return listFunds(ids, profileWallets, false);
+    }
+
+    /** The C1 team page holds one repeatable-read transaction from authorization through projection. */
+    public Map<Long, Map<String, Object>> c1PageFunds(List<Long> ids) {
+        return listFunds(ids, true, true);
+    }
+
+    private Map<Long, Map<String, Object>> listFunds(List<Long> ids, boolean profileWallets, boolean c1Page) {
         if (ids.isEmpty()) return Map.of();
         String evaluatedAt = Instant.now().toString();
         Map<Long, Map<String, Object>> result = new LinkedHashMap<>();
         try {
-            var accounts = load(ids, profileWallets);
+            var accounts = load(ids, profileWallets, c1Page);
             for (Long id : ids) {
                 var account = accounts.getOrDefault(id, new Account());
                 var usdt = account.currency("USDT");
@@ -58,7 +67,7 @@ public class SupportListFundsReadService {
 
     public Map<String, Object> summary(Long id, boolean profileWallets) {
         try {
-            var account = load(List.of(id), profileWallets).getOrDefault(id, new Account());
+            var account = load(List.of(id), profileWallets, false).getOrDefault(id, new Account());
             var currencies = new LinkedHashSet<>(List.of("USDT", "UVT"));
             currencies.addAll(new TreeSet<>(account.currencies.keySet()));
             return object("evaluatedAt", Instant.now().toString(),
@@ -70,7 +79,7 @@ public class SupportListFundsReadService {
         }
     }
 
-    private Map<Long, Account> load(List<Long> ids, boolean profileWallets) {
+    private Map<Long, Account> load(List<Long> ids, boolean profileWallets, boolean c1Page) {
         int offset = StorageTime.offset().getTotalSeconds();
         Map<Long, Account> accounts = new LinkedHashMap<>();
         for (var row : mapper.accounts(ids, offset)) {
@@ -80,13 +89,18 @@ public class SupportListFundsReadService {
             account.usdt = decimal(row.get("usdtAvailable"));
             account.uvt = decimal(row.get("uvtAvailable"));
         }
-        for (var row : mapper.credits(ids, offset)) {
-            accounts.computeIfAbsent(count(row, "customerId"), unused -> new Account())
-                    .currencies.computeIfAbsent((String) row.get("asset"), unused -> new Sources()).credits = row;
+        var sources = c1Page ? mapper.pageSources(ids, offset) : new SupportListFundsMapper.PageSources(true, true);
+        if (sources.credits()) {
+            for (var row : mapper.credits(ids, offset)) {
+                accounts.computeIfAbsent(count(row, "customerId"), unused -> new Account())
+                        .currencies.computeIfAbsent((String) row.get("asset"), unused -> new Sources()).credits = row;
+            }
         }
-        for (var row : mapper.withdrawals(ids, offset)) {
-            accounts.computeIfAbsent(count(row, "customerId"), unused -> new Account())
-                    .currencies.computeIfAbsent((String) row.get("asset"), unused -> new Sources()).withdrawals = row;
+        if (sources.withdrawals()) {
+            for (var row : mapper.withdrawals(ids, offset)) {
+                accounts.computeIfAbsent(count(row, "customerId"), unused -> new Account())
+                        .currencies.computeIfAbsent((String) row.get("asset"), unused -> new Sources()).withdrawals = row;
+            }
         }
         if (profileWallets) {
             for (var row : mapper.profileWallets(ids)) {

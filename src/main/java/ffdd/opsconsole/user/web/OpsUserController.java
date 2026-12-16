@@ -11,6 +11,7 @@ import ffdd.opsconsole.common.api.OpsErrorCode;
 import ffdd.opsconsole.user.application.TeamStatistics;
 import ffdd.opsconsole.user.application.TeamListing;
 import ffdd.opsconsole.user.application.TeamMemberReadService;
+import ffdd.opsconsole.finance.application.SupportListFundsReadService;
 import jakarta.servlet.http.HttpServletResponse;
 import ffdd.opsconsole.user.application.OpsUser360Service;
 import ffdd.opsconsole.user.application.OpsUserService;
@@ -72,7 +73,10 @@ import org.springframework.security.core.context.SecurityContextHolder;
 @RestController
 @RequestMapping(OpsAdminApi.ADMIN_PREFIX + "/users")
 @RequiredArgsConstructor
+@lombok.extern.slf4j.Slf4j
 public class OpsUserController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private SupportListFundsReadService pageFunds;
     @org.springframework.beans.factory.annotation.Autowired
     private TeamStatistics teamStatistics;
     @org.springframework.beans.factory.annotation.Autowired
@@ -162,6 +166,7 @@ public class OpsUserController {
                 request == null ? null : request.riskBand(), authentication)) {
             return ApiResult.fail(403, "C1_RISK_FILTER_FORBIDDEN");
         }
+        long started = System.nanoTime();
         var presenceWindow = userService.presenceWindow();
         ApiResult<PageResult<UserAccountView>> result = listing != null
                 ? userService.teamProfilePage(request, presence, presenceWindow, listing.order())
@@ -171,14 +176,18 @@ public class OpsUserController {
             return ApiResult.fail(result.getCode(), result.getMessage());
         }
         PageResult<UserAccountView> page = result.getData();
+        long usersDone = System.nanoTime();
         String roleCode = roleResolver.resolveCode();
         List<UserAccountView> rows = page.getRecords() == null ? List.of() : page.getRecords();
         List<Long> ids = rows.stream().map(UserAccountView::id).toList();
         Map<Long, UserInviterView> inviters = ids.isEmpty() ? Map.of() : userService.navigableInviters(ids);
         var advisors = user360Service.profileAdvisors(ids);
-        var funds = UserProfileListView.canReadFunds(roleCode) ? user360Service.profileFunds(ids)
-                : Map.<Long, Map<String, Object>>of();
+        long fundsStarted = System.nanoTime();
+        var funds = !UserProfileListView.canReadFunds(roleCode) ? Map.<Long, Map<String, Object>>of()
+                : listing != null ? pageFunds.c1PageFunds(ids) : user360Service.profileFunds(ids);
+        long fundsDone = System.nanoTime();
         var online = userService.profilePresence(ids, presenceWindow);
+        long presenceDone = System.nanoTime();
         var invitationCounts = listing != null && (listing.available() || listing.snapshot() == null)
                 ? Map.<Long, Map<String, Object>>of() : user360Service.profileInvitationCounts(ids, roleCode);
         List<UserProfileListView> records = rows.stream()
@@ -192,7 +201,16 @@ public class OpsUserController {
         if (presence == null && includeRobots && robotReads != null) projected = robotReads.profiles(projected, request, roleCode);
         if (listing == null && exportOptions == null) return ApiResult.ok(projected);
         var payload = new UserProfilePage(projected, exportOptions);
-        if (listing != null) listing.metadata(payload.teamMetadata);
+        if (listing != null) {
+            listing.metadata(payload.teamMetadata);
+            long done = System.nanoTime();
+            if (done - started >= 50_000_000L) {
+                log.info("c1_profiles rows={} queryMs={} relationsMs={} fundsMs={} presenceMs={} projectMs={} totalMs={}",
+                        rows.size(), (usersDone - started) / 1_000_000, (fundsStarted - usersDone) / 1_000_000,
+                        (fundsDone - fundsStarted) / 1_000_000, (presenceDone - fundsDone) / 1_000_000,
+                        (done - presenceDone) / 1_000_000, (done - started) / 1_000_000);
+            }
+        }
         return ApiResult.ok(payload);
     }
 
