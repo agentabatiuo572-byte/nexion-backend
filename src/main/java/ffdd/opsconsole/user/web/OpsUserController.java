@@ -119,6 +119,14 @@ public class OpsUserController {
         return overview(SecurityContextHolder.getContext().getAuthentication());
     }
 
+    @GetMapping("/profiles/{userKey}/team-analysis")
+    @PreAuthorize("hasAuthority('user_c1hub_read')")
+    public ApiResult<Map<String, Object>> teamAnalysis(@PathVariable String userKey,
+            @RequestParam(required = false) String expectedTeamVersion, HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        return ApiResult.ok(teamMembers.profileAnalysis(userKey, expectedTeamVersion));
+    }
+
     @GetMapping("/profiles/{userKey}/team-members")
     @PreAuthorize("hasAuthority('user_c1hub_read')")
     public ApiResult<Map<String, Object>> teamMembers(@PathVariable String userKey,
