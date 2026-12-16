@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 @Service
 @RequiredArgsConstructor
 public class SupportDirectReferralReadService implements SupportDirectReferralReadFacade {
+    private static final int SETTLEMENT_BATCH_SIZE = 128;
     private final SupportDirectReferralReadMapper mapper;
     @Override public List<Source> readByCustomers(Collection<Long> ids) {
         if(ids==null)throw new IllegalArgumentException("Invalid Direct recovery scope");
@@ -29,11 +30,18 @@ public class SupportDirectReferralReadService implements SupportDirectReferralRe
     }
     private List<Source> sources(List<Map<String,Object>> settlements,List<Map<String,Object>> reissues) {
         var result=new ArrayList<Source>();
-        for(var s:rows(settlements)) {
-            String type=text(s,"source_type"),no=text(s,"settlement_no");
-            s=new LinkedHashMap<>(s);s.put("support_root_orders",Set.of("direct_purchase","network").contains(type)?rows(mapper.orders(text(s,"source_ref"))):List.of());
-            var ids=new TreeSet<Long>();
-            for(String key:List.of("usdt_event_id","nex_event_id"))if(s.get(key)!=null)ids.add(SupportDirectReferralReadFacade.number(s.get(key)));
+        rows(settlements);
+        for (int start = 0; start < settlements.size(); start += SETTLEMENT_BATCH_SIZE) {
+            var batch = settlements.subList(start, Math.min(start + SETTLEMENT_BATCH_SIZE, settlements.size()));
+            if (batch.size() > 1) {
+                appendBatch(result, batch);
+                continue;
+            }
+            var s = batch.get(0);
+            String no = text(s, "settlement_no");
+            s = new LinkedHashMap<>(s);
+            s.put("support_root_orders", hasRootOrder(s) ? rows(mapper.orders(text(s, "source_ref"))) : List.of());
+            var ids = eventIds(s);
             result.add(new Source("S:"+no,s,ids.isEmpty()?List.of():rows(mapper.eventsByIds(ids)),rows(mapper.entries(no)),null,rows(mapper.ledgers(no+"-RELEASE",no+"-RECOVER-"))));
         }
         for(var e:rows(reissues)) {
@@ -44,6 +52,63 @@ public class SupportDirectReferralReadService implements SupportDirectReferralRe
         }
         return List.copyOf(result);
     }
+    private void appendBatch(List<Source> result, List<Map<String,Object>> batch) {
+        var numbers = new ArrayList<String>(batch.size());
+        var orderNos = new LinkedHashSet<String>();
+        var eventIds = new TreeSet<Long>();
+        var idsByRow = new ArrayList<Set<Long>>(batch.size());
+        for (var settlement : batch) {
+            numbers.add(text(settlement, "settlement_no"));
+            if (hasRootOrder(settlement)) orderNos.add(text(settlement, "source_ref"));
+            var ids = eventIds(settlement);
+            idsByRow.add(ids);
+            eventIds.addAll(ids);
+        }
+
+        var events = new HashMap<Long,Map<String,Object>>();
+        if (!eventIds.isEmpty()) {
+            for (var event : rows(mapper.eventsByIds(eventIds))) {
+                events.put(SupportDirectReferralReadFacade.number(event.get("id")), event);
+            }
+        }
+        var orders = List.copyOf(orderNos);
+        var roots = byLookup(orders, orders.isEmpty() ? List.of() : mapper.ordersBatch(orders));
+        var entries = byLookup(numbers, mapper.entriesBatch(numbers));
+        var ledgers = byLookup(numbers, mapper.ledgersBatch(numbers));
+        for (int i = 0; i < batch.size(); i++) {
+            String no = numbers.get(i);
+            var subject = new LinkedHashMap<>(batch.get(i));
+            subject.put("support_root_orders", hasRootOrder(subject)
+                    ? roots.getOrDefault(text(subject, "source_ref"), List.of()) : List.of());
+            var linked = idsByRow.get(i).stream().map(events::get).filter(Objects::nonNull).toList();
+            result.add(new Source("S:" + no, subject, linked, entries.getOrDefault(no, List.of()),
+                    null, ledgers.getOrDefault(no, List.of())));
+        }
+    }
+
+    private static Set<Long> eventIds(Map<String,Object> settlement) {
+        var ids = new TreeSet<Long>();
+        for (var key : List.of("usdt_event_id", "nex_event_id")) {
+            if (settlement.get(key) != null) ids.add(SupportDirectReferralReadFacade.number(settlement.get(key)));
+        }
+        return ids;
+    }
+
+    private static boolean hasRootOrder(Map<String,Object> settlement) {
+        return Set.of("direct_purchase", "network").contains(text(settlement, "source_type"));
+    }
+
+    // Keep MySQL collation and LIKE semantics. The lookup index is not part of a financial proof.
+    private static Map<String,List<Map<String,Object>>> byLookup(List<String> keys, List<Map<String,Object>> matches) {
+        var grouped = new HashMap<String,List<Map<String,Object>>>();
+        for (var match : rows(matches)) {
+            var row = new LinkedHashMap<>(match);
+            int index = Math.toIntExact(SupportDirectReferralReadFacade.number(row.remove("lookupOrdinal")));
+            grouped.computeIfAbsent(keys.get(index), ignored -> new ArrayList<>()).add(row);
+        }
+        return grouped;
+    }
+
     @Override public Map<String,Integer> timePrecisions() {
         var result=new TreeMap<String,Integer>();
         for(var row:rows(mapper.timePrecisions())) {

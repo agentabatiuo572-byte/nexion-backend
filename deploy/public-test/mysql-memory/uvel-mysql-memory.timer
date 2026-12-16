@@ -1,0 +1,11 @@
+[Unit]
+Description=Sample UVEL TEST MySQL memory every 30 seconds
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=1s
+Unit=uvel-mysql-memory.service
+
+[Install]
+WantedBy=timers.target
