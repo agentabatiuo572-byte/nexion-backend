@@ -27,11 +27,9 @@ public interface SupportListFundsMapper {
 
     record PageSources(boolean credits, boolean withdrawals) {}
 
-    // C1 only. A possible source, including unpaired evidence, always requires the full reconciliation.
+    // Check the smaller sources first. A hit requires full reconciliation without scanning the ledger twice.
     @Select("<script>" + SCOPED_ACCOUNTS + """
-        SELECT (EXISTS (SELECT 1
-        """ + LIST_LEDGER_SOURCE + """
-        ) OR EXISTS (SELECT 1 FROM nx_purchase_payment_intent p JOIN accounts a ON a.customerId=p.user_id
+        SELECT (EXISTS (SELECT 1 FROM nx_purchase_payment_intent p JOIN accounts a ON a.customerId=p.user_id
                      WHERE p.confirmed_at IS NOT NULL AND p.receipt_json IS NOT NULL)
           OR EXISTS (SELECT 1 FROM nx_deposit_order d JOIN accounts a ON a.customerId=d.user_id
                      WHERE d.is_deleted=0 AND (d.status IN ('CONFIRMED','CREDITED','SUCCESS') OR d.credited_at IS NOT NULL))
@@ -46,7 +44,10 @@ public interface SupportListFundsMapper {
                      WHERE i.settlement_target_type='WALLET_TOPUP')
           OR EXISTS (SELECT 1 FROM nx_audit_log e JOIN accounts a ON a.customerId=e.user_id
                      JOIN nx_hdpay_payin_order h ON h.merchant_order_id=e.resource_id
-                     WHERE e.action IN ('D1_HDPAY_TOPUP_SETTLED','D1_HDPAY_MANUAL_CREDITED'))) credits,
+                     WHERE e.action IN ('D1_HDPAY_TOPUP_SETTLED','D1_HDPAY_MANUAL_CREDITED'))
+          OR EXISTS (SELECT 1
+        """ + LIST_LEDGER_SOURCE + """
+          )) credits,
           (EXISTS (SELECT 1 FROM nx_withdrawal_order w JOIN accounts a ON a.customerId=w.user_id WHERE w.is_deleted=0)
            OR EXISTS (SELECT 1 FROM nx_hdpay_payout p JOIN accounts a ON a.customerId=p.user_id
                       WHERE p.state='PAID' AND p.provider_status=3)) withdrawals
