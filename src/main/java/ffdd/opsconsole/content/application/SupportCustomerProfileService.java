@@ -26,6 +26,10 @@ import org.springframework.transaction.annotation.Transactional;
 @ApplicationService
 @RequiredArgsConstructor(onConstructor_=@org.springframework.beans.factory.annotation.Autowired)
 public class SupportCustomerProfileService {
+    private static final String DEVICE_SUBJECT_NOT_READY = "SUPPORT_ANALYTICS_CACHE_SUBJECT_NOT_READY";
+    private static final Set<String> DEVICE_CACHE_FAILURES = Set.of(DEVICE_SUBJECT_NOT_READY,
+        "SUPPORT_ANALYTICS_CACHE_NOT_READY", "SUPPORT_ANALYTICS_CACHE_INVALID", "SUPPORT_ANALYTICS_CACHE_UNAVAILABLE");
+
     @org.springframework.beans.factory.annotation.Autowired
     private ffdd.opsconsole.user.application.RobotSupportReadService robotReads;
     private final SupportOwnershipService ownership;
@@ -208,13 +212,26 @@ public class SupportCustomerProfileService {
         });
     }
 
+    private SupportDeviceReadFacade.Snapshot currentDeviceSnapshot(long customer) {
+        if (analytics != null) {
+            try {
+                return analytics.cachedDevicesForCustomer(customer);
+            } catch (BizException ex) {
+                if (ex.getCode() != 503 || !DEVICE_SUBJECT_NOT_READY.equals(ex.getMessage())) throw ex;
+                // A completed generation also omits sandbox users, even when the caller can read their history.
+                if (bindings.canonicalCustomer(customer) != 1) throw ex;
+            }
+        }
+        return currentDevices.readCurrent(List.of(customer));
+    }
+
     /** History pagination is independent of the current, proven production holding count. */
     private void addCurrentDeviceCounts(Map<String,Object> data,Map<String,String> statuses,long customer) {
         data.put("heldCount",null);data.put("observedHeldCount",null);data.put("unknownHoldingCount",null);statuses.put("heldCount","UNKNOWN");
         data.put("onlineCount",null);data.put("observedOnlineCount",null);data.put("telemetryUnknownCount",null);statuses.put("onlineCount","UNKNOWN");
         if(currentDevices==null)return;
         try {
-            var snapshot=analytics==null?currentDevices.readCurrent(List.of(customer)):analytics.cachedDevicesForCustomer(customer);
+            var snapshot=currentDeviceSnapshot(customer);
             if(snapshot==null || snapshot.evaluatedDbAt()==null)throw new IllegalStateException("SUPPORT_DEVICE_HOLDING_UNAVAILABLE");
             var seen=new HashSet<Long>();long held=0,unknown=0,online=0,telemetryUnknown=0;
             for(var device:snapshot.devices()) {
@@ -244,7 +261,9 @@ public class SupportCustomerProfileService {
         }catch(BizException ex) {
             if(ex.getCode()!=503)throw ex;
             statuses.put("heldCount","ERROR");statuses.put("onlineCount","ERROR");
-            org.slf4j.LoggerFactory.getLogger(SupportCustomerProfileService.class).warn("Customer cached devices unavailable");
+            String reason=ex.getMessage();
+            org.slf4j.LoggerFactory.getLogger(SupportCustomerProfileService.class).warn("Customer cached devices unavailable reason={}",
+                reason!=null && DEVICE_CACHE_FAILURES.contains(reason)?reason:"OTHER");
         }
     }
 
