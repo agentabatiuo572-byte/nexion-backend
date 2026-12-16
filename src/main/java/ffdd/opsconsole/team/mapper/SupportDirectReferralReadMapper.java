@@ -17,7 +17,7 @@ public interface SupportDirectReferralReadMapper {
     // Each branch retains its own indexed lookup, even when recovery prefixes overlap.
     String BATCH_SELECT = "<script><foreach collection='numbers' item='no' index='slot' separator=' UNION ALL '>"
             + "SELECT CAST(#{slot} AS SIGNED) lookupOrdinal, ";
-    String BATCH_END = "</foreach> ORDER BY id</script>";
+    String BATCH_END = "</foreach></script>";
 
     @Select(BATCH_SELECT + ENTRY_COLUMNS + ENTRY_FILTER + BATCH_END)
     List<Map<String,Object>> entriesBatch(@Param("numbers") List<String> numbers);
