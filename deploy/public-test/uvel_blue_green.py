@@ -144,6 +144,9 @@ def start_green(target):
                 ' --server.shutdown=graceful --logging.file.name=/var/log/uvel-api/green.log')
     unit = unit.replace(start, command).replace('/run/uvel-api', '/run/uvel-api-green')
     unit = unit.replace('RuntimeDirectory=uvel-api\n', 'RuntimeDirectory=uvel-api-green\n')
+    # A deliberate stop retires the temporary unit without leaving a failed service.
+    # An unsolicited JVM termination must still cause an automatic restart.
+    unit += '\n[Service]\nSuccessExitStatus=143\nRestartForceExitStatus=143\n'
     atomic(TEMP_UNIT, unit, 0o644)
     dropins = Path(str(TEMP_UNIT) + '.d')
     if not dropins.is_symlink():
