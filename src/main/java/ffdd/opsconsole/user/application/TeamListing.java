@@ -45,7 +45,7 @@ public record TeamListing(Snapshot snapshot, String sort, String direction, Stri
             if (left == null) return right == null ? 0 : 1;
             if (right == null) return -1;
             int different = numbers.compare(left, right);
-            return different != 0 ? different : TeamStatistics.userNo(a).compareTo(TeamStatistics.userNo(b));
+            return different != 0 ? different : snapshot.identity(a).userNo().compareTo(snapshot.identity(b).userNo());
         };
     }
 

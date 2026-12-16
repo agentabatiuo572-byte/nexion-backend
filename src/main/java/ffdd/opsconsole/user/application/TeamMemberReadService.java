@@ -30,11 +30,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.LongPredicate;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /** Shared invitation drawer and profile team table. Only the team facts are versioned. */
+@Slf4j
 @ApplicationService
 @RequiredArgsConstructor
 @Transactional(isolation = Isolation.REPEATABLE_READ)
@@ -104,6 +106,7 @@ public class TeamMemberReadService {
     }
 
     private Map<String, Object> members(long root, String role, boolean supportEntry, Query q) {
+        long started = System.nanoTime();
         boolean scoped = "SUPPORT".equals(role);
         if (scoped) ownership.requireRead(root);
         var account = userMapper.selectOne(Wrappers.<UserEntity>lambdaQuery()
@@ -194,8 +197,10 @@ public class TeamMemberReadService {
         Comparator<Long> defaultOrder = Comparator.<Long>comparingInt(layers::get)
                 .thenComparing(id -> snapshot.identity(id).registeredAt(), Comparator.nullsLast(Comparator.reverseOrder()))
                 .thenComparing(id -> snapshot.identity(id).userNo());
+        long sortStarted = System.nanoTime();
         candidates.sort("DEFAULT".equals(q.sortBy()) ? defaultOrder
                 : TeamListing.comparator(snapshot, q.sortBy(), q.sortDirection(), readable).thenComparing(defaultOrder));
+        long sortNanos = System.nanoTime() - sortStarted;
         int start = (int) Math.min(candidates.size(), (q.pageNum() - 1L) * q.pageSize());
         var page = candidates.subList(start, Math.min(candidates.size(), start + q.pageSize()));
         var pageScope = scoped && scope == null ? access(snapshot, page) : scope;
@@ -206,7 +211,9 @@ public class TeamMemberReadService {
         result.put("fundsVisibility", !fundsVisible ? "NONE" : scoped ? "OWN_CUSTOMERS" : "ALL");
         var personal = scoped ? Set.copyOf(pageScope.personal()) : Set.<Long>of();
         var fundIds = !fundsVisible ? List.<Long>of() : scoped ? page.stream().filter(personal::contains).toList() : page;
+        long fundsStarted = System.nanoTime();
         var funds = fundIds.isEmpty() ? Map.<Long, Map<String, Object>>of() : details.profileFunds(fundIds);
+        long fundsNanos = System.nanoTime() - fundsStarted;
         var profiles = page.isEmpty() ? Map.<Long, UserOpsMapper.InviteeProfile>of() : userMapper.inviteeProfiles(page);
         var window = users.presenceWindow();
         var presence = users.profilePresence(page, window);
@@ -244,6 +251,13 @@ public class TeamMemberReadService {
             rows.add(row);
         }
         result.put("records", rows);
+        if (!supportEntry && "TEAM_AMOUNT_USDT".equals(q.sortBy())) {
+            long elapsed = System.nanoTime() - started;
+            if (elapsed >= 50_000_000L) {
+                log.info("c1_team_amount members={} pageRows={} sortUs={} fundsMs={} totalMs={}",
+                        candidates.size(), page.size(), sortNanos / 1_000, fundsNanos / 1_000_000, elapsed / 1_000_000);
+            }
+        }
         return result;
     }
 
