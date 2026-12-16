@@ -322,7 +322,7 @@ public class SupportBulkService {
                 OpsConversationAfterCommitPublisher.publish(events,ConversationMessageEvent.builder()
                     .conversationNo(conversation.conversationNo()).messageId(result.messageId())
                     .eventType("CREATE".equals(row.get("operation"))?ConversationMessageEvent.EventType.INITIATE:ConversationMessageEvent.EventType.MESSAGE)
-                    .senderType("AGENT").senderName(conversation.ownerAgentName()).body(conversation.lastMessage()).ts(utcNow())
+                    .senderType("AGENT").senderName(conversation.ownerAgentName()).body(result.eventBody()).ts(utcNow())
                     .ownerAgentId(conversation.ownerAgentId()).ownerAgentName(conversation.ownerAgentName()).build());
             });
         } catch(RuntimeException failure) {

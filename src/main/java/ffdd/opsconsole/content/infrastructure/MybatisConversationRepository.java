@@ -324,9 +324,16 @@ public class MybatisConversationRepository implements ConversationRepository {
         return replyAndReturnMessageId(conversation,body,new Speaker(senderAdminId,senderName,"ADVISOR",false),now);
     }
 
+    // Match MySQL utf8mb4 character counting without cutting a UTF-16 surrogate pair.
+    private static String preview(String body) {
+        int limit = ConversationMapper.LAST_MESSAGE_LIMIT;
+        return body.codePointCount(0, body.length()) <= limit
+                ? body : body.substring(0, body.offsetByCodePoints(0, limit));
+    }
+
     @Override
     public Long replyAndReturnMessageId(ContentConversationView conversation,String body,Speaker speaker,LocalDateTime now) {
-        if (mapper.replyConversation(conversation.conversationNo(), body, conversation.status(), conversation.version(), now) == 0) {
+        if (mapper.replyConversation(conversation.conversationNo(), preview(body), conversation.status(), conversation.version(), now) == 0) {
             return null;
         }
         return insertAgentMessage(conversation.userId(),conversation.id(),conversation.conversationNo(),speaker,body,now);
@@ -335,7 +342,7 @@ public class MybatisConversationRepository implements ConversationRepository {
     @Override
     public boolean replyAsUser(ContentConversationView conversation, Long userId, String body, LocalDateTime now) {
         if (mapper.replyConversationAsUser(
-                conversation.conversationNo(), userId, body, conversation.status(), conversation.version(), now) == 0) {
+                conversation.conversationNo(), userId, preview(body), conversation.status(), conversation.version(), now) == 0) {
             return false;
         }
         insertMessage(conversation.id(), conversation.conversationNo(), userId, "user", "用户", null, body, now);
@@ -445,7 +452,7 @@ public class MybatisConversationRepository implements ConversationRepository {
         entity.setOwnerAgentId(ownerAgentId);
         entity.setOwnerAgentName(ownerAgentName);
         entity.setUnreadCount(0);
-        entity.setLastMessage(openingText);
+        entity.setLastMessage(preview(openingText));
         entity.setLastMessageAt(now);
         entity.setVersion(0L);
         entity.setCreatedAt(now);
@@ -463,7 +470,7 @@ public class MybatisConversationRepository implements ConversationRepository {
                         ownerAgentId,
                         ownerAgentName,
                         0,
-                        openingText,
+                        entity.getLastMessage(),
                         now,
                         null,
                         null,
@@ -504,7 +511,7 @@ public class MybatisConversationRepository implements ConversationRepository {
         entity.setOwnerAgentId(ownerAgentId);
         entity.setOwnerAgentName(org.springframework.util.StringUtils.hasText(ownerAgentName) ? ownerAgentName : "Unassigned");
         entity.setUnreadCount(1);
-        entity.setLastMessage(openingText);
+        entity.setLastMessage(preview(openingText));
         entity.setLastMessageAt(now);
         entity.setVersion(0L);
         entity.setCreatedAt(now);

@@ -139,10 +139,12 @@ public interface ConversationMapper extends BaseMapper<ConversationEntity> {
         return countConversations(status,type,owner,user,keyword,unread,null);
     }
 
+    int LAST_MESSAGE_LIMIT = 512;
+
     // A transfer wait or fallback can replace the header preview with system text.
     // Other system events leave the public preview in place.
-    String PUBLIC_PREVIEW_KIND = """
-            (SELECT CASE WHEN s.id IS NULL OR m.content=COALESCE(c.last_message,'')
+    String PUBLIC_PREVIEW_KIND = "(SELECT CASE WHEN s.id IS NULL OR LEFT(m.content," + LAST_MESSAGE_LIMIT + """
+            )=COALESCE(c.last_message,'')
                          THEN COALESCE(m.support_kind,h.kind,'TEXT') END
              FROM nx_conversation_message m
              LEFT JOIN nx_support_human_message h ON h.message_id=m.id
