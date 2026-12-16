@@ -130,7 +130,8 @@ public interface AppTrialLifecycleMapper extends ffdd.opsconsole.shared.canonica
               FROM nx_purchase_payment_intent
              WHERE user_id=#{userId} AND kind='TRIAL_CONVERT'
                AND receipt_json IS NULL AND refund_receipt_json IS NULL
-               AND (status NOT IN ('DELIVERED','EXPIRED') OR (status='EXPIRED' AND reconciliation_status='QUERY_UNKNOWN'))
+               AND (status NOT IN ('DELIVERED','EXPIRED') OR (status='EXPIRED' AND reconciliation_status='QUERY_UNKNOWN'
+                    AND reason<>'TRIAL_CHECKOUT_TIMEOUT'))
              ORDER BY created_at DESC,intent_no DESC
             """)
     List<TrialExternalPayment> openTrialExternalPayments(@Param("userId") Long userId);

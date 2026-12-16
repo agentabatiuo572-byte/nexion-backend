@@ -165,6 +165,7 @@ public class PurchasePaymentService {
     private final Clock clock;
     private static final Set<String> KINDS=Set.of("ORDER_PAY","TRIAL_CONVERT","TRADE_IN","CAPACITY_REPLACE","CAPACITY_KEEP");
     private static final String TRIAL_CLAIM_SNAPSHOT = "trialClaimNo";
+    private static final String TRIAL_CHECKOUT_TIMEOUT = "TRIAL_CHECKOUT_TIMEOUT";
     private static final String TRADEIN_PRICE_BASIS = "tradeinPricingBasis";
     private static final String CATALOG_PRICE = "CATALOG_PRICE_V1";
     private static final String BANK_READ_FAILED = "PURCHASE_PAYMENT_BANK_READ_FAILED";
@@ -1173,6 +1174,19 @@ public class PurchasePaymentService {
         var network=CregisNetwork.fromAsset(text(callback.get("chain_id")),text(callback.get("token_id")));
         var row=db.one("SELECT * FROM nx_purchase_payment_intent WHERE address=? AND payment_method=? AND provider_project=?",network.normalizeAddress(text(callback.get("address"))),method(network),cr.getProjectId());
         if (row == null) return false;
+        if (trialErc20(row) && "1".equals(text(callback.get("status")))) {
+            // A verified direct callback bypasses the wallet inbox. Hold until the chain proof is available.
+            db.write("""
+                    UPDATE nx_purchase_payment_intent
+                       SET reason=IF(status='EXPIRED','PAYMENT_TIME_UNVERIFIED',reason),
+                           reconciliation_status=IF(status='EXPIRED','QUERY_UNKNOWN','REVIEW'),updated_at=NOW(6)
+                     WHERE intent_no=? AND (status='AWAITING_PAYMENT'
+                            OR (status='EXPIRED' AND reason='PAYMENT_TIMEOUT' AND reconciliation_status='QUERY_UNKNOWN'))
+                       AND confirmed_at IS NULL
+                       AND receipt_json IS NULL AND refund_receipt_json IS NULL
+                       AND reconciliation_status IN ('PENDING','QUERY_UNKNOWN','OBSERVED_PENDING')
+                    """, row.get("intent_no"));
+        }
         if ("2".equals(text(callback.get("status")))) {
             holdDirectConflict(network, row, network.normalizeTxid(text(callback.get("txid"))), "PROVIDER_FAILED_HOLD");
         } else refresh(row);
@@ -1262,6 +1276,8 @@ public class PurchasePaymentService {
             }
             return;
         }
+        if (trialCheckoutTimedOut(row) && allPayBankPayment(row)) return;
+        Map<String,Object> coveredTrial = null;
         try{
             boolean observed="PAYMENT_NOT_SUBMITTED".equals(row.get("reason"));
             if (!observed) {
@@ -1270,13 +1286,25 @@ public class PurchasePaymentService {
                     observed = !"SUBMIT_UNKNOWN".equals(row.get("status")) && now().isBefore(deadline(row));
                 }
                 else if ("HDPAY_BANK".equals(row.get("payment_method"))) observed = observeHd(row);
-                else { observeBsc(row); observed = true; }
+                else {
+                    observeBsc(row);
+                    observed = true;
+                    if (trialErc20(row) && ("AWAITING_PAYMENT".equals(row.get("status")) || expiredTrialScanPending(row))
+                            && !now().isBefore(graceEnd(row.get("payment_method"), deadline(row)))) {
+                        var scanned = db.one(SELECT, row.get("intent_no"));
+                        observed = trialScanCoveredDeadline(scanned);
+                        if (observed) coveredTrial = scanned;
+                    }
+                }
             }
             if(!observed)reconciliationUnknown(row);
         }catch(RuntimeException unavailable){reconciliationUnknown(row);}
 
-        var current=db.one(SELECT,row.get("intent_no"));
-        if(isLateOrderReview(current)||current.get("confirmed_at")==null&&!now().isBefore(graceEnd(current.get("payment_method"),deadline(current))))expire(current);
+        var current = coveredTrial != null ? coveredTrial : db.one(SELECT,row.get("intent_no"));
+        if (trialCheckoutTimedOut(current)) return;
+        if(isLateOrderReview(current)||current.get("confirmed_at")==null&&!now().isBefore(graceEnd(current.get("payment_method"),deadline(current)))) {
+            if (!trialErc20(current) || coveredTrial != null) expire(current);
+        }
         else if(current.get("confirmed_at")!=null&&Set.of("FUNDS_CONFIRMED","MANUAL_REVIEW").contains(text(current.get("status"))))deliver(text(row.get("intent_no")),false);
     }
     private static boolean isLateOrderReview(Map<String,Object> row){
@@ -1285,7 +1313,46 @@ public class PurchasePaymentService {
     }
     private void reconciliationUnknown(Map<String,Object> row){
         // Ending a commerce order never declares unresolved provider funds settled.
+        if (trialErc20(row) || ("TRIAL_CONVERT".equals(row.get("kind")) && allPayBankPayment(row))) {
+            db.write("""
+                    UPDATE nx_purchase_payment_intent SET reconciliation_status='QUERY_UNKNOWN',updated_at=NOW(6)
+                     WHERE intent_no=? AND confirmed_at IS NULL AND receipt_json IS NULL AND refund_receipt_json IS NULL
+                       AND status<>'EXPIRED' AND reconciliation_status IN ('PENDING','OBSERVED_PENDING')
+                    """, row.get("intent_no"));
+            return;
+        }
         db.write("UPDATE nx_purchase_payment_intent SET reconciliation_status='QUERY_UNKNOWN',updated_at=NOW(6) WHERE intent_no=? AND confirmed_at IS NULL AND receipt_json IS NULL",row.get("intent_no"));
+    }
+    private static boolean trialErc20(Map<String,Object> row) {
+        return "TRIAL_CONVERT".equals(row.get("kind")) && "CREGIS_USDT_ERC20".equals(row.get("payment_method"));
+    }
+    private static boolean expiredTrialScanPending(Map<String,Object> row) {
+        return trialErc20(row) && "EXPIRED".equals(row.get("status")) && "PAYMENT_TIMEOUT".equals(row.get("reason"))
+                && "QUERY_UNKNOWN".equals(row.get("reconciliation_status")) && row.get("quota_reservation_json") == null;
+    }
+    private static boolean trialCheckoutTimedOut(Map<String,Object> row) {
+        return "TRIAL_CONVERT".equals(row.get("kind")) && "EXPIRED".equals(row.get("status"))
+                && TRIAL_CHECKOUT_TIMEOUT.equals(row.get("reason"));
+    }
+    // RPCs stay outside the intent and buyer locks. scan_block is the next unscanned block.
+    private boolean trialScanCoveredDeadline(Map<String,Object> row) {
+        var network = CregisNetwork.ERC20;
+        String address = text(row.get("address"));
+        if (!("AWAITING_PAYMENT".equals(row.get("status")) || expiredTrialScanPending(row)) || "REVIEW".equals(row.get("reconciliation_status"))
+                || cr.getMode() != CregisProperties.Mode.PROVIDER || number(row.get("provider_project")) != cr.getProjectId()
+                || !network.validAddress(address) || row.get("scan_block") == null) return false;
+        var allocation = db.one("""
+                SELECT allocation_block,allocation_hash FROM nx_cregis_deposit_address
+                 WHERE purchase_intent_no=? AND project_id=? AND chain_id=? AND address=?
+                   AND purpose='PURCHASE_DIRECT' AND state='DIRECT_PURCHASE'
+                """, row.get("intent_no"), cr.getProjectId(), network.chainId(), address);
+        if (allocation == null || allocation.get("allocation_block") == null) return false;
+        long start = number(allocation.get("allocation_block"));
+        long scanned = number(row.get("scan_block")) - 1;
+        return scanned > start && scanned == chain.finalizedHeight(network, Math.max(15, cr.confirmations(network)))
+                && !chain.blockTime(network, scanned, chain.blockHash(network, scanned)).isBefore(deadline(row))
+                && text(allocation.get("allocation_hash")).equalsIgnoreCase(chain.blockHash(network, start))
+                && chain.zeroUsdtBalance(network, address);
     }
     private void expire(Map<String,Object> snapshot){
         var expiration=new TransactionTemplate(transactions);
@@ -1314,14 +1381,54 @@ public class PurchasePaymentService {
                 cutoff=orderDeadline(order);
             }
             if(now().isBefore(lateReview?cutoff:graceEnd(row.get("payment_method"),cutoff)))return null;
-            if ("TRIAL_CONVERT".equals(row.get("kind")) && "QUERY_UNKNOWN".equals(row.get("reconciliation_status"))) return null;
+            boolean trialCheckout = trialErc20(row) || ("TRIAL_CONVERT".equals(row.get("kind"))
+                    && allPayBankPayment(row) && !"PAYMENT_NOT_SUBMITTED".equals(row.get("reason")));
+            if (trialCheckout) {
+                boolean historical = expiredTrialScanPending(row);
+                if ((!historical && (!"AWAITING_PAYMENT".equals(row.get("status")) || !text(row.get("reason")).isBlank()))
+                        || !Set.of("PENDING","QUERY_UNKNOWN","OBSERVED_PENDING").contains(text(row.get("reconciliation_status")))
+                        || row.get("paid_at") != null || row.get("confirmed_bank_amount_vnd") != null
+                        || row.get("bank_callback_json") != null || row.get("refund_transfer_key") != null
+                        || db.one("SELECT id FROM nx_purchase_payment_arrival WHERE intent_no=? LIMIT 1", row.get("intent_no")) != null)
+                    return null;
+                if (allPayBankPayment(row)) {
+                    // AllPay has no pull query. Only the issued checkout expires. Funds stay unresolved.
+                    if (text(row.get("provider_reference")).isBlank() || allPay == null
+                            || !allPay.trustsCheckout(text(row.get("payment_url")))) return null;
+                } else {
+                    String address = text(row.get("address"));
+                    if (row.get("provider_reference") != null || number(row.get("provider_project")) != cr.getProjectId()
+                            || !address.equals(snapshot.get("address")) || !Objects.equals(row.get("scan_block"), snapshot.get("scan_block"))
+                            || !cutoff.equals(deadline(snapshot))
+                            || deposits.hasAddressActivity(CregisNetwork.ERC20, cr.getProjectId(), address)
+                            || db.one("""
+                                SELECT id FROM nx_cregis_risk_alert WHERE project_id=? AND network='ERC20'
+                                   AND address=? AND resolved_at IS NULL LIMIT 1
+                                """, cr.getProjectId(), address) != null) return null;
+                    if (historical) {
+                        // The original timeout already released quota and notified the buyer.
+                        db.write("""
+                                UPDATE nx_purchase_payment_intent SET reason=?,reconciliation_status='OBSERVED_PENDING',
+                                       version=version+1,updated_at=NOW(6)
+                                 WHERE intent_no=? AND status='EXPIRED' AND reconciliation_status='QUERY_UNKNOWN'
+                                """, TRIAL_CHECKOUT_TIMEOUT, row.get("intent_no"));
+                        return null;
+                    }
+                }
+            } else if ("TRIAL_CONVERT".equals(row.get("kind")) && "QUERY_UNKNOWN".equals(row.get("reconciliation_status"))) return null;
             // Trial timeout releases only this intent's quota. Its claim has a separate, claim-scoped payment hold.
             if (!"TRIAL_CONVERT".equals(row.get("kind"))) {
                 var active=activeIntents(row.get("user_id"),row.get("kind"),text(row.get("payload_json")),text(row.get("intent_no")));
                 if(active.stream().anyMatch(intent->!isLateOrderReview(intent)))return null;
             }
             if (!lateReview && !"EXPIRED".equals(row.get("status"))) {
-                int changed = db.write("UPDATE nx_purchase_payment_intent SET status='EXPIRED',reason='PAYMENT_TIMEOUT',expires_at=?,version=version+1,updated_at=NOW(6) WHERE intent_no=? AND confirmed_at IS NULL AND receipt_json IS NULL AND status IN ('CREATING','SUBMIT_UNKNOWN','AWAITING_PAYMENT')",
+                int changed = trialCheckout ? db.write("""
+                        UPDATE nx_purchase_payment_intent SET status='EXPIRED',reason=?,reconciliation_status=?,
+                               version=version+1,updated_at=NOW(6)
+                         WHERE intent_no=? AND status='AWAITING_PAYMENT' AND confirmed_at IS NULL
+                           AND receipt_json IS NULL AND refund_receipt_json IS NULL
+                        """, TRIAL_CHECKOUT_TIMEOUT, trialErc20(row) ? "OBSERVED_PENDING" : "QUERY_UNKNOWN", row.get("intent_no"))
+                        : db.write("UPDATE nx_purchase_payment_intent SET status='EXPIRED',reason='PAYMENT_TIMEOUT',expires_at=?,version=version+1,updated_at=NOW(6) WHERE intent_no=? AND confirmed_at IS NULL AND receipt_json IS NULL AND status IN ('CREATING','SUBMIT_UNKNOWN','AWAITING_PAYMENT')",
                         timestamp(cutoff), row.get("intent_no"));
                 if (changed != 1) return null;
                 quotaHolds.finish(quotaHolds.read(row), PurchaseQuotaReservation.State.RELEASED, null, "PAYMENT_TIMEOUT");
@@ -1519,6 +1626,7 @@ public class PurchasePaymentService {
         }
     }
     private String arrivalReasonAfterQuotaRelease(Map<String, Object> locked, String reason) {
+        if (trialCheckoutTimedOut(locked) && reason.isBlank()) return "PAYMENT_LATE_REVIEW";
         var reservation = quotaHolds.read(locked);
         // Release prevents delivery without replacing specific review reasons on trials and ordinary AllPay orders.
         Object kind = locked.get("kind");
@@ -1982,8 +2090,9 @@ public class PurchasePaymentService {
         result.remove("trialImageObjectKey");
         if ("TRIAL_CONVERT".equals(row.get("kind"))) {
             result.put("claimNo", parse(row.get("quote_json")).get(TRIAL_CLAIM_SNAPSHOT));
+            if (trialCheckoutTimedOut(row)) result.put("reason", "PAYMENT_TIMEOUT");
             if ("EXPIRED".equals(row.get("status")) && row.get("confirmed_at") == null
-                    && !"QUERY_UNKNOWN".equals(row.get("reconciliation_status"))) {
+                    && (trialCheckoutTimedOut(row) || !"QUERY_UNKNOWN".equals(row.get("reconciliation_status")))) {
                 result.put("trialPurchaseOutcome", "UNPAID_TERMINAL");
             } else if (lateTrialPaymentCanReselect(text(row.get("intent_no")), text(row.get("payment_method")), deadline(row), paymentDeadline(row),
                     text(row.get("reason")), text(row.get("status")), row.get("paid_at") == null ? null : instant(row.get("paid_at")),
