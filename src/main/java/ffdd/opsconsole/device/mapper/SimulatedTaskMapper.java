@@ -201,6 +201,8 @@ public interface SimulatedTaskMapper {
     DueCandidate claimCurrentDue(@Param("now")LocalDateTime now);
     @Select("SELECT EXISTS(SELECT 1 "+DUE_QUEUE+" LIMIT 1)")
     boolean hasDue(@Param("now")LocalDateTime now);
+    @Select("SELECT 1 "+DUE_QUEUE+" LIMIT #{limit}")
+    List<Integer> probeDue(@Param("now")LocalDateTime now,@Param("limit")int limit);
     @Select("""
             SELECT d.user_id userId,d.id deviceId FROM nx_user_device d
             JOIN nx_user u ON u.id=d.user_id AND u.status='ACTIVE' AND u.sandbox=0 AND u.is_deleted=0

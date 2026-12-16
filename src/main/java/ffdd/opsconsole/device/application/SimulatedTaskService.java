@@ -56,6 +56,7 @@ public class SimulatedTaskService implements SchedulingConfigurer {
     private final ScheduledThreadPoolExecutor dueWorkers;
     private final AtomicInteger dueTurn = new AtomicInteger();
     private boolean dueStarted;
+    private int dueConsumers; // Guarded by dueWorkers, including slots waiting to retry.
     private volatile boolean stopping;
     private boolean moreWork;
     private Instant nextInitialAt;
@@ -305,7 +306,7 @@ public class SimulatedTaskService implements SchedulingConfigurer {
         if(stopping || !enabled())return;
         if(!dueStarted) {
             dueStarted=true;
-            for(int worker=0;worker<DUE_THREADS;worker++)scheduleDue(0);
+            scheduleDueProbe(0);
         }
         if(stopping)return;
         boolean scanInitial=initialAt==null || !clock.instant().isBefore(initialAt);
@@ -339,25 +340,63 @@ public class SimulatedTaskService implements SchedulingConfigurer {
         moreWork=(candidates.size()==BATCH_SIZE && advancedInitial) || (advancedInitial && mapper.hasDue(now()));
         nextInitialAt=initialAt;
     }
-    private void scheduleDue(long delayMillis) {
+
+    private void scheduleDueProbe(long delayMillis) {
         synchronized (dueWorkers) {
-            if(!stopping)dueWorkers.schedule(this::consumeDue,delayMillis,TimeUnit.MILLISECONDS);
+            if(!stopping)dueWorkers.schedule(this::probeDue,delayMillis,TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void probeDue() {
+        long delayMillis=5_000;
+        try {
+            if(stopping || !enabled())return;
+            int available;
+            synchronized (dueWorkers) {
+                available=DUE_THREADS-dueConsumers;
+            }
+            delayMillis=1_000;
+            if(available>0) {
+                // Only this probe adds consumers. The unlocked rows are a wake-up hint, never a claim.
+                int pending;
+                try {
+                    pending=mapper.probeDue(now(),available).size();
+                } catch(RuntimeException failure) {
+                    // Keep one original claim loop available even if only the probe SQL is failing.
+                    LOG.warn("Simulated due queue probe failed; retrying with one claim loop",failure);
+                    pending=available==DUE_THREADS ? 1 : 0;
+                    delayMillis=5_000;
+                }
+                synchronized (dueWorkers) {
+                    if(stopping)return;
+                    for(int i=0;i<pending;i++) {
+                        dueWorkers.execute(this::consumeDue);
+                        dueConsumers++;
+                    }
+                }
+            }
+        } catch(RuntimeException failure) {
+            delayMillis=5_000;
+            LOG.warn("Simulated due queue scheduling failed; retrying",failure);
+        } finally {
+            scheduleDueProbe(delayMillis);
         }
     }
 
     private void consumeDue() {
-        if(stopping)return;
+        boolean releaseSlot=false;
         long delayMillis=5_000;
         try {
-            if(enabled()) {
-                DueResult result=processNextDue(now(),(dueTurn.getAndIncrement() & 1)==0);
-                delayMillis=result==DueResult.EMPTY ? 1_000 : 0;
-            }
+            releaseSlot=stopping || !enabled()
+                    || processNextDue(now(),(dueTurn.getAndIncrement() & 1)==0)==DueResult.EMPTY;
+            delayMillis=0;
         } catch(RuntimeException failure) {
             LOG.warn("Simulated due consumer failed before completion; retrying",failure);
         } finally {
-            // Each completed slot supplies only its own successor, independent of initial scans.
-            scheduleDue(delayMillis);
+            synchronized (dueWorkers) {
+                if(stopping || releaseSlot)dueConsumers--;
+                else dueWorkers.schedule(this::consumeDue,delayMillis,TimeUnit.MILLISECONDS);
+            }
         }
     }
 
