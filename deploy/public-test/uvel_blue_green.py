@@ -144,6 +144,9 @@ def start_green(target):
                 ' --server.shutdown=graceful --logging.file.name=/var/log/uvel-api/green.log')
     unit = unit.replace(start, command).replace('/run/uvel-api', '/run/uvel-api-green')
     unit = unit.replace('RuntimeDirectory=uvel-api\n', 'RuntimeDirectory=uvel-api-green\n')
+    # A deliberate stop retires the temporary unit without leaving a failed service.
+    # An unsolicited JVM termination must still cause an automatic restart.
+    unit += '\n[Service]\nSuccessExitStatus=143\nRestartForceExitStatus=143\n'
     atomic(TEMP_UNIT, unit, 0o644)
     dropins = Path(str(TEMP_UNIT) + '.d')
     if not dropins.is_symlink():
@@ -246,9 +249,21 @@ def promote(old, target, link, confirm_source):
         if ready(GREEN, 8111, target, 'TEST_HTTP_ONLY') != green_id:
             raise RuntimeError('GREEN_RESTARTED')
         log('stopping old primary')
+        invocation = prop(BLUE, 'InvocationID')
         run('systemctl', 'stop', BLUE)
-        if (prop(BLUE, 'MainPID') != '0' or prop(BLUE, 'Result') != 'success'
-                or run('ss', '-Hlnt', 'sport', '=', ':8110')):
+        if prop(BLUE, 'MainPID') != '0' or run('ss', '-Hlnt', 'sport', '=', ':8110'):
+            raise RuntimeError('PRIMARY_STILL_RUNNING')
+        # The TEST JVM exits 128 + SIGTERM on an explicit systemctl stop. Confirm that
+        # this very process completed its shutdown hook. Leave Restart=on-failure intact.
+        result = prop(BLUE, 'Result')
+        if result == 'exit-code' and prop(BLUE, 'ExecMainStatus') == '143':
+            marker = 'HikariPool-1 - Shutdown completed.'
+            journal = run('journalctl', '--no-pager', '-o', 'cat', '-n', '50',
+                          '_SYSTEMD_INVOCATION_ID=' + invocation)
+            if marker not in journal:
+                raise RuntimeError('PRIMARY_SHUTDOWN_INCOMPLETE')
+            log('confirmed JVM termination after database pool shutdown')
+        elif result != 'success':
             raise RuntimeError('PRIMARY_NOT_CLEANLY_STOPPED')
         link(CURRENT, target)
         run('systemctl', 'start', BLUE)
