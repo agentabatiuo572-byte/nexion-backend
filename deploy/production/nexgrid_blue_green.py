@@ -72,10 +72,10 @@ def window():
         require(10 <= now.hour * 60 + now.minute < 1430, 'OUTSIDE_SETTLEMENT_WINDOW_REQUIRED')
 
 
-def workers():
+def workers(retiring=False):
     master = prop('nginx', 'MainPID')
     return {line.split()[0] for line in run('ps', '--ppid', master, '-o', 'pid=,args=').splitlines()
-            if 'nginx: worker process' in line and 'shutting down' not in line}
+            if 'nginx: worker process' in line and ('shutting down' in line) == retiring}
 
 
 def route(green):
@@ -95,17 +95,19 @@ def route(green):
         new = workers()
         if new and old.isdisjoint(new):
             log('new traffic -> ' + ('8111/3003' if green else '8110/3002'))
-            return
+            return old
     raise RuntimeError('NGINX_RELOAD_NOT_CONFIRMED')
 
 
-def streams_only(api, pc):
+def streams_only(api, pc, generation):
     # /ws/ alone enables upstream TCP keepalive. All other nginx upstream
     # connections and every in-flight PC request must disappear. Never infer
     # WebSockets from age, bytes sent or an empty TCP queue.
-    master = prop('nginx', 'MainPID')
-    retiring = {line.split()[0] for line in run('ps', '--ppid', master, '-o', 'pid=,args=').splitlines()
-                if 'nginx: worker process is shutting down' in line}
+    retiring = workers(retiring=True)
+    if generation is not None:
+        # On rollback the original blue workers may still own requests on 8110.
+        # Only the green generation has to retire before we can release 8111.
+        retiring &= generation
     incoming = {}
     ws = {}
     node = pid(PC if api == 8110 else GREEN_PC)
@@ -134,11 +136,11 @@ def streams_only(api, pc):
     return incoming == ws and set(incoming) == retiring
 
 
-def drain(api, pc):
+def drain(api, pc, generation=None):
     consecutive = 0
     for _ in range(180):
         time.sleep(1)
-        consecutive = consecutive + 1 if streams_only(api, pc) else 0
+        consecutive = consecutive + 1 if streams_only(api, pc, generation) else 0
         if consecutive >= 5:
             log(f'{api} requests drained; realtime connections may reconnect')
             return
@@ -284,6 +286,7 @@ def cutover(b, tx, manifest):
     window()
     require(not SWITCH.exists() and not any((UNITS / u).exists() for u in (GREEN, GREEN_PC)),
             'UNRESOLVED_OLD_HANDOFF')
+    require(not workers(retiring=True), 'EARLIER_NGINX_CONNECTIONS_STILL_DRAINING')
     b.health('backend', str(previous))
     b.health('pc', str(pc))
     tx['bg'] = 'warming'
@@ -331,6 +334,21 @@ def finish(b, tx):
 def restore(b, tx):
     old = Path(tx['previous'])
     target = Path(tx['candidate'])
+    if tx['bg'] == 'preflight':
+        require(process(BLUE, old), 'PREFLIGHT_PRIMARY_MISMATCH')
+        b.health('backend', str(old), attempts=3)
+        return
+    if tx['bg'] == 'warming':
+        # No route or release link has moved. A failed fingerprint read must
+        # block deployment without stopping the primary that is still serving.
+        retire()
+        require(process(BLUE, old) and b.current('backend') == str(old), 'WARMUP_PRIMARY_MISMATCH')
+        b.require_backend_schema_boundary(old, tx)
+        if (b.STATE / 'HALTED.json').exists() or b.schema_hash() != tx['schema_before']:
+            b.service('backend', 'stop')
+            raise RuntimeError('SCHEMA_CHANGED_CODE_ROLLBACK_HELD')
+        b.health('backend', str(old), attempts=3)
+        return
     try:
         b.require_backend_schema_boundary(old, tx)
         require(not (b.STATE / 'HALTED.json').exists() and b.schema_hash() == tx['schema_before'],
@@ -352,10 +370,7 @@ def restore(b, tx):
         b.link('backend', old)
     b.health('backend', str(old), attempts=45)
     require(process(BLUE, old), 'RESTORED_PROCESS_MISMATCH')
-    if tx['bg'] == 'preflight':
-        return
-    if tx['bg'] != 'warming':
-        route(False)
-        drain(8111, 3003)
+    retiring_green = route(False)
+    drain(8111, 3003, retiring_green)
     retire()
     log('previous release restored and verified')
