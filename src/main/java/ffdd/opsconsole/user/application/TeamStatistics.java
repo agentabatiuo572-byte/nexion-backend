@@ -144,6 +144,19 @@ public class TeamStatistics {
             return entry == null ? Inviter.UNKNOWN : entry.inviter;
         }
 
+        /** Only a requested deep team needs more than the seven exact, precomputed levels. */
+        List<Group> distribution(long rootId) {
+            var stats = user(rootId);
+            if (stats.maxDepth == null) return List.of();
+            if (stats.maxDepth <= 7) return stats.levels.subList(0, stats.maxDepth);
+            var layers = new ArrayList<>(Collections.nCopies(stats.maxDepth, Group.EMPTY));
+            members(rootId).forEach((id, depth) -> {
+                int index = depth - 1;
+                layers.set(index, layers.get(index).plus(Group.member(user(id).payment)));
+            });
+            return layers;
+        }
+
         public Map<Long, Integer> members(long rootId) {
             UserStats root = user(rootId);
             if (root == null || root.reason != null || root.total.count == 0) return Map.of();
