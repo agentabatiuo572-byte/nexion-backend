@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.application;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import ffdd.opsconsole.finance.mapper.DevelopmentPayoutAddressMapper;
 import ffdd.opsconsole.finance.mapper.DevelopmentPayoutAddressMapper.DevelopmentPayoutAddress;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
  * Production never registers this component.
  */
 @Component
+@PrimaryOnly
 @Profile("dev & !prod")
 @ConditionalOnProperty(name = "nexion.finance.development-payout-address.enabled", havingValue = "true")
 @Slf4j

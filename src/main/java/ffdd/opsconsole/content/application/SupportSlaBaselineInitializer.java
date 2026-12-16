@@ -1,5 +1,6 @@
 package ffdd.opsconsole.content.application;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import ffdd.opsconsole.content.domain.SupportKnowledgeRepository;
 import ffdd.opsconsole.content.domain.SupportSlaBaseline;
 import ffdd.opsconsole.content.dto.SupportSlaUpdateRequest;
@@ -12,6 +13,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 @Component
+@PrimaryOnly
 @RequiredArgsConstructor
 public class SupportSlaBaselineInitializer implements ApplicationRunner {
     private final SupportKnowledgeRepository knowledgeRepository;

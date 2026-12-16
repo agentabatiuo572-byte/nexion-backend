@@ -1,5 +1,6 @@
 package ffdd.opsconsole.finance.cregis;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import ffdd.opsconsole.finance.mapper.CregisAutoForwardMapper;
 import ffdd.opsconsole.finance.mapper.CregisExceptionRefundMapper;
 import ffdd.opsconsole.finance.mapper.CregisFundsPreparationMapper;
@@ -12,6 +13,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 @Component
+@PrimaryOnly
 @RequiredArgsConstructor
 public class CregisFundsConfiguration implements ApplicationRunner {
     private final CregisProperties properties;

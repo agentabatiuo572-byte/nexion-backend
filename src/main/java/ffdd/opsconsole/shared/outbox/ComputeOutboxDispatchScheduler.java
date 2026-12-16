@@ -1,5 +1,6 @@
 package ffdd.opsconsole.shared.outbox;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import java.time.Instant;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -12,6 +13,7 @@ import org.springframework.stereotype.Component;
 
 /** Provides bounded, independent lanes for high-volume canonical compute facts. */
 @Component
+@PrimaryOnly
 public class ComputeOutboxDispatchScheduler {
     public static final List<String> EVENT_TYPES = List.of("task.completed", "earnings.credited");
     private static final int LANES_PER_TYPE = 16;

@@ -1,5 +1,6 @@
 package ffdd.opsconsole.content.application;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import ffdd.opsconsole.content.domain.NovaRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -10,6 +11,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 @Component
+@PrimaryOnly
 @RequiredArgsConstructor
 @Slf4j
 public class NovaSocialRuntimeScheduler implements ApplicationRunner {

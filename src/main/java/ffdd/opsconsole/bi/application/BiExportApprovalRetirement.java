@@ -1,5 +1,6 @@
 package ffdd.opsconsole.bi.application;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import static ffdd.opsconsole.bi.domain.BiReportRepository.SNAPSHOT_STORAGE_UNAVAILABLE;
 import static ffdd.opsconsole.bi.domain.BiReportView.AUTO_RELEASE_ACTION;
 import static ffdd.opsconsole.bi.domain.BiReportView.LEGACY_SNAPSHOT_RETIRED;
@@ -25,6 +26,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Component
+@PrimaryOnly
 @RequiredArgsConstructor
 @Slf4j
 public class BiExportApprovalRetirement implements ApplicationRunner {
