@@ -687,7 +687,9 @@ public class OpsConversationService {
             SupportHumanMessageService.Prepared message,String body) {
         var receipt = new SentMessage(messageId,message.client(),message.strongReminder());
         // Keep the existing preview on stale replays and on SKU replays without a resolved name.
-        if (message.previousMessageId() != null && (body == null || !messageId.equals(conversation.lastPublicMessageId()))) {
+        if (message.previousMessageId() != null && (body == null
+                || !messageId.equals(conversation.lastPublicMessageId())
+                || !message.kind().equals(conversation.lastMessageKind()))) {
             body = conversation.lastMessage();
         }
         return new MessageCommandResult(ApiResult.ok(conversation),receipt,body);
