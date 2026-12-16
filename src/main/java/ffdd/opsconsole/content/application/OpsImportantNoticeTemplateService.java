@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -76,12 +77,14 @@ public class OpsImportantNoticeTemplateService {
 
     private List<NotificationAudienceOption> pages() {
         // Both clients redirect /pages/me/wallet to the profile. Genesis also has a preview-only state.
-        return OpsNotificationCampaignService.campaignRoutes().stream().filter(page -> switch (page.value()) {
+        var sharedPages = OpsNotificationCampaignService.campaignRoutes().stream().filter(page -> switch (page.value()) {
             case "/pages/team/team", "/pages/market/market" -> true;
             case "/pages/genesis/marketplace" -> config.activeValue("market.genesis.ops.showcase_enabled")
                     .map(String::trim).map(Boolean::parseBoolean).orElse(false) && genesis.marketOpen();
             default -> false;
-        }).toList();
+        });
+        return Stream.concat(sharedPages, Stream.of(
+                new NotificationAudienceOption("/pages/me/devices", "我的 · 设备仓库"))).toList();
     }
 
     public ApiResult<?> save(String eventKey, String key, ObjectNode request) {
@@ -182,10 +185,10 @@ public class OpsImportantNoticeTemplateService {
                     };
                     if (!"zh".equals(language)) AppDisplayText.requireNoHan(prefix + field, value);
                     int limit = switch (field) {
-                        case "title" -> 60;
+                        case "title" -> "zh".equals(language) ? 14 : 28;
                         case "reward" -> "zh".equals(language) ? 16 : 32;
                         case "buttonLabel" -> "zh".equals(language) ? 12 : 24;
-                        default -> 300;
+                        default -> "zh".equals(language) ? 40 : 80;
                     };
                     if (value.length() > limit) return invalid("TEXT_TOO_LONG", prefix + field);
                     if (VARIABLE.matcher(value).find()
