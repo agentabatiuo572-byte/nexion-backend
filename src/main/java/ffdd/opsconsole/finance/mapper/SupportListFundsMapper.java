@@ -25,6 +25,35 @@ public interface SupportListFundsMapper {
         """)
     List<Map<String, Object>> accounts(@Param("ids") List<Long> ids, @Param("storageOffsetSeconds") int storageOffsetSeconds);
 
+    record PageSources(boolean credits, boolean withdrawals) {}
+
+    // C1 only. A possible source, including unpaired evidence, always requires the full reconciliation.
+    @Select("<script>" + SCOPED_ACCOUNTS + """
+        SELECT (EXISTS (SELECT 1
+        """ + LIST_LEDGER_SOURCE + """
+        ) OR EXISTS (SELECT 1 FROM nx_purchase_payment_intent p JOIN accounts a ON a.customerId=p.user_id
+                     WHERE p.confirmed_at IS NOT NULL AND p.receipt_json IS NOT NULL)
+          OR EXISTS (SELECT 1 FROM nx_deposit_order d JOIN accounts a ON a.customerId=d.user_id
+                     WHERE d.is_deleted=0 AND (d.status IN ('CONFIRMED','CREDITED','SUCCESS') OR d.credited_at IS NOT NULL))
+          OR EXISTS (SELECT 1 FROM nx_cregis_deposit_event e JOIN accounts a ON a.customerId=e.user_id WHERE e.status='CREDITED')
+          OR EXISTS (SELECT 1 FROM nx_payment_record p JOIN accounts a ON a.customerId=p.user_id
+                     WHERE p.is_deleted=0 AND p.amount_usdt&gt;0
+                       AND NOT EXISTS (SELECT 1 FROM nx_order o WHERE o.user_id=p.user_id
+                                       AND o.order_no=p.order_no AND o.payment_no=p.payment_no))
+          OR EXISTS (SELECT 1 FROM nx_vietqr_reconciliation r JOIN accounts a ON a.customerId=r.user_id
+                     WHERE r.is_deleted=0 AND r.status='CREDITED')
+          OR EXISTS (SELECT 1 FROM nx_vietqr_intent i JOIN accounts a ON a.customerId=i.user_id
+                     WHERE i.settlement_target_type='WALLET_TOPUP')
+          OR EXISTS (SELECT 1 FROM nx_audit_log e JOIN accounts a ON a.customerId=e.user_id
+                     JOIN nx_hdpay_payin_order h ON h.merchant_order_id=e.resource_id
+                     WHERE e.action IN ('D1_HDPAY_TOPUP_SETTLED','D1_HDPAY_MANUAL_CREDITED'))) credits,
+          (EXISTS (SELECT 1 FROM nx_withdrawal_order w JOIN accounts a ON a.customerId=w.user_id WHERE w.is_deleted=0)
+           OR EXISTS (SELECT 1 FROM nx_hdpay_payout p JOIN accounts a ON a.customerId=p.user_id
+                      WHERE p.state='PAID' AND p.provider_status=3)) withdrawals
+        </script>
+        """)
+    PageSources pageSources(@Param("ids") List<Long> ids, @Param("storageOffsetSeconds") int storageOffsetSeconds);
+
     @Select("<script>" + SCOPED_ACCOUNTS + LIST_CREDITS + CREDIT_ANOMALIES + """
         , grouped AS (
           SELECT user_id,asset,SUM(amount) total,COUNT(*) creditCount,SUM(amount) walletTotal,COUNT(*) walletCount,
