@@ -35,8 +35,12 @@ public class MybatisDepositOpsRepository implements DepositOpsRepository {
     private final D1FinanceClosureMapper financeClosureMapper;
     private final TreasuryLedgerRepository treasuryLedgerRepository;
 
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
+
     @PostConstruct
     void ensureSchema() {
+        if (httpOnly) return;
         depositOrderMapper.createReconciliationWriteoffTable();
     }
 

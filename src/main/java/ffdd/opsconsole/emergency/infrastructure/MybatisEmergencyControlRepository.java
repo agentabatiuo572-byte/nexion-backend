@@ -38,6 +38,9 @@ public class MybatisEmergencyControlRepository implements EmergencyControlReposi
     private final AtomicBoolean tablesEnsured = new AtomicBoolean(false);
     private final AtomicBoolean geoBlockUserColumnEnsured = new AtomicBoolean(false);
 
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
+
     @PostConstruct
     void initializeSchema() {
         ensureTables();
@@ -46,7 +49,7 @@ public class MybatisEmergencyControlRepository implements EmergencyControlReposi
 
     @Override
     public void ensureTables() {
-        if (tablesEnsured.get()) {
+        if (httpOnly || tablesEnsured.get()) {
             return;
         }
         synchronized (tablesEnsured) {
@@ -76,6 +79,7 @@ public class MybatisEmergencyControlRepository implements EmergencyControlReposi
                 return;
             }
             if (mapper.geoBlockEventUserNoColumnCount() == 0) {
+                if (httpOnly) throw new IllegalStateException("GEO_BLOCK_EVENT_MIGRATION_REQUIRED");
                 try {
                     mapper.addGeoBlockEventUserNoColumn();
                 } catch (RuntimeException failed) {

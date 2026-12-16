@@ -158,8 +158,12 @@ public class AppUserRegistrationService {
         if (robots != null) robots.yieldPhoneToVerifiedOwner(countryCode, phone);
     }
 
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
+
     @PostConstruct
     void ensureSchema() {
+        if (httpOnly) return;
         mapper.createTable();
     }
 

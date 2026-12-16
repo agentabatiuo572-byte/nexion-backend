@@ -1,5 +1,6 @@
 package ffdd.opsconsole.bi.application;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import ffdd.opsconsole.bi.web.BehaviorEventRequest;
 import ffdd.opsconsole.shared.exception.BizException;
 import lombok.RequiredArgsConstructor;
@@ -11,6 +12,7 @@ import org.springframework.stereotype.Component;
 
 /** Explicit, opt-in L6 acceptance fixture. Production defaults to zero writes. */
 @Component
+@PrimaryOnly
 @Conditional(BehaviorAnalyticsFixtureProfileCondition.class)
 @RequiredArgsConstructor
 public class BehaviorAnalyticsFixtureInitializer implements ApplicationRunner {

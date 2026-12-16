@@ -35,8 +35,12 @@ public class SupportUnboundPolicyService {
     @Value("${nexion.support.unbound.fallback-minutes:15}")
     private final int defaultFallback;
 
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
+
     @PostConstruct
     void initialize() {
+        if (httpOnly) return;
         mapper.ensureTable();
         mapper.insertDefault(defaultAlert, defaultFallback);
     }

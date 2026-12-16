@@ -6,6 +6,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 @Component
+@ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly
 @RequiredArgsConstructor
 public class ConversationTimeoutPolicyBootstrap {
     private final ConversationTimeoutPolicyMapper mapper;

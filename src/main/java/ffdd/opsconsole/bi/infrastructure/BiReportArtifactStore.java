@@ -29,8 +29,12 @@ public class BiReportArtifactStore {
     private final BiReportArtifactMapper mapper;
     private final ObjectStorageService objectStorage;
 
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
+
     @PostConstruct
     void ensureSchema() {
+        if (httpOnly) return;
         mapper.createArtifactTable();
         mapper.createGrantTable();
     }

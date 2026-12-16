@@ -1,5 +1,6 @@
 package ffdd.opsconsole.risk.application;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import ffdd.opsconsole.risk.domain.RiskOpsRepository;
 import ffdd.opsconsole.risk.domain.RiskScoreModelView;
 import ffdd.opsconsole.risk.domain.RiskScoreRawInput;
@@ -18,6 +19,7 @@ import org.springframework.context.event.EventListener;
 
 /** Rebuilds legacy K4 score projections before the application reports startup complete. */
 @Component
+@PrimaryOnly
 @Order(20)
 @RequiredArgsConstructor
 public class K4ScoreBackfillInitializer implements ApplicationRunner {

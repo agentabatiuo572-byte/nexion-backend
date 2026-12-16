@@ -110,8 +110,18 @@ public class AppUserAuthService {
     private final AppSingleSessionService singleSessions;
     private final ffdd.opsconsole.shared.security.UserSessionRevocationService revocations;
 
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
+
     @PostConstruct
     void ensureLoginGuardSchema() {
+        if (httpOnly) {
+            if (loginGuardMapper.countUserIdColumn() == 0 || loginGuardMapper.countUpdatedAtIndex() == 0
+                    || loginGuardMapper.countLockKindColumn() == 0) {
+                throw new IllegalStateException("LOGIN_GUARD_MIGRATION_REQUIRED");
+            }
+            return;
+        }
         loginGuardMapper.createTable();
         if (loginGuardMapper.countUserIdColumn() == 0) loginGuardMapper.addUserIdColumn();
         if (loginGuardMapper.countUpdatedAtIndex() == 0) loginGuardMapper.addUpdatedAtIndex();

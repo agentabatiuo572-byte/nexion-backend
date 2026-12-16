@@ -40,8 +40,18 @@ public class MybatisBiReportRepository implements BiReportRepository {
     private final EventOutboxService eventOutboxService;
     private final A4RuntimePolicyService a4RuntimePolicyService;
 
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
+
     @PostConstruct
     void ensureSchema() {
+        if (httpOnly) {
+            if (mapper.countSnapshotCsvColumn() == 0 || mapper.countDownloadTokenHashColumn() == 0
+                    || mapper.countDownloadTokenExpiresAtColumn() == 0) {
+                throw new IllegalStateException("BI_REPORT_MIGRATION_REQUIRED");
+            }
+            return;
+        }
         mapper.createReportTable();
         if (mapper.countSnapshotCsvColumn() == 0) {
             mapper.addSnapshotCsvColumn();

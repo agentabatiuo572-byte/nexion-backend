@@ -22,11 +22,15 @@ public class AdminRbacBaselineInitializer {
             new RoleDef("AUDITOR", "只读审计", "全域只读，可导出脱敏文件"));
 
     private final AdminRolePermissionMapper mapper;
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
 
     @PostConstruct
     void ensureBaseline() {
-        for (RoleDef role : ROLES) {
-            mapper.ensureRole(role.code(), role.name(), role.remark());
+        if (!httpOnly) {
+            for (RoleDef role : ROLES) {
+                mapper.ensureRole(role.code(), role.name(), role.remark());
+            }
         }
         long classicPermissions = mapper.countActiveClassicPermissions();
         long superAdminPermissions = mapper.countActiveSuperAdminClassicPermissions();

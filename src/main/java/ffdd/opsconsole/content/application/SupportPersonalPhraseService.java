@@ -18,8 +18,12 @@ public class SupportPersonalPhraseService {
     private final SupportPersonalPhraseMapper mapper;
     private final SupportOwnershipService ownership;
 
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
+
     @PostConstruct
     void initialize() {
+        if (httpOnly) return;
         mapper.ensureTable();
     }
 

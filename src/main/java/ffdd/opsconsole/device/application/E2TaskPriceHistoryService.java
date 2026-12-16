@@ -1,5 +1,6 @@
 package ffdd.opsconsole.device.application;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import ffdd.opsconsole.device.mapper.DeviceCatalogMapper;
 import ffdd.opsconsole.device.mapper.DeviceCatalogMapper.TaskPriceHistorySchemaRow;
 import ffdd.opsconsole.device.mapper.DeviceCatalogMapper.TaskPriceSeedRow;
@@ -158,6 +159,7 @@ public class E2TaskPriceHistoryService {
 }
 
 @Component
+@PrimaryOnly
 @Profile("dev")
 @ConditionalOnProperty(name = "nexion.deployment.public-test", havingValue = "false", matchIfMissing = true)
 @RequiredArgsConstructor

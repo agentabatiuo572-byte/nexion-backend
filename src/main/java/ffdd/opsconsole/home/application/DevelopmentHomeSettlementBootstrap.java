@@ -1,5 +1,6 @@
 package ffdd.opsconsole.home.application;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import ffdd.opsconsole.device.application.DeviceSlotReplacementCompletion;
 import ffdd.opsconsole.home.mapper.DevelopmentHomeSettlementMapper;
 import ffdd.opsconsole.home.mapper.DevelopmentHomeSettlementMapper.DevelopmentActiveTask;
@@ -54,6 +55,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * replaces the retired midnight/up-front daily settlement.</p>
  */
 @Component
+@PrimaryOnly
 @Profile("dev & !prod")
 @ConditionalOnProperty(name = "nexion.home.development-settlement.enabled", havingValue = "true")
 @Slf4j

@@ -78,8 +78,15 @@ public class BusinessCalendarService {
     private final AdminIdempotencyService idempotencyService;
     private final Clock clock;
 
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
+
     @PostConstruct
     void init() {
+        if (httpOnly) {
+            refresh();
+            return;
+        }
         try {
             mapper.ensureTable();
             for (BusinessCalendar.Version seed : BusinessCalendar.seed()) {

@@ -30,8 +30,12 @@ public class GrowthVoucherGrantFacadeAdapter implements VoucherGrantFacade {
     private final AuditLogService auditLogService;
     private final EventOutboxService outboxService;
 
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
+
     @PostConstruct
     void ensureGrantTable() {
+        if (httpOnly) return;
         voucherMapper.ensureTable();
         mapper.ensureGrantTable();
     }
