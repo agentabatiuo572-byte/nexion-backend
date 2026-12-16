@@ -46,10 +46,17 @@ public final class BscDepositProof {
     private static final String TRANSFER_TOPIC =
             "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
     private static final int HISTORY_REQUESTS_PER_ATTEMPT = 32;
+    private static final int ERC20_PRECHECK_REQUESTS = 8;
+    private static final long ERC20_PRECHECK_INTERVAL = Duration.ofMillis(250).toNanos();
+    private static final int ERC20_MAX_COOLDOWN_SECONDS = 300;
     private static final int ERC20_LOG_BLOCKS = 1_000;
     private static final long RPC_TIMEOUT_NANOS = Duration.ofSeconds(8).toNanos();
     private static final long ERC20_HISTORY_MIN_REMAINING = Duration.ofMillis(550).toNanos();
     private static final int MAX_RPC_RESPONSE_BYTES = 1_048_576;
+    private final ThreadLocal<Long> erc20PrecheckNext = new ThreadLocal<>();
+    private final AtomicInteger erc20PriorityReads = new AtomicInteger();
+    private volatile long erc20HistoryResume = System.nanoTime();
+    private int erc20BackoffSeconds;
     private final Map<HistoryKey, HistoryProgress> historyProgress = java.util.Collections.synchronizedMap(
             new LinkedHashMap<>(64, 0.75f, true) {
                 @Override protected boolean removeEldestEntry(Map.Entry<HistoryKey, HistoryProgress> eldest) {
@@ -245,6 +252,58 @@ public final class BscDepositProof {
     private record HistoryProgress(Head anchor, long next, long searchEnd, long lookback, int span) { }
     private static final class LogRangeRejected extends IllegalStateException { }
 
+    // A newer head alone does not mean the history check made progress.
+    record Erc20HistoryPosition(long next, long searchEnd, long lookback, int span) { }
+
+    Erc20HistoryPosition erc20PoolHistoryPosition(String address,long createdSecond) {
+        var progress = historyProgress.get(new HistoryKey(CregisNetwork.ERC20,address,createdSecond,null));
+        return progress == null ? null
+                : new Erc20HistoryPosition(progress.next(),progress.searchEnd(),progress.lookback(),progress.span());
+    }
+
+    boolean erc20HistoryCoolingDown() {
+        return erc20HistoryResume - System.nanoTime() > 0;
+    }
+
+    private boolean erc20HistoryShouldYield() {
+        return erc20PriorityReads.get() > 0 || erc20PrecheckNext.get() != null && erc20HistoryCoolingDown();
+    }
+
+    private synchronized void coolDownErc20History(HttpHeaders headers) {
+        long now = System.nanoTime();
+        if (now - erc20HistoryResume >= TimeUnit.MINUTES.toNanos(5)) erc20BackoffSeconds = 0;
+        String value = headers.firstValue("Retry-After").orElse("").trim();
+        int retryAfter = value.matches("[0-9]+")
+                ? new BigInteger(value).min(BigInteger.valueOf(ERC20_MAX_COOLDOWN_SECONDS)).intValue() : 0;
+        erc20BackoffSeconds = Math.min(ERC20_MAX_COOLDOWN_SECONDS,
+                Math.max(Math.max(60,retryAfter),erc20BackoffSeconds * 2));
+        erc20HistoryResume = now + TimeUnit.SECONDS.toNanos(erc20BackoffSeconds);
+        log.info("Cregis ERC20 background history paused cooldownSeconds={}",erc20BackoffSeconds);
+    }
+
+    // Only the idle pool worker waits. Never hold a lock across an RPC or a sleep.
+    void precheckErc20PoolAddress(Runnable task) {
+        erc20PrecheckNext.set(System.nanoTime());
+        try {
+            task.run();
+        } finally {
+            erc20PrecheckNext.remove();
+        }
+    }
+
+    private void awaitErc20Precheck(long deadline) {
+        try {
+            TimeUnit.NANOSECONDS.sleep(erc20PrecheckNext.get() - System.nanoTime());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("CREGIS_ADDRESS_HISTORY_PENDING",interrupted);
+        }
+        long now = System.nanoTime();
+        if (erc20HistoryShouldYield() || deadline != 0 && deadline - now < ERC20_HISTORY_MIN_REMAINING)
+            throw new IllegalStateException("CREGIS_ADDRESS_HISTORY_PENDING");
+        erc20PrecheckNext.set(now + ERC20_PRECHECK_INTERVAL);
+    }
+
     String addressesWithCheckedHistory() {
         synchronized (historyProgress) {
             var addresses = historyProgress.entrySet().stream()
@@ -268,6 +327,10 @@ public final class BscDepositProof {
         if (creationBlock != null && creationBlock > head.number())
             throw new IllegalStateException("CREGIS_ALLOCATION_HEAD_CHANGED");
         boolean ethereum = network == CregisNetwork.ERC20;
+        if (ethereum && background && erc20HistoryShouldYield())
+            throw new IllegalStateException("CREGIS_ADDRESS_HISTORY_PENDING");
+        int requestLimit = ethereum && erc20PrecheckNext.get() != null
+                ? ERC20_PRECHECK_REQUESTS : HISTORY_REQUESTS_PER_ATTEMPT;
         long deadline = System.nanoTime() + Duration.ofSeconds(ethereum && background ? 10 : 3).toNanos();
         var key = new HistoryKey(network,address,createdSecond,creationBlock);
         var progress = historyProgress.get(key);
@@ -300,7 +363,9 @@ public final class BscDepositProof {
         }
         List<String> recipients = List.of(address);
         try {
-            for (int requests=0; requests<HISTORY_REQUESTS_PER_ATTEMPT && System.nanoTime()<latestStart; requests++) {
+            for (int requests=0; requests<requestLimit && System.nanoTime()<latestStart; requests++) {
+                if (ethereum && background && erc20HistoryShouldYield())
+                    throw new IllegalStateException("CREGIS_ADDRESS_HISTORY_PENDING");
                 if (lookback > 0) {
                     // Bracket creation from recent blocks before asking the node for older data.
                     long probe = Math.max(0,searchEnd-lookback);
@@ -337,7 +402,7 @@ public final class BscDepositProof {
             }
         } catch (IllegalStateException failure) {
             // The failing range has not advanced next. Only retain earlier ranges after a canonical recheck.
-            if (useArchive && "CREGIS_BSC_PROOF_UNAVAILABLE".equals(failure.getMessage())
+            if (useArchive && !erc20HistoryCoolingDown() && "CREGIS_BSC_PROOF_UNAVAILABLE".equals(failure.getMessage())
                     && deadline - System.nanoTime() >= ERC20_HISTORY_MIN_REMAINING) {
                 verifyHistoryAnchor(network,head,deadline);
                 historyProgress.put(key,new HistoryProgress(head,next,searchEnd,lookback,span));
@@ -638,7 +703,10 @@ public final class BscDepositProof {
         String lastStage = "UNKNOWN";
         int lastStatus = 0;
         int attemptsMade = 0;
+        boolean precheck = network == CregisNetwork.ERC20 && erc20PrecheckNext.get() != null;
+        boolean priority = network == CregisNetwork.ERC20 && !precheck;
         for (int attempt = 0; attempt < attempts; attempt++) {
+            if (precheck) awaitErc20Precheck(deadline);
             long attemptStarted = System.nanoTime();
             long remaining = deadline == 0 ? RPC_TIMEOUT_NANOS : deadline - attemptStarted;
             if (remaining <= 0) {
@@ -652,6 +720,7 @@ public final class BscDepositProof {
             AtomicInteger httpStatus = new AtomicInteger();
             boolean bodyRead = false;
             boolean rpcError = false;
+            if (priority) erc20PriorityReads.incrementAndGet();
             try {
                 byte[] bytes;
                 HttpHeaders headers;
@@ -667,6 +736,8 @@ public final class BscDepositProof {
                     long responseDeadline = attemptStarted + timeout;
                     HttpResponse<byte[]> response = http.send(request, info -> {
                         httpStatus.set(info.statusCode());
+                        if (network == CregisNetwork.ERC20 && info.statusCode() == 429)
+                            coolDownErc20History(info.headers());
                         return new HttpCregisGateway.BoundedBodySubscriber(
                                 MAX_RPC_RESPONSE_BYTES, (int) Math.max(1, Duration.ofNanos(responseDeadline - System.nanoTime()).toMillis()));
                     });
@@ -677,6 +748,7 @@ public final class BscDepositProof {
                 }
                 bodyRead = true;
                 int status = httpStatus.get();
+                if (network == CregisNetwork.ERC20 && status == 429) throw invalid();
                 if (network == CregisNetwork.ERC20 && bytes.length <= MAX_RPC_RESPONSE_BYTES) {
                     bytes = decodeRpcBody(bytes, headers);
                 }
@@ -712,6 +784,9 @@ public final class BscDepositProof {
                     Thread.currentThread().interrupt();
                     break;
                 }
+                if (network == CregisNetwork.ERC20 && lastStatus == 429) break;
+            } finally {
+                if (priority) erc20PriorityReads.decrementAndGet();
             }
         }
         log.warn("BSC RPC read unavailable method={} cause={} traceId={} network={} node={} stage={} httpStatus={} attempts={} elapsedMs={}",

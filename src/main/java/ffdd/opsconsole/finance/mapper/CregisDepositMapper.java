@@ -379,7 +379,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     }
     @Select(POOL_CANDIDATE_FIELDS + """
             FROM nx_cregis_deposit_address a
-            WHERE a.project_id=#{projectId} AND a.chain_id IN ('2510','60') AND a.id>#{afterId}
+            WHERE a.project_id=#{projectId} AND a.chain_id=#{sourceChainId} AND a.id>#{afterId}
               AND a.address IS NOT NULL AND a.state='UNASSIGNED' AND a.user_id IS NULL
               AND a.purpose='WALLET_TOPUP' AND a.request_id NOT LIKE 'evm-fallback-%'
               AND NOT EXISTS (
@@ -389,7 +389,15 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
               )
             ORDER BY a.id LIMIT 1
             """)
-    Map<String,Object> unpairedPoolCandidate(@Param("projectId") long projectId,@Param("afterId") long afterId);
+    Map<String,Object> unpairedPoolCandidate(@Param("projectId") long projectId,
+            @Param("sourceChainId") String sourceChainId,@Param("afterId") long afterId);
+
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM nx_cregis_deposit_delivery
+              WHERE chain_id='60' AND accepted=1 AND processed_at IS NULL
+                AND (received_project_id=#{projectId} OR received_project_id IS NULL))
+            """)
+    boolean pendingErc20Delivery(@Param("projectId") long projectId);
     @Select(POOL_CANDIDATE_FIELDS + FREE_POOL_ADDRESSES + " ORDER BY a.id LIMIT #{offset},1")
     Map<String,Object> peekUnassignedAddress(@Param("projectId") long projectId,@Param("chainId") String chainId,@Param("offset") int offset);
     @Select("SELECT a.id,a.address " + FREE_POOL_ADDRESSES + " AND a.id=#{id} FOR UPDATE SKIP LOCKED")
