@@ -44,7 +44,10 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
     @Select("SELECT COUNT(*) > 0 FROM nx_user WHERE nickname = #{nickname}")
     boolean nicknameTaken(@Param("nickname") String nickname);
 
-    @Select("SELECT COUNT(*) > 0 FROM nx_user WHERE id = #{id}")
+    @Select("""
+            SELECT EXISTS (SELECT 1 FROM nx_user WHERE id = #{id})
+                OR EXISTS (SELECT 1 FROM nx_robot_account WHERE id = #{id})
+            """)
     boolean userIdTaken(@Param("id") long id);
 
     @Select("SELECT NULLIF(COUNT(*), 0) FROM nx_user_daily_active WHERE biz_date=#{date}")
