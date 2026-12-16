@@ -312,8 +312,7 @@ public class OpsConversationController {
         return sendCommand(customer,"M3_CONVERSATION_INITIATE", idempotencyKey, requestHash(String.valueOf(request)),
                 request==null?null:request.clientMessageId(),response, () -> {
             OpsConversationService.MessageCommandResult command = conversationService.initiateWithMessageId(idempotencyKey, request);
-            ApiResult<ContentConversationView> result = command.result();
-            publishMessage(result.getData(), command.messageId(), ConversationMessageEvent.EventType.INITIATE, "AGENT", null);
+            publishMessage(command, ConversationMessageEvent.EventType.INITIATE);
             return command;
         });
     }
@@ -381,8 +380,7 @@ public class OpsConversationController {
         return sendCommand(ownership.conversationCustomer(conversationNo),"M3_CONVERSATION_REPLY", idempotencyKey, requestHash(conversationNo, String.valueOf(request)),
                 request==null?null:request.clientMessageId(),response, () -> {
             OpsConversationService.MessageCommandResult command = conversationService.replyWithMessageId(conversationNo, idempotencyKey, request);
-            ApiResult<ContentConversationView> result = command.result();
-            publishMessage(result.getData(), command.messageId(), ConversationMessageEvent.EventType.MESSAGE, "AGENT", null);
+            publishMessage(command, ConversationMessageEvent.EventType.MESSAGE);
             return command;
         });
     }
@@ -522,19 +520,19 @@ public class OpsConversationController {
 
     /* ============ ConversationMessageEvent 发布辅助 ============ */
 
-    /** 消息 / 主动发起：senderType=AGENT，正文取 lastMessage。 */
-    private void publishMessage(ContentConversationView view, Long messageId, ConversationMessageEvent.EventType type, String senderType, String bodyOverride) {
+    /** 发送事件使用消息正文，会话列表使用 lastMessage 摘要。 */
+    private void publishMessage(OpsConversationService.MessageCommandResult command, ConversationMessageEvent.EventType type) {
+        ContentConversationView view = command.result().getData();
         if (view == null || view.conversationNo() == null) {
             return;
         }
-        String body = bodyOverride != null ? bodyOverride : view.lastMessage();
         publishAfterCommit(ConversationMessageEvent.builder()
                 .conversationNo(view.conversationNo())
-                .messageId(messageId)
+                .messageId(command.messageId())
                 .eventType(type)
-                .senderType(senderType)
+                .senderType("AGENT")
                 .senderName(ffdd.opsconsole.shared.security.AdminActorResolver.resolve("system"))
-                .body(body)
+                .body(command.eventBody())
                 .ts(view.lastMessageAt() != null ? view.lastMessageAt() : LocalDateTime.now())
                 .ownerAgentId(view.ownerAgentId())
                 .ownerAgentName(view.ownerAgentName())

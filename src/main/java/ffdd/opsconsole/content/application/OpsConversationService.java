@@ -307,7 +307,8 @@ public class OpsConversationService {
             : humanMessages.prepareForActor(persistedActor,conversation.userId(),idempotencyKey,
                 "REPLY:"+conversationNo,request,request.clientMessageId(),request.kind(),request.intent(),
                 request.attachmentId(),request.expectedAssignmentId());
-        if(prepared.previousMessageId()!=null) return sent(conversation,prepared.previousMessageId(),prepared);
+        String body = prepared.content(request.body());
+        if(prepared.previousMessageId()!=null) return sent(conversation,prepared.previousMessageId(),prepared,body);
         var speaker=speaker(prepared,persistedActor);
         if (!matchesExpectedSnapshot(request.expectedStatus(), request.expectedVersion(), conversation)
                 || "TRANSFERRED".equalsIgnoreCase(conversation.status())) {
@@ -317,7 +318,6 @@ public class OpsConversationService {
         boolean claimed = conversationRepository.claimUnassignedPeerForWrite(conversationNo.trim(), peer);
         conversationRepository.requirePeerForWrite(conversationNo.trim(), peer);
         if(!"ADVISOR".equals(speaker.role())) conversationRepository.requireCurrentAdvisorThread(conversation,peer);
-        String body = prepared.content(request.body());
         String actor = persistedActor==null ? operator(request.operator()) : "admin:"+persistedActor;
         LocalDateTime now = LocalDateTime.now(clock);
         Long messageId=conversationRepository.replyAndReturnMessageId(conversation,body,speaker,now);
@@ -341,7 +341,7 @@ public class OpsConversationService {
         if(prepared.strongReminder()) detail.put("strongReminder", true);
         if(persistedActor==null) audit("I9_CONVERSATION_REPLIED",conversation.conversationNo(),actor,detail);
         else auditForActor("I9_CONVERSATION_REPLIED",conversation.conversationNo(),persistedActor,detail);
-        return sent(updated,messageId,prepared);
+        return sent(updated,messageId,prepared,body);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -624,9 +624,10 @@ public class OpsConversationService {
             : humanMessages.prepareForActor(persistedActor,request.userId(),idempotencyKey,
                 "CREATE",request,request.clientMessageId(),request.kind(),request.intent(),
                 request.attachmentId(),request.expectedAssignmentId());
+        String text = prepared.content(request.openingText());
         if(prepared.previousMessageId()!=null) return sent(
                 conversationRepository.findByConversationNoForUpdate(prepared.previousConversationNo()).orElseThrow(),
-                prepared.previousMessageId(),prepared);
+                prepared.previousMessageId(),prepared,text);
         var speaker=speaker(prepared,persistedActor);
         if (!ConversationCategoryPolicy.enabled(configFacade, "advisor")) {
             throw new ffdd.opsconsole.shared.exception.BizException(OpsErrorCode.INVALID_STATE_TRANSITION.httpStatus(), "CONVERSATION_CATEGORY_DISABLED");
@@ -636,7 +637,6 @@ public class OpsConversationService {
         Long assignedAdvisor=prepared.assignment().agentAdminId();
         String ownerName=messageMapper.senderDisplayName(assignedAdvisor);
         String ownerId=assignedAdvisor.toString();
-        String text = prepared.content(request.openingText());
         LocalDateTime now = LocalDateTime.now(clock);
         String conversationNo = "CV-OUT-" + java.util.UUID.randomUUID().toString().replace("-","");
         ConversationRepository.PersistedConversation persisted=conversationRepository.createConversationWithMessage(
@@ -666,7 +666,7 @@ public class OpsConversationService {
         if(persistedActor==null) audit("I9_CONVERSATION_INITIATED",created.conversationNo(),actor,detail);
         else auditForActor("I9_CONVERSATION_INITIATED",created.conversationNo(),persistedActor,detail);
         ContentConversationView updated = conversationRepository.findByConversationNo(created.conversationNo()).orElseThrow();
-        return sent(updated,persisted.messageId(),prepared);
+        return sent(updated,persisted.messageId(),prepared,text);
     }
 
     private ConversationRepository.Speaker speaker(SupportHumanMessageService.Prepared message,Long bulkActor) {
@@ -683,11 +683,21 @@ public class OpsConversationService {
             throw new StrongReminderNotAllowed("NOT_BOUND_ADVISOR",message.client());
     }
 
-    private static MessageCommandResult sent(ContentConversationView conversation,Long messageId,SupportHumanMessageService.Prepared message) {
-        return new MessageCommandResult(ApiResult.ok(conversation),new SentMessage(messageId,message.client(),message.strongReminder()));
+    private static MessageCommandResult sent(ContentConversationView conversation,Long messageId,
+            SupportHumanMessageService.Prepared message,String body) {
+        var receipt = new SentMessage(messageId,message.client(),message.strongReminder());
+        // Keep the existing preview on stale replays and on SKU replays without a resolved name.
+        if (message.previousMessageId() != null && (body == null || !messageId.equals(conversation.lastPublicMessageId()))) {
+            body = conversation.lastMessage();
+        }
+        return new MessageCommandResult(ApiResult.ok(conversation),receipt,body);
     }
 
-    public record MessageCommandResult(ApiResult<ContentConversationView> result, SentMessage sentMessage) {
+    public record MessageCommandResult(ApiResult<ContentConversationView> result, SentMessage sentMessage,
+            @com.fasterxml.jackson.annotation.JsonIgnore String eventBody) {
+        public MessageCommandResult(ApiResult<ContentConversationView> result, SentMessage sentMessage) {
+            this(result,sentMessage,null);
+        }
         public Long messageId() { return sentMessage == null ? null : sentMessage.messageId(); }
     }
 
