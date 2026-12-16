@@ -44,7 +44,10 @@ public class OAuthProviderFlowService {
     private final CurrentAppSessionService currentSessions;
     private final AppUserRegistrationService registration;
 
-    @PostConstruct void ensureSchema() { flows.createTable(); }
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
+
+    @PostConstruct void ensureSchema() { if (!httpOnly) flows.createTable(); }
 
     private void requireEnvironment() {
         if (!OAuthProviderClient.providerFlowEnabled(environment))

@@ -15,8 +15,8 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.scheduling.TaskScheduler;
@@ -34,7 +34,7 @@ public class NexionOpsConsoleApplication {
 
     // Only per-JVM connection maintenance and local read caches belong on the temporary listener.
     @Bean
-    @ConditionalOnProperty(name = TestHttpOnlyDeployment.FLAG, havingValue = "true")
+    @Conditional(TestHttpOnlyDeployment.Listener.class)
     ApplicationRunner httpOnlyLocalTasks(@Qualifier("taskScheduler") TaskScheduler scheduler,
             ConversationSocketHandler sockets, BusinessCalendarService calendar, TeamStatistics statistics,
             Environment environment) {
@@ -50,9 +50,9 @@ public class NexionOpsConsoleApplication {
         TimeZone.setDefault(TimeZone.getTimeZone(StorageTime.ZONE));
         System.out.println("Nexion JVM default time zone: " + TimeZone.getDefault().getID());
         var application = new SpringApplication(NexionOpsConsoleApplication.class);
-        application.addInitializers(context -> TestHttpOnlyDeployment.httpOnly(context.getEnvironment()));
+        application.addInitializers(context -> TestHttpOnlyDeployment.validateLaunch(context.getEnvironment(), args));
         var environment = application.run(args).getEnvironment();
-        String role = TestHttpOnlyDeployment.httpOnly(environment) ? "TEST_HTTP_ONLY" : "PRIMARY";
+        String role = TestHttpOnlyDeployment.role(environment);
         System.out.println("UVEL_BACKEND_READY role=" + role + " port=" + environment.getProperty("local.server.port"));
     }
 }

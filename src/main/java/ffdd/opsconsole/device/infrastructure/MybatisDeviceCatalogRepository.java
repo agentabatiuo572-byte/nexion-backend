@@ -66,8 +66,17 @@ public class MybatisDeviceCatalogRepository implements DeviceCatalogRepository {
         this.mapper = mapper; this.objectMapper = objectMapper; this.taskScheduling = taskScheduling;
     }
 
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
+
     @PostConstruct
     void ensureSchema() {
+        if (httpOnly) {
+            if (mapper.taskRewardScale() < 6) {
+                throw new IllegalStateException("TASK_REWARD_SCALE_MIGRATION_REQUIRED");
+            }
+            return;
+        }
         mapper.createSkuTable();
         if (mapper.countSkuDocumentTitleColumn() == 0) mapper.addSkuDocumentTitleColumn();
         if (mapper.countSkuDocumentUrlColumn() == 0) mapper.addSkuDocumentUrlColumn();

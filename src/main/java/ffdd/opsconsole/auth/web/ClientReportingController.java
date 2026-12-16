@@ -22,8 +22,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequiredArgsConstructor
 public class ClientReportingController {
-    @org.springframework.beans.factory.annotation.Value("${nexion.deployment.test-http-only:false}")
-    private boolean testHttpOnly;
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
     private final JdbcTemplate jdbc;
     private final AuthSessionMapper sessions;
     private final PlatformConfigFacade config;
@@ -31,7 +31,7 @@ public class ClientReportingController {
 
     @EventListener(ApplicationReadyEvent.class)
     public void startReporting() {
-        if (testHttpOnly) return;
+        if (httpOnly) return;
         jdbc.update("""
                 INSERT IGNORE INTO nx_client_reporting_start(kind,started_at)
                 VALUES ('FIRST_OPEN',UTC_TIMESTAMP(6)),('H5_CLICK',UTC_TIMESTAMP(6))

@@ -127,8 +127,12 @@ public class AppCanonicalBoundaryService {
                 productReleasePolicy,purchaseGatePolicy,environment,promotions,testCloudAdmission,null);
     }
 
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
+
     @PostConstruct
     void ensureOtpChallengeTable() {
+        if (httpOnly) return;
         mapper.createOtpChallengeTable();
     }
 

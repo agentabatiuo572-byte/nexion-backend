@@ -50,8 +50,12 @@ public class AppUserOAuthService {
     private final OAuthSandboxChallengeService sandboxChallengeService;
     private final AppUserRegistrationService registrationService;
 
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
+
     @PostConstruct
     void ensureSchema() {
+        if (httpOnly) return;
         identityMapper.createTable();
     }
 

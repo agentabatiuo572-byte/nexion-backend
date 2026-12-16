@@ -26,8 +26,8 @@ public class SupportAnalyticsFactSampler implements SmartInitializingSingleton {
             "SUPPORT_ANALYTICS_CACHE_INVALID","SUPPORT_ANALYTICS_CACHE_UNAVAILABLE","SUPPORT_ANALYTICS_CACHE_LEASE_LOST","SUPPORT_ANALYTICS_COMPUTATION_FAILED");
     @org.springframework.beans.factory.annotation.Value("${nexion.support.background-sampling.enabled:true}")
     private boolean backgroundSamplingEnabled=true;
-    @org.springframework.beans.factory.annotation.Value("${nexion.deployment.test-http-only:false}")
-    private boolean testHttpOnly;
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
     private final SupportAnalyticsFactMapper mapper;
     private final FinanceSupportPaymentFactsFacade payments;
     private final SupportFundsReadFacade funds;
@@ -65,7 +65,7 @@ public class SupportAnalyticsFactSampler implements SmartInitializingSingleton {
         reads.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);reads.setReadOnly(true);
     }
     @Override public void afterSingletonsInstantiated() {
-        if (testHttpOnly) return;
+        if (httpOnly) return;
         if(!backgroundSamplingEnabled || !guard.productionSupportAutomationAllowed())return;
         try {
             boolean ready=false;

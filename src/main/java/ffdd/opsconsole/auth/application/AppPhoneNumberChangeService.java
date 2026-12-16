@@ -49,8 +49,12 @@ public class AppPhoneNumberChangeService {
     private final UserSessionRevocationService revocations;
     private final AuditLogService audit;
 
+    @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
+    private boolean httpOnly;
+
     @PostConstruct
     void ensureTable() {
+        if (httpOnly) return;
         mapper.createTable();
     }
 
