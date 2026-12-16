@@ -106,6 +106,10 @@ public class SupportDirectReferralReadService implements SupportDirectReferralRe
             int index = Math.toIntExact(SupportDirectReferralReadFacade.number(row.remove("lookupOrdinal")));
             grouped.computeIfAbsent(keys.get(index), ignored -> new ArrayList<>()).add(row);
         }
+        // Sorting each proof separately avoids materializing the entire UNION in MySQL.
+        for (var group : grouped.values()) {
+            group.sort(Comparator.comparingLong(row -> SupportDirectReferralReadFacade.number(row.get("id"))));
+        }
         return grouped;
     }
 
