@@ -17,6 +17,9 @@ import org.springframework.web.filter.ForwardedHeaderFilter;
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(name = "nexion.deployment.trusted-proxy-forwarding", havingValue = "true")
 public class DeploymentForwardedHeadersConfiguration {
+    private static final String TRUSTED_PROXY_ATTRIBUTE =
+            DeploymentForwardedHeadersConfiguration.class.getName() + ".trustedProxy";
+
     @Bean
     public ForwardedHeaderFilter forwardedHeaderFilter(GeoBlockEnforcementProperties properties) {
         return new ForwardedHeaderFilter() {
@@ -28,10 +31,18 @@ public class DeploymentForwardedHeadersConfiguration {
             @Override
             protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                     FilterChain chain) throws ServletException, IOException {
-                // server.forward-headers-strategy=none preserves this actual connection peer.
-                if (!properties.isTrustedProxy(request.getRemoteAddr())) {
-                    response.sendError(403, "DEPLOYMENT_PROXY_TRUST_REQUIRED");
+                // REQUEST sees the socket peer. Redispatch may already expose the forwarded client address.
+                DispatcherType type = request.getDispatcherType();
+                boolean verifiedRedispatch = (type == DispatcherType.ASYNC || type == DispatcherType.ERROR)
+                        && Boolean.TRUE.equals(request.getAttribute(TRUSTED_PROXY_ATTRIBUTE));
+                if (!verifiedRedispatch && !properties.isTrustedProxy(request.getRemoteAddr())) {
+                    if (!response.isCommitted()) {
+                        response.sendError(403, "DEPLOYMENT_PROXY_TRUST_REQUIRED");
+                    }
                     return;
+                }
+                if (type == DispatcherType.REQUEST) {
+                    request.setAttribute(TRUSTED_PROXY_ATTRIBUTE, Boolean.TRUE);
                 }
                 super.doFilterInternal(request, response, chain);
             }
