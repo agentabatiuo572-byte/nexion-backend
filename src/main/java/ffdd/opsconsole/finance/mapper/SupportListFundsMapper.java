@@ -25,7 +25,7 @@ public interface SupportListFundsMapper {
         """)
     List<Map<String, Object>> accounts(@Param("ids") List<Long> ids, @Param("storageOffsetSeconds") int storageOffsetSeconds);
 
-    @Select("<script>" + SCOPED_ACCOUNTS + VERIFIED_CREDITS + CREDIT_ANOMALIES + """
+    @Select("<script>" + SCOPED_ACCOUNTS + LIST_CREDITS + CREDIT_ANOMALIES + """
         , grouped AS (
           SELECT user_id,asset,SUM(amount) total,COUNT(*) creditCount,SUM(amount) walletTotal,COUNT(*) walletCount,
                  CAST(0 AS DECIMAL(24,6)) directPurchaseTotal,0 directPurchaseCount,0 anomaly

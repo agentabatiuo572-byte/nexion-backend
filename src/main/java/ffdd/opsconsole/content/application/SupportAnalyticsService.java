@@ -536,10 +536,11 @@ public class SupportAnalyticsService {
             Snapshot snapshot,Map<String,Fact> ownFacts,Set<Long> financialIds,boolean currentFailed,List<Fact> selected,
             List<Fact> selectedFirst,List<Fact> confirmedFirst,Map<String,AttributionRow> saved,Map<String,Attribution> attribution,boolean periodGap,QueryCapture capture) {
         var roots=new TreeSet<>(current.keySet());
+        var compiled=capture!=null && capture.sampledFacts!=null?capture.sampledFacts.compiled():null;
         var trees=new TreeMap<Long,SupportInvitationReadFacade.Invitation>();
         if(!roots.isEmpty()) {
-            var rows=capture!=null&&capture.sampledFacts!=null&&capture.sampledFacts.compiled()!=null
-                ?capture.sampledFacts.compiled().invitations().values().stream().filter(t->roots.contains(t.rootCustomerId())).toList():invitations.readInvitations(List.copyOf(roots));
+            var rows=compiled!=null
+                ?compiled.invitations().values().stream().filter(t->roots.contains(t.rootCustomerId())).toList():invitations.readInvitations(List.copyOf(roots));
             if(rows==null)throw invalid("SUPPORT_ANALYTICS_INVITATION_INVALID");
             for(var row:rows) {
                 if(row==null || !roots.contains(row.rootCustomerId()))throw invalid("SUPPORT_ANALYTICS_INVITATION_SCOPE_INVALID");
@@ -577,13 +578,13 @@ public class SupportAnalyticsService {
         }
         SupportDeviceReadFacade.Snapshot stock=null;boolean deviceFailed=false;
         try {stock=roots.isEmpty()?new SupportDeviceReadFacade.Snapshot(List.of(),List.of(),null)
-            :capture!=null&&capture.sampledFacts!=null&&capture.sampledFacts.compiled()!=null?cachedDevices(capture.sampledFacts.compiled(),roots):devices.readCurrent(List.copyOf(roots));}
+            :compiled!=null?cachedDevices(compiled,roots):devices.readCurrent(List.copyOf(roots));}
         catch(DataAccessException ex) {deviceFailed=true;}
         if(!deviceFailed) {
             if(stock==null)throw invalid("SUPPORT_ANALYTICS_DEVICE_RESPONSE_MISSING");
             var observedRoots=new TreeSet<>(roots);
-            if(capture!=null&&capture.sampledFacts!=null&&capture.sampledFacts.compiled()!=null) {
-                var known=capture.sampledFacts.compiled().customers().get("HISTORY:*").stream().map(Customer::customerId).collect(java.util.stream.Collectors.toSet());
+            if(compiled!=null) {
+                var known=compiled.customers().get("HISTORY:*").stream().map(Customer::customerId).collect(java.util.stream.Collectors.toSet());
                 observedRoots.retainAll(known);
                 capture.unobservedSubjects=!observedRoots.equals(roots);
             }
@@ -598,17 +599,20 @@ public class SupportAnalyticsService {
                 && current.values().stream().anyMatch(r->roster.groups().stream().noneMatch(g->Objects.equals(g.id(),r.currentGroupId()))))
             throw invalid("SUPPORT_ANALYTICS_CURRENT_OWNER_INVALID");
         var customers=new ArrayList<Customer>();
+        // Index only this request's authorized roots. The current assignment still comes from the live read.
+        var metricsById=new HashMap<Long,CustomerMetrics>();
+        if(compiled!=null) {
+            String view=(query.basis()==Basis.CURRENT_ASSET?"ASSET:":"HISTORY:")+(query.currency()==null?"*":query.currency());
+            for(var cached:compiled.customers().getOrDefault(view,List.of())) {
+                if(current.containsKey(cached.customerId()))metricsById.putIfAbsent(cached.customerId(),cached.metrics());
+            }
+        }
         for(var old:base) {
             long root=old.customerId();var row=current.get(root);var tree=trees.get(root);
-            if(capture!=null&&capture.sampledFacts!=null&&capture.sampledFacts.compiled()!=null) {
-                String view=(query.basis()==Basis.CURRENT_ASSET?"ASSET:":"HISTORY:")+(query.currency()==null?"*":query.currency());
-                var cached=capture.sampledFacts.compiled().customers().getOrDefault(view,List.of()).stream().filter(c->c.customerId()==root).findFirst();
-                if(cached.isPresent()){
-                    customers.add(new Customer(root,old.category(),old.placement(),old.handoverRequired(),old.first(),new CurrentOwner(row.ownerAgentId(),row.currentGroupId()),cached.get().metrics()));
-                    continue;
-                }
-                capture.unobservedSubjects=true;
-                customers.add(new Customer(root,old.category(),old.placement(),old.handoverRequired(),old.first(),new CurrentOwner(row.ownerAgentId(),row.currentGroupId()),unavailableCustomerMetrics()));
+            if(compiled!=null) {
+                var metrics=metricsById.get(root);
+                if(metrics==null)capture.unobservedSubjects=true;
+                customers.add(new Customer(root,old.category(),old.placement(),old.handoverRequired(),old.first(),new CurrentOwner(row.ownerAgentId(),row.currentGroupId()),metrics==null?unavailableCustomerMetrics():metrics));
                 continue;
             }
             var money=lifetime(ownFacts.values(),Set.of(root),query.currency(),snapshot,currentFailed,query.basis()==Basis.CURRENT_ASSET);
@@ -648,7 +652,8 @@ public class SupportAnalyticsService {
     private static NetRead mergeCompiledNet(QueryCapture c) {
         var customers=new HashMap<Long,NetCustomer>();var origins=new HashMap<String,ContributionOrigin>();var attributions=new HashMap<String,AttributionRow>();var gaps=new HashSet<Long>();boolean structureGap=false;
         for(long id:c.financialIds) {
-            var read=c.sampledFacts.compiled().verifiedNet().getOrDefault(id,NetRead.unknown(Set.of(id)));
+            var read=c.sampledFacts.compiled().verifiedNet().get(id);
+            if(read==null)read=NetRead.unknown(Set.of(id));
             customers.putAll(read.customers());gaps.addAll(read.gaps());structureGap|=read.structureGap();attributions.putAll(read.attributions());
             for(var origin:read.origins().entrySet())if(origins.putIfAbsent(origin.getKey(),origin.getValue())!=null)return NetRead.unknown(c.financialIds);
         }

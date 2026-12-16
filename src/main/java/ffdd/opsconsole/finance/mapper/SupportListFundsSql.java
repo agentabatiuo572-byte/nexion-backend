@@ -115,12 +115,8 @@ public final class SupportListFundsSql {
           WHERE
         """ + OBSERVED_ACCOUNT + " AND u.id IN " + ACCOUNT_IDS + ") ";
 
-    static final String VERIFIED_CREDITS = """
-        , credits AS (
-          SELECT l.id,l.user_id,l.biz_no,l.biz_type,l.asset,l.amount,l.created_at
-          FROM nx_wallet_ledger l JOIN accounts a ON a.customerId=l.user_id
-          WHERE l.is_deleted=0 AND l.direction='IN' AND l.status='SUCCESS'
-            AND l.amount&gt;0 AND (a.historyStart IS NULL OR l.created_at&gt;=a.historyStart)
+    // The list and the flow view use the same settlement proof and direct purchase rules.
+    private static final String CREDIT_EVIDENCE = """
             AND
         """ + SupportFinanceSql.CREDIT_MATCH + """
         ), direct_purchases AS (
@@ -141,17 +137,37 @@ public final class SupportListFundsSql {
             AND (a.historyStart IS NULL OR COALESCE(p.confirmed_at,p.paid_at,p.created_at)&gt;=a.historyStart)
         ) """;
 
+    static final String VERIFIED_CREDITS = """
+        , credits AS (
+          SELECT l.id,l.user_id,l.biz_no,l.biz_type,l.asset,l.amount,l.created_at
+          FROM nx_wallet_ledger l JOIN accounts a ON a.customerId=l.user_id
+          WHERE l.is_deleted=0 AND l.direction='IN' AND l.status='SUCCESS'
+            AND l.amount&gt;0 AND (a.historyStart IS NULL OR l.created_at&gt;=a.historyStart)
+        """ + CREDIT_EVIDENCE;
+
+    // DISTINCT includes the ledger PK. Materialize the candidate set once for totals and anomaly checks,
+    // keeping separate entries with the same business number and non-positive amounts for anomaly evidence.
+    static final String LIST_CREDITS = """
+        , ledger_candidates AS (
+          SELECT DISTINCT l.id,l.user_id,l.biz_no,l.biz_type,l.asset,l.amount,l.created_at,a.historyStart
+          FROM nx_wallet_ledger l JOIN accounts a ON a.customerId=l.user_id
+          WHERE l.is_deleted=0 AND l.direction='IN' AND l.status='SUCCESS'
+            AND (a.historyStart IS NULL OR l.created_at&gt;=a.historyStart)
+            AND (l.biz_type IN ('CHAIN_TOPUP','DEPOSIT','TOPUP','CARD_TOPUP','VIETQR_DEPOSIT')
+                 OR (a.historyStart IS NOT NULL AND l.asset='USDT' AND UPPER(l.biz_type) REGEXP 'DEPOSIT|TOPUP|RECHARGE'))
+        ), credits AS (
+          SELECT l.id,l.user_id,l.biz_no,l.biz_type,l.asset,l.amount,l.created_at
+          FROM ledger_candidates l WHERE l.amount&gt;0
+        """ + CREDIT_EVIDENCE;
+
     static final String CREDIT_ANOMALIES = """
         , anomalies AS (
           SELECT user_id,asset FROM credits GROUP BY user_id,asset,biz_no HAVING COUNT(*)&gt;1
           UNION ALL
-          SELECT l.user_id,l.asset FROM nx_wallet_ledger l JOIN accounts a ON a.customerId=l.user_id
-           WHERE a.historyStart IS NOT NULL AND l.created_at&gt;=a.historyStart
-             AND l.is_deleted=0 AND l.direction='IN' AND l.status='SUCCESS'
+          SELECT l.user_id,l.asset FROM ledger_candidates l
+           WHERE l.historyStart IS NOT NULL
              AND l.biz_type NOT IN ('CREGIS_REORG_RESTORE','CREGIS_REORG_RELEASE_HOLD','TOPUP_CREDIT')
              AND l.biz_type NOT LIKE '%REFUND%' AND l.biz_type NOT LIKE '%REVERS%'
-             AND (l.biz_type IN ('CHAIN_TOPUP','DEPOSIT','TOPUP','CARD_TOPUP','VIETQR_DEPOSIT')
-                  OR (l.asset='USDT' AND UPPER(l.biz_type) REGEXP 'DEPOSIT|TOPUP|RECHARGE'))
              AND NOT EXISTS (SELECT 1 FROM credits c WHERE c.id=l.id)
           UNION ALL
           SELECT d.user_id,d.asset FROM nx_deposit_order d JOIN accounts a ON a.customerId=d.user_id
