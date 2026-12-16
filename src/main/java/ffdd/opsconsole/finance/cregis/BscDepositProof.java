@@ -46,6 +46,8 @@ public final class BscDepositProof {
     private static final String TRANSFER_TOPIC =
             "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
     private static final int HISTORY_REQUESTS_PER_ATTEMPT = 32;
+    private static final int ERC20_LOG_BLOCKS = 1_000;
+    private static final long RPC_TIMEOUT_NANOS = Duration.ofSeconds(8).toNanos();
     private static final long ERC20_HISTORY_MIN_REMAINING = Duration.ofMillis(550).toNanos();
     private static final int MAX_RPC_RESPONSE_BYTES = 1_048_576;
     private final Map<HistoryKey, HistoryProgress> historyProgress = java.util.Collections.synchronizedMap(
@@ -214,13 +216,29 @@ public final class BscDepositProof {
         return new ReorgProof(absent,null,latest.number(),secondHash);
     }
 
-    /** One bounded RPC batch; total user/address count is not capped. */
+    /** Return the entire requested batch or fail before the caller advances its cursor. */
     public List<Observation> scan(CregisNetwork network,long from, long to, List<String> addresses) {
         if(network==CregisNetwork.TRC20)return tron.scan(from,to,addresses);
         if (from < 0 || to < from || to - from >= properties.getChainScanBlocks() || addresses == null
                 || addresses.isEmpty() || addresses.size() > 60) throw invalid();
         validateNetwork(network);
-        return scanEvm(network,from,to,addresses,0,false);
+        if (network != CregisNetwork.ERC20) return scanEvm(network,from,to,addresses,0,false);
+
+        // All subranges share the original budget of two eight-second attempts.
+        long deadline = System.nanoTime() + 2 * RPC_TIMEOUT_NANOS;
+        int span = ERC20_LOG_BLOCKS;
+        List<Observation> found = new ArrayList<>();
+        while (true) {
+            long end = from + Math.min(to - from, span - 1L);
+            try {
+                found.addAll(scanEvm(network,from,end,addresses,deadline,false));
+                if (end == to) return found;
+                from = end + 1;
+            } catch (LogRangeRejected rejected) {
+                if (from == end) throw new IllegalStateException("CREGIS_BSC_PROOF_UNAVAILABLE",rejected);
+                span = (int) ((end - from + 1) / 2);
+            }
+        }
     }
 
     private record HistoryKey(CregisNetwork network, String address, long createdSecond, Long creationBlock) { }
@@ -274,6 +292,7 @@ public final class BscDepositProof {
         long searchEnd = creationBlock == null ? head.number() : creationBlock;
         int span = progress == null ? properties.getChainScanBlocks() : progress.span();
         long lookback = creationBlock == null && network == CregisNetwork.ERC20 ? span : 0;
+        if (ethereum) span = Math.min(span, ERC20_LOG_BLOCKS);
         if (progress != null) {
             next = progress.next();
             searchEnd = progress.searchEnd();
@@ -357,7 +376,7 @@ public final class BscDepositProof {
                 + "\",\"address\":\"" + network.tokenId()
                 + "\",\"topics\":[\"" + TRANSFER_TOPIC + "\",null,[" + recipients + "]]}]";
         JsonNode logs = historyOnly ? callHistory(network,"eth_getLogs",params,deadline)
-                : call(network,"eth_getLogs",params,deadline);
+                : call(network,properties.rpcUrl(network),"primary","eth_getLogs",params,deadline,2);
         if (!logs.isArray()) throw invalid();
         List<Observation> found = new ArrayList<>();
         for (JsonNode log : logs) {
@@ -595,6 +614,10 @@ public final class BscDepositProof {
     }
 
     private JsonNode call(CregisNetwork network,String configured,String node,String method,String params,long deadline) {
+        return call(network,configured,node,method,params,deadline,deadline == 0 ? 2 : 1);
+    }
+
+    private JsonNode call(CregisNetwork network,String configured,String node,String method,String params,long deadline,int attempts) {
         if (configured == null || configured.isBlank()) throw invalid("未配置链上核验节点。");
         URI uri;
         try { uri = URI.create(configured); }
@@ -604,24 +627,28 @@ public final class BscDepositProof {
                 || uri.getUserInfo() != null || uri.getFragment() != null) throw invalid("链上核验节点地址不符合要求。");
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"" + method
                 + "\",\"params\":" + params + "}";
-        Duration timeout = deadline == 0 ? Duration.ofSeconds(8) : Duration.ofNanos(deadline - System.nanoTime());
-        if (timeout.isNegative() || timeout.isZero()) throw invalid("链上核验节点请求已超时。");
-        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(uri).timeout(timeout)
+        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(uri)
                 .header("Content-Type", "application/json")
                 .header("User-Agent", "NexGrid-Cregis-ReadOnly/1.0")
                 .POST(HttpRequest.BodyPublishers.ofString(body));
         if (network == CregisNetwork.ERC20) requestBuilder.header("Accept-Encoding", "gzip");
-        HttpRequest request = requestBuilder.build();
         String traceId = AuditTraceContext.currentTraceId();
         long started = System.nanoTime();
         String lastCause = "UNKNOWN";
         String lastStage = "UNKNOWN";
         int lastStatus = 0;
         int attemptsMade = 0;
-        int attempts = deadline == 0 ? 2 : 1;
         for (int attempt = 0; attempt < attempts; attempt++) {
-            attemptsMade++;
             long attemptStarted = System.nanoTime();
+            long remaining = deadline == 0 ? RPC_TIMEOUT_NANOS : deadline - attemptStarted;
+            if (remaining <= 0) {
+                if (attempts == 1) throw invalid("链上核验节点请求已超时。");
+                lastStage = "REQUEST_TIMEOUT";
+                break;
+            }
+            long timeout = attempts == 1 ? remaining : Math.min(remaining, RPC_TIMEOUT_NANOS);
+            HttpRequest request = requestBuilder.timeout(Duration.ofNanos(timeout)).build();
+            attemptsMade++;
             AtomicInteger httpStatus = new AtomicInteger();
             boolean bodyRead = false;
             boolean rpcError = false;
@@ -637,7 +664,7 @@ public final class BscDepositProof {
                         bytes = stream.readNBytes(MAX_RPC_RESPONSE_BYTES + 1);
                     }
                 } else {
-                    long responseDeadline = deadline == 0 ? attemptStarted + timeout.toNanos() : deadline;
+                    long responseDeadline = attemptStarted + timeout;
                     HttpResponse<byte[]> response = http.send(request, info -> {
                         httpStatus.set(info.statusCode());
                         return new HttpCregisGateway.BoundedBodySubscriber(
@@ -659,11 +686,11 @@ public final class BscDepositProof {
                 }
                 JsonNode root = json.readTree(new String(bytes, StandardCharsets.UTF_8));
                 rpcError = root != null && root.hasNonNull("error");
-                if (deadline != 0 && "eth_getLogs".equals(method) && rpcError) {
-                    String message = root.path("error").path("message").asText().toLowerCase(Locale.ROOT);
-                    if (message.contains("range") && (message.contains("limit") || message.contains("max")
-                            || message.contains("too wide") || message.contains("too large") || message.contains("ranges over"))
-                            || message.contains("query returned more than") || message.contains("response size"))
+                if (deadline != 0 && "eth_getLogs".equals(method) && rpcError
+                        && (network != CregisNetwork.ERC20 || status == 200 && root.path("id").asInt(-1) == 1)) {
+                    JsonNode error = root.path("error");
+                    if (logRangeRejected(error.path("message").asText())
+                            || network == CregisNetwork.ERC20 && logRangeRejected(error.path("data").asText()))
                         throw new LogRangeRejected();
                 }
                 if (status != 200 || root == null || rpcError || root.path("id").asInt(-1) != 1
@@ -690,6 +717,13 @@ public final class BscDepositProof {
         log.warn("BSC RPC read unavailable method={} cause={} traceId={} network={} node={} stage={} httpStatus={} attempts={} elapsedMs={}",
                 method,lastCause,traceId,network,node,lastStage,lastStatus,attemptsMade,elapsedMs(started));
         throw new IllegalStateException("CREGIS_BSC_PROOF_UNAVAILABLE");
+    }
+
+    private static boolean logRangeRejected(String text) {
+        String message = text.toLowerCase(Locale.ROOT);
+        return message.contains("range") && (message.contains("limit") || message.contains("max")
+                || message.contains("too wide") || message.contains("too large") || message.contains("ranges over"))
+                || message.contains("query returned more than") || message.contains("response size");
     }
 
     private static byte[] decodeRpcBody(byte[] bytes, HttpHeaders headers) throws IOException {
