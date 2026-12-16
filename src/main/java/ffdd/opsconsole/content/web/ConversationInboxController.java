@@ -61,7 +61,7 @@ public class ConversationInboxController {
 
     public record Summary(int waiting, int unassigned, LocalDateTime oldest) {}
     public record Snapshot(Long actorId, ReadMode mode, String version, boolean unchanged,
-                           Summary summary, List<InboxRow> records, List<Preview> previews) {}
+                           Summary summary, List<Fact> history, List<InboxRow> records, List<Preview> previews) {}
 
     @GetMapping
     public ApiResult<Snapshot> snapshot(@RequestParam(defaultValue="false") boolean summaryOnly,
@@ -74,7 +74,10 @@ public class ConversationInboxController {
         var robotService = robots.getIfAvailable();
         for (var scope : scopes) {
             if (summaryOnly) {
-                for (var fact : inbox.facts(scope)) facts.putIfAbsent(fact.conversationNo(), fact);
+                for (var fact : inbox.facts(scope)) {
+                    var previous = facts.putIfAbsent(fact.conversationNo(), fact);
+                    if (previous != null && !previous.equals(fact)) throw new BizException(409,"M3_CONVERSATION_SNAPSHOT_UNSTABLE");
+                }
             }
             var query = new HashMap<String,Object>();
             query.put("scope", scope);
@@ -82,8 +85,7 @@ public class ConversationInboxController {
             query.put("offset", 0);
             if (summaryOnly && dock != null && !dock.isBlank()) query.put("dock", dock);
             List<ContentConversationView> index = summaryOnly && !query.containsKey("dock") ? List.of() : inbox.index(query);
-            if (robotService != null && (!summaryOnly || RobotSupportService.robotConversation(dock))
-                    && RobotSupportService.applicable(scope.mode(), null)) {
+            if (robotService != null && RobotSupportService.applicable(scope.mode(), null)) {
                 var request = new ConversationQueryRequest(null,null,null,null,null,null,1L,
                         (long) Integer.MAX_VALUE,null,scope.mode(),null);
                 var real = new PageResult<ContentConversationView>(index.size(),1,Integer.MAX_VALUE,index);
@@ -92,7 +94,7 @@ public class ConversationInboxController {
                 }).getRecords();
             }
             for (var row : index) {
-                if (summaryOnly && !row.conversationNo().equals(dock)) continue;
+                if (summaryOnly && !row.robot() && !row.conversationNo().equals(dock)) continue;
                 var previous = rows.putIfAbsent(row.conversationNo(), row);
                 if (previous != null && !previous.equals(row)) throw new BizException(409,"M3_CONVERSATION_SNAPSHOT_UNSTABLE");
             }
@@ -101,9 +103,9 @@ public class ConversationInboxController {
         var unassigned = new HashSet<Long>();
         LocalDateTime oldest = null;
         if (summaryOnly) for (var row : facts.values()) {
-            if (row.archived() || row.pendingSince() == null || RobotSupportService.robotConversation(row.conversationNo())) continue;
-            (row.owner() == null ? unassigned : waiting).add(row.userId());
-            if (oldest == null || row.pendingSince().isBefore(oldest)) oldest = row.pendingSince();
+            if (row.archived() || row.pendingReplyCount() == 0 || RobotSupportService.robotConversation(row.conversationNo())) continue;
+            (row.ownerAgentId() == null ? unassigned : waiting).add(row.userId());
+            if (row.pendingReplySince() != null && (oldest == null || row.pendingReplySince().isBefore(oldest))) oldest = row.pendingReplySince();
         }
         var summary = summaryOnly ? new Summary(waiting.size(), unassigned.size(), oldest) : null;
         var customers = rows.values().stream().filter(r -> !r.robot()).map(ContentConversationView::userId)
@@ -130,6 +132,7 @@ public class ConversationInboxController {
         }
         if (!scopes.equals(scopes())) throw new BizException(409,"M3_CONVERSATION_SCOPE_CHANGED");
         return ApiResult.ok(new Snapshot(primary.actorId(), primary.mode(), version, unchanged, summary,
+                unchanged ? List.of() : List.copyOf(facts.values()),
                 unchanged ? List.of() : records, previews));
     }
 
