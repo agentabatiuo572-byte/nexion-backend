@@ -518,17 +518,18 @@ public interface UserOpsMapper extends BaseMapper<UserEntity> {
                AND u.created_at &lt; #{joinedToBound}
              </if>
             """;
+    // Find chain starts once per user. A deleted first session must not promote a refresh to a login.
     String PROFILE_LOGIN_JOIN = """
-              LEFT JOIN nx_user_session login_session ON login_session.id=(
-                SELECT sess.id FROM nx_user_session sess
-                WHERE sess.user_id=u.id AND sess.is_deleted=0 AND sess.session_chain_id IS NOT NULL
-                  AND sess.session_chain_id &lt;&gt; sess.refresh_token_id
-                  AND NOT EXISTS (
-                    SELECT 1 FROM nx_user_session earlier WHERE earlier.user_id=sess.user_id
-                      AND earlier.session_chain_id=sess.session_chain_id AND earlier.id&lt;sess.id
-                  )
+              LEFT JOIN LATERAL (
+                SELECT sess.created_at, sess.client_ip
+                FROM (
+                  SELECT MIN(id) AS id FROM nx_user_session
+                  WHERE user_id=u.id AND session_chain_id IS NOT NULL
+                  GROUP BY session_chain_id
+                ) chain_start JOIN nx_user_session sess ON sess.id=chain_start.id
+                WHERE sess.is_deleted=0 AND sess.session_chain_id &lt;&gt; sess.refresh_token_id
                 ORDER BY sess.created_at DESC,sess.id DESC LIMIT 1
-              )
+              ) login_session ON TRUE
             """;
     String PROFILE_FROM = " FROM nx_user u " + PROFILE_JOINS;
     String SCOPED_PROFILE_FROM = " FROM nx_user u JOIN nx_user scope_customer ON scope_customer.id=u.id " + PROFILE_JOINS;
