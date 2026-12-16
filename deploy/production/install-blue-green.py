@@ -52,6 +52,11 @@ def write(path, content, mode):
 
 def patch(source):
     # Only change the backend handoff in an approved, already-staged deployment.
+    initial = "    save(STATE/'transaction.json',transaction)\n    try:\n        service(component,'stop')"
+    require(source.count(initial) == 1, 'UNRECOGNISED_TRANSACTION_START')
+    source = source.replace(initial, """    if component=='backend' and previous and not probe:
+        transaction['bg']='preflight'
+""" + initial)
     source = source.replace('def restore(transaction):\n', """def restore(transaction):
     if transaction.get('bg') and transaction['component']=='backend':
         trusted(Path(__file__).with_name('nexgrid_blue_green.py'))
@@ -77,7 +82,6 @@ def patch(source):
     return source.replace(block, """        if component=='backend' and previous and not probe:
             trusted(Path(__file__).with_name('nexgrid_blue_green.py'))
             import nexgrid_blue_green
-            transaction['bg']='preflight'
             nexgrid_blue_green.cutover(sys.modules[__name__],transaction,manifest)
         else:
 """ + ''.join('    ' + line for line in block.splitlines(keepends=True)))
