@@ -107,8 +107,9 @@ public class RobotEventService {
             if (regional) canParticipate = region(rule) != null;
             if ("onboarding".equals(rule.kind())) {
                 canParticipate = exists("""
-                        SELECT EXISTS(SELECT 1 FROM nx_robot_account WHERE id=? AND actual_created_at IS NOT NULL
-                            AND ?<TIMESTAMPADD(DAY,?,actual_created_at))
+                        SELECT EXISTS(SELECT 1 FROM nx_robot_account a
+                            JOIN nx_robot_quest_instance q ON q.user_id=a.id AND q.kind='DAY_ONE' AND q.period_key='REGISTRATION'
+                            WHERE a.id=? AND ?<TIMESTAMPADD(DAY,?,a.actual_created_at))
                         """, user, local(now()), number(rule.parameters().get("windowDays")).intValueExact());
             }
             if ("evt-black-friday".equals(code)) canParticipate = result.eligible();
@@ -351,6 +352,7 @@ public class RobotEventService {
         return db.queryForObject("""
                 WITH eligible AS (
                   SELECT a.id,a.actual_created_at FROM nx_robot_account a
+                  JOIN nx_robot_quest_instance q ON q.user_id=a.id AND q.kind='DAY_ONE' AND q.period_key='REGISTRATION'
                   LEFT JOIN nx_robot_operation op ON op.id=(
                       SELECT last.id FROM nx_robot_operation last
                       WHERE last.user_id=a.id AND last.action='SPONSOR' AND last.created_at<=?
@@ -374,7 +376,9 @@ public class RobotEventService {
         LocalDateTime end = local(through);
         var rows = db.query("""
                 SELECT a.actual_created_at,COALESCE(MAX(CAST(SUBSTRING(r.rank_code,2) AS UNSIGNED)),0) rank_no
-                FROM nx_robot_account a LEFT JOIN nx_robot_rank_change r ON r.user_id=a.id AND r.changed_at<=?
+                FROM nx_robot_account a
+                JOIN nx_robot_quest_instance q ON q.user_id=a.id AND q.kind='DAY_ONE' AND q.period_key='REGISTRATION'
+                LEFT JOIN nx_robot_rank_change r ON r.user_id=a.id AND r.changed_at<=?
                   AND GREATEST(r.changed_at,?)<TIMESTAMPADD(DAY,?,a.actual_created_at)
                 WHERE a.id=? AND a.actual_created_at IS NOT NULL AND a.actual_created_at<? AND
                 """ + ACTIVE_AT + " GROUP BY a.id,a.actual_created_at",

@@ -94,8 +94,10 @@ public class RobotTeamReadService {
                 """, (rs, index) -> new ProofAccount(rs.getObject("registered_at", LocalDateTime.class), rs.getString("invite_code")), userId);
         long members = db.queryForObject(ACTIVE_TREE + "SELECT COUNT(*) FROM members", Long.class, userId);
         long invited = db.queryForObject("""
-                SELECT COUNT(*) FROM nx_robot_account WHERE enabled=1
-                  AND IF(? AND actual_created_at IS NOT NULL,original_sponsor_id,sponsor_id)=?
+                SELECT COUNT(*) FROM nx_robot_account a WHERE a.enabled=1
+                  AND IF(? AND EXISTS(SELECT 1 FROM nx_robot_quest_instance q
+                      WHERE q.user_id=a.id AND q.kind='DAY_ONE' AND q.period_key='REGISTRATION'),
+                      a.original_sponsor_id,a.sponsor_id)=?
                 """, Long.class, phase2SecondEnabled, userId);
         long online = devices.slotUsage(userId).active();
         var earned = db.queryForObject("""

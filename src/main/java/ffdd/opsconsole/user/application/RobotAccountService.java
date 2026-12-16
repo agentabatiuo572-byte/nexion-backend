@@ -390,12 +390,13 @@ public class RobotAccountService {
         String otp = String.format(Locale.ROOT, "%06d", RANDOM.nextInt(1_000_000));
         String ciphertext = secrets.encrypt(otp, "robot-otp:" + invite);
         var holder = new org.springframework.jdbc.support.GeneratedKeyHolder();
+        var actualRegistration = LocalDateTime.now(clock);
         db.update(connection -> {
             var statement = connection.prepareStatement("""
                     INSERT INTO nx_robot_account
                       (phone,nickname,language,login_password_hash,payment_pin_hash,otp_ciphertext,invite_code,
-                       support_agent_id,sponsor_id,tags,remark,registered_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                       support_agent_id,sponsor_id,tags,remark,registered_at,actual_created_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """, java.sql.Statement.RETURN_GENERATED_KEYS);
             statement.setString(1, phone);
             statement.setString(2, nickname);
@@ -409,6 +410,7 @@ public class RobotAccountService {
             statement.setString(10, encode(tags));
             statement.setString(11, remark);
             statement.setTimestamp(12, Timestamp.valueOf(at));
+            statement.setTimestamp(13, Timestamp.valueOf(actualRegistration));
             return statement;
         }, holder);
         long userId = holder.getKey().longValue();
@@ -416,7 +418,6 @@ public class RobotAccountService {
             throw new IllegalStateException("Robot number overlaps a real account");
         }
         db.update("INSERT INTO nx_robot_wallet(user_id) VALUES (?)", userId);
-        var actualRegistration = LocalDateTime.now(clock);
         if (questSnapshots != null) questSnapshots.captureRegistration(userId, request.sponsorUserId(), actualRegistration);
         referralRewards.ifAvailable(rewards -> rewards.captureRegistration(userId, actualRegistration));
         db.update("INSERT INTO nx_robot_status_history(user_id,enabled,changed_at) VALUES (?,1,?)", userId,
