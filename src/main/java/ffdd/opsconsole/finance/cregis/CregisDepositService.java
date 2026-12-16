@@ -45,9 +45,17 @@ public class CregisDepositService {
     private final java.util.concurrent.atomic.AtomicBoolean poolPrecheckRunning = new java.util.concurrent.atomic.AtomicBoolean();
     private long erc20BackfillAfterId;
     private final Map<CregisNetwork,Long> creditAuditAfterId = new java.util.concurrent.ConcurrentHashMap<>();
-    private long poolPrecheckAfterId;
-    private long poolPrecheckRetryId;
-    private int poolPrecheckRetries;
+    // The single pool precheck worker owns both cursors. Ethereum cooldown must not stall BSC.
+    private static final class PoolPrecheck {
+        long afterId;
+        long retryId;
+        int retries;
+    }
+    private final PoolPrecheck bep20Precheck = new PoolPrecheck();
+    private final PoolPrecheck erc20Precheck = new PoolPrecheck();
+    private Instant nextErc20Precheck = Instant.MIN;
+    private int erc20PrecheckDeferrals;
+    private volatile boolean erc20ScanBehind;
     private volatile boolean closing;
     @org.springframework.context.event.EventListener(org.springframework.context.event.ContextClosedEvent.class)
     public void stopPoolMaintenance() {closing=true;}
@@ -340,11 +348,13 @@ public class CregisDepositService {
                     var rows = db.missingErc20Bindings(config.getProjectId(),erc20BackfillAfterId,8);
                     if (!rows.isEmpty() && addressAssetAvailable(CregisNetwork.ERC20,router.provider().projectCoins())) {
                         for (var row : rows) {
-                            if (closing) return;
+                            // A signed callback may be waiting on the binding before its block is visible.
+                            if (closing || chain.erc20HistoryCoolingDown() && !db.pendingErc20Delivery(config.getProjectId())) return;
                             registerErc20Sibling(number(row,"userId"));
+                            erc20BackfillAfterId = number(row,"id");
                         }
                     }
-                    erc20BackfillAfterId = rows.size()<8 ? 0 : number(rows.get(rows.size()-1),"id");
+                    if (rows.size()<8) erc20BackfillAfterId = 0;
                 } catch (RuntimeException failure) {
                     log.warn("Cregis ERC20 address backfill deferred: {}",safeReason(failure));
                 } finally {
@@ -660,27 +670,52 @@ public class CregisDepositService {
         var gate = db.provisionGate();
         if (closing || gate == null || !"IDLE".equals(gate.get("state")) || !on(gate,"assignEnabled")
                 || !on(gate,"creditEnabled") || !canUseNetwork(CregisNetwork.BEP20) || !canUseNetwork(CregisNetwork.ERC20)) return;
-        var candidate = db.unpairedPoolCandidate(projectId,poolPrecheckAfterId);
+        precheckSharedPoolAddress(projectId,CregisNetwork.BEP20,bep20Precheck);
+        if (closing || erc20ScanBehind || Instant.now().isBefore(nextErc20Precheck)
+                || chain.erc20HistoryCoolingDown()) return;
+        nextErc20Precheck = Instant.now().plusSeconds(60);
+        // Unresolved bindings can remain in the queue indefinitely. Still allow one idle slice
+        // every fifth opportunity, subject to the same per-request priority and cooldown checks.
+        if ((db.pendingErc20Delivery(projectId) || !db.missingErc20Bindings(projectId,0,1).isEmpty())
+                && ++erc20PrecheckDeferrals < 5) return;
+        erc20PrecheckDeferrals = 0;
+        precheckSharedPoolAddress(projectId,CregisNetwork.ERC20,erc20Precheck);
+    }
+
+    private void precheckSharedPoolAddress(long projectId, CregisNetwork sibling, PoolPrecheck progress) {
+        var candidate = db.unpairedPoolCandidate(projectId,sibling.otherEvmNetwork().chainId(),progress.afterId);
         if (candidate == null) {
-            poolPrecheckAfterId = 0;
+            progress.afterId = 0;
             return;
         }
         long id = number(candidate,"id");
-        if (poolPrecheckRetryId != id) {
-            poolPrecheckRetryId = id;
-            poolPrecheckRetries = 0;
+        if (progress.retryId != id) {
+            progress.retryId = id;
+            progress.retries = 0;
         }
-        var source = CregisNetwork.fromChainId((String) candidate.get("chainId"));
-        var sibling = source.otherEvmNetwork();
         String address = (String) candidate.get("address");
+        long created = number(candidate,"createdSecond");
+        boolean ethereum = sibling == CregisNetwork.ERC20;
+        var before = ethereum ? chain.erc20PoolHistoryPosition(address,created) : null;
         try {
             // Prove the missing chain without taking the foreground allocation scan lock.
-            allocationProof(sibling,address,number(candidate,"createdSecond"),false);
+            if (ethereum) chain.precheckErc20PoolAddress(() -> allocationProof(sibling,address,created,false));
+            else allocationProof(sibling,address,created,false);
         } catch (RuntimeException failure) {
-            if (allocationProofPending(failure) && ++poolPrecheckRetries < 4) return;
+            if (ethereum && allocationProofPending(failure)) {
+                var after = chain.erc20PoolHistoryPosition(address,created);
+                // A completed slice is progress, not one of the four failed attempts.
+                if (after != null && !after.equals(before)) {
+                    progress.retries = 0;
+                    log.info("Cregis ERC20 pool history progress nextBlock={} searchEnd={}",after.next(),after.searchEnd());
+                    return;
+                }
+                if (chain.erc20HistoryCoolingDown()) return;
+            }
+            if (allocationProofPending(failure) && ++progress.retries < 4) return;
             log.warn("Cregis {} shared pool precheck deferred: {}",sibling,safeReason(failure));
         }
-        poolPrecheckAfterId = id;
+        progress.afterId = id;
     }
     private void maintainAddressPool(CregisNetwork network,boolean refill,boolean networkEnabled) {
         if (closing) return;
@@ -700,6 +735,8 @@ public class CregisDepositService {
             var rows = acceptingDeposits ? db.verifyingCandidates(config.getProjectId(),network.chainId(),policy.batchSize())
                     : db.approvedVerifyingAddresses(config.getProjectId(),network.chainId(),policy.batchSize());
             if (!acceptingDeposits && rows.isEmpty()) return;
+            if (network == CregisNetwork.ERC20 && !refill && rows.isEmpty()
+                    && db.queuedAddressCount(config.getProjectId(),network.chainId()) == 0) return;
             long finalized=chain.finalizedHeight(network,config.getDepositConfirmations());
             var candidates=new java.util.concurrent.ConcurrentLinkedQueue<>(rows);
             parallelPoolWork(policy.concurrency(),()->{
@@ -1256,7 +1293,18 @@ public class CregisDepositService {
             if(!config.networkConfigured(network) && !db.hasNetworkActivity(network,config.getProjectId())) continue;
             try { long finalized=chain.finalizedHeight(network,config.getDepositConfirmations());
                 scanTrackedAddresses(network,finalized);
-            } catch(RuntimeException failure) { scanFailure=failure;log.warn("Cregis {} scan deferred: {}",network,safeReason(failure)); }
+                if (network == CregisNetwork.ERC20) {
+                    Long next = db.cursor(network);
+                    boolean behind = next == null || next <= finalized;
+                    if (behind) log.warn("Cregis ERC20 scan lag nextBlock={} finalized={}",next,finalized);
+                    else if (erc20ScanBehind) log.info("Cregis ERC20 scan recovered nextBlock={} finalized={}",next,finalized);
+                    erc20ScanBehind = behind;
+                }
+            } catch(RuntimeException failure) {
+                if (network == CregisNetwork.ERC20) erc20ScanBehind = true;
+                scanFailure=failure;
+                log.warn("Cregis {} scan deferred: {}",network,safeReason(failure));
+            }
         }
         for (Map<String, Object> observation : db.missingObservations(config.getProjectId())) {
             try { reconcileObservation(observation); }
