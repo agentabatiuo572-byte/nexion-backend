@@ -163,11 +163,13 @@ public class TeamMemberReadService {
         }
 
         // Only paid filters, paid sorts and phone searches need all candidate permissions before paging.
-        CustomerPhoneFilter.bindKeyword(q.keyword());
+        String keyword = q.keyword();
+        CustomerPhoneFilter.bindKeyword(keyword);
         var filter = CustomerPhoneFilter.current();
         String digits = filter == null ? null : filter.digits();
         boolean sandbox = Integer.valueOf(1).equals(account.getSandbox());
-        boolean byPhone = !sandbox && (digits != null || q.keyword().matches("[0-9]{3}[*]{4}[0-9]{4}"));
+        boolean masked = keyword.matches("[0-9]{3}[*]{4}[0-9]{4}");
+        boolean byPhone = !sandbox && (digits != null || masked);
         boolean byPayment = !"ALL".equals(q.paymentStatus());
         boolean byPaidMetric = !"DEFAULT".equals(q.sortBy()) && !"TEAM_COUNT".equals(q.sortBy());
         var scope = scoped && (byPayment || byPaidMetric || byPhone) ? access(snapshot, candidates) : null;
@@ -175,13 +177,18 @@ public class TeamMemberReadService {
         if (byPayment) candidates.removeIf(id -> !readable.test(id)
                 || !q.paymentStatus().equals(snapshot.user(id).payment().status()));
         var matches = byPhone ? phones(candidates, scope) : Map.<Long, Phone>of();
-        if (!q.keyword().isEmpty()) {
-            String code = q.keyword().replaceFirst("^u?0*(?=[0-9])", "");
+        if (!keyword.isEmpty()) {
+            // Classify before applying phone permissions so a hidden number never falls back to a nickname.
+            boolean byName = !masked && !keyword.matches("u[0-9]+") && !keyword.matches("[+ -]*[0-9][+0-9 -]*");
+            String code = keyword.replaceFirst("^u?0*(?=[0-9])", "");
             candidates.removeIf(id -> {
-                String name = current.get(id).nickname();
+                if (id.toString().equals(code)) return false;
+                if (byName) {
+                    String name = current.get(id).nickname();
+                    return name == null || !name.toLowerCase(Locale.ROOT).contains(keyword);
+                }
                 Phone phone = matches.get(id);
-                return !id.toString().equals(code) && (name == null || !name.toLowerCase(Locale.ROOT).contains(q.keyword()))
-                        && (phone == null || !phone.matches(q.keyword(), digits));
+                return phone == null || !phone.matches(keyword, digits);
             });
         }
         Comparator<Long> defaultOrder = Comparator.<Long>comparingInt(layers::get)
@@ -299,9 +306,9 @@ public class TeamMemberReadService {
             if (masked.equals(keyword)) return true;
             if (digits == null || full == null) return false;
             String national = full.substring(full.indexOf(' ') + 1);
-            return digits.equals(national) || digits.equals(full.substring(1).replace(" ", ""))
-                    || (full.startsWith("+84 ") && digits.equals("0" + national))
-                    || (digits.length() == 4 && national.endsWith(digits));
+            // CustomerPhoneFilter only supplies authorized phone queries of at least four digits.
+            return national.endsWith(digits) || digits.equals(full.substring(1).replace(" ", ""))
+                    || (full.startsWith("+84 ") && digits.equals("0" + national));
         }
     }
 }
