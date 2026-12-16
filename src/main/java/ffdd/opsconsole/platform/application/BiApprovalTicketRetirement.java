@@ -1,5 +1,6 @@
 package ffdd.opsconsole.platform.application;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import ffdd.opsconsole.platform.mapper.AuditObjectLockMapper;
 import ffdd.opsconsole.platform.mapper.AuditOperationTicketMapper;
 import ffdd.opsconsole.platform.mapper.AuditOperationTicketMapper.RetiredBiApprovalTicket;
@@ -14,6 +15,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Component
+@PrimaryOnly
 @RequiredArgsConstructor
 class BiApprovalTicketRetirement implements ApplicationRunner {
     private static final int PAGE_SIZE = 100;

@@ -1,5 +1,6 @@
 package ffdd.opsconsole.content.application;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
@@ -15,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /** Upgrades only the known development publication, never an operator-edited or disabled document. */
 @Component
+@PrimaryOnly
 @Profile("dev")
 @ConditionalOnProperty(name = "nexion.deployment.public-test", havingValue = "false", matchIfMissing = true)
 @RequiredArgsConstructor

@@ -1,5 +1,6 @@
 package ffdd.opsconsole.team.application;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.platform.facade.PlatformConfigFacade;
@@ -21,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
  * earlier baselines to the shipped default. Existing PC-authored content is never replaced.
  */
 @Component
+@PrimaryOnly
 @Profile("dev")
 @ConditionalOnProperty(name = "nexion.deployment.public-test", havingValue = "false", matchIfMissing = true)
 @RequiredArgsConstructor

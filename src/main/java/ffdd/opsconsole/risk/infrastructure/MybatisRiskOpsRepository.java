@@ -81,9 +81,17 @@ public class MybatisRiskOpsRepository implements RiskOpsRepository {
             new RiskArbitrageParamView("captchaGate.afterSends", "累计发送触发滑块", "2", "同一场景与主体 24h 内达到该发送次数后要求滑块", "单位:次/24h"));
     private final RiskOpsMapper mapper;
     private final OpsReadTimeSeedPolicy readTimeSeedPolicy;
+    @org.springframework.beans.factory.annotation.Value("${nexion.deployment.test-http-only:false}")
+    private boolean testHttpOnly;
 
     @PostConstruct
     void ensureRiskSchema() {
+        if (testHttpOnly) {
+            if (!mapper.hasScoreOverrideModelScoredBeforeColumn()) {
+                throw new IllegalStateException("RISK_SCHEMA_MIGRATION_REQUIRED");
+            }
+            return;
+        }
         mapper.createRiskDecisionTable();
         mapper.createRiskSignalTable();
         mapper.createWithdrawRuleTable();

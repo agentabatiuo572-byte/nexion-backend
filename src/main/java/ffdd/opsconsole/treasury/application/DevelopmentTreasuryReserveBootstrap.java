@@ -1,5 +1,6 @@
 package ffdd.opsconsole.treasury.application;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.config.StorageTime;
 import java.math.BigDecimal;
@@ -22,6 +23,7 @@ import org.springframework.stereotype.Component;
  * never changed.
  */
 @Component
+@PrimaryOnly
 @Profile("dev & !prod")
 @ConditionalOnProperty(name = "nexion.treasury.development-reserve.enabled", havingValue = "true")
 @Slf4j

@@ -1,5 +1,6 @@
 package ffdd.opsconsole.shared.idempotency;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DeadlockLoserDataAccessException;
@@ -14,6 +15,7 @@ import org.springframework.stereotype.Component;
  * investigate rather than replay a potentially side-effecting command.
  */
 @Component
+@PrimaryOnly
 @RequiredArgsConstructor
 public class AdminIdempotencyExpiryRecovery {
     static final int BATCH_SIZE = 200;

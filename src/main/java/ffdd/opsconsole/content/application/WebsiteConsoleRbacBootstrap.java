@@ -1,5 +1,6 @@
 package ffdd.opsconsole.content.application;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
@@ -15,6 +16,7 @@ import org.springframework.stereotype.Component;
  * revocations in A6 Role Management are never resurrected on restart.
  */
 @Component
+@PrimaryOnly
 @RequiredArgsConstructor
 public class WebsiteConsoleRbacBootstrap implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(WebsiteConsoleRbacBootstrap.class);

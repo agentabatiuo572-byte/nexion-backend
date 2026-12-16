@@ -1,5 +1,6 @@
 package ffdd.opsconsole.emergency.application;
 
+import ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.PrimaryOnly;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -7,6 +8,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 @Component
+@PrimaryOnly
 @RequiredArgsConstructor
 public class OpsKillSwitchAutoTriggerScheduler {
     private final OpsKillSwitchAutoTriggerService autoTriggerService;
