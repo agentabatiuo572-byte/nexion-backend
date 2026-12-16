@@ -43,7 +43,7 @@ public class SupportPerformanceQueriesController {
             @RequestParam MultiValueMap<String, String> parameters) {
         guard.requireOpsWriteAllowed();
         var robots = robotSupport.getIfAvailable();
-        if (robots != null && customerId >= ffdd.opsconsole.user.application.UserIds.FIRST_ROBOT_ID) {
+        if (robots != null && robots.handlesCustomer(customerId)) {
             return ApiResult.ok(robots.customerDetail(customerId));
         }
         return ApiResult.ok(performance.customer(customerId, parameters, () -> workbench.detail(customerId)));

@@ -266,7 +266,7 @@ public class SupportWorkbenchController {
         return maintenance.change(customerId,request.enabled(),request.reason(),request.expectedAssignmentId(),request.expectedVersion(),key);
     }
     private boolean isRobotCustomer(Long customerId) {
-        return customerId != null && customerId >= ffdd.opsconsole.user.application.UserIds.FIRST_ROBOT_ID
-                && robotSupport.getIfAvailable() != null;
+        var robots = robotSupport.getIfAvailable();
+        return customerId != null && robots != null && robots.handlesCustomer(customerId);
     }
 }

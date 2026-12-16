@@ -66,8 +66,8 @@ public class RobotQuestSnapshots {
     public void captureRegistration(long user, Long sponsor, LocalDateTime created) {
         boolean freeze = !"0".equals(config.activeValue("auth.risk.h5_freeze_newcomer_gift").orElse("1"));
         db.update("""
-                UPDATE nx_robot_account SET actual_created_at=?,original_sponsor_id=?,freeze_welcome_until_paid=? WHERE id=?
-                """, created, sponsor, freeze, user);
+                UPDATE nx_robot_account SET original_sponsor_id=?,freeze_welcome_until_paid=? WHERE id=?
+                """, sponsor, freeze, user);
         var items = new LinkedHashMap<String, Item>();
         var bindings = dayOneRules.lockActiveDayOneDefinitionBindings();
         for (var b : bindings) {

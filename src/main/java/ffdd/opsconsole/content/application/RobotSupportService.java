@@ -61,6 +61,11 @@ public class RobotSupportService {
 
     public record RobotMessage(long customer, ConversationMessageEvent message) {}
 
+    // Account type is independent of the current agent's access and the account's enabled state.
+    public boolean handlesCustomer(long customer) {
+        return attachments.handlesCustomer(customer);
+    }
+
     @Transactional(readOnly=true, propagation=org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
     public boolean canReadEvent(long customer, long agent) {
         return db.queryForObject("SELECT EXISTS(SELECT 1 FROM nx_robot_account WHERE id=? AND support_agent_id=? AND enabled=1)",

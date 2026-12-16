@@ -4,7 +4,6 @@ import ffdd.opsconsole.content.domain.SupportAttachment;
 import ffdd.opsconsole.finance.hdpay.HdPayPayoutDigest;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.storage.ObjectStorageService;
-import ffdd.opsconsole.user.application.UserIds;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.time.LocalDateTime;
@@ -38,7 +37,7 @@ public class RobotSupportAttachmentService {
     private final PlatformTransactionManager transactions;
 
     public boolean handlesCustomer(long customer) {
-        return customer >= UserIds.FIRST_ROBOT_ID && db.queryForObject(
+        return db.queryForObject(
                 "SELECT EXISTS(SELECT 1 FROM nx_robot_account WHERE id=?)", Boolean.class, customer);
     }
 
