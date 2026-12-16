@@ -23,6 +23,8 @@ GREEN = 'uvel-api-green.service'
 UNIT = Path('/etc/systemd/system') / BLUE
 TEMP_UNIT = Path('/run/systemd/system') / GREEN
 ROLE = 'BOOT-INF/classes/ffdd/opsconsole/shared/config/TestHttpOnlyDeployment.class'
+# Cover the current 120s upstream timeout and let persistent connections close naturally.
+DRAIN_SECONDS = 180
 
 
 def log(message):
@@ -187,7 +189,7 @@ def restore(state, link, reason):
         if not running(BLUE, old):
             if running(BLUE, target) and not ROUTE.exists() and running(GREEN, target) and health(8111):
                 route(True)
-                if not drained(8110, 40):
+                if not drained(8110, DRAIN_SECONDS):
                     raise RuntimeError('ROLLBACK_PRIMARY_BUSY')
             link(CURRENT, old)
             run('systemctl', 'restart', BLUE)
@@ -238,8 +240,9 @@ def promote(old, target, link, confirm_source):
         state['switching'] = True
         atomic(PENDING, json.dumps(state))
         route(True)
-        if not drained(8110, 40):
+        if not drained(8110, DRAIN_SECONDS):
             raise RuntimeError('PRIMARY_BUSY')
+        confirm_source()
         if ready(GREEN, 8111, target, 'TEST_HTTP_ONLY') != green_id:
             raise RuntimeError('GREEN_RESTARTED')
         log('stopping old primary')
