@@ -284,6 +284,8 @@ public class OpsAuditCenterService {
         return ApiResult.ok(toTicket(ticket, true, actorId));
     }
 
+    // Keep repeated viewer reads in this overview's MyBatis session. Decisions still check each ticket.
+    @Transactional(readOnly = true)
     public ApiResult<AuditCenterOverview> overview(AuditLogQueryRequest filter) {
         ensureSeedData();
         Map<String, PlatformConfigItem> configs = loadConfigMap(List.of(GROUP_A2));
