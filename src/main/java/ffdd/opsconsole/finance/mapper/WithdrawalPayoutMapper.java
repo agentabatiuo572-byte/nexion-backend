@@ -713,13 +713,16 @@ public interface WithdrawalPayoutMapper extends BaseMapper<Object> {
             """ + CLOSE_PROVIDER_CONFLICT_READ + ",0) closeConflict,"
             + "COALESCE(w.status IN ('FAILED','TX_FAILED') AND ((" + CREGIS_RETURNED_PAYOUT
             + " AND NOT " + CLOSE_PROVIDER_CONFLICT_READ + ") OR " + CLOSE_BANK_PAYOUT + "),0) closeAllowed,"
-            + """
-              (EXISTS(SELECT 1 FROM nx_wallet_ledger r WHERE r.biz_no IN (
-            """ + ROUND_REFUND_KEYS + "," + ROUND_REVIEW_REFUND_KEYS + ") AND r.direction='IN') OR EXISTS("
-            + """
-                SELECT 1 FROM nx_support_fund_operation f WHERE f.op_key IN (
-            """ + "CONCAT('WITHDRAWAL:CONFIRM:',SHA2(CONVERT(" + ROUND_WALLET_KEY + " USING utf8mb4),256)),"
-            + "CONCAT('WITHDRAWAL:RETURN:',SHA2(CONVERT(" + ROUND_WALLET_KEY + " USING utf8mb4),256))))) priorSettlement"
+            // MySQL scans both ledger indexes for each order with a correlated IN.
+            // Keep the same six inbound keys and two operation keys as independent index lookups.
+            + " (EXISTS(SELECT 1 FROM nx_wallet_ledger r WHERE r.direction='IN' AND r.biz_no=CONCAT(" + ROUND_WALLET_KEY + ",':PAYOUT:USDT:REFUND'))"
+            + " OR EXISTS(SELECT 1 FROM nx_wallet_ledger r WHERE r.direction='IN' AND r.biz_no=CONCAT(" + ROUND_WALLET_KEY + ",':PAYOUT:NEX:REFUND'))"
+            + " OR EXISTS(SELECT 1 FROM nx_wallet_ledger r WHERE r.direction='IN' AND r.biz_no=CONCAT('D2-REFUND-'," + ROUND_REVIEW_KEY + "))"
+            + " OR EXISTS(SELECT 1 FROM nx_wallet_ledger r WHERE r.direction='IN' AND r.biz_no=CONCAT('D2-NEX-REFUND-'," + ROUND_REVIEW_KEY + "))"
+            + " OR EXISTS(SELECT 1 FROM nx_wallet_ledger r WHERE r.direction='IN' AND r.biz_no=CONCAT('D2-REFUND-',SHA2(" + ROUND_REVIEW_KEY + ",256)))"
+            + " OR EXISTS(SELECT 1 FROM nx_wallet_ledger r WHERE r.direction='IN' AND r.biz_no=CONCAT('D2-NEX-REFUND-',SHA2(" + ROUND_REVIEW_KEY + ",256)))"
+            + " OR EXISTS(SELECT 1 FROM nx_support_fund_operation f WHERE f.op_key=CONCAT('WITHDRAWAL:CONFIRM:',SHA2(CONVERT(" + ROUND_WALLET_KEY + " USING utf8mb4),256)))"
+            + " OR EXISTS(SELECT 1 FROM nx_support_fund_operation f WHERE f.op_key=CONCAT('WITHDRAWAL:RETURN:',SHA2(CONVERT(" + ROUND_WALLET_KEY + " USING utf8mb4),256)))) priorSettlement"
             + """
 
               FROM nx_withdrawal_order w WHERE w.is_deleted=0 AND w.withdrawal_no IN
