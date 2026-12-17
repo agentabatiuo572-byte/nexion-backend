@@ -3,6 +3,7 @@ package ffdd.opsconsole.overview.application;
 import ffdd.opsconsole.common.boundary.ApplicationService;
 import ffdd.opsconsole.overview.mapper.BusinessSummaryMapper;
 import ffdd.opsconsole.overview.mapper.BusinessSummaryMapper.Metric;
+import ffdd.opsconsole.overview.mapper.BusinessSummaryMapper.PeriodMetric;
 import ffdd.opsconsole.overview.mapper.BusinessSummaryMapper.Trend;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.config.BusinessCalendar;
@@ -76,14 +77,22 @@ public class BusinessSummaryService {
             default->start.minusMonths(1);
         };
         LocalDateTime previousEnd=null;
-        if(!all) {
+        Map<String,BigDecimal> current;
+        Map<String,BigDecimal> previous;
+        if(all) {
+            current=metrics(mapper.rolledUp(start,today.plusDays(1)));
+            previous=Map.of();
+        } else {
             LocalDateTime previousWall=previousStart.atStartOfDay().plus(Duration.between(start.atStartOfDay(),wallNow));
             if(previousWall.isAfter(start.atStartOfDay()))previousWall=start.atStartOfDay();
             previousEnd=LocalDateTime.ofInstant(previousWall.atZone(calendar.versionOnDate(previousWall.toLocalDate()).zone()).toInstant(),
                     BusinessCalendar.STORAGE_ZONE);
+            var periods=mapper.comparePeriods(calendar.storageStart(start),asOf,calendar.storageStart(previousStart),previousEnd)
+                    .stream().collect(Collectors.groupingBy(PeriodMetric::periodIndex,
+                            Collectors.toMap(PeriodMetric::metric,PeriodMetric::value)));
+            current=periods.getOrDefault(0,Map.of());
+            previous=periods.getOrDefault(1,Map.of());
         }
-        Map<String,BigDecimal> current=metrics(all?mapper.rolledUp(start,today.plusDays(1)):mapper.current(calendar.storageStart(start),asOf));
-        Map<String,BigDecimal> previous=all?Map.of():metrics(mapper.current(calendar.storageStart(previousStart),previousEnd));
         Map<String,Object> blocks=new LinkedHashMap<>();
         if(deposits)blocks.put("deposits",moneyBlock(deposit(current),all?null:deposit(previous),depositBreakdown(current),all?null:depositBreakdown(previous)));
         if(withdrawals) {

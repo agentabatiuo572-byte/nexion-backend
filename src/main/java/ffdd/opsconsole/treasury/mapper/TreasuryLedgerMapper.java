@@ -254,6 +254,24 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
             @Param("startAt") LocalDateTime startAt,
             @Param("endAt") LocalDateTime endAt);
 
+    // For simultaneous changes only the highest id has a non-empty interval, as in the point lookup.
+    String LEDGER_CALENDAR = """
+            , ledger_calendar AS (
+              SELECT effective_storage_at AS starts_at,
+                     LEAD(effective_storage_at) OVER (ORDER BY effective_storage_at,id) AS ends_at,
+                     offset_minutes -
+            """ + ffdd.opsconsole.shared.config.BusinessPeriodSql.STORAGE_OFFSET_MINUTES + """
+                     AS delta_minutes
+                FROM nx_business_calendar
+               WHERE is_deleted=0 AND track IN ('LEGACY','GLOBAL')
+            )
+            """;
+
+    String LEDGER_CALENDAR_JOIN = """
+              LEFT JOIN ledger_calendar c ON created_at >= c.starts_at
+               AND (c.ends_at IS NULL OR c.ends_at > created_at)
+            """;
+
     @Select("""
             <script>
             WITH RECURSIVE months AS (
@@ -263,9 +281,10 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
               SELECT seq + 1, DATE_ADD(monthStart, INTERVAL 1 MONTH)
                 FROM months
                WHERE seq &lt; 7
-            ), buckets AS (
-              SELECT DATE_FORMAT(""" + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.BUSINESS_TIME_HEAD + "created_at" + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.BUSINESS_TIME_MID + "created_at" + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.BUSINESS_TIME_TAIL + """
-, '%Y-%m-01') AS monthStart,
+            )
+            """ + LEDGER_CALENDAR + """
+            , buckets AS (
+              SELECT DATE_FORMAT(DATE_ADD(created_at, INTERVAL COALESCE(c.delta_minutes,0) MINUTE), '%Y-%m-01') AS monthStart,
                      COALESCE(SUM(CASE
                        WHEN direction='IN' AND (
                          UPPER(biz_type) LIKE '%TOPUP%'
@@ -279,6 +298,7 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
                          OR UPPER(biz_type) LIKE '%COMMISSION%'
                        ) THEN amount ELSE 0 END), 0) AS outflowUsdt
                 FROM nx_wallet_ledger
+            """ + LEDGER_CALENDAR_JOIN + """
                WHERE is_deleted=0
                  AND asset='USDT'
                  AND status='SUCCESS'
@@ -407,9 +427,10 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
               SELECT seq + 1, DATE_ADD(windowDay, INTERVAL 1 DAY)
                 FROM windows
                WHERE seq < 7
-            ), flow AS (
-              SELECT DATE(""" + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.BUSINESS_TIME_HEAD + "created_at" + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.BUSINESS_TIME_MID + "created_at" + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.BUSINESS_TIME_TAIL + """
-) AS windowDay,
+            )
+            """ + LEDGER_CALENDAR + """
+            , flow AS (
+              SELECT DATE(DATE_ADD(created_at, INTERVAL COALESCE(c.delta_minutes,0) MINUTE)) AS windowDay,
                      COALESCE(SUM(CASE
                        WHEN direction='OUT' AND (
                          UPPER(biz_type) LIKE '%WITHDRAW%'
@@ -418,6 +439,7 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
                        ) THEN amount ELSE 0 END), 0) AS payoutCommission,
                      COALESCE(SUM(CASE WHEN direction='IN' THEN amount ELSE 0 END), 0) AS grossInflow
                 FROM nx_wallet_ledger
+            """ + LEDGER_CALENDAR_JOIN + """
                WHERE is_deleted=0 AND asset='USDT' AND status='SUCCESS'
                  AND created_at >= DATE_SUB(""" + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.DAY_START + """
 , INTERVAL 7 DAY)
