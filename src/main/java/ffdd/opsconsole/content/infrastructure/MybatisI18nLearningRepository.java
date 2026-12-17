@@ -15,6 +15,7 @@ import ffdd.opsconsole.content.domain.I18nNamespaceView;
 import ffdd.opsconsole.content.domain.LearningCourseView;
 import ffdd.opsconsole.content.domain.LearningCourseVersionView;
 import ffdd.opsconsole.content.domain.LearningQuizQuestionView;
+import ffdd.opsconsole.content.domain.TutorialRewardRange;
 import ffdd.opsconsole.content.dto.LearningCourseUpsertRequest;
 import ffdd.opsconsole.content.dto.LearningQuizQuestionRequest;
 import ffdd.opsconsole.content.mapper.HelpArticleMapper;
@@ -97,12 +98,41 @@ public class MybatisI18nLearningRepository implements I18nLearningRepository {
     }
 
     @Override
+    public Optional<OverviewRows> overviewRows(MessageCatalog catalog) {
+        Map<String, NamespaceMetadata> configured = new LinkedHashMap<>();
+        List<I18nIntegrityIssueView> issues = new ArrayList<>();
+        List<I18nHardcodedFindingView> findings = new ArrayList<>();
+        for (var row : namespaceMapper.overviewMetadata()) {
+            switch (row.rowKind()) {
+                case "namespace" -> configured.put(row.code(), new NamespaceMetadata(row.label(), row.details()));
+                case "issue" -> issues.add(new I18nIntegrityIssueView(row.code(), row.label(), value(row.issueCount()),
+                        splitSamples(row.details()), normalizedStatus(row.status())));
+                case "finding" -> findings.add(new I18nHardcodedFindingView(row.code(), row.label(), row.details(),
+                        normalizedStatus(row.status())));
+                default -> throw new IllegalStateException("Unknown i18n metadata row: " + row.rowKind());
+            }
+        }
+        var namespaces = namespaceViews(catalog, configured);
+        var courses = listCourses(catalog);
+        var summary = appLearningMapper.overviewSummary(TutorialRewardRange.CONFIG_KEY);
+        return Optional.of(new OverviewRows(namespaces, issues, findings, courses, summary.weeklyReward(),
+                TutorialRewardRange.fromConfig(Optional.ofNullable(summary.rewardRangeConfig())), summary.latestScanAt()));
+    }
+
+    private record NamespaceMetadata(String variants, String lastChange) {}
+
+    @Override
     public List<I18nNamespaceView> listNamespaces(MessageCatalog catalog) {
-        Map<String, I18nNamespaceEntity> configured = new LinkedHashMap<>();
+        Map<String, NamespaceMetadata> configured = new LinkedHashMap<>();
         namespaceMapper.selectList(new LambdaQueryWrapper<I18nNamespaceEntity>()
                         .eq(I18nNamespaceEntity::getIsDeleted, 0)
                         .eq(I18nNamespaceEntity::getStatus, 1))
-                .forEach(row -> configured.put(row.getNamespaceCode(), row));
+                .forEach(row -> configured.put(row.getNamespaceCode(),
+                        new NamespaceMetadata(row.getVariants(), row.getLastChange())));
+        return namespaceViews(catalog, configured);
+    }
+
+    private List<I18nNamespaceView> namespaceViews(MessageCatalog catalog, Map<String, NamespaceMetadata> configured) {
         Map<String, List<I18nMessagePairView>> grouped = new java.util.TreeMap<>();
         for (I18nMessagePairView message : catalog.current().values()) {
             grouped.computeIfAbsent(message.namespace(), ignored -> new ArrayList<>()).add(message);
@@ -113,10 +143,10 @@ public class MybatisI18nLearningRepository implements I18nLearningRepository {
                     .map(row -> catalog.published().getOrDefault(row.messageKey(), row))
                     .filter(I18nCopyQuality::isComplete).count();
             int coverage = messages.isEmpty() ? 0 : (int) Math.round(complete * 100.0D / messages.size());
-            I18nNamespaceEntity metadata = configured.get(namespace);
+            NamespaceMetadata metadata = configured.get(namespace);
             rows.add(new I18nNamespaceView(namespace, messages.size(), coverage,
-                    metadata == null ? "-" : text(metadata.getVariants(), "-"),
-                    metadata == null ? "-" : text(metadata.getLastChange(), "-")));
+                    metadata == null ? "-" : text(metadata.variants(), "-"),
+                    metadata == null ? "-" : text(metadata.lastChange(), "-")));
         });
         return rows;
     }

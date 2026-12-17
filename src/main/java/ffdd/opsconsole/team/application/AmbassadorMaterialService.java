@@ -62,6 +62,48 @@ public class AmbassadorMaterialService {
         return adminPacket(id);
     }
 
+    Map<Long, Map<String, Object>> adminListPackets(List<Long> ids) {
+        if (ids.isEmpty()) return Map.of();
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || auth.getAuthorities().stream().noneMatch(a -> "network_f4_read".equals(a.getAuthority()))) {
+            return Map.of();
+        }
+        long admin = requireAdmin("network_f4_read");
+        Map<Long, CurrentMaterial> materials = new HashMap<>();
+        for (var row : mapper.currentMaterials(ids)) materials.put(row.id(), row);
+        List<FileRef> refs = new ArrayList<>();
+        for (long id : ids) {
+            var material = materials.get(id);
+            if (material == null) throw new BizException(404, "AMBASSADOR_APPLICATION_NOT_FOUND");
+            var current = material.current();
+            if (current != null) {
+                for (var item : attachments(current)) refs.add(new FileRef(id, item.fileId()));
+            }
+        }
+        Map<Long, List<Review>> reviews = new HashMap<>();
+        for (var row : mapper.materialReviews(ids)) {
+            reviews.computeIfAbsent(row.applicationId(), ignored -> new ArrayList<>()).add(row.review());
+        }
+        Map<FileRef, FileRow> files = new HashMap<>();
+        if (!refs.isEmpty()) {
+            for (var file : mapper.materialFiles(refs)) {
+                files.put(new FileRef(file.applicationId(), file.fileId()), file);
+            }
+        }
+        // Re-read current grants after the material queries, before disclosing any part of this page.
+        var grants = permissions.getPermissionCodes(admin);
+        if (!grants.contains("network_f4_read")) throw new BizException(403, "PERMISSION_DENIED");
+        var batch = new ListMaterials(grants, files);
+        Map<Long, Map<String, Object>> packets = new LinkedHashMap<>();
+        for (long id : ids) {
+            var material = materials.get(id);
+            packets.put(id, packet(material.application(), admin, material.current(), reviews.getOrDefault(id, List.of()), batch));
+        }
+        return packets;
+    }
+
+    private record ListMaterials(Set<String> grants, Map<FileRef, FileRow> files) { }
+
     public Map<String,Object> summary(long id) {
         var app=required(id,false);
         Map<String,Object> data=packet(app,null);
@@ -267,7 +309,10 @@ public class AmbassadorMaterialService {
     }
 
     private Map<String,Object> packet(Application app,Long admin) {
-        var current=mapper.current(app.id()); var reviews=mapper.reviews(app.id());
+        return packet(app, admin, mapper.current(app.id()), mapper.reviews(app.id()), null);
+    }
+
+    private Map<String,Object> packet(Application app, Long admin, Revision current, List<Review> reviews, ListMaterials batch) {
         long revision=current==null?0:current.revision();
         var business=latest(reviews,revision,"BUSINESS"); var finance=latest(reviews,revision,"FINANCE");
         var missing=missing(app,current);
@@ -275,7 +320,7 @@ public class AmbassadorMaterialService {
             for(String kind:decode(review.missingKindsJson(),new TypeReference<List<String>>(){})) if(!missing.contains(kind)) missing.add(kind);
         String state=current==null?"NOT_SUBMITTED":business!=null && "NEEDS_MORE".equals(business.status()) || finance!=null && "NEEDS_MORE".equals(finance.status())
                 ? "NEEDS_MORE" : business!=null && finance!=null && "PASSED".equals(business.status()) && "PASSED".equals(finance.status()) && missing.isEmpty()?"PASSED":"PENDING";
-        Set<String> grants=admin==null?Set.of():permissions.getPermissionCodes(admin);
+        Set<String> grants = batch != null ? batch.grants() : admin == null ? Set.of() : permissions.getPermissionCodes(admin);
         var blockers=blockers(app,current,reviews,admin);
         if(admin!=null && !grants.contains("network_f4_ambassador_approve")) blockers.add("PERMISSION_DENIED");
         Map<String,Object> data=new LinkedHashMap<>();
@@ -285,7 +330,9 @@ public class AmbassadorMaterialService {
         Map<String,Object> requirementsByBucket=new LinkedHashMap<>();
         for(String bucket:List.of("venue","kol","print","dev")) requirementsByBucket.put(bucket,requirementViews(bucket));
         data.put("requirementsByBucket",requirementsByBucket);
-        data.put("attachments",current==null?List.of():attachments(current).stream().map(a->attachment(mapper.file(app.id(),a.fileId()))).toList());
+        data.put("attachments", current == null ? List.of() : attachments(current).stream()
+                .map(a -> attachment(batch == null ? mapper.file(app.id(), a.fileId())
+                        : batch.files().get(new FileRef(app.id(), a.fileId())))).toList());
         data.put("businessReview",reviewView(business)); data.put("financeReview",reviewView(finance)); data.put("missingKinds",missing);
         data.put("statement",current==null?"":current.statement()); data.put("canSubmit","PENDING".equals(app.status()) && admin==null);
         data.put("canReviewBusiness","PENDING".equals(app.status()) && current!=null && grants.contains(BUSINESS));

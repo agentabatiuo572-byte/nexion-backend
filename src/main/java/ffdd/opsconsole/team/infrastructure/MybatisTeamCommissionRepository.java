@@ -7,6 +7,7 @@ import ffdd.opsconsole.team.domain.VRankRewardRuleRow;
 import ffdd.opsconsole.team.mapper.TeamCommissionMapper;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +46,18 @@ public class MybatisTeamCommissionRepository implements TeamCommissionRepository
     }
 
     @Override
+    public RankOverview rankOverview() {
+        Map<Object, Map<String, Object>> ranks = new LinkedHashMap<>();
+        Map<String, List<Map<String, Object>>> rewards = new LinkedHashMap<>();
+        for (var row : mapper.rankOverview()) {
+            ranks.putIfAbsent(row.get("rankId"), row);
+            var items = rewards.computeIfAbsent(String.valueOf(row.get("v")), ignored -> new ArrayList<>());
+            if (row.get("id") != null) items.add(row);
+        }
+        return new RankOverview(List.copyOf(ranks.values()), rewards);
+    }
+
+    @Override
     public Map<String, Object> lockVRankPolicy(String rank) {
         Map<String, Object> row = mapper.lockVRankPolicy(rank);
         return row == null ? Map.of() : row;
@@ -78,6 +91,12 @@ public class MybatisTeamCommissionRepository implements TeamCommissionRepository
     @Override
     public List<Map<String, Object>> f2PayoutStatistics() {
         return mapper.f2PayoutStatistics();
+    }
+
+    @Override
+    public RateOverview rateOverview() {
+        var rows = mapper.rateOverview();
+        return new RateOverview(rows, rows.stream().filter(row -> row.get("currency") != null).toList());
     }
 
     @Override
@@ -160,6 +179,19 @@ public class MybatisTeamCommissionRepository implements TeamCommissionRepository
     }
 
     @Override
+    public Map<String, Object> rankLeadershipTotals() {
+        return mapper.rankLeadershipTotals();
+    }
+
+    @Override
+    public PoolOverview poolOverview(List<Map<String, Object>> loadedRanks) {
+        if (loadedRanks != null) return new PoolOverview(mapper.adminPoolSummary(), loadedRanks);
+        var rows = mapper.adminPoolWithRanks();
+        var summary = rows.get(0);
+        return new PoolOverview(summary, summary.get("rankId") == null ? List.of() : rows);
+    }
+
+    @Override
     public List<Map<String, Object>> leadershipRanks() {
         return mapper.leadershipRanks();
     }
@@ -177,6 +209,29 @@ public class MybatisTeamCommissionRepository implements TeamCommissionRepository
     @Override
     public List<Map<String, Object>> quotaUsages(int limit) {
         return mapper.quotaUsages(Math.max(1, Math.min(limit, 100)));
+    }
+
+    @Override
+    public QuotaOverview quotaOverview(int limit) {
+        List<Map<String, Object>> tiers = new ArrayList<>();
+        List<Map<String, Object>> usages = new ArrayList<>();
+        for (var row : mapper.quotaOverview(Math.max(1, Math.min(limit, 100)))) {
+            if (row.get("usageId") == null) {
+                tiers.add(row);
+                continue;
+            }
+            var usage = new LinkedHashMap<String, Object>();
+            usage.put("id", row.get("usageId"));
+            if (row.containsKey("usageQuotaCode")) usage.put("quotaCode", row.get("usageQuotaCode"));
+            if (row.containsKey("usageProductNo")) usage.put("productNo", row.get("usageProductNo"));
+            for (var key : List.of("userId", "orderNo", "quantity")) {
+                if (row.containsKey(key)) usage.put(key, row.get(key));
+            }
+            usage.put("status", row.get("usageStatus"));
+            usage.put("occurredAt", row.get("occurredAt"));
+            usages.add(usage);
+        }
+        return new QuotaOverview(tiers, usages);
     }
 
     @Override
@@ -203,6 +258,29 @@ public class MybatisTeamCommissionRepository implements TeamCommissionRepository
     @Override
     public List<Map<String, Object>> ambassadorApplications(int limit) {
         return mapper.ambassadorApplications(Math.max(1, Math.min(limit, 100)));
+    }
+
+    @Override
+    public AmbassadorOverview ambassadorOverview(int limit) {
+        var rows = mapper.ambassadorOverview(Math.max(1, Math.min(limit, 100)));
+        var summary = new LinkedHashMap<>(rows.get(0));
+        summary.put("requestedBudgetUsd", summary.get("totalBudgetUsd"));
+        summary.put("kolBudgetPct", summary.get("maxKolBudgetPct"));
+        summary.put("status", summary.get("summaryStatus"));
+        List<Map<String, Object>> bands = new ArrayList<>();
+        List<Map<String, Object>> applications = new ArrayList<>();
+        for (var row : rows) {
+            if (row.get("count") != null) bands.add(row);
+            if (row.get("id") != null) {
+                var application = new LinkedHashMap<String, Object>();
+                for (var key : List.of("id", "userId", "applicantName", "region", "city", "currentRank",
+                        "requestedBudgetUsd", "kolBudgetPct", "status", "eventDate", "createdAt")) {
+                    if (row.containsKey(key)) application.put(key, row.get(key));
+                }
+                applications.add(application);
+            }
+        }
+        return new AmbassadorOverview(summary, bands, applications);
     }
 
     @Override

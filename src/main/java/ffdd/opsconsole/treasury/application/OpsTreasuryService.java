@@ -29,6 +29,7 @@ import ffdd.opsconsole.platform.application.A2ReplayContext;
 import ffdd.opsconsole.platform.application.A2RuntimePolicy;
 import ffdd.opsconsole.risk.facade.RiskSignalCategorySummaryFacade;
 import ffdd.opsconsole.risk.facade.RiskTamperSignalFacade;
+import ffdd.opsconsole.treasury.domain.TreasuryCoverageSource;
 import ffdd.opsconsole.treasury.domain.TreasuryLedgerBillView;
 import ffdd.opsconsole.treasury.domain.TreasuryLedgerRepository;
 import ffdd.opsconsole.treasury.domain.TreasuryLedgerRepository.CommissionCoverageAmounts;
@@ -194,6 +195,12 @@ public class OpsTreasuryService {
         return dualLedgerSnapshot(proposedPrice, false);
     }
 
+    @Transactional(readOnly = true)
+    public Map<String, Object> overviewCoverageSnapshot() {
+        var overview = ledgerRepository.overviewCoverage(REDLINE_CONFIG_KEY, HEALTHY_CONFIG_KEY);
+        return readDualLedgerSnapshot(null, false, overview).data();
+    }
+
     @Transactional(readOnly = true, noRollbackFor = DataAccessException.class)
     public Projection coverageProjection() {
         return readDualLedgerSnapshot(null, false).projection();
@@ -300,7 +307,11 @@ public class OpsTreasuryService {
     }
 
     private BigDecimal nexLiabilityUnits() {
-        return safe(ledgerRepository.sumActiveNexLocked()).add(safe(ledgerRepository.sumActiveNexReward()));
+        return nexLiabilityUnits(ledgerRepository);
+    }
+
+    private BigDecimal nexLiabilityUnits(TreasuryCoverageSource source) {
+        return safe(source.sumActiveNexLocked()).add(safe(source.sumActiveNexReward()));
     }
 
     private static boolean uvtValuationReliable(BigDecimal units, BigDecimal rate) {
@@ -313,16 +324,22 @@ public class OpsTreasuryService {
 
     private List<Map<String, Object>> liabilityRows(
             BigDecimal nexRate, BigDecimal nexLiabilityUnits, CommissionCoverageAmounts commissionCoverage) {
+        return liabilityRows(nexRate, nexLiabilityUnits, commissionCoverage, ledgerRepository);
+    }
+
+    private List<Map<String, Object>> liabilityRows(
+            BigDecimal nexRate, BigDecimal nexLiabilityUnits, CommissionCoverageAmounts commissionCoverage,
+            TreasuryCoverageSource source) {
         return List.of(
                 liability("withdrawable_balance", "可提余额", commissionCoverage.withdrawableUsdt(), "nx_user_wallet.usdt_available"),
-                liability("usdt_staking_principal", "USDT staking 本金", ledgerRepository.sumActiveStakingPrincipalUsdt(), "nx_staking_position.amount_usdt"),
-                liability("staking_interest", "staking 应付利息", ledgerRepository.sumActiveStakingInterestUsdt(), "nx_staking_position.estimated_interest_usdt"),
-                liability("genesis_daily_emission", "Genesis 排放承诺", ledgerRepository.genesisDailyLiabilityUsd(), "nx_genesis_holding × nx_genesis_series.daily_dividend_rate_pct"),
+                liability("usdt_staking_principal", "USDT staking 本金", source.sumActiveStakingPrincipalUsdt(), "nx_staking_position.amount_usdt"),
+                liability("staking_interest", "staking 应付利息", source.sumActiveStakingInterestUsdt(), "nx_staking_position.estimated_interest_usdt"),
+                liability("genesis_daily_emission", "Genesis 排放承诺", source.genesisDailyLiabilityUsd(), "nx_genesis_holding × nx_genesis_series.daily_dividend_rate_pct"),
                 liability("nex_v2_future", "UVT v2 未来兑付", nexLiabilityUnits.multiply(nexRate), "nx_nex_lock_order active maturity"),
-                liability("withdrawal_queue", "待提现 queue", ledgerRepository.sumActiveWithdrawalQueueUsdt(), "nx_withdrawal_order active queue"),
+                liability("withdrawal_queue", "待提现 queue", source.sumActiveWithdrawalQueueUsdt(), "nx_withdrawal_order active queue"),
                 liability("commission_cooling", "佣金冷却未解锁", commissionCoverage.coolingUsdt(), "nx_wallet_ledger pending commission"),
-                liability("lock_other", "锁仓本息其他", ledgerRepository.legacyLockOtherLiabilityUsd(), "nx_treasury_legacy_lock_liability active principal + accrued interest"),
-                liability("unverified_deposit", "待核实入金", ledgerRepository.pendingUnverifiedDepositUsdt(), "nx_vietqr_reconciliation open suspense rows"));
+                liability("lock_other", "锁仓本息其他", source.legacyLockOtherLiabilityUsd(), "nx_treasury_legacy_lock_liability active principal + accrued interest"),
+                liability("unverified_deposit", "待核实入金", source.pendingUnverifiedDepositUsdt(), "nx_vietqr_reconciliation open suspense rows"));
     }
 
     @SuppressWarnings("unchecked")
@@ -718,23 +735,35 @@ public class OpsTreasuryService {
     }
 
     private DualLedgerSnapshot readDualLedgerSnapshot(BigDecimal proposedNexPrice, boolean fullView) {
+        return readDualLedgerSnapshot(proposedNexPrice, fullView, ledgerRepository);
+    }
+
+    private DualLedgerSnapshot readDualLedgerSnapshot(
+            BigDecimal proposedNexPrice, boolean fullView, TreasuryCoverageSource source) {
         LocalDateTime now = LocalDateTime.now(clock);
         // B1 coverage needs the reserve balance, without the D3 forecast promotion used by the reserve panel.
-        TreasuryReserveBalance reserve = treasuryReserveBalance();
+        TreasuryReserveBalance reserve = treasuryReserveBalance(source);
         BigDecimal reserveUsd = reserve.availableUsd();
-        BigDecimal currentNexPrice = ledgerRepository.latestNexUsdtPrice().map(this::safe).orElse(BigDecimal.ZERO);
+        BigDecimal currentNexPrice = source.latestNexUsdtPrice().map(this::safe).orElse(BigDecimal.ZERO);
         BigDecimal nexUsdRate = proposedNexPrice == null ? currentNexPrice : proposedNexPrice;
         // A concurrent change after this read can only make this version stale.
         long thresholdVersion = fullView ? b1ThresholdVersion() : 0;
-        BigDecimal redlinePct = safetyThresholdDecimal(REDLINE_CONFIG_KEY, dualLedgerProperties.getRedlinePct());
-        BigDecimal healthyPct = safetyThresholdDecimal(HEALTHY_CONFIG_KEY, dualLedgerProperties.getHealthyPct());
+        BigDecimal redlinePct;
+        BigDecimal healthyPct;
+        if (source instanceof TreasuryCoverageSource.Overview overview) {
+            redlinePct = parseDecimalWithFallback(overview.redlinePct(), dualLedgerProperties.getRedlinePct());
+            healthyPct = parseDecimalWithFallback(overview.healthyPct(), dualLedgerProperties.getHealthyPct());
+        } else {
+            redlinePct = safetyThresholdDecimal(REDLINE_CONFIG_KEY, dualLedgerProperties.getRedlinePct());
+            healthyPct = safetyThresholdDecimal(HEALTHY_CONFIG_KEY, dualLedgerProperties.getHealthyPct());
+        }
 
-        BigDecimal nexLiabilityUnits = nexLiabilityUnits();
+        BigDecimal nexLiabilityUnits = nexLiabilityUnits(source);
         boolean valuationReliable = uvtValuationReliable(nexLiabilityUnits, currentNexPrice)
                 && (proposedNexPrice == null || proposedNexPrice.signum() > 0);
         // F5 moves a commission from cooling to available in one transaction.
         List<Map<String, Object>> accounts = liabilityRows(nexUsdRate, nexLiabilityUnits,
-                ledgerRepository.commissionCoverageAmounts()).stream()
+                source.commissionCoverageAmounts(), source).stream()
                 .map(row -> account(
                         String.valueOf(row.get("category")),
                         String.valueOf(row.get("label")),
@@ -2336,12 +2365,20 @@ public class OpsTreasuryService {
     }
 
     private BigDecimal currentReserveWithVietQr() {
-        return safe(ledgerRepository.currentReserveUsd()).add(safe(ledgerRepository.vietQrHeldReserveUsdt()));
+        return currentReserveWithVietQr(ledgerRepository);
+    }
+
+    private BigDecimal currentReserveWithVietQr(TreasuryCoverageSource source) {
+        return safe(source.currentReserveUsd()).add(safe(source.vietQrHeldReserveUsdt()));
     }
 
     private TreasuryReserveBalance treasuryReserveBalance() {
-        BigDecimal ledgerReserve = currentReserveWithVietQr();
-        BigDecimal lockedPrincipal = safe(ledgerRepository.sumActiveStakingPrincipalUsdt());
+        return treasuryReserveBalance(ledgerRepository);
+    }
+
+    private TreasuryReserveBalance treasuryReserveBalance(TreasuryCoverageSource source) {
+        BigDecimal ledgerReserve = currentReserveWithVietQr(source);
+        BigDecimal lockedPrincipal = safe(source.sumActiveStakingPrincipalUsdt());
         return new TreasuryReserveBalance(ledgerReserve.subtract(lockedPrincipal), lockedPrincipal);
     }
 
@@ -2900,6 +2937,7 @@ public class OpsTreasuryService {
     }
 
     private BigDecimal parseDecimalWithFallback(String value, BigDecimal fallback) {
+        if (value == null) return safe(fallback);
         try {
             return new BigDecimal(value.trim());
         } catch (RuntimeException ex) {

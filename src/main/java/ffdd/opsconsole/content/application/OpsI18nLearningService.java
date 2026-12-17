@@ -11,11 +11,11 @@ import static ffdd.opsconsole.content.domain.I18nCopyQuality.hasCopyText;
 
 import ffdd.opsconsole.common.api.OpsErrorCode;
 import ffdd.opsconsole.common.boundary.ApplicationService;
-import ffdd.opsconsole.content.domain.I18nHardcodedFindingView;
 import ffdd.opsconsole.content.domain.I18nCopyQuality;
 import ffdd.opsconsole.content.domain.I18nIntegrityIssueView;
 import ffdd.opsconsole.content.domain.I18nLearningOverview;
 import ffdd.opsconsole.content.domain.I18nLearningRepository;
+import ffdd.opsconsole.content.domain.I18nLearningRepository.OverviewRows;
 import ffdd.opsconsole.content.domain.I18nLearningStats;
 import ffdd.opsconsole.content.domain.I18nMessagePairView;
 import ffdd.opsconsole.content.domain.MessageTranslations;
@@ -923,44 +923,54 @@ public class OpsI18nLearningService {
 
     private I18nLearningOverview currentOverview(LocalDateTime scanAtOverride) {
         var catalog = learningRepository.messageCatalog();
-        List<I18nNamespaceView> namespaces = learningRepository.listNamespaces(catalog);
+        OverviewRows rows = scanAtOverride == null ? learningRepository.overviewRows(catalog).orElse(null) : null;
+        TreasuryCoverageSnapshot coverage;
+        if (rows != null) {
+            coverage = coverageFacade.overviewSnapshot();
+        } else {
+            // Rescans read their own transaction and return the scan time before the audit entry is written.
+            var namespaces = learningRepository.listNamespaces(catalog);
+            var issues = learningRepository.listIntegrityIssues();
+            var findings = learningRepository.listHardcodedFindings();
+            var courses = learningRepository.listCourses(catalog);
+            coverage = coverageFacade.snapshot();
+            rows = new OverviewRows(namespaces, issues, findings, courses,
+                    learningRepository.weeklyGrantedLearningReward(), rewardRange(false),
+                    scanAtOverride != null ? scanAtOverride : latestScanAt());
+        }
         List<I18nMessagePairView> messages = List.copyOf(catalog.current().values());
-        List<I18nIntegrityIssueView> issues = learningRepository.listIntegrityIssues();
-        List<I18nHardcodedFindingView> findings = learningRepository.listHardcodedFindings();
-        List<LearningCourseView> courses = learningRepository.listCourses(catalog);
-        TreasuryCoverageSnapshot coverage = coverageFacade.snapshot();
-        int totalKeys = namespaces.stream().mapToInt(I18nNamespaceView::keys).sum();
+        int totalKeys = rows.namespaces().stream().mapToInt(I18nNamespaceView::keys).sum();
         Map<String, I18nMessagePairView> publishedMessages = catalog.published();
         int managedKeys = (int) publishedMessages.values().stream().filter(I18nCopyQuality::isComplete).count();
-        int openIssues = issues.stream()
+        int openIssues = rows.issues().stream()
                 .filter(row -> !"fixed".equals(row.status()))
                 .mapToInt(I18nIntegrityIssueView::cnt)
                 .sum();
-        int online = (int) courses.stream().filter(row -> "published".equals(row.status())).count();
+        int online = (int) rows.courses().stream().filter(row -> "published".equals(row.status())).count();
         return new I18nLearningOverview(
                 new I18nLearningStats(
                         managedKeys,
                         totalKeys,
                         openIssues,
                         online,
-                        weeklyNexPayout(),
+                        rows.weeklyReward().stripTrailingZeros().toPlainString() + " UVT",
                         coverage.coverageRatio(),
                         coverage.redlinePct()),
-                namespaces,
-                issues,
-                findings,
+                rows.namespaces(),
+                rows.issues(),
+                rows.findings(),
                 messages.stream().filter(row -> FOCUS_MESSAGE_KEY.equals(row.messageKey())).findFirst().orElse(null),
                 messages,
-                courses,
-                rewardRange(false),
-                featuredCourseId(courses),
+                rows.courses(),
+                rows.rewardRange(),
+                featuredCourseId(rows.courses()),
                 null,
                 CATEGORIES,
                 FORMATS,
                 LEVELS,
                 STATUSES,
                 SOURCES,
-                scanAtOverride != null ? scanAtOverride : latestScanAt(),
+                rows.latestScanAt(),
                 publishedMessages);
     }
 
@@ -975,11 +985,6 @@ public class OpsI18nLearningService {
 
     private List<LearningMetricView> metrics(int onlineCourses) {
         return List.of();
-    }
-
-    private String weeklyNexPayout() {
-        BigDecimal value = learningRepository.weeklyGrantedLearningReward();
-        return value.stripTrailingZeros().toPlainString() + " UVT";
     }
 
     private String featuredCourseId(List<LearningCourseView> courses) {

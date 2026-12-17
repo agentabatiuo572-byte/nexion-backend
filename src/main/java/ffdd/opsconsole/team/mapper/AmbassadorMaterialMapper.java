@@ -25,6 +25,78 @@ public interface AmbassadorMaterialMapper {
     FileRow file(@Param("applicationId") long applicationId,@Param("fileId") String fileId);
     @Select("SELECT revision,stage,status,reviewer_id reviewerId,reviewer_label reviewerLabel,reviewed_at reviewedAt,reason,verified_attendees verifiedAttendees,recognized_budget_usdt recognizedBudgetUsdt,missing_kinds_json missingKindsJson,idempotency_key idempotencyKey FROM nx_team_ambassador_material_review WHERE application_id=#{id} ORDER BY id DESC")
     List<Review> reviews(long id);
+
+    // Admin lists only. The service checks F4 read authority before loading any material.
+    @Select("""
+            <script>
+            SELECT a.id, a.user_id AS userId, UPPER(a.status) AS status, a.application_reason AS bucket,
+                   a.event_date AS eventDate, a.requested_budget_usdt AS budget,
+                   r.revision, r.bucket AS revisionBucket, r.budget_usdt AS revisionBudget,
+                   r.statement, r.attachments_json AS attachmentsJson
+              FROM nx_team_ambassador_application a
+              LEFT JOIN nx_team_ambassador_material_revision r
+                ON r.application_id = a.id AND r.revision = (
+                    SELECT MAX(m.revision) FROM nx_team_ambassador_material_revision m WHERE m.application_id = a.id)
+             WHERE a.is_deleted = 0 AND a.id IN
+             <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </script>
+            """)
+    List<CurrentMaterial> currentMaterials(@Param("ids") List<Long> ids);
+
+    @Select("""
+            <script>
+            SELECT application_id AS applicationId, revision, stage, status, reviewer_id AS reviewerId,
+                   reviewer_label AS reviewerLabel, reviewed_at AS reviewedAt, reason,
+                   verified_attendees AS verifiedAttendees, recognized_budget_usdt AS recognizedBudgetUsdt,
+                   missing_kinds_json AS missingKindsJson, idempotency_key AS idempotencyKey
+              FROM nx_team_ambassador_material_review
+             WHERE application_id IN
+             <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+             ORDER BY application_id, id DESC
+            </script>
+            """)
+    List<MaterialReview> materialReviews(@Param("ids") List<Long> ids);
+
+    @Select("""
+            <script>
+            SELECT file_id AS fileId, application_id AS applicationId, user_id AS userId, kind, name,
+                   content_type AS contentType, size_bytes AS sizeBytes, NULL AS objectKey
+              FROM nx_team_ambassador_material_file
+             WHERE (application_id, file_id) IN
+             <foreach collection="refs" item="ref" open="(" separator="," close=")">
+               (#{ref.applicationId}, #{ref.fileId})
+             </foreach>
+            </script>
+            """)
+    List<FileRow> materialFiles(@Param("refs") List<FileRef> refs);
+
+    record FileRef(long applicationId, String fileId) {
+        public FileRef {
+            // Match the file_id column's case-sensitive ascii_bin PAD SPACE comparison.
+            if (fileId != null) fileId = fileId.replaceFirst(" +\\z", "");
+        }
+    }
+    record CurrentMaterial(long id, long userId, String status, String bucket, LocalDate eventDate, BigDecimal budget,
+                           Long revision, String revisionBucket, BigDecimal revisionBudget,
+                           String statement, String attachmentsJson) {
+        public Application application() {
+            return new Application(id, userId, status, bucket, eventDate, budget, null, null);
+        }
+
+        public Revision current() {
+            return revision == null ? null : new Revision(revision, revisionBucket, revisionBudget, statement, attachmentsJson);
+        }
+    }
+
+    record MaterialReview(long applicationId, long revision, String stage, String status, long reviewerId,
+                          String reviewerLabel, LocalDateTime reviewedAt, String reason, Integer verifiedAttendees,
+                          BigDecimal recognizedBudgetUsdt, String missingKindsJson, String idempotencyKey) {
+        public Review review() {
+            return new Review(revision, stage, status, reviewerId, reviewerLabel, reviewedAt, reason, verifiedAttendees,
+                    recognizedBudgetUsdt, missingKindsJson, idempotencyKey);
+        }
+    }
+
     @Insert("INSERT INTO nx_team_ambassador_material_review(application_id,revision,stage,status,reviewer_id,reviewer_label,reason,verified_attendees,recognized_budget_usdt,missing_kinds_json,idempotency_key) VALUES(#{id},#{revision},#{stage},#{status},#{reviewerId},#{reviewerLabel},#{reason},#{verifiedAttendees},#{recognizedBudgetUsdt},#{missingKindsJson},#{idempotencyKey})")
     int insertReview(@Param("id") long id,@Param("revision") long revision,@Param("stage") String stage,@Param("status") String status,@Param("reviewerId") long reviewerId,@Param("reviewerLabel") String reviewerLabel,@Param("reason") String reason,@Param("verifiedAttendees") Integer verifiedAttendees,@Param("recognizedBudgetUsdt") BigDecimal recognizedBudgetUsdt,@Param("missingKindsJson") String missingKindsJson,@Param("idempotencyKey") String idempotencyKey);
     record Application(long id,long userId,String status,String bucket,LocalDate eventDate,BigDecimal budget,String sourceEnvironment,String runId) {}

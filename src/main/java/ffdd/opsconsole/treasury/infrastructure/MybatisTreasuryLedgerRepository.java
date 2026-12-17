@@ -4,6 +4,7 @@ package ffdd.opsconsole.treasury.infrastructure;
 import lombok.RequiredArgsConstructor;
 import ffdd.opsconsole.shared.outbox.EventOutboxService;
 import ffdd.opsconsole.shared.exception.BizException;
+import ffdd.opsconsole.treasury.domain.TreasuryCoverageSource;
 import ffdd.opsconsole.treasury.domain.TreasuryLedgerBillView;
 import ffdd.opsconsole.treasury.domain.TreasuryLedgerRepository;
 import ffdd.opsconsole.treasury.mapper.TreasuryLedgerMapper;
@@ -129,6 +130,11 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
     @Override
     public CommissionCoverageAmounts commissionCoverageAmounts() {
         return mapper.commissionCoverageAmounts();
+    }
+
+    @Override
+    public TreasuryCoverageSource.Overview overviewCoverage(String redlineKey, String healthyKey) {
+        return mapper.overviewCoverage(redlineKey, healthyKey);
     }
 
     @Override

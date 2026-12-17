@@ -22,6 +22,11 @@ public class TreasuryCoverageFacadeAdapter implements TreasuryCoverageFacade {
     }
 
     @Override
+    public TreasuryCoverageSnapshot overviewSnapshot() {
+        return readSnapshot(treasuryService.overviewCoverageSnapshot());
+    }
+
+    @Override
     public Projection projection() {
         return treasuryService.coverageProjection();
     }

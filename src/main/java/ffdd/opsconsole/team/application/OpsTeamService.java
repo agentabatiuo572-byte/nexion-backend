@@ -18,6 +18,7 @@ import ffdd.opsconsole.platform.domain.AuditReplayContext;
 import ffdd.opsconsole.platform.domain.AuditReplayable;
 import ffdd.opsconsole.platform.dto.AuditCenterOverview.V8PromotionSnapshot;
 import ffdd.opsconsole.platform.dto.AuditCenterOverview.VRankBenefits;
+import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.common.api.OpsErrorCode;
 import ffdd.opsconsole.common.boundary.ApplicationService;
 import ffdd.opsconsole.growth.facade.GrowthRhythmSnapshot;
@@ -29,6 +30,7 @@ import ffdd.opsconsole.shared.security.AdminActorResolver;
 import ffdd.opsconsole.shared.idempotency.AdminCommandBusinessRejection;
 import ffdd.opsconsole.shared.idempotency.AdminIdempotencyService;
 import ffdd.opsconsole.team.domain.TeamCommissionRepository;
+import ffdd.opsconsole.team.domain.TeamCommissionRepository.RankOverview;
 import ffdd.opsconsole.team.domain.LeaderboardComputePoints;
 import ffdd.opsconsole.team.domain.TeamFulfillmentQueueRepository;
 import ffdd.opsconsole.team.domain.TeamFulfillmentQueueRow;
@@ -80,6 +82,10 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.scheduling.support.CronExpression;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.HandlerMapping;
 
 @ApplicationService
 @RequiredArgsConstructor
@@ -280,15 +286,28 @@ public class OpsTeamService implements AuditReplayable {
     private final VRankBootstrapService rankBootstrap;
     private final AmbassadorMaterialService ambassadorMaterials;
 
+    // These service methods also build write receipts and the App's rate response. Keep those reads independent.
+    private static boolean adminGet(String method) {
+        if (!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes)) return false;
+        var request = attributes.getRequest();
+        return "GET".equals(request.getMethod())
+                && request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE) instanceof String route
+                && route.startsWith(OpsAdminApi.ADMIN_PREFIX + "/")
+                && request.getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE) instanceof HandlerMethod handler
+                && method.equals(handler.getMethod().getName());
+    }
+
     public ApiResult<Map<String, Object>> overview() {
+        boolean admin = adminGet("overview");
         var settings = teamReadConfig();
         Map<String, Object> binarySummary = binarySettlementSummary();
         Map<String, String> values = configValues(settings);
+        RankOverview ranks = admin ? commissionRepository.rankOverview() : null;
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("domain", "F");
         response.put("commissionPolicy", commissionPolicy(settings));
         response.put("rankLadder", rankLadder());
-        response.put("vrankRows", vrankRows(values.get("F.vrank.titles")));
+        response.put("vrankRows", vrankRows(values.get("F.vrank.titles"), ranks));
         response.put("fulfillmentQueues", fulfillmentQueues());
         response.put("unilevelRates", unilevelRates());
         response.put("policyParams", policyParams(settings));
@@ -310,9 +329,9 @@ public class OpsTeamService implements AuditReplayable {
         response.put("binaryDailyCapNextLabel", dailyCap.get("nextLabel"));
         response.put("binaryDailyCapRaw", dailyCap.get("h1BinaryDailyCap"));
         response.put("binaryStatistics", f3Statistics(dailyCap));
-        response.put("leadershipPool", leadershipPoolReadModel(settings));
+        response.put("leadershipPool", leadershipPoolReadModel(settings, admin, ranks));
         response.put("quotaPolicy", quotaPolicy(settings));
-        response.put("payoutGuardrails", guardrails());
+        response.put("payoutGuardrails", admin ? guardrails(coverageFacade.overviewSnapshot()) : guardrails());
         response.put("configValues", values);
         response.put("sunsetExclusions", sunsetExclusions(settings));
         response.put("sources", List.of(
@@ -434,18 +453,20 @@ public class OpsTeamService implements AuditReplayable {
     }
 
     public ApiResult<Map<String, Object>> leadershipPool() {
+        boolean admin = adminGet("leadershipPool");
         var settings = teamReadConfig();
         Map<String, Object> response = new LinkedHashMap<>();
-        Map<String, Object> pool = leadershipPoolReadModel(settings);
+        Map<String, Object> pool = leadershipPoolReadModel(settings, admin, null);
         response.put("domain", "F4");
         response.put("metrics", f4Metrics(pool));
         response.putAll(pool);
         response.put("config", f4Config(pool));
         response.put("commissionPolicy", commissionPolicy(settings));
-        response.put("guardrails", guardrails());
+        TreasuryCoverageSnapshot snapshot = admin ? coverageFacade.overviewSnapshot() : null;
+        response.put("guardrails", admin ? guardrails(snapshot) : guardrails());
         response.put("configValues", configValues(settings));
         // B1 备付金覆盖率快照:供前端 F4 OperationConfirmModal 对资金类调参(领导池比例/榜单奖池)显示覆盖率 + covBlocked 拦截,范式同 ranks()。
-        TreasuryCoverageSnapshot coverage = coverageFacade.snapshot();
+        TreasuryCoverageSnapshot coverage = admin ? snapshot : coverageFacade.snapshot();
         Map<String, Object> coverageOverview = new LinkedHashMap<>();
         coverageOverview.put("coverageRatio", coverage.coverageRatio());
         coverageOverview.put("redlinePct", coverage.redlinePct());
@@ -813,6 +834,7 @@ public class OpsTeamService implements AuditReplayable {
     }
 
     public ApiResult<Map<String, Object>> ranks() {
+        boolean admin = adminGet("ranks");
         var settings = teamReadConfig();
         Map<String, String> values = configValues(settings);
         var calendar = BusinessCalendar.growthTeam();
@@ -820,22 +842,30 @@ public class OpsTeamService implements AuditReplayable {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("domain", "F1");
         response.put("rankLadder", rankLadder());
-        response.put("vrankRows", vrankRows(values.get("F.vrank.titles")));
+        RankOverview ranks = admin ? commissionRepository.rankOverview() : null;
+        var rows = vrankRows(values.get("F.vrank.titles"), ranks);
+        response.put("vrankRows", rows);
         response.put("monthlyPromotionCount", commissionRepository.countUpwardPromotions(
                 calendar.storageStart(month), calendar.storageStart(month.plusMonths(1))));
-        response.put("rewards", vRankRewards());
+        if (admin) {
+            Map<String, Object> rewards = new LinkedHashMap<>();
+            rows.forEach(row -> rewards.put(String.valueOf(row.get("v")), row.get("rewards")));
+            response.put("rewards", rewards);
+        } else {
+            response.put("rewards", vRankRewards());
+        }
         Map<String, String> voucherLabels = voucherLabels();
         Map<String, String> skuLabels = skuLabels();
         response.put("voucherOptions", new ArrayList<>(voucherLabels.keySet()));
         response.put("voucherLabels", voucherLabels);
         response.put("skuOptions", new ArrayList<>(skuLabels.keySet()));
         response.put("skuLabels", skuLabels);
-        response.put("leadership", leadershipSnapshot(settings));
+        response.put("leadership", leadershipSnapshot(settings, ranks));
         response.put("promotionWindowDays", settings.decimal("team.rank_window_days").intValue());
         response.put("quotaPolicy", quotaPolicy(settings));
         response.put("configValues", values);
         // B1 备付金覆盖率快照:供前端 F1 OperationConfirmModal 对资金类奖励显示覆盖率 + covBlocked 拦截。
-        TreasuryCoverageSnapshot coverage = coverageFacade.snapshot();
+        TreasuryCoverageSnapshot coverage = admin ? coverageFacade.overviewSnapshot() : coverageFacade.snapshot();
         BigDecimal rewardRate = coverage.nexUsdRate();
         response.put("rewardValuationUsdtPerUvt", rewardRate == null || rewardRate.signum() <= 0
                 ? null : rewardRate.stripTrailingZeros().toPlainString());
@@ -853,21 +883,26 @@ public class OpsTeamService implements AuditReplayable {
     }
 
     public ApiResult<Map<String, Object>> rates() {
-        var settings = teamReadConfig();
+        boolean admin = adminGet("rates");
+        var settings = admin ? teamReadConfig(DirectReferralPolicyService.SEVEN_REVISION_KEY) : teamReadConfig();
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("domain", "F2");
-        response.put("metrics", f2Metrics());
-        response.put("payoutStatistics", f2PayoutStatistics());
+        var totals = admin ? commissionRepository.rateOverview() : null;
+        response.put("metrics", f2Metrics(admin ? totals.metrics() : commissionRepository.f2Metrics()));
+        response.put("payoutStatistics", f2PayoutStatistics(admin ? totals.payouts() : commissionRepository.f2PayoutStatistics()));
         response.put("unilevelRates", unilevelRates());
         var directPolicy=directPolicies==null?null:directPolicies.getIfAvailable();
-        response.put("sevenLayerRevision",directPolicy==null?0L:directPolicy.sevenLayerRevision());
+        response.put("sevenLayerRevision", directPolicy == null ? 0L : admin
+                ? Long.parseLong(settings.stored().getOrDefault(DirectReferralPolicyService.SEVEN_REVISION_KEY, "0"))
+                : directPolicy.sevenLayerRevision());
         response.put("rateTiers", rateTiers());
         response.put("policyParams", f2PolicyParams(settings));
         response.put("commissionPolicy", commissionPolicy(settings));
-        response.put("guardrails", guardrails());
+        TreasuryCoverageSnapshot snapshot = admin ? coverageFacade.overviewSnapshot() : null;
+        response.put("guardrails", admin ? guardrails(snapshot) : guardrails());
         response.put("configValues", configValues(settings));
         // B1 备付金覆盖率快照:供前端 F2 OperationConfirmModal 对版税费率/peer/promo 资金类调参显示覆盖率 + covBlocked 拦截,范式同 ranks()。
-        TreasuryCoverageSnapshot coverage = coverageFacade.snapshot();
+        TreasuryCoverageSnapshot coverage = admin ? snapshot : coverageFacade.snapshot();
         Map<String, Object> coverageOverview = new LinkedHashMap<>();
         coverageOverview.put("coverageRatio", coverage.coverageRatio());
         coverageOverview.put("redlinePct", coverage.redlinePct());
@@ -883,13 +918,15 @@ public class OpsTeamService implements AuditReplayable {
     }
 
     public ApiResult<Map<String, Object>> binary() {
+        boolean admin = adminGet("binary");
         var settings = teamReadConfig();
         Map<String, Object> summary = binarySettlementSummary();
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("domain", "F3");
         response.put("metrics", f3Metrics(summary));
-        response.put("formula", f3Formula(settings));
-        response.put("settlements", binarySettlements());
+        var settlements = binarySettlements();
+        response.put("formula", f3Formula(settings, settlements));
+        response.put("settlements", admin ? settlements : binarySettlements());
         response.put("blockedAttempts", auditLogService.f3BlockedSettlementAttempts(100));
         response.put("maxTrackGmv", intValue(summary.get("maxTrackGmv"), 0));
         response.put("maxTrackGmvRaw", decimalValue(summary.get("maxTrackGmvRaw"), null));
@@ -907,10 +944,11 @@ public class OpsTeamService implements AuditReplayable {
         response.put("statistics", f3Statistics(dailyCap));
         response.put("config", f3Config(summary, settings));
         response.put("commissionPolicy", commissionPolicy(settings));
-        response.put("guardrails", guardrails());
+        TreasuryCoverageSnapshot snapshot = admin ? coverageFacade.overviewSnapshot() : null;
+        response.put("guardrails", admin ? guardrails(snapshot) : guardrails());
         response.put("configValues", configValues(settings));
         // B1 备付金覆盖率快照:供前端 F3 OperationConfirmModal 对平衡匹配率/门槛资金类调参显示覆盖率 + covBlocked 拦截,范式同 ranks()。
-        TreasuryCoverageSnapshot coverage = coverageFacade.snapshot();
+        TreasuryCoverageSnapshot coverage = admin ? snapshot : coverageFacade.snapshot();
         Map<String, Object> coverageOverview = new LinkedHashMap<>();
         coverageOverview.put("coverageRatio", coverage.coverageRatio());
         coverageOverview.put("redlinePct", coverage.redlinePct());
@@ -2541,8 +2579,10 @@ public class OpsTeamService implements AuditReplayable {
                 .toList();
     }
 
-    private List<Map<String, Object>> vrankRows(String approvedTitles) {
-        List<Map<String, Object>> rows = vrankRows();
+    private List<Map<String, Object>> vrankRows(String approvedTitles, RankOverview ranks) {
+        List<Map<String, Object>> rows = ranks == null ? vrankRows() : ranks.ranks().stream()
+                .map(row -> normalizeVRankRow(row, ranks.rewards().get(String.valueOf(row.get("v")))))
+                .toList();
         if (!StringUtils.hasText(approvedTitles)) return rows;
         try {
             JsonNode titles = JSON_PROBE.readTree(approvedTitles);
@@ -2559,6 +2599,10 @@ public class OpsTeamService implements AuditReplayable {
     }
 
     private Map<String, Object> normalizeVRankRow(Map<String, Object> raw) {
+        return normalizeVRankRow(raw, commissionRepository.vRankRewards(textValue(raw, "v", "")));
+    }
+
+    private Map<String, Object> normalizeVRankRow(Map<String, Object> raw, List<Map<String, Object>> rewards) {
         String level = textValue(raw, "v", "");
         // The engine evaluates every configured dimension at every rank; expose the same editable values.
         Map<String, Object> row = new LinkedHashMap<>();
@@ -2574,7 +2618,6 @@ public class OpsTeamService implements AuditReplayable {
         row.put("votes", intValue(raw.get("votes"), 0));
         row.put("visible", boolValue(raw.get("visible"), true));
         row.put("pop", intValue(raw.get("pop"), 0));
-        List<Map<String, Object>> rewards = commissionRepository.vRankRewards(level);
         row.put("rewards", rewards.stream().map(this::normalizeRewardMap).toList());
         for (String field : PURCHASE_RANK_FIELDS) {
             row.put(field, decimalValue(raw.get(field), BigDecimal.ZERO));
@@ -2606,9 +2649,9 @@ public class OpsTeamService implements AuditReplayable {
         return row;
     }
 
-    private List<Map<String, Object>> f2PayoutStatistics() {
+    private List<Map<String, Object>> f2PayoutStatistics(List<Map<String, Object>> payouts) {
         Map<String, Map<String, Object>> found = new LinkedHashMap<>();
-        for (Map<String, Object> raw : commissionRepository.f2PayoutStatistics()) {
+        for (Map<String, Object> raw : payouts) {
             String currency = String.valueOf(raw.get("currency") == null ? "" : raw.get("currency"))
                     .trim().toUpperCase(Locale.ROOT);
             if (!Set.of("USDT", "UVT").contains(currency)) continue;
@@ -2656,8 +2699,8 @@ public class OpsTeamService implements AuditReplayable {
         return statistics;
     }
 
-    private List<Map<String, Object>> f2Metrics() {
-        return commissionRepository.f2Metrics().stream()
+    private List<Map<String, Object>> f2Metrics(List<Map<String, Object>> metrics) {
+        return metrics.stream()
                 .map(row -> {
                     Map<String, Object> metric = new LinkedHashMap<>();
                     metric.put("id", textValue(row, "id", ""));
@@ -2797,8 +2840,8 @@ public class OpsTeamService implements AuditReplayable {
         return row;
     }
 
-    private Map<String, Object> f3Formula(TeamReadConfig settings) {
-        Map<String, Object> settlement = binarySettlements().stream().findFirst().orElse(Map.of());
+    private Map<String, Object> f3Formula(TeamReadConfig settings, List<Map<String, Object>> settlements) {
+        Map<String, Object> settlement = settlements.stream().findFirst().orElse(Map.of());
         Map<String, Object> formula = new LinkedHashMap<>();
         formula.put("user", String.valueOf(settlement.getOrDefault("user", "")));
         formula.put("trackA", intValue(settlement.get("trackA"), 0));
@@ -2966,22 +3009,28 @@ public class OpsTeamService implements AuditReplayable {
                 .orElse(0);
     }
 
-    private Map<String, Object> leadershipPoolReadModel(TeamReadConfig settings) {
+    private Map<String, Object> leadershipPoolReadModel(TeamReadConfig settings, boolean admin, RankOverview loaded) {
         PoolRatioReadModel ratio = poolRatioReadModel(settings);
-        Map<String, Object> summary = commissionRepository.leadershipPoolSummary();
+        var overview = admin ? commissionRepository.poolOverview(loaded == null ? null : loaded.ranks()) : null;
+        Map<String, Object> summary = admin ? overview.summary() : commissionRepository.leadershipPoolSummary();
         int weeklyGmvUsd = intValue(summary.get("weeklyGmvUsd"), 0);
         BigDecimal currentWeekPoolUsd = null;
-        int unlockRank = leadershipUnlockRank();
+        List<Map<String, Object>> rankRows = admin ? overview.ranks() : null;
+        List<Map<String, Object>> ranks = admin ? positiveVoteRanks(rankRows) : leadershipRanks();
+        int unlockRank = leadershipUnlockRank(ranks);
         int topN = settings.decimal(uiConfigKey("F.vrank.leadership.topN")).intValue();
-        List<Map<String, Object>> ranks = leadershipRanks();
+        if (!admin) ranks = leadershipRanks();
         int participantCount = 0;
-        List<Map<String, Object>> quotaRows = quotaRows();
+        var quotas = admin ? commissionRepository.quotaOverview(30) : null;
+        List<Map<String, Object>> quotaRows = (admin ? quotas.tiers() : commissionRepository.quotaRows()).stream()
+                .map(this::normalizeQuotaRow).toList();
         List<Map<String, Object>> activeQuotaRows = quotaRows.stream()
                 .filter(OpsTeamService::activeQuota).toList();
         int quotaCurrent = activeQuotaRows.stream().mapToInt(row -> intValue(row.get("current"), 0)).sum();
         int quotaCap = activeQuotaRows.stream().mapToInt(row -> intValue(row.get("cap"), 0)).sum();
-        Map<String, Object> ambassador = commissionRepository.ambassadorSummary();
-        Map<String, Object> leaderboard = commissionRepository.leaderboardSummary();
+        var ambassadors = admin ? commissionRepository.ambassadorOverview(30) : null;
+        Map<String, Object> ambassador = admin ? ambassadors.summary() : commissionRepository.ambassadorSummary();
+        Map<String, Object> leaderboard = admin ? summary : commissionRepository.leaderboardSummary();
         String leaderboardStatus = textValue(leaderboard, "periodStatus", "");
         LeaderboardPauseSnapshotService.State pause = pauseSnapshots != null ? pauseSnapshots.current()
                 : boolConfig(settings.stored().get(uiConfigKey("F.leaderboard.paused")))
@@ -3036,7 +3085,7 @@ public class OpsTeamService implements AuditReplayable {
         pool.put("settlementWindow", "");
         pool.put("settlementDispatchWindow", "");
         pool.put("quotaRows", quotaRows);
-        pool.put("quotaUsages", commissionRepository.quotaUsages(30));
+        pool.put("quotaUsages", admin ? quotas.usages() : commissionRepository.quotaUsages(30));
         pool.put("quotaMonthlyStockLabel", String.valueOf(quotaCap));
         pool.put("quotaMonthlyStockTotal", quotaCap);
         pool.put("quotaMonthlyStockUsed", quotaCurrent);
@@ -3048,11 +3097,15 @@ public class OpsTeamService implements AuditReplayable {
                 .mapToInt(row -> intValue(row.get("pendingThisMonth"), 0)).sum());
         pool.put("proUnlock", quotaUnlock(activeQuotaRows, "PRO"));
         pool.put("rackUnlock", quotaUnlock(activeQuotaRows, "RACK"));
-        pool.put("ambassadorBands", ambassadorBands());
-        pool.put("ambassadorApplications", commissionRepository.ambassadorApplications(30).stream().map(row -> {
+        pool.put("ambassadorBands", (admin ? ambassadors.bands() : commissionRepository.ambassadorBands()).stream()
+                .map(this::normalizeAmbassadorBand).toList());
+        var applications = admin ? ambassadors.applications() : commissionRepository.ambassadorApplications(30);
+        var materials = admin ? ambassadorMaterials.adminListPackets(applications.stream()
+                .map(row -> parseLongFromMap(row.get("id"))).filter(Objects::nonNull).toList()) : null;
+        pool.put("ambassadorApplications", applications.stream().map(row -> {
             Map<String, Object> view = new LinkedHashMap<>(row);
             Long id = parseLongFromMap(row.get("id"));
-            if (id != null) view.putAll(ambassadorMaterials.adminListPacket(id));
+            if (id != null) view.putAll(admin ? materials.getOrDefault(id, Map.of()) : ambassadorMaterials.adminListPacket(id));
             return view;
         }).toList());
         pool.put("ambassadorStatus", textValue(ambassador, "status", ""));
@@ -3081,7 +3134,7 @@ public class OpsTeamService implements AuditReplayable {
         pause.metadata(pool, true);
         pool.put("leaderboardPeriods", leaderboardPeriods);
         pool.put("podium", displayLeaderboard.getOrDefault("podium", List.of()));
-        pool.put("voteWeights", voteWeights());
+        pool.put("voteWeights", voteWeights(admin ? rankRows : commissionRepository.vRankRows()));
         return pool;
     }
 
@@ -3170,12 +3223,6 @@ public class OpsTeamService implements AuditReplayable {
         return config;
     }
 
-    private List<Map<String, Object>> quotaRows() {
-        return commissionRepository.quotaRows().stream()
-                .map(this::normalizeQuotaRow)
-                .toList();
-    }
-
     private static boolean activeQuota(Map<?, ?> row) {
         return Integer.valueOf(1).equals(row.get("status"));
     }
@@ -3206,12 +3253,6 @@ public class OpsTeamService implements AuditReplayable {
         row.put("cap", cap);
         row.put("tight", boolValue(raw.get("tight"), cap > 0 && current * 100 / cap >= 85));
         return row;
-    }
-
-    private List<Map<String, Object>> ambassadorBands() {
-        return commissionRepository.ambassadorBands().stream()
-                .map(this::normalizeAmbassadorBand)
-                .toList();
     }
 
     private Map<String, Object> normalizeAmbassadorBand(Map<String, Object> raw) {
@@ -3252,11 +3293,11 @@ public class OpsTeamService implements AuditReplayable {
         return row;
     }
 
-    private List<Map<String, Object>> voteWeights() {
+    private List<Map<String, Object>> voteWeights(List<Map<String, Object>> rankRows) {
         // Management read must keep an active level with a legal zero vote value editable.
         // Business leadershipRanks() intentionally stays positive-only for participant/ranking reads.
         List<Map<String, Object>> weights = new ArrayList<>();
-        for (Map<String, Object> row : commissionRepository.vRankRows()) {
+        for (Map<String, Object> row : rankRows) {
             int level = voteWeightLevel(row.get("v"));
             int votes = intValue(row.get("votes"), 0);
             if (level < 1 || level > 8 || votes < 0) continue;
@@ -3563,7 +3604,10 @@ public class OpsTeamService implements AuditReplayable {
     }
 
     private List<String> guardrails() {
-        TreasuryCoverageSnapshot coverage = coverageFacade.snapshot();
+        return guardrails(coverageFacade.snapshot());
+    }
+
+    private List<String> guardrails(TreasuryCoverageSnapshot coverage) {
         return List.of(
                 "B1 coverageRatio=" + coverage.coverageRatio() + ", redline=" + coverage.redlinePct(),
                 "payout-loosening writes require Idempotency-Key and confirm-with-reason",
@@ -3952,8 +3996,9 @@ public class OpsTeamService implements AuditReplayable {
         }
     }
 
-    private TeamReadConfig teamReadConfig() {
+    private TeamReadConfig teamReadConfig(String... additionalKeys) {
         Set<String> keys = new LinkedHashSet<>();
+        Collections.addAll(keys, additionalKeys);
         UI_CONFIG_KEYS.forEach(key -> keys.add(uiConfigStorageKey(key)));
         // Policy rows still read team.ui.F.cooldown, while configValues projects the canonical cooling days.
         F2_POLICY_PARAM_SEEDS.forEach(seed -> keys.add(uiConfigKey(seed.key())));
@@ -4154,13 +4199,16 @@ public class OpsTeamService implements AuditReplayable {
         return labels;
     }
 
-    private Map<String, Object> leadershipSnapshot(TeamReadConfig settings) {
+    private Map<String, Object> leadershipSnapshot(TeamReadConfig settings, RankOverview loaded) {
         PoolRatioReadModel ratio = poolRatioReadModel(settings);
-        Map<String, Object> summary = commissionRepository.leadershipPoolSummary();
-        Map<String, Object> leaderboard = commissionRepository.leaderboardSummary();
-        int unlockRank = leadershipUnlockRank();
+        Map<String, Object> summary = loaded == null ? commissionRepository.leadershipPoolSummary()
+                : commissionRepository.rankLeadershipTotals();
+        Object monthlyCap = loaded == null ? commissionRepository.leaderboardSummary().get("poolUsd")
+                : summary.get("monthLeadershipUsd");
+        List<Map<String, Object>> ranks = loaded == null ? leadershipRanks() : positiveVoteRanks(loaded.ranks());
+        int unlockRank = leadershipUnlockRank(ranks);
         int topN = settings.decimal(uiConfigKey("F.vrank.leadership.topN")).intValue();
-        List<Map<String, Object>> ranks = leadershipRanks();
+        if (loaded == null) ranks = leadershipRanks();
         int totalMembers = ranks.stream().mapToInt(rank -> ((Number) rank.get("pop")).intValue()).sum();
         int qualifiers = ranks.stream()
                 .filter(rank -> ((Number) rank.get("v")).intValue() >= unlockRank)
@@ -4173,7 +4221,7 @@ public class OpsTeamService implements AuditReplayable {
         response.put("poolRatioStatus", ratio.available() ? "READY" : "HOLD");
         response.put("poolRatioAvailable", ratio.available());
         response.put("poolRatioUnavailableReason", ratio.unavailableReason());
-        response.put("monthlyCapUsdt", decimalValue(leaderboard.get("poolUsd"), BigDecimal.ZERO));
+        response.put("monthlyCapUsdt", decimalValue(monthlyCap, BigDecimal.ZERO));
         response.put("unlockRank", unlockRank);
         response.put("topN", topN);
         response.put("ranks", ranks);
@@ -4184,10 +4232,19 @@ public class OpsTeamService implements AuditReplayable {
     }
 
     private List<Map<String, Object>> leadershipRanks() {
-        return commissionRepository.leadershipRanks().stream()
+        return normalizeLeadershipRanks(commissionRepository.leadershipRanks(), "v");
+    }
+
+    private List<Map<String, Object>> positiveVoteRanks(List<Map<String, Object>> levels) {
+        var voters = levels.stream().filter(row -> intValue(row.get("votes"), 0) > 0).toList();
+        return normalizeLeadershipRanks(voters, "leadershipRank");
+    }
+
+    private List<Map<String, Object>> normalizeLeadershipRanks(List<Map<String, Object>> rows, String rankKey) {
+        return rows.stream()
                 .map(row -> {
                     Map<String, Object> normalized = new LinkedHashMap<>();
-                    normalized.put("v", intValue(row.get("v"), 0));
+                    normalized.put("v", intValue(row.get(rankKey), 0));
                     normalized.put("votes", intValue(row.get("votes"), 0));
                     normalized.put("pop", intValue(row.get("pop"), 0));
                     normalized.put("source", "nx_v_rank_config + nx_team_member");
@@ -4282,8 +4339,8 @@ public class OpsTeamService implements AuditReplayable {
         };
     }
 
-    private int leadershipUnlockRank() {
-        return leadershipRanks().stream()
+    private int leadershipUnlockRank(List<Map<String, Object>> ranks) {
+        return ranks.stream()
                 .filter(row -> intValue(row.get("votes"), 0) > 0)
                 .mapToInt(row -> intValue(row.get("v"), 0))
                 .min()

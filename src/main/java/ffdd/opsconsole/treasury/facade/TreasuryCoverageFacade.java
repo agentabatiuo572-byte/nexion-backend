@@ -7,6 +7,11 @@ import java.math.BigDecimal;
 public interface TreasuryCoverageFacade extends DomainFacade {
     TreasuryCoverageSnapshot snapshot();
 
+    /** Read-only admin overviews. Financial checks and writes keep their existing snapshot path. */
+    default TreasuryCoverageSnapshot overviewSnapshot() {
+        return snapshot();
+    }
+
     default Projection projection() {
         return Projection.UNAVAILABLE;
     }

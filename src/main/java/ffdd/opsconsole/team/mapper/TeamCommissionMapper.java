@@ -42,8 +42,8 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
             """)
     List<Map<String, Object>> vRankSkuOptions();
 
-    @Select("""
-            SELECT c.rank_code AS v,
+    String RANK_COLUMNS_AND_POPULATION = """
+                   c.rank_code AS v,
                    c.title_cn AS label,
                    c.self_compute_points AS selfComputePoints,
                    c.direct_refs AS directRefs,
@@ -86,8 +86,28 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
                       c.unilevel_depth, c.peer_bonus_rate, c.leadership_votes, c.purchase_l1_rate, c.purchase_l2_rate,
                       c.status, c.physical_reward, c.sort_order, c.monthly_salary_usdt
              ORDER BY c.sort_order ASC, c.id ASC
-            """)
+            """;
+
+    @Select("SELECT " + RANK_COLUMNS_AND_POPULATION)
     List<Map<String, Object>> vRankRows();
+
+    String ADMIN_RANK_ROWS = """
+            SELECT c.id AS rankId, c.sort_order AS rankOrder,
+                   CAST(REPLACE(c.rank_code, 'V', '') AS SIGNED) AS leadershipRank,
+            """ + RANK_COLUMNS_AND_POPULATION;
+
+    // Count members before joining rewards. The old rewards query orders equal sort_order by reward_id (alias id).
+    @Select("""
+            SELECT r.*, a.reward_id AS id, a.reward_type AS type, a.amount, a.voucher_id AS voucherId,
+                   a.sku_id AS skuId, a.custom_label AS custom, a.sort_order AS sortOrder
+              FROM (
+            """ + ADMIN_RANK_ROWS + """
+              ) r
+              LEFT JOIN nx_v_rank_reward_rule a
+                ON a.rank_code = r.v AND a.is_deleted = 0 AND a.status = 1
+             ORDER BY r.rankOrder, r.rankId, a.sort_order, a.reward_id
+            """)
+    List<Map<String, Object>> rankOverview();
 
     @Select("""
             SELECT rank_code AS v,
@@ -175,13 +195,7 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
             """)
     int updateVRankLegRank(@Param("rank") String rank, @Param("value") String value);
 
-    @Select("""
-            SELECT metric.id,
-                   metric.label,
-                   metric.value,
-                   metric.sub,
-                   metric.tone
-              FROM (
+    String F2_MEMBER_METRIC = """
                     SELECT 'l1TriggerRate' AS id,
                            'L1 成员占比' AS label,
                            CONCAT(ROUND(SUM(CASE WHEN level = 1 THEN 1 ELSE 0 END) * 100 / COUNT(1), 1), '%') AS value,
@@ -190,6 +204,12 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
                            COUNT(1) AS sampleCount
                       FROM nx_team_member
                      WHERE is_deleted = 0
+            """;
+
+    @Select("""
+            SELECT metric.id, metric.label, metric.value, metric.sub, metric.tone
+              FROM (
+            """ + F2_MEMBER_METRIC + """
                     UNION ALL
                     SELECT 'weeklyUsdtRoyalty' AS id,
                            '本周 USDT 奖励' AS label,
@@ -216,7 +236,7 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
              WHERE metric.sampleCount > 0
             """)
     List<Map<String, Object>> f2Metrics();
-    @Select("""
+    String F2_PAYOUT_STATISTICS = """
             SELECT UPPER(currency) AS currency,
                    COUNT(1) AS allStatusEventCount,
                    SUM(CASE WHEN UPPER(currency)='USDT' THEN amount_usdt ELSE amount_nex END) AS allStatusAmountRaw,
@@ -234,8 +254,33 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
                AND created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
              GROUP BY UPPER(currency)
              ORDER BY currency
-            """)
+            """;
+
+    @Select(F2_PAYOUT_STATISTICS)
     List<Map<String, Object>> f2PayoutStatistics();
+
+    // The two weekly cards and the detailed counts refer to the same seven-day event set.
+    @Select("WITH payouts AS (" + F2_PAYOUT_STATISTICS + """
+            )
+            SELECT m.id, m.label, m.value, m.sub, m.tone, p.*
+              FROM (
+                    SELECT members.*, NULL AS currency FROM (
+            """ + F2_MEMBER_METRIC + """
+                    ) members
+                    UNION ALL
+                    SELECT 'weeklyUsdtRoyalty', '本周 USDT 奖励', CONCAT('$', ROUND(allStatusAmountRaw, 2)),
+                           CONCAT(allStatusEventCount, ' 笔奖励记录'), 'ok', allStatusEventCount, currency
+                      FROM payouts WHERE currency = 'USDT'
+                    UNION ALL
+                    SELECT 'weeklyNexPayout', '本周 UVT 派发', ROUND(allStatusAmountRaw, 2),
+                           CONCAT(allStatusEventCount, ' 笔 UVT 奖励记录'), 'cyan', allStatusEventCount, currency
+                      FROM payouts WHERE currency = 'UVT'
+                   ) m
+              LEFT JOIN payouts p ON p.currency = m.currency
+             WHERE m.sampleCount > 0
+             ORDER BY m.currency
+            """)
+    List<Map<String, Object>> rateOverview();
 
     String UNILEVEL_RATES_SQL = """
             SELECT CONCAT('L', layer_no) AS level,
@@ -457,7 +502,7 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
                AND resource_id = CAST(
             """;
 
-    String LEADERSHIP_POOL_SUMMARY = """
+    String LEADERSHIP_WEEKLY_GMV = """
             SELECT (
                      SELECT COALESCE(SUM(o.subtotal_usdt), 0)
                        FROM nx_order o
@@ -467,30 +512,36 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
                         AND YEARWEEK(""" + ffdd.opsconsole.shared.config.BusinessPeriodSql.GrowthTeam.BUSINESS_TIME_HEAD + "o.paid_at" + ffdd.opsconsole.shared.config.BusinessPeriodSql.GrowthTeam.BUSINESS_TIME_MID + "o.paid_at" + ffdd.opsconsole.shared.config.BusinessPeriodSql.GrowthTeam.BUSINESS_TIME_TAIL + """
                         , 1) = """ + LEADERSHIP_CURRENT_WEEK + """
                         AND o.is_deleted = 0
-                   ) AS weeklyGmvUsd,
-                   (
-                     SELECT COALESCE(SUM(e.amount_usdt), 0)
+                   ) AS weeklyGmvUsd
+            """;
+    String LEADERSHIP_WEEK_EVENTS = """
                        FROM nx_commission_event e
                       WHERE e.is_deleted = 0
                         AND LOWER(e.commission_type) = 'leadership'
                         AND CONCAT(e.remark, ' ') LIKE """ + LEADERSHIP_WEEK_REMARK + LEADERSHIP_CURRENT_WEEK + """
                         , ' %')
-                   ) AS weeklyInjectedUsd,
-                   (
-                     SELECT COUNT(*) FROM nx_commission_event e
-                      WHERE e.is_deleted = 0 AND LOWER(e.commission_type) = 'leadership'
-                        AND CONCAT(e.remark, ' ') LIKE """ + LEADERSHIP_WEEK_REMARK + LEADERSHIP_CURRENT_WEEK + """
-                        , ' %')
-                   ) AS weeklySettledCount,
+            """;
+    String LEADERSHIP_EMPTY_WEEK = """
                    EXISTS (""" + COMPLETED_EMPTY_LEADERSHIP_WEEK + LEADERSHIP_CURRENT_WEEK + """
-                   AS CHAR)) AS weeklyEmptySettlementConfirmed,
+                   AS CHAR)) AS weeklyEmptySettlementConfirmed
+            """;
+    String LEADERSHIP_MONTHLY_AMOUNT = """
                    (
                      SELECT COALESCE(SUM(e.amount_usdt), 0)
                        FROM nx_commission_event e
                       WHERE e.is_deleted = 0
                         AND LOWER(e.commission_type) = 'leadership'
                         AND e.created_at >= """ + VietnamBusinessPeriodSql.MONTH_START + """
-                   ) AS monthLeadershipUsd,
+                   ) AS monthLeadershipUsd
+            """;
+    @Select(LEADERSHIP_WEEKLY_GMV + ", " + LEADERSHIP_MONTHLY_AMOUNT)
+    Map<String, Object> rankLeadershipTotals();
+
+    String LEADERSHIP_POOL_SUMMARY = LEADERSHIP_WEEKLY_GMV
+            + ", (SELECT COALESCE(SUM(e.amount_usdt), 0) " + LEADERSHIP_WEEK_EVENTS + ") AS weeklyInjectedUsd"
+            + ", (SELECT COUNT(*) " + LEADERSHIP_WEEK_EVENTS + ") AS weeklySettledCount, "
+            + LEADERSHIP_EMPTY_WEEK + ", " + LEADERSHIP_MONTHLY_AMOUNT + """
+                   ,
                    COUNT(DISTINCT CASE
                      WHEN m.user_id = m.member_user_id
                       AND m.v_rank REGEXP '^V[1-8]$'
@@ -533,7 +584,7 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
             """)
     List<Map<String, Object>> leadershipRanks();
 
-    @Select("""
+    String QUOTA_TIERS = """
             SELECT t.id,
                    t.quota_code AS quotaCode,
                    t.product_no AS productNo,
@@ -564,7 +615,9 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
              GROUP BY t.id, t.display_name, t.quota_code, t.product_no, t.note, t.status, t.direct_refs,
                       t.month_compute_points, t.unlock_mode, t.monthly_quota, t.sort_order
              ORDER BY t.sort_order ASC, t.id ASC
-            """)
+            """;
+
+    @Select(QUOTA_TIERS)
     List<Map<String, Object>> quotaRows();
 
     record QuotaProduct(String productNo, String unlockPhaseId, boolean sellable,
@@ -613,8 +666,8 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
             """)
     void insertHardwareQuotaTier(Map<String, Object> values);
 
-    @Select("""
-            SELECT u.id,
+    String QUOTA_USAGE_COLUMNS = """
+                   u.id,
                    COALESCE(u.quota_code, t.quota_code) AS quotaCode,
                    COALESCE(u.product_no, t.product_no) AS productNo,
                    u.user_id AS userId,
@@ -631,8 +684,26 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
                AND u.occurred_at < """ + HardwareQuotaPeriod.SQL_NEXT_MONTH_START_UTC + """
              ORDER BY u.occurred_at DESC, u.id DESC
              LIMIT #{limit}
-            """)
+            """;
+    @Select("SELECT " + QUOTA_USAGE_COLUMNS)
     List<Map<String, Object>> quotaUsages(@Param("limit") int limit);
+
+    // Two independent lists. A usage must not multiply the tier totals or disappear with a deleted tier.
+    @Select("WITH tiers AS (" + QUOTA_TIERS + "), usages AS (SELECT u.occurred_at AS usageTime, "
+            + QUOTA_USAGE_COLUMNS + """
+            ), entries AS (
+                SELECT id AS tierId, NULL AS usageId FROM tiers
+                UNION ALL
+                SELECT NULL, id FROM usages
+            )
+            SELECT t.*, u.id AS usageId, u.quotaCode AS usageQuotaCode, u.productNo AS usageProductNo,
+                   u.userId, u.orderNo, u.quantity, u.status AS usageStatus, u.occurredAt
+              FROM entries e
+              LEFT JOIN tiers t ON t.id = e.tierId
+              LEFT JOIN usages u ON u.id = e.usageId
+             ORDER BY t.sortOrder, t.id, u.usageTime DESC, u.id DESC
+            """)
+    List<Map<String, Object>> quotaOverview(@Param("limit") int limit);
 
     @Update("""
             UPDATE nx_team_hardware_quota_tier
@@ -665,17 +736,18 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
     int recycleHardwareQuotaUsage(@Param("usageId") Long usageId,
                                   @Param("reason") String reason);
 
-    @Select("""
+    String AMBASSADOR_BANDS = """
             SELECT UPPER(status) AS name,
                    COUNT(1) AS count
               FROM nx_team_ambassador_application
              WHERE is_deleted = 0
              GROUP BY UPPER(status)
              ORDER BY COUNT(1) DESC, UPPER(status) ASC
-            """)
+            """;
+    @Select(AMBASSADOR_BANDS)
     List<Map<String, Object>> ambassadorBands();
 
-    @Select("""
+    String AMBASSADOR_SUMMARY = """
             SELECT COUNT(CASE WHEN UPPER(status) = 'PENDING' THEN 1 END) AS pendingCount,
                    COALESCE(SUM(CASE WHEN UPPER(status) = 'APPROVED' THEN requested_budget_usdt ELSE 0 END), 0) AS approvedBudgetUsd,
                    COALESCE(SUM(requested_budget_usdt), 0) AS requestedBudgetUsd,
@@ -689,11 +761,12 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
                    END AS status
               FROM nx_team_ambassador_application
              WHERE is_deleted = 0
-            """)
+            """;
+    @Select(AMBASSADOR_SUMMARY)
     Map<String, Object> ambassadorSummary();
 
-    @Select("""
-            SELECT id,
+    String AMBASSADOR_APPLICATION_COLUMNS = """
+                   id,
                    user_id AS userId,
                    applicant_name AS applicantName,
                    region,
@@ -708,8 +781,28 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
              WHERE is_deleted = 0
              ORDER BY CASE WHEN UPPER(status) = 'PENDING' THEN 0 ELSE 1 END, created_at DESC, id DESC
              LIMIT #{limit}
-            """)
+            """;
+    @Select("SELECT " + AMBASSADOR_APPLICATION_COLUMNS)
     List<Map<String, Object>> ambassadorApplications(@Param("limit") int limit);
+
+    // All-time totals and bands are independent of the bounded application page.
+    @Select("WITH bands AS (" + AMBASSADOR_BANDS + "), totals AS (" + AMBASSADOR_SUMMARY
+            + "), applications AS (SELECT created_at AS applicationTime, " + AMBASSADOR_APPLICATION_COLUMNS + """
+            ), entries AS (
+                SELECT name, count, NULL AS applicationId FROM bands
+                UNION ALL
+                SELECT NULL, NULL, id FROM applications
+            )
+            SELECT s.pendingCount, s.approvedBudgetUsd, s.requestedBudgetUsd AS totalBudgetUsd,
+                   s.kolBudgetPct AS maxKolBudgetPct, s.nextQuotaReviewDate, s.status AS summaryStatus,
+                   e.name, e.count, a.*
+              FROM totals s
+              LEFT JOIN entries e ON TRUE
+              LEFT JOIN applications a ON a.id = e.applicationId
+             ORDER BY e.count DESC, e.name, CASE WHEN a.status = 'PENDING' THEN 0 ELSE 1 END,
+                      a.applicationTime DESC, a.id DESC
+            """)
+    List<Map<String, Object>> ambassadorOverview(@Param("limit") int limit);
 
     @Select("""
             SELECT policy_version policyVersion,revision,default_budget_usdt defaultBudgetUsdt,
@@ -830,12 +923,7 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
     List<Map<String, Object>> leaderboardPodium(@Param("minVolumeUsd") BigDecimal minVolumeUsd,
                                                 @Param("limit") int limit);
 
-    String LEADERBOARD_SUMMARY_SQL = """
-            SELECT (
-                     SELECT COUNT(DISTINCT member_user_id)
-                       FROM nx_team_member
-                      WHERE is_deleted = 0
-                   ) AS participantCount,
+    String LEADERBOARD_FRAUD_HITS = """
                    (
                      SELECT COUNT(DISTINCT flags.member_user_id)
                        FROM (
@@ -853,14 +941,9 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
                                 AND signal_type = 'risk.leaderboard_velocity_flagged'
                                 AND created_at >= """ + VietnamBusinessPeriodSql.WEEK_START + """
                             ) flags
-                   ) AS fraudHitCount,
-                   (
-                     SELECT COALESCE(SUM(amount_usdt), 0)
-                       FROM nx_commission_event
-                      WHERE is_deleted = 0
-                        AND LOWER(commission_type) = 'leadership'
-                        AND created_at >= """ + VietnamBusinessPeriodSql.MONTH_START + """
-                   ) AS poolUsd,
+                   ) AS fraudHitCount
+            """;
+    String LEADERBOARD_PERIOD_STATUS = """
                    CASE
                      WHEN (
                        SELECT COUNT(DISTINCT member_user_id)
@@ -887,8 +970,37 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
                    END AS periodStatus
             """;
 
+    String LEADERBOARD_SUMMARY_SQL = """
+            SELECT (
+                     SELECT COUNT(DISTINCT member_user_id)
+                       FROM nx_team_member
+                      WHERE is_deleted = 0
+                   ) AS participantCount,
+            """ + LEADERBOARD_FRAUD_HITS + """
+                   , (
+                     SELECT COALESCE(SUM(amount_usdt), 0)
+                       FROM nx_commission_event
+                      WHERE is_deleted = 0
+                        AND LOWER(commission_type) = 'leadership'
+                        AND created_at >= """ + VietnamBusinessPeriodSql.MONTH_START + """
+                   ) AS poolUsd,
+            """ + LEADERBOARD_PERIOD_STATUS;
+
     @Select(LEADERBOARD_SUMMARY_SQL)
     Map<String, Object> leaderboardSummary();
+
+    // The PC pool derives participants from the eligible ranks, and uses the live or frozen board for prizes.
+    String ADMIN_POOL_SUMMARY = LEADERSHIP_WEEKLY_GMV + ", " + LEADERSHIP_MONTHLY_AMOUNT + ", "
+            + LEADERSHIP_EMPTY_WEEK + ", " + LEADERBOARD_FRAUD_HITS + ", " + LEADERBOARD_PERIOD_STATUS
+            + ", COALESCE(SUM(e.amount_usdt), 0) AS weeklyInjectedUsd, COUNT(*) AS weeklySettledCount "
+            + LEADERSHIP_WEEK_EVENTS;
+
+    @Select(ADMIN_POOL_SUMMARY)
+    Map<String, Object> adminPoolSummary();
+
+    @Select("SELECT s.*, r.* FROM (" + ADMIN_POOL_SUMMARY + ") s LEFT JOIN (" + ADMIN_RANK_ROWS
+            + ") r ON TRUE ORDER BY r.rankOrder, r.rankId")
+    List<Map<String, Object>> adminPoolWithRanks();
 
     @Select("""
             SELECT s.user_id AS ownerUserId,
