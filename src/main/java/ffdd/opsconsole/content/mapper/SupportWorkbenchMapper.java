@@ -14,7 +14,8 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
         WHERE c.is_deleted=0 AND m.is_deleted=0 AND m.sender_type='user'
           AND m.id&gt;COALESCE(r.through_message_id,0)
         """;
-    String PENDING_FOR_USER = PENDING + " AND c.user_id=u.id";
+    String OPEN_ONLY = " <if test='filter == \"SEVERE_OVERDUE\"'> AND c.archived=0 </if> ";
+    String PENDING_FOR_USER = PENDING + " AND c.user_id=u.id " + OPEN_ONLY;
     String PROJECTION = """
         WITH facts AS (
           SELECT u.id customerId,CAST(u.id AS CHAR) customerNo,u.nickname,u.avatar_url customerAvatarKey,
@@ -33,6 +34,11 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
         """ + PENDING_FOR_USER + ") pendingReplyCount,(SELECT c.conversation_no " + PENDING_FOR_USER
             + " ORDER BY m.id DESC LIMIT 1) pendingConversationNo,(SELECT m.id " + PENDING_FOR_USER
             + " ORDER BY m.id DESC LIMIT 1) pendingThroughMessageId," + """
+            <if test='filter == "SEVERE_OVERDUE"'>
+            (SELECT MIN(m.created_at)
+        """ + PENDING_FOR_USER + """
+            ) severeSince,
+            </if>
             NOT EXISTS(SELECT 1 FROM nx_support_human_message h
               WHERE h.assignment_id=a.id AND h.customer_id=u.id AND h.actor_type='ADMIN'
                 AND h.actor_id=a.agent_admin_id) firstContact
@@ -46,6 +52,7 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
           WHERE u.is_deleted=0
         """ + SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE + """
           <if test='customerId != null'>AND u.id=#{customerId}</if>
+          <if test='filter == "SEVERE_OVERDUE"'>AND u.sandbox=0</if>
           <if test="_parameter.containsKey('teamView') and teamView">
             AND u.sandbox=0
             <if test='teamPageIds != null'>
@@ -83,6 +90,7 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
           <when test='filter == "UNKNOWN"'>AND activityStatus='UNKNOWN'</when>
           <when test='filter == "DUE"'>AND due=1</when>
           <when test='filter == "WAITING_REPLY"'>AND waitingReply=1</when>
+          <when test='filter == "SEVERE_OVERDUE"'>AND severeSince &lt;= #{severeCutoff}</when>
           <when test='filter == "FIRST_CONTACT"'>AND firstContact=1 AND enabled=1</when>
           <when test='filter == "STOPPED"'>AND enabled=0</when>
           <when test='filter == "TODO"'>AND (due=1 OR waitingReply=1 OR (firstContact=1 AND enabled=1))</when>
@@ -108,7 +116,10 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
     @Select("<script>" + PROJECTION + "SELECT COUNT(*) FROM customers " + FILTER + "</script>")
     long count(Map<String,Object> query);
 
-    String CUSTOMER_ORDER = " ORDER BY waitingReply DESC,nextDueAt IS NOT NULL,nextDueAt,customerId";
+    String CUSTOMER_ORDER = """
+        ORDER BY <choose><when test='filter == "SEVERE_OVERDUE"'>severeSince,customerId</when>
+        <otherwise>waitingReply DESC,nextDueAt IS NOT NULL,nextDueAt,customerId</otherwise></choose>
+        """;
 
     @Select("<script>" + PROJECTION + "SELECT customerId FROM customers " + FILTER + CUSTOMER_ORDER + "</script>")
     List<Long> matchingCustomerIds(Map<String,Object> query);
@@ -116,7 +127,7 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
     @Select("<script>" + PROJECTION + ", page_rows AS (SELECT * FROM customers " + FILTER + CUSTOMER_ORDER + """
           LIMIT #{limit} OFFSET #{offset})
         SELECT page_rows.*,CONVERT_TZ((SELECT MIN(m.created_at)
-        """ + PENDING + """
+        """ + PENDING + OPEN_ONLY + """
           AND c.user_id=page_rows.customerId),@@session.time_zone,'+00:00') waitingReplySinceAt,
           IF(firstContact=1 AND enabled=1,assignmentStartsAt,NULL) firstContactSinceAt,
           IF(due=1,COALESCE(nextDueAt,assignmentStartsAt),NULL) maintenanceDueAt,

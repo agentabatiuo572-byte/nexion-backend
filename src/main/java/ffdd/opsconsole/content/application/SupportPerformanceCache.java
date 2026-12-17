@@ -41,13 +41,14 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class SupportPerformanceCache {
-    static final String SNAPSHOT_KEY = "uvel:support:performance:v7:snapshot";
-    static final String LOCK_KEY = "uvel:support:performance:v7:lock";
-    static final String FAILED_KEY = "uvel:support:performance:v7:refresh-failed";
-    private static final String CUTOFF_KEY = "uvel:support:performance:v7:cutoff";
-    private static final String DAY_PREFIX = "uvel:support:performance:v7:day:";
-    private static final String PREVIOUS_SNAPSHOT = "uvel:support:performance:v6:snapshot";
-    private static final String PREVIOUS_DAY_PREFIX = "uvel:support:performance:v6:day:";
+    // v7 readers reject unknown JSON fields. Keep their snapshots intact during rollout and rollback.
+    private static final String PREFIX = "uvel:support:performance:";
+    private static final String CURRENT = PREFIX + "v8:";
+    static final String SNAPSHOT_KEY = CURRENT + "snapshot";
+    static final String LOCK_KEY = CURRENT + "lock";
+    static final String FAILED_KEY = CURRENT + "refresh-failed";
+    private static final String CUTOFF_KEY = CURRENT + "cutoff";
+    private static final String DAY_PREFIX = CURRENT + "day:";
     static final Duration LOCK_LEASE = Duration.ofMinutes(2);
     private static final DefaultRedisScript<Long> PUBLISH = new DefaultRedisScript<>("""
         if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
@@ -82,7 +83,8 @@ public class SupportPerformanceCache {
                     DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final AtomicReference<Decoded> decoded = new AtomicReference<>();
     private final AtomicReference<Decoded> previousDay = new AtomicReference<>();
-    private record Decoded(String key, SupportSnapshotRedis.Revision revision, String payload, DaySnapshot publication) { }
+    private record Decoded(String key, SupportSnapshotRedis.Revision revision, String payload,
+                           DaySnapshot publication, boolean fallback) { }
 
     @org.springframework.beans.factory.annotation.Autowired
     SupportPerformanceCache(SupportSnapshotRedis snapshots, Clock clock) {
@@ -109,7 +111,7 @@ public class SupportPerformanceCache {
     DaySnapshot priorDay(LocalDate day, Board board) {
         try {
             String suffix = day.minusDays(1) + ":" + board.name();
-            return readPublication(DAY_PREFIX + suffix, PREVIOUS_DAY_PREFIX + suffix, previousDay);
+            return readPublication(DAY_PREFIX + suffix, previousDay);
         } catch (java.io.IOException | DataAccessException unavailable) {
             return null;
         }
@@ -222,14 +224,14 @@ public class SupportPerformanceCache {
 
     Optional<DaySnapshot> currentPublication() {
         try {
-            return Optional.ofNullable(readPublication(SNAPSHOT_KEY, PREVIOUS_SNAPSHOT, decoded));
+            return Optional.ofNullable(readPublication(SNAPSHOT_KEY, decoded));
         } catch (DataAccessException failure) { throw unavailable(); }
         catch (java.io.IOException | RuntimeException failure) {
             throw new BizException(503, "SUPPORT_PERFORMANCE_CACHE_INVALID");
         }
     }
 
-    private DaySnapshot readPublication(String key, String fallback, AtomicReference<Decoded> memo)
+    private DaySnapshot readPublication(String key, AtomicReference<Decoded> memo)
             throws java.io.IOException {
         // Only one full load per process on a version change. Keep one prior day, not one per board.
         synchronized (memo) {
@@ -241,8 +243,11 @@ public class SupportPerformanceCache {
                 return previous.publication();
             }
             String payload = redis.opsForValue().get(key);
-            if (payload == null) {
-                payload = redis.opsForValue().get(fallback);
+            boolean fallback = payload == null;
+            if (fallback) {
+                String suffix = key.substring(CURRENT.length());
+                payload = redis.opsForValue().get(PREFIX + "v7:" + suffix);
+                if (payload == null) payload = redis.opsForValue().get(PREFIX + "v6:" + suffix);
                 version = null;
             }
             if (payload == null) return null;
@@ -251,7 +256,7 @@ public class SupportPerformanceCache {
             if (current && publication.snapshot().asOf().isAfter(Instant.now().plusSeconds(5))) throw invalid();
             if (version == null || version.equals(SupportSnapshotRedis.version(redis, keys))) {
                 memo.set(new Decoded(key, new SupportSnapshotRedis.Revision(version),
-                        version == null ? payload : null, publication));
+                        version == null ? payload : null, publication, fallback));
             }
             return publication;
         }
@@ -281,7 +286,7 @@ public class SupportPerformanceCache {
                             && booked.amountCoverage(month.from(), month.to()) == SupportPerformance.Coverage.COMPLETE ? "1" : "0",
                     sameDay && booked != null ? "1" : "0"));
             if (published) decoded.set(new Decoded(SNAPSHOT_KEY, new SupportSnapshotRedis.Revision(null),
-                    payload, publication));
+                    payload, publication, false));
             return published;
         } catch (java.io.IOException failure) {
             throw new IllegalArgumentException("SUPPORT_PERFORMANCE_GENERATION_INVALID", failure);
@@ -294,8 +299,11 @@ public class SupportPerformanceCache {
     }
 
     public boolean refreshFailed() {
-        try { return Boolean.TRUE.equals(redis.hasKey(FAILED_KEY)); }
-        catch (DataAccessException failure) { throw unavailable(); }
+        try {
+            if (Boolean.TRUE.equals(redis.hasKey(FAILED_KEY))) return true;
+            var current = decoded.get();
+            return current != null && current.fallback() && Boolean.TRUE.equals(redis.hasKey(PREFIX + "v7:refresh-failed"));
+        } catch (DataAccessException failure) { throw unavailable(); }
     }
 
     public boolean staleForLeaderboardOrExport(SupportPerformance.Snapshot snapshot) {

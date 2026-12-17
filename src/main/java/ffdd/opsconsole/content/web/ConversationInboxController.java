@@ -65,8 +65,11 @@ public class ConversationInboxController {
 
     @GetMapping
     public ApiResult<Snapshot> snapshot(@RequestParam(defaultValue="false") boolean summaryOnly,
-            @RequestParam(required=false) String dock, @RequestParam(required=false) String knownVersion)
+            @RequestParam(required=false) String dock, @RequestParam(required=false) String knownVersion,
+            @RequestParam org.springframework.util.MultiValueMap<String,String> parameters)
             throws IOException, NoSuchAlgorithmException {
+        boolean routing = ffdd.opsconsole.content.application.SupportCustomerSelection.flag(parameters,"includeRouting");
+        if (routing && !summaryOnly) throw new BizException(422,"M3_INBOX_ROUTING_REQUIRES_SUMMARY");
         var scopes = scopes();
         var primary = scopes.get(0);
         var rows = new LinkedHashMap<String,ContentConversationView>();
@@ -74,7 +77,7 @@ public class ConversationInboxController {
         var robotService = robots.getIfAvailable();
         for (var scope : scopes) {
             if (summaryOnly) {
-                for (var fact : inbox.facts(scope)) {
+                for (var fact : inbox.facts(scope,routing)) {
                     var previous = facts.putIfAbsent(fact.conversationNo(), fact);
                     if (previous != null && !previous.equals(fact)) throw new BizException(409,"M3_CONVERSATION_SNAPSHOT_UNSTABLE");
                 }

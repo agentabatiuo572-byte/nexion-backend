@@ -123,6 +123,12 @@ public class OpsUserController {
         return overview(SecurityContextHolder.getContext().getAuthentication());
     }
 
+    @GetMapping("/team-stats/capabilities")
+    @PreAuthorize("hasAnyAuthority('user_c1_read','user_c1hub_read')")
+    public ApiResult<Map<String, String>> teamCapabilities() {
+        return ApiResult.ok(Map.of("B316", "supported"));
+    }
+
     @GetMapping("/profiles/{userKey}/team-members")
     @PreAuthorize("hasAuthority('user_c1hub_read')")
     public ApiResult<Map<String, Object>> teamMembers(@PathVariable String userKey,
@@ -141,9 +147,12 @@ public class OpsUserController {
             @RequestParam(defaultValue = "false") boolean includeRobots,
             @RequestParam(required = false) String presence, @RequestParam(required = false) String teamSort,
             @RequestParam(required = false) String teamDirection, @RequestParam(required = false) String expectedTeamVersion,
+            @RequestParam(defaultValue = "false") boolean includeTeamGrowth,
+            @RequestParam(required = false) String teamWindow,
             HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
-        var listing = TeamListing.open(teamStatistics, teamMembers.canReadTeam(), teamSort, teamDirection, expectedTeamVersion);
+        var listing = TeamListing.open(teamStatistics, teamMembers.canReadTeam(), teamSort, teamDirection, expectedTeamVersion,
+                includeTeamGrowth, teamWindow, null);
         listing.requireVersion(request.pageNum() == null ? 1 : request.pageNum());
         return profiles(request, authentication, includeRobots, presence, listing);
     }
@@ -320,9 +329,11 @@ public class OpsUserController {
     @PreAuthorize("hasAuthority('user_c1hub_read')")
     @CustomerPhoneView("profile:id")
     public ApiResult<Map<String, Object>> teamProfile(@PathVariable String userKey,
+            @RequestParam(defaultValue = "false") boolean includeTeamGrowth,
             @RequestParam(required = false) String expectedTeamVersion, HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
-        var listing = TeamListing.open(teamStatistics, teamMembers.canReadTeam(), null, null, expectedTeamVersion);
+        var listing = TeamListing.open(teamStatistics, teamMembers.canReadTeam(), null, null, expectedTeamVersion,
+                includeTeamGrowth, null, null);
         return profileResult(userKey, user360Service.teamDetail(userKey, listing));
     }
 

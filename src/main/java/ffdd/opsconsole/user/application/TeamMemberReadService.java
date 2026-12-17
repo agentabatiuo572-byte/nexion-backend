@@ -55,7 +55,8 @@ public class TeamMemberReadService {
     private final boolean trustedLoginIp;
 
     public record Query(String relation, String paymentStatus, String keyword, Integer layer, String vRank,
-                        String sortBy, String sortDirection, Integer pageNum, Integer pageSize, String expectedTeamVersion) {
+                        String sortBy, String sortDirection, Integer pageNum, Integer pageSize, String expectedTeamVersion,
+                        Boolean includeTeamGrowth, String teamWindow, String registeredWithin) {
         public Query {
             if (relation == null) relation = "ALL";
             if (paymentStatus == null) paymentStatus = "ALL";
@@ -72,6 +73,7 @@ public class TeamMemberReadService {
                     || !Set.of("ALL", "PAID", "UNPAID").contains(paymentStatus)
                     || (layer != null && (layer < 1 || "DIRECT".equals(relation) || ("INDIRECT".equals(relation) && layer == 1)))
                     || (vRank != null && !vRank.matches("V[0-8]"))
+                    || (registeredWithin != null && !TeamListing.validWindow(registeredWithin))
                     || pageNum < 1 || !Set.of(20, 50, 100).contains(pageSize)) {
                 throw new BizException(400, "INVITEE_QUERY_INVALID");
             }
@@ -115,7 +117,8 @@ public class TeamMemberReadService {
                 .eq(supportEntry, UserEntity::getSandbox, 0));
         if (account == null) throw new BizException(404, scoped ? "SUPPORT_CUSTOMER_NOT_FOUND" : "USER_NOT_FOUND");
         q.validate();
-        var listing = TeamListing.open(statistics, true, q.sortBy(), q.sortDirection(), q.expectedTeamVersion());
+        var listing = TeamListing.open(statistics, true, q.sortBy(), q.sortDirection(), q.expectedTeamVersion(),
+                Boolean.TRUE.equals(q.includeTeamGrowth()), q.teamWindow(), null);
         listing.requireVersion(q.pageNum());
         Snapshot snapshot = listing.snapshot();
 
@@ -125,7 +128,7 @@ public class TeamMemberReadService {
         result.put("nickname", account.getNickname());
         listing.metadata(result);
         if (snapshot.available() && summary == null) result.put("teamStatus", "PENDING");
-        result.put("teamStats", summary);
+        result.put("teamStats", listing.projection(root, true));
         result.put("relation", q.relation());
         result.put("pageNum", q.pageNum());
         result.put("pageSize", q.pageSize());
@@ -162,6 +165,10 @@ public class TeamMemberReadService {
             if (("DIRECT".equals(q.relation()) && layer != 1) || ("INDIRECT".equals(q.relation()) && layer == 1)
                     || (q.layer() != null && q.layer() != layer)) continue;
             if (q.vRank() != null && !q.vRank().equals(member.vRank())) continue;
+            if (q.registeredWithin() != null && !snapshot.registeredWithin(entry.getKey(), q.registeredWithin())) {
+                if (snapshot.identity(entry.getKey()).registeredAt() == null) partial = true;
+                continue;
+            }
             candidates.add(entry.getKey());
         }
 
@@ -174,7 +181,7 @@ public class TeamMemberReadService {
         boolean masked = keyword.matches("[0-9]{3}[*]{4}[0-9]{4}");
         boolean byPhone = !sandbox && (digits != null || masked);
         boolean byPayment = !"ALL".equals(q.paymentStatus());
-        boolean byPaidMetric = !"DEFAULT".equals(q.sortBy()) && !"TEAM_COUNT".equals(q.sortBy());
+        boolean byPaidMetric = !Set.of("DEFAULT", "TEAM_COUNT", "RECENT_TEAM_COUNT").contains(q.sortBy());
         var scope = scoped && (byPayment || byPaidMetric || byPhone) ? access(snapshot, candidates) : null;
         LongPredicate readable = id -> !scoped || (scope != null && scope.readable().contains(id));
         if (byPayment) candidates.removeIf(id -> !readable.test(id)
@@ -198,8 +205,8 @@ public class TeamMemberReadService {
                 .thenComparing(id -> snapshot.identity(id).registeredAt(), Comparator.nullsLast(Comparator.reverseOrder()))
                 .thenComparing(id -> snapshot.identity(id).userNo());
         long sortStarted = System.nanoTime();
-        candidates.sort("DEFAULT".equals(q.sortBy()) ? defaultOrder
-                : TeamListing.comparator(snapshot, q.sortBy(), q.sortDirection(), readable).thenComparing(defaultOrder));
+        var order = listing.order(readable);
+        candidates.sort(order == null ? defaultOrder : order.thenComparing(defaultOrder));
         long sortNanos = System.nanoTime() - sortStarted;
         int start = (int) Math.min(candidates.size(), (q.pageNum() - 1L) * q.pageSize());
         var page = candidates.subList(start, Math.min(candidates.size(), start + q.pageSize()));
@@ -246,7 +253,7 @@ public class TeamMemberReadService {
                 if (funds.containsKey(id)) row.put("funds", funds.get(id));
                 if (FULL_ROLES.contains(role)) row.put("lastLoginIp", trustedLoginIp ? profile.lastLoginIp() : null);
             } else {
-                row.put("teamStats", snapshot.user(id).countsOnly());
+                row.put("teamStats", listing.projection(id, false));
             }
             rows.add(row);
         }

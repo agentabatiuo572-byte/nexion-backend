@@ -9,6 +9,8 @@ import ffdd.opsconsole.content.mapper.SupportWorkbenchMapper;
 import ffdd.opsconsole.shared.config.BusinessCalendar;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.user.application.OpsUserService;
+import ffdd.opsconsole.user.application.TeamListing;
+import org.springframework.beans.factory.annotation.Autowired;
 import ffdd.opsconsole.user.domain.UserInviterView;
 import java.sql.Timestamp;
 import java.time.*;
@@ -25,7 +27,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class SupportWorkbenchService {
     private static final long MAX_SAFE_INTEGER=9007199254740991L;
     private static final Set<String> FILTERS=Set.of("ALL","WINDOW_ACTIVE","ACTIVE","DORMANT","UNKNOWN",
-            "DUE","WAITING_REPLY","FIRST_CONTACT","STOPPED","TODO","WITHDRAWING");
+            "DUE","WAITING_REPLY","FIRST_CONTACT","STOPPED","TODO","WITHDRAWING","SEVERE_OVERDUE");
+    @Autowired private SupportCustomerSelection selections;
+    @Autowired private ConversationTimeoutPolicyService timeoutPolicy;
     private final SupportWorkbenchMapper mapper;
     private final SupportBindingMapper bindings;
     private final SupportOwnershipService ownership;
@@ -63,16 +67,22 @@ public class SupportWorkbenchService {
 
     public Map<String,Object> snapshot(ReadMode mode,Long groupId,Long agentId,String filter,String keyword,long page,int size,
                                       String from,String to,boolean includeFunds) {
-        return snapshot(mode, groupId, agentId, filter, keyword, page, size, from, to, includeFunds, false, null);
+        return snapshot(mode, groupId, agentId, filter, keyword, page, size, from, to, includeFunds, false, null, null, null);
     }
 
     public Map<String,Object> snapshot(ReadMode mode,Long groupId,Long agentId,String filter,String keyword,long page,int size,
                                       String from,String to,boolean includeFunds,Comparator<Long> teamOrder) {
-        return snapshot(mode, groupId, agentId, filter, keyword, page, size, from, to, includeFunds, true, teamOrder);
+        return snapshot(mode, groupId, agentId, filter, keyword, page, size, from, to, includeFunds, true, teamOrder, null, null);
+    }
+
+    public Map<String,Object> teamSnapshot(ReadMode mode,Long groupId,Long agentId,String filter,String keyword,long page,int size,
+                                           String from,String to,boolean funds,TeamListing teams,SupportCustomerSelection.Options options) {
+        return snapshot(mode,groupId,agentId,filter,keyword,page,size,from,to,funds,true,null,teams,options);
     }
 
     private Map<String,Object> snapshot(ReadMode mode,Long groupId,Long agentId,String filter,String keyword,long page,int size,
-                                       String from,String to,boolean includeFunds,boolean teamView,Comparator<Long> teamOrder) {
+                                       String from,String to,boolean includeFunds,boolean teamView,Comparator<Long> requestedOrder,
+                                       TeamListing teams,SupportCustomerSelection.Options options) {
         validatePage(page,size);
         String selected=filter==null?"ALL":filter;
         if(!FILTERS.contains(selected)) throw new BizException(422,"SUPPORT_FILTER_INVALID");
@@ -85,6 +95,9 @@ public class SupportWorkbenchService {
         // Reject inaccessible scopes before the activity write; recheck in the response transaction.
         ReadScope requested = mode == null ? ownership.defaultQueryScope(groupId,agentId) : ownership.queryScope(mode,groupId,agentId);
         requirePersonalFundsScope(personalOnly, requested);
+        boolean severe = "SEVERE_OVERDUE".equals(selected);
+        if (severe && (requested.mode()==ReadMode.PERSONAL || !SupportOwnershipService.hasAuthority("service_m1_read")))
+            throw new BizException(403,"SUPPORT_SCOPE_FORBIDDEN");
         var coverage=activity.checkpoint();
         return transaction().execute(status -> {
             ReadScope scopedAgent=mode==null ? ownership.defaultQueryScope(groupId,agentId) : ownership.queryScope(mode,groupId,agentId);
@@ -92,6 +105,18 @@ public class SupportWorkbenchService {
             SupportRules rules=bindings.rules();
             var q=query(scopedAgent,null,rules,coverage);
             if (teamView) q.put("teamView", true);
+            var selection = options == null ? null : selections.select(scopedAgent,options,teams,keyword,page);
+            var teamOrder = selection == null ? requestedOrder : selection.order();
+            if (severe) {
+                if (scopedAgent.mode()==ReadMode.PERSONAL) throw new BizException(403,"SUPPORT_SCOPE_FORBIDDEN");
+                selections.requireGrant(scopedAgent, "service_m1_read");
+                if (teamOrder != null) throw new BizException(422,"SUPPORT_FILTER_INVALID");
+                var policy = timeoutPolicy.current().getData();
+                if (policy==null || policy.closeMinutes()==null || policy.closeMinutes()<=0)
+                    throw new BizException(503,"M3_TIMEOUT_POLICY_NOT_CONFIGURED");
+                q.put("severeCutoff", LocalDateTime.now(ffdd.opsconsole.shared.config.StorageTime.ZONE)
+                        .minusMinutes(policy.closeMinutes()));
+            }
             q.put("filter",selected); q.put("keyword",keyword==null || keyword.isBlank()?null:keyword.trim());
             q.put("offset",Math.multiplyExact(page-1,size)); q.put("limit",size);
             var totals=new LinkedHashMap<>(mapper.overview(q));
@@ -104,13 +129,14 @@ public class SupportWorkbenchService {
             pageData.put("filter",selected); pageData.put("available",available(selected,rules));
             List<Map<String, Object>> pageRows;
             try {
-                if (teamOrder == null) {
+                if (teamOrder == null && (options == null || !options.filters())) {
                     pageData.put("total", mapper.count(q));
                     pageRows = mapper.customers(q);
                 } else {
                     // Preserve the workbench's own order among customers without a sortable value.
                     var ids = new ArrayList<>(mapper.matchingCustomerIds(q));
-                    ids.sort(teamOrder);
+                    if (selection != null) ids.removeIf(id -> !selection.matches(id));
+                    if (teamOrder != null) ids.sort(teamOrder);
                     pageData.put("total", (long) ids.size());
                     var selectedIds = ids.stream().skip(number(q.get("offset"))).limit(size).toList();
                     if (selectedIds.isEmpty()) {
@@ -132,15 +158,21 @@ public class SupportWorkbenchService {
                 pageRows = List.of();
             }
             var pageInviters=inviters(pageRows);
+            var deviceCounts = options != null && options.deviceCounts()
+                    ? profiles.listDeviceCounts(pageRows.stream().map(row -> number(row.get("customerId"))).toList())
+                    : Map.<Long,Map<String,Object>>of();
             var funds = includeFunds ? profiles.listFunds(pageRows.stream().map(row -> number(row.get("customerId"))).toList()) : Map.of();
             pageData.put("records",pageRows.stream().map(row -> {
                 long id = number(row.get("customerId"));
                 var view = customerView(row, rules, pageInviters.getOrDefault(id, INVITER_UNREAD));
                 if (includeFunds) view.put("funds", funds.get(id));
+                if (options != null && options.deviceCounts()) view.put("deviceCounts", deviceCounts.get(id));
+                if (severe) view.remove("severeSince");
                 return view;
             }).toList());
             var result=metadata(scopedAgent,rules,coverage);
             result.put("overview",totals); result.put("customers",pageData);
+            if (selection!=null) selection.metadata(result);
             result.put("performance",performance(scopedAgent,coverage.observedThroughAt(),from,to));
             result.put("completeness",Map.of("unknownCount",number(totals.get("unknownCount")),
                     "unknownWindowCount",number(totals.get("unknownWindowCount")),

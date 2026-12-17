@@ -4,6 +4,7 @@ import ffdd.opsconsole.content.domain.SupportPerformance;
 import ffdd.opsconsole.content.domain.SupportPerformance.*;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -49,6 +50,16 @@ public final class SupportPerformanceMetrics {
 
     static Map<String, Long> customerActivity(Instant from, Instant to, List<Binding> bindings, List<Event> events,
                                              Predicate<Binding> scope) {
+        var activity = new LinkedHashMap<String, Long>();
+        activity.put("newlyBound", firstBindings(bindings, to).stream()
+                .filter(binding -> !binding.from().isBefore(from) && scope.test(binding)).count());
+        activity.put("withInflow", distinct(events, Kind.INFLOW));
+        activity.put("withWithdrawal", distinct(events, Kind.WITHDRAWAL));
+        return activity;
+    }
+
+    /** For a leaderboard row select over that agent's whole history before testing dates or groups. */
+    static Collection<Binding> firstBindings(List<Binding> bindings, Instant to) {
         var firstBinding = new HashMap<Long, Binding>();
         for (var binding : bindings) {
             if (binding.from().isBefore(to)) {
@@ -56,12 +67,7 @@ public final class SupportPerformanceMetrics {
                         (left, right) -> left.from().isAfter(right.from()) ? right : left);
             }
         }
-        var activity = new LinkedHashMap<String, Long>();
-        activity.put("newlyBound", firstBinding.values().stream()
-                .filter(binding -> !binding.from().isBefore(from) && scope.test(binding)).count());
-        activity.put("withInflow", distinct(events, Kind.INFLOW));
-        activity.put("withWithdrawal", distinct(events, Kind.WITHDRAWAL));
-        return activity;
+        return firstBinding.values();
     }
 
     private static long distinct(List<Event> events, Kind kind) {

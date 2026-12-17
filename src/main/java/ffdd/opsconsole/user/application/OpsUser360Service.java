@@ -738,7 +738,7 @@ public class OpsUser360Service {
             result.put("sourceStatus", "UNAVAILABLE");
             return result;
         }
-        result.put("teamStats", stats);
+        result.put("teamStats", listing.projection(userId, true));
         result.put("teamSize", stats.total().count());
         result.put("directCount", stats.direct().count());
         result.put("withinRewardRange", stats.firstSeven().count());

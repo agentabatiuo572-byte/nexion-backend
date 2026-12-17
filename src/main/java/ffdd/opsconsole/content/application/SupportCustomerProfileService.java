@@ -232,29 +232,7 @@ public class SupportCustomerProfileService {
         if(currentDevices==null)return;
         try {
             var snapshot=currentDeviceSnapshot(customer);
-            if(snapshot==null || snapshot.evaluatedDbAt()==null)throw new IllegalStateException("SUPPORT_DEVICE_HOLDING_UNAVAILABLE");
-            var seen=new HashSet<Long>();long held=0,unknown=0,online=0,telemetryUnknown=0;
-            for(var device:snapshot.devices()) {
-                if(device==null || device.customerId()!=customer || device.connectionStatus()==null || !seen.add(device.deviceId()))throw new IllegalStateException("SUPPORT_DEVICE_HOLDING_SCOPE_INVALID");
-                int production=SupportAnalyticsService.productionDevice(device);
-                if(production==1) {
-                    held++;
-                    switch(device.connectionStatus()) {
-                        case ONLINE -> online++;
-                        case UNKNOWN -> telemetryUnknown++;
-                        case OFFLINE, NOT_APPLICABLE -> { }
-                    }
-                }else if(production==0)unknown++;
-            }
-            for(var device:snapshot.unknownHoldingDevices()) {
-                if(device==null || device.customerId()!=customer || !seen.add(device.deviceId()))throw new IllegalStateException("SUPPORT_DEVICE_HOLDING_SCOPE_INVALID");
-                if(SupportAnalyticsService.productionDevice(device)>=0)unknown++;
-            }
-            data.put("observedHeldCount",held);data.put("unknownHoldingCount",unknown);
-            data.put("heldCount",unknown==0?held:null);statuses.put("heldCount",unknown==0?"READY":"UNKNOWN");
-            long uncertainOnline=unknown+telemetryUnknown;
-            data.put("observedOnlineCount",online);data.put("telemetryUnknownCount",uncertainOnline);
-            data.put("onlineCount",uncertainOnline==0?online:null);statuses.put("onlineCount",uncertainOnline==0?"READY":"UNKNOWN");
+            summarizeDevices(data,statuses,customer,snapshot);
         }catch(org.springframework.dao.DataAccessException | IllegalArgumentException | IllegalStateException ex) {
             statuses.put("heldCount","ERROR");statuses.put("onlineCount","ERROR");
             org.slf4j.LoggerFactory.getLogger(SupportCustomerProfileService.class).warn("Customer current devices unavailable: {}",ex.getClass().getSimpleName());
@@ -265,6 +243,61 @@ public class SupportCustomerProfileService {
             org.slf4j.LoggerFactory.getLogger(SupportCustomerProfileService.class).warn("Customer cached devices unavailable reason={}",
                 reason!=null && DEVICE_CACHE_FAILURES.contains(reason)?reason:"OTHER");
         }
+    }
+
+    Map<Long,Map<String,Object>> listDeviceCounts(List<Long> customers) {
+        if (customers.isEmpty()) return Map.of();
+        var ids = Set.copyOf(customers);
+        var stock = analytics == null ? currentDevices.readCurrent(ids) : analytics.cachedPageDevices(ids);
+        return deviceCounts(stock, ids);
+    }
+
+    static Map<Long,Map<String,Object>> deviceCounts(SupportDeviceReadFacade.Snapshot stock, Set<Long> ids) {
+        if (ids.isEmpty()) return Map.of();
+        if (stock == null || stock.evaluatedDbAt() == null)
+            throw new BizException(503,"SUPPORT_DEVICE_HOLDING_UNAVAILABLE");
+        var held = stock.devices().stream().filter(d -> ids.contains(d.customerId()))
+                .collect(java.util.stream.Collectors.groupingBy(SupportDeviceReadFacade.DeviceEvidence::customerId));
+        var unknown = stock.unknownHoldingDevices().stream().filter(d -> ids.contains(d.customerId()))
+                .collect(java.util.stream.Collectors.groupingBy(SupportDeviceReadFacade.DeviceEvidence::customerId));
+        var counts = new HashMap<Long,Map<String,Object>>();
+        for (long id : ids) {
+            var row = new LinkedHashMap<String,Object>();
+            var statuses = new LinkedHashMap<String,String>();
+            var page = new SupportDeviceReadFacade.Snapshot(held.getOrDefault(id,List.of()),
+                    unknown.getOrDefault(id,List.of()),stock.evaluatedDbAt());
+            summarizeDevices(row,statuses,id,page);
+            row.put("fieldStatuses",statuses);
+            counts.put(id,row);
+        }
+        return counts;
+    }
+
+    private static void summarizeDevices(Map<String,Object> data, Map<String,String> statuses, long customer,
+                                         SupportDeviceReadFacade.Snapshot snapshot) {
+        if(snapshot==null || snapshot.evaluatedDbAt()==null)throw new IllegalStateException("SUPPORT_DEVICE_HOLDING_UNAVAILABLE");
+        var seen=new HashSet<Long>();long held=0,unknown=0,online=0,telemetryUnknown=0;
+        for(var device:snapshot.devices()) {
+            if(device==null || device.customerId()!=customer || device.connectionStatus()==null || !seen.add(device.deviceId()))throw new IllegalStateException("SUPPORT_DEVICE_HOLDING_SCOPE_INVALID");
+            int production=SupportAnalyticsService.productionDevice(device);
+            if(production==1) {
+                held++;
+                switch(device.connectionStatus()) {
+                    case ONLINE -> online++;
+                    case UNKNOWN -> telemetryUnknown++;
+                    case OFFLINE, NOT_APPLICABLE -> { }
+                }
+            }else if(production==0)unknown++;
+        }
+        for(var device:snapshot.unknownHoldingDevices()) {
+            if(device==null || device.customerId()!=customer || !seen.add(device.deviceId()))throw new IllegalStateException("SUPPORT_DEVICE_HOLDING_SCOPE_INVALID");
+            if(SupportAnalyticsService.productionDevice(device)>=0)unknown++;
+        }
+        data.put("observedHeldCount",held);data.put("unknownHoldingCount",unknown);
+        data.put("heldCount",unknown==0?held:null);statuses.put("heldCount",unknown==0?"READY":"UNKNOWN");
+        long uncertainOnline=unknown+telemetryUnknown;
+        data.put("observedOnlineCount",online);data.put("telemetryUnknownCount",uncertainOnline);
+        data.put("onlineCount",uncertainOnline==0?online:null);statuses.put("onlineCount",uncertainOnline==0?"READY":"UNKNOWN");
     }
 
     Map<Long, Map<String, Object>> listFunds(List<Long> customers) {

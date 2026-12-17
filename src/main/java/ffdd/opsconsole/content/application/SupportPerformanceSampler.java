@@ -102,7 +102,7 @@ public class SupportPerformanceSampler {
                             row.groupId() == null ? SupportPerformance.AttributionState.AGENT_WITHOUT_GROUP
                                     : SupportPerformance.AttributionState.ASSIGNED, row.agentId(), row.groupId()),
                             row.startsAt().toInstant(ZoneOffset.UTC),
-                            row.endsAt() == null ? null : row.endsAt().toInstant(ZoneOffset.UTC))).toList();
+                            row.endsAt() == null ? null : row.endsAt().toInstant(ZoneOffset.UTC), row.source())).toList();
             var reviews = history.channelReviews(LocalDateTime.ofInstant(directory.asOf(), ZoneOffset.UTC));
             var verifiedFirstCustomers = firstSource.coveredCustomers();
             var unverifiedFirstBirth = reviews.stream().anyMatch(review -> "FIRST_PAYMENT_HISTORY".equals(review.channel()))

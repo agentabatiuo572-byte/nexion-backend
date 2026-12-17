@@ -161,6 +161,11 @@ public class SupportOwnershipService {
     }
 
     @Transactional
+    public ReadScope analyticsScope(boolean personal, Long groupId, Long agentId) {
+        return personal ? queryScope(ReadMode.PERSONAL, groupId, agentId) : defaultQueryScope(groupId, agentId);
+    }
+
+    @Transactional
     public ReadScope defaultQueryScope(Long groupId, Long agentId) {
         return queryScope(defaultReadMode(actorId()),groupId,agentId);
     }
