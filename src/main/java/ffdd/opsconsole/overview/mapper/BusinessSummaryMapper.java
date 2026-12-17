@@ -13,7 +13,7 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 public interface BusinessSummaryMapper extends BaseMapper<Object> {
-    @Select("WITH " + BusinessSummarySql.CTES + """
+    @Select("WITH " + BusinessSummarySql.COMPARISON_CTES + """
             , periods AS (
                 SELECT 0 AS periodIndex, CAST(#{from} AS DATETIME(6)) AS startsAt, CAST(#{to} AS DATETIME(6)) AS endsAt
                 UNION ALL

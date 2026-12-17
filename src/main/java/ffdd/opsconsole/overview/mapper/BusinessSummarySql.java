@@ -11,7 +11,7 @@ public final class BusinessSummarySql {
             + BusinessPeriodSql.Legacy.BUSINESS_TIME_MID + "occurred_at"
             + BusinessPeriodSql.Legacy.BUSINESS_TIME_TAIL + ")";
 
-    public static final String CTES = D1HdPayReadSql.CTES + """
+    private static final String DEPOSIT_HEAD = D1HdPayReadSql.CTES + """
             , deposits AS (
                 SELECT l.user_id, l.created_at AS occurred_at, l.amount,
                        CASE WHEN l.biz_type='CARD_TOPUP' THEN 'CARD'
@@ -19,7 +19,11 @@ public final class BusinessSummarySql {
                             WHEN UPPER(d.chain_name) IN ('CREGIS_USDT_ERC20','ERC20','ETH','ETHEREUM') THEN 'ERC20'
                             WHEN UPPER(d.chain_name) IN ('CREGIS_USDT_TRC20','TRC20','TRON') THEN 'TRC20'
                             ELSE 'OTHER' END AS channel
+            """;
+    private static final String LEDGER = """
                   FROM nx_wallet_ledger l
+            """;
+    private static final String DEPOSIT_EVIDENCE = """
                   LEFT JOIN nx_deposit_order d ON d.ledger_id=l.id AND d.user_id=l.user_id
                    AND d.deposit_no=l.biz_no AND d.asset=l.asset AND d.amount=l.amount
                    AND d.is_deleted=0 AND d.status IN ('CONFIRMED','CREDITED','SUCCESS')
@@ -36,7 +40,8 @@ public final class BusinessSummarySql {
                  WHERE NOT EXISTS (SELECT 1 FROM nx_user u WHERE u.id=h.user_id AND u.sandbox=1)
                 UNION ALL
                 SELECT l.user_id,l.created_at,l.amount,'BANK'
-                  FROM nx_wallet_ledger l
+            """;
+    private static final String REMAINING_FACTS = """
                  WHERE l.is_deleted=0 AND l.asset='USDT' AND l.direction='IN' AND l.status='SUCCESS'
                    AND l.biz_type='VIETQR_DEPOSIT' AND l.amount>0
                    AND NOT EXISTS (SELECT 1 FROM nx_user u WHERE u.id=l.user_id AND u.sandbox=1)
@@ -109,6 +114,19 @@ public final class BusinessSummarySql {
                  WHERE s.gross>s.refunded GROUP BY s.user_id
             )
             """;
+
+    // Group only the index keys. Rejoin every matching entry before checking amounts and receipts.
+    private static final String COMPARISON_LEDGER = """
+                  FROM (
+                    SELECT user_id,asset,biz_type FROM nx_wallet_ledger
+                     WHERE direction='IN' AND status='SUCCESS' AND is_deleted=0
+                     GROUP BY direction,status,is_deleted,user_id,asset,biz_type
+                  ) types STRAIGHT_JOIN nx_wallet_ledger l ON l.user_id=types.user_id
+                       AND l.asset=types.asset AND l.biz_type=types.biz_type
+            """;
+    static final String COMPARISON_CTES = DEPOSIT_HEAD + COMPARISON_LEDGER + DEPOSIT_EVIDENCE
+            + COMPARISON_LEDGER + REMAINING_FACTS;
+    public static final String CTES = DEPOSIT_HEAD + LEDGER + DEPOSIT_EVIDENCE + LEDGER + REMAINING_FACTS;
 
     // Keep the older B36 live query independent of the new, historic purchase classification.
     static final String REPORT_FACTS = CTES + """

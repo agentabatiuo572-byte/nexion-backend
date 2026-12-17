@@ -285,18 +285,8 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
             """ + LEDGER_CALENDAR + """
             , buckets AS (
               SELECT DATE_FORMAT(DATE_ADD(created_at, INTERVAL COALESCE(c.delta_minutes,0) MINUTE), '%Y-%m-01') AS monthStart,
-                     COALESCE(SUM(CASE
-                       WHEN direction='IN' AND (
-                         UPPER(biz_type) LIKE '%TOPUP%'
-                         OR UPPER(biz_type) LIKE '%DEPOSIT%'
-                         OR UPPER(biz_type) LIKE '%RECHARGE%'
-                       ) THEN amount ELSE 0 END), 0) AS newInflowUsdt,
-                     COALESCE(SUM(CASE
-                       WHEN direction='OUT' AND (
-                         UPPER(biz_type) LIKE '%WITHDRAW%'
-                         OR UPPER(biz_type) LIKE '%PAYOUT%'
-                         OR UPPER(biz_type) LIKE '%COMMISSION%'
-                       ) THEN amount ELSE 0 END), 0) AS outflowUsdt
+                     SUM(CASE WHEN direction='IN' THEN amount ELSE 0 END) AS newInflowUsdt,
+                     SUM(CASE WHEN direction='OUT' THEN amount ELSE 0 END) AS outflowUsdt
                 FROM nx_wallet_ledger
             """ + LEDGER_CALENDAR_JOIN + """
                WHERE is_deleted=0
@@ -304,6 +294,14 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
                  AND status='SUCCESS'
                  AND created_at &gt;= #{startAt}
                  AND created_at &lt; #{endAt}
+                 AND ((direction='IN' AND (
+                         UPPER(biz_type) LIKE '%TOPUP%'
+                         OR UPPER(biz_type) LIKE '%DEPOSIT%'
+                         OR UPPER(biz_type) LIKE '%RECHARGE%'))
+                   OR (direction='OUT' AND (
+                         UPPER(biz_type) LIKE '%WITHDRAW%'
+                         OR UPPER(biz_type) LIKE '%PAYOUT%'
+                         OR UPPER(biz_type) LIKE '%COMMISSION%')))
                GROUP BY 1
             )
             SELECT DATE_FORMAT(months.monthStart, '%Y-%m') AS label,
