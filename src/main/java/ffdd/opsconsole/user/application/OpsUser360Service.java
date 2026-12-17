@@ -45,6 +45,7 @@ import ffdd.opsconsole.user.domain.UserPresenceView.Window;
 import ffdd.opsconsole.user.domain.UserProfileListView;
 import ffdd.opsconsole.user.domain.UserSecurityStatusView;
 import ffdd.opsconsole.user.domain.UserTeamMemberView;
+import ffdd.opsconsole.user.mapper.C1LedgerMapper;
 import ffdd.opsconsole.user.mapper.UserOpsMapper;
 import ffdd.opsconsole.user.mapper.UserPresenceMapper;
 import java.math.BigDecimal;
@@ -67,6 +68,7 @@ import org.springframework.transaction.annotation.Transactional;
 @ApplicationService
 @RequiredArgsConstructor
 public class OpsUser360Service {
+    private static final int C1_LEDGER_LIMIT = 100_000; // Same read limit as OpsTreasuryService.userLedger.
     private static final List<String> SOURCES = List.of(
             "nx_user",
             "nx_user_session",
@@ -108,6 +110,21 @@ public class OpsUser360Service {
     private UserPresenceMapper presenceMapper;
     @org.springframework.beans.factory.annotation.Autowired
     private UserOpsMapper userMapper;
+    @org.springframework.beans.factory.annotation.Autowired
+    private C1LedgerMapper c1Ledger;
+
+    public record LedgerRequest(String view, Long throughId, Integer pageNum, Integer pageSize) {
+        public LedgerRequest {
+            if ("SUMMARY".equals(view)) {
+                if (throughId != null || pageNum != null || pageSize != null) throw new BizException(400, "LEDGER_QUERY_INVALID");
+            } else if (!Set.of("EARNINGS", "EXCHANGE").contains(view) || throughId == null || throughId < 0
+                    || pageNum == null || pageNum < 1 || pageSize == null || pageSize < 1 || pageSize > 50) {
+                throw new BizException(400, "LEDGER_QUERY_INVALID");
+            }
+        }
+
+        public boolean page() { return !"SUMMARY".equals(view); }
+    }
 
     public Map<Long, Map<String, Object>> profileFunds(List<Long> ids) {
         return financeSupport.listFunds(ids, true);
@@ -120,13 +137,18 @@ public class OpsUser360Service {
 
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public ApiResult<Map<String, Object>> teamDetail(String userKey, TeamListing listing) {
+        return teamDetail(userKey, listing, null);
+    }
+
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public ApiResult<Map<String, Object>> teamDetail(String userKey, TeamListing listing, LedgerRequest ledgerRequest) {
         String lookupKey = trim(userKey);
         if (lookupKey == null) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "USER_ID_REQUIRED");
         }
         Long existingUserId = userRepository.findUserIdByLookupKey(lookupKey).orElse(null);
         if (existingUserId != null) {
-            return teamDetail(existingUserId, false, listing);
+            return teamDetail(existingUserId, false, listing, ledgerRequest);
         }
         if (listing != null && supportOwnership.currentSupportReader()) return ApiResult.fail(404, "SUPPORT_CUSTOMER_NOT_FOUND");
         return ApiResult.fail(404, "USER_NOT_FOUND");
@@ -144,6 +166,11 @@ public class OpsUser360Service {
 
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public ApiResult<Map<String, Object>> teamDetail(Long userId, boolean supportEntry, TeamListing listing) {
+        return teamDetail(userId, supportEntry, listing, null);
+    }
+
+    private ApiResult<Map<String, Object>> teamDetail(Long userId, boolean supportEntry, TeamListing listing,
+                                                       LedgerRequest ledgerRequest) {
         if (userId == null || userId <= 0) {
             return ApiResult.fail(OpsErrorCode.VALIDATION_FAILED.httpStatus(), "USER_ID_REQUIRED");
         }
@@ -165,6 +192,17 @@ public class OpsUser360Service {
         }
 
         UserAccountView profile = profileResult.getData();
+        if (ledgerRequest != null && ledgerRequest.page()) {
+            boolean earnings = "EARNINGS".equals(ledgerRequest.view());
+            if (!canFinance || (earnings && !full)) return ApiResult.fail(403, "USER_LEDGER_FORBIDDEN");
+            if (c1Ledger.count(userId) > C1_LEDGER_LIMIT) return ApiResult.fail(422, "D4_USER_LEDGER_TOO_LARGE_REFINE_RANGE");
+            var rows = c1Ledger.page(userId, ledgerRequest.throughId(), earnings, ledgerRequest.pageSize(),
+                    (ledgerRequest.pageNum() - 1L) * ledgerRequest.pageSize());
+            auditView(userId, profile, role, List.of(earnings ? "earnings" : "financial"));
+            return ApiResult.ok(section("view", ledgerRequest.view(), "throughId", ledgerRequest.throughId().toString(),
+                    "userNo", profile.userNo(), "pageNum", ledgerRequest.pageNum(), "pageSize", ledgerRequest.pageSize(),
+                    "records", rows));
+        }
         Read<UserSecurityStatusView> securityRead = full
                 ? read(() -> userService.securityStatus(userId))
                 : Read.hiddenRead();
@@ -186,7 +224,7 @@ public class OpsUser360Service {
                 ? read(() -> financeService.withdrawals(new WithdrawalQueryRequest(null, userId, null, 1, 30)))
                 : Read.hiddenRead();
         PageResult<WithdrawalOrderView> withdrawals = pageOrEmpty(withdrawalRead.value(), 1, 30);
-        Read<Map<String, Object>> ledgerRead = canFinance
+        Read<Map<String, Object>> ledgerRead = canFinance && ledgerRequest == null
                 ? read(() -> treasuryService.userLedger(userId))
                 : Read.hiddenRead();
         Map<String, Object> ledger = mapOrEmpty(ledgerRead.value());
@@ -245,6 +283,19 @@ public class OpsUser360Service {
         if (listing != null) referralSection.remove("members");
         Map<String, Object> vrankSection = vrank(profile, rankBasis);
         Map<String, Object> financialSection = financial(profile, ledger, ledgerRows);
+        if (canFinance && ledgerRequest != null) {
+            Read<List<C1LedgerMapper.Totals>> totalsByAsset = read(() -> c1Ledger.count(userId) > C1_LEDGER_LIMIT
+                    ? ApiResult.fail(422, "D4_USER_LEDGER_TOO_LARGE_REFINE_RANGE") : ApiResult.ok(c1Ledger.totals(userId)));
+            if (totalsByAsset.ready()) {
+                applyLedgerSummary(totalsByAsset.value(), ledger, earningsSection, referralSection, financialSection);
+            } else {
+                ledger.put("sourceStatus", "ERROR");
+                earningsSection.put("sourceStatus", "ERROR");
+                remove(earningsSection, "total", "totalUsdt", "totalNex", "records");
+                remove(referralSection, "commissionUsdt", "commissionNex", "commissionRows");
+                remove(financialSection, "exchangeRows", "stakingLedgerRows", "genesisLedgerRows");
+            }
+        }
         financialSection.put("byCurrency",totals.get("byCurrency"));
         financialSection.put("totalsStatus",totalsRead.hidden()?"FORBIDDEN":totalsRead.ready()?"READY":"ERROR");
         Map<String, Object> engagementSection = engagement(notificationSection, audit);
@@ -317,6 +368,11 @@ public class OpsUser360Service {
         List<String> cardsViewed = response.keySet().stream()
                 .filter(key -> !Set.of("sources", "redlines", "hub").contains(key))
                 .toList();
+        auditView(userId, profile, role, cardsViewed);
+        return ApiResult.ok(response);
+    }
+
+    private void auditView(Long userId, UserAccountView profile, String role, List<String> cardsViewed) {
         // Both writes commit together. The stable audit key lets the C1 consumer
         // verify this particular view without matching actors or timestamps approximately.
         String eventId = outboxService.publish("USER_PROFILE", profile.userNo(), "ADMIN_USER_PROFILE_VIEWED", Map.of(
@@ -338,7 +394,6 @@ public class OpsUser360Service {
                         "role", role,
                         "cardsViewed", cardsViewed))
                 .build());
-        return ApiResult.ok(response);
     }
 
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
@@ -866,6 +921,40 @@ public class OpsUser360Service {
                 "dailyUsdt", money(dailyUsdt),
                 "dailyNex", money(dailyNex),
                 "sourceStatus", "READY");
+    }
+
+    private void applyLedgerSummary(List<C1LedgerMapper.Totals> totals, Map<String, Object> ledger,
+                                    Map<String, Object> earnings, Map<String, Object> referral, Map<String, Object> financial) {
+        long throughId = 0, total = 0, earningCount = 0, exchangeCount = 0, stakeCount = 0;
+        Map<String, BigDecimal> sums = new LinkedHashMap<>();
+        for (var row : totals) {
+            throughId = Math.max(throughId, row.throughId());
+            total += row.total();
+            earningCount += row.earnings();
+            exchangeCount += row.exchanges();
+            stakeCount += row.stakes();
+            sums.put(row.asset(), row.net());
+            String suffix = switch (text(row.asset())) {
+                case "USDT" -> "Usdt";
+                case "UVT" -> "Nex";
+                default -> null;
+            };
+            if (suffix != null) {
+                earnings.put("total" + suffix, money(row.earned()));
+                referral.put("commission" + suffix, money(row.commission()));
+            }
+        }
+        ledger.put("view", "SUMMARY");
+        ledger.put("throughId", Long.toString(throughId));
+        ledger.put("total", total);
+        ledger.put("exchangeTotal", exchangeCount);
+        ledger.put("stakingTotal", stakeCount);
+        ledger.put("sums", sums);
+        earnings.put("total", earningCount);
+        earnings.remove("records");
+        referral.remove("commissionRows");
+        financial.put("assetSums", sums);
+        remove(financial, "exchangeRows", "stakingLedgerRows", "genesisLedgerRows");
     }
 
     private Map<String, Object> earnings(List<TreasuryLedgerBillView> ledgerRows, Map<String, Object> deviceSection) {
