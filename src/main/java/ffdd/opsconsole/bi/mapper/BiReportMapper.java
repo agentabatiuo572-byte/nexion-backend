@@ -185,8 +185,8 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
             """)
     long countA4FamilyEvents(@Param("familyKey") String familyKey);
 
-    String L1_FACT_PROJECTION = """
-            SELECT event_id AS eventId,
+    String L1_FACT_FIELDS = """
+                   event_id AS eventId,
                    event_name AS eventName,
                    COALESCE(event_ts, created_at) AS eventTs,
                    COALESCE(
@@ -233,7 +233,8 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
                )
             """;
 
-    @Select(L1_FACT_PROJECTION + L1_FACT_FILTER + """
+    // The 13-month scan is selective by event name. Leave registration windows to the optimizer.
+    @Select("SELECT /*+ INDEX(nx_event_outbox idx_event_outbox_a4_name) */ " + L1_FACT_FIELDS + L1_FACT_FILTER + """
                AND COALESCE(event_ts, created_at) >= DATE_SUB(NOW(), INTERVAL 13 MONTH)
              ORDER BY COALESCE(event_ts, created_at) ASC, id ASC
             """)
@@ -260,7 +261,8 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
                 SELECT id FROM nx_user
             """ + L1_REGISTRATION_WINDOW + """
             ), facts AS (
-            """ + L1_FACT_PROJECTION + """
+            SELECT
+            """ + L1_FACT_FIELDS + """
                    , id AS factOrder,
                    COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.user_id')), ''),
                             NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.userId')), '')) AS registeredActorId

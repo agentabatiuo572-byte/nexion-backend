@@ -14,10 +14,18 @@ import org.apache.ibatis.annotations.Update;
 
 public interface BusinessSummaryMapper extends BaseMapper<Object> {
     @Select("WITH " + BusinessSummarySql.CTES + """
-            SELECT metric,SUM(value) AS value FROM facts
-             WHERE occurred_at>=#{from} AND occurred_at<#{to} GROUP BY metric
+            , periods AS (
+                SELECT 0 AS periodIndex, CAST(#{from} AS DATETIME(6)) AS startsAt, CAST(#{to} AS DATETIME(6)) AS endsAt
+                UNION ALL
+                SELECT 1, CAST(#{previousFrom} AS DATETIME(6)), CAST(#{previousTo} AS DATETIME(6))
+            )
+            SELECT p.periodIndex, f.metric, SUM(f.value) AS value
+              FROM facts f JOIN periods p ON f.occurred_at>=p.startsAt AND f.occurred_at<p.endsAt
+             GROUP BY p.periodIndex, f.metric
             """)
-    List<Metric> current(@Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
+    List<PeriodMetric> comparePeriods(@Param("from") LocalDateTime from, @Param("to") LocalDateTime to,
+                                      @Param("previousFrom") LocalDateTime previousFrom,
+                                      @Param("previousTo") LocalDateTime previousTo);
 
     @Select("""
             SELECT metric,SUM(value) AS value FROM nx_business_summary_daily
@@ -138,6 +146,7 @@ public interface BusinessSummaryMapper extends BaseMapper<Object> {
     List<Trend> registrations(@Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
 
     record Metric(String metric, BigDecimal value) {}
+    record PeriodMetric(int periodIndex, String metric, BigDecimal value) {}
     record DailyMetric(LocalDate date, String metric, BigDecimal value) {}
     record PurchaseEvidenceGap(String orderType, String businessMonth, long orders) {}
     record State(LocalDate statisticsStart, LocalDateTime asOf, String calendarSignature) {}
