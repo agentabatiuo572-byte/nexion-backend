@@ -1,5 +1,6 @@
 package ffdd.opsconsole.content.mapper;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import ffdd.opsconsole.content.domain.ContentConversationView;
 import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import java.time.LocalDateTime;
@@ -14,7 +15,9 @@ public interface ConversationInboxMapper {
     record Fact(Long id, String conversationNo, Long userId, String ownerAgentId, String ownerAgentName,
                 String customerNickname, String conversationType, String status, LocalDateTime lastMessageAt,
                 LocalDateTime updatedAt, Long version, Boolean archived, Integer unreadCount,
-                Long pendingReplyCount, LocalDateTime pendingReplySince) {}
+                Long pendingReplyCount, LocalDateTime pendingReplySince,
+                @JsonInclude(JsonInclude.Include.NON_NULL) String routeState,
+                @JsonInclude(JsonInclude.Include.NON_NULL) Long routeGroupId) {}
 
     @Select("""
         <script>
@@ -27,14 +30,32 @@ public interface ConversationInboxMapper {
           (SELECT MIN(m.created_at) FROM nx_conversation_message m
            WHERE m.conversation_no=c.conversation_no AND m.is_deleted=0 AND m.sender_type='user'
              AND m.id>COALESCE(cursor_row.through_message_id,0)) AS pendingReplySince
+        <choose><when test="includeRouting">
+          ,CASE WHEN sa.agent_admin_id IS NOT NULL THEN NULL
+            WHEN route.customer_id IS NULL THEN 'GLOBAL_UNROUTED'
+            WHEN route.hits!=1 OR route.openRows!=1 THEN 'UNKNOWN'
+            WHEN route.groupId IS NULL THEN 'GLOBAL_UNROUTED'
+            WHEN scope_group.id IS NOT NULL THEN 'GROUP'
+            ELSE 'UNKNOWN' END routeState,
+          CASE WHEN sa.agent_admin_id IS NULL AND route.hits=1 AND route.openRows=1
+               THEN scope_group.id END routeGroupId
+        </when><otherwise>,NULL routeState,NULL routeGroupId</otherwise></choose>
         FROM nx_conversation c
         JOIN nx_user scope_customer ON scope_customer.id=c.user_id
+        <if test="includeRouting">
+          LEFT JOIN (SELECT customer_id, COUNT(*) hits, SUM(ends_at IS NULL) openRows, MIN(group_id) groupId
+                     FROM nx_support_customer_route_history
+                     WHERE starts_at &lt;= UTC_TIMESTAMP(6) AND (ends_at IS NULL OR ends_at &gt; UTC_TIMESTAMP(6))
+                     GROUP BY customer_id) route ON route.customer_id=c.user_id
+          LEFT JOIN nx_support_group scope_group ON scope_group.id=route.groupId
+        """ + SupportGroupMapper.GROUP_SCOPE_PREDICATE + """
+        </if>
         LEFT JOIN nx_support_agent_user_assignment sa ON sa.user_id=c.user_id AND sa.status='ACTIVE' AND sa.is_deleted=0
         LEFT JOIN nx_admin a ON a.id=sa.agent_admin_id
         LEFT JOIN nx_support_reply_cursor cursor_row ON cursor_row.conversation_no=c.conversation_no
         WHERE c.is_deleted=0
         """ + SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE + " ORDER BY COALESCE(c.last_message_at,c.updated_at,c.created_at) DESC,c.id DESC</script>")
-    List<Fact> facts(@Param("scope") ReadScope scope);
+    List<Fact> facts(@Param("scope") ReadScope scope, @Param("includeRouting") boolean includeRouting);
 
     // Keep the original pending, timeout, transfer and author projections. Text is read only for requested rows.
     @SelectProvider(type=Sql.class, method="index")

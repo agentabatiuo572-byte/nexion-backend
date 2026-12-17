@@ -85,11 +85,11 @@ public interface SupportPerformanceHistoryMapper {
     List<Witness> checkpointWitnesses(@Param("before") LocalDateTime before);
 
     record BoundCustomer(long customerId, long agentId, Long groupId, LocalDateTime startsAt,
-                         LocalDateTime endsAt) { }
+                         LocalDateTime endsAt, String source) { }
 
     @Select("""
         WITH segments AS (
-          SELECT a.id assignmentId,m.id memberId,q.id qualificationId,a.user_id customerId,a.agent_admin_id agentId,m.group_id groupId,
+          SELECT a.id assignmentId,m.id memberId,q.id qualificationId,a.user_id customerId,a.agent_admin_id agentId,m.group_id groupId,a.source,
                  GREATEST(a.starts_at,m.starts_at,q.starts_at) startsAt,
                  LEAST(COALESCE(a.ends_at,'9999-12-31 00:00:00'),
                        COALESCE(m.ends_at,'9999-12-31 00:00:00'),
@@ -103,7 +103,7 @@ public interface SupportPerformanceHistoryMapper {
              AND ((a.status='ACTIVE' AND a.ends_at IS NULL) OR (a.status='INACTIVE' AND a.ends_at IS NOT NULL))
              AND a.starts_at < #{at}
         )
-        SELECT s.customerId,s.agentId,s.groupId,s.startsAt,NULLIF(s.endsAt,'9999-12-31 00:00:00') endsAt
+        SELECT s.customerId,s.agentId,s.groupId,s.startsAt,NULLIF(s.endsAt,'9999-12-31 00:00:00') endsAt,s.source
           FROM segments s WHERE s.startsAt < s.endsAt AND s.startsAt < #{at}
            AND NOT EXISTS (SELECT 1 FROM segments x WHERE x.customerId=s.customerId
                  AND x.startsAt < x.endsAt AND x.startsAt < s.endsAt AND s.startsAt < x.endsAt

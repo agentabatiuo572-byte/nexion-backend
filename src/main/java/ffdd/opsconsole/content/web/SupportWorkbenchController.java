@@ -4,6 +4,8 @@ import ffdd.opsconsole.shared.customer.CustomerPhoneView;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.content.application.SupportMaintenanceService;
 import ffdd.opsconsole.content.application.SupportWorkbenchService;
+import ffdd.opsconsole.content.application.SupportCustomerSelection;
+import org.springframework.util.MultiValueMap;
 import ffdd.opsconsole.content.application.ProductionSupportPathGuard;
 import ffdd.opsconsole.content.application.SupportOwnershipService;
 import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadMode;
@@ -54,11 +56,13 @@ public class SupportWorkbenchController {
         productionPathGuard.requireOpsWriteAllowed();
         response.setHeader("Cache-Control", "no-store");
         var raw = new org.springframework.util.LinkedMultiValueMap<>(parameters);
-        for (String name : List.of("teamSort", "teamDirection", "expectedTeamVersion")) {
+        for (String name : List.of("teamSort", "teamDirection", "expectedTeamVersion", "includeTeamGrowth", "teamWindow", "opportunity")) {
             if (raw.containsKey(name) && raw.remove(name).size() != 1) throw new BizException(400, "TEAM_SORT_INVALID");
         }
         var listing = TeamListing.open(teamStatistics, SupportOwnershipService.hasAuthority("service_customer_team_read"),
-                parameters.getFirst("teamSort"), parameters.getFirst("teamDirection"), parameters.getFirst("expectedTeamVersion"));
+                parameters.getFirst("teamSort"), parameters.getFirst("teamDirection"), parameters.getFirst("expectedTeamVersion"),
+                SupportCustomerSelection.flag(parameters,"includeTeamGrowth"), SupportCustomerSelection.single(parameters,"teamWindow"),
+                SupportCustomerSelection.single(parameters,"opportunity"));
         return ApiResult.ok(raw.containsKey("metricVersion")
                 ? performance.analytics(raw, listing) : analytics.teamQuery(raw, listing));
     }
@@ -83,18 +87,22 @@ public class SupportWorkbenchController {
             @RequestParam(required=false) ReadMode mode,@RequestParam(required=false) Long groupId,
             @RequestParam(defaultValue="false") boolean includeFunds,
             @RequestParam(required=false) String teamSort,@RequestParam(required=false) String teamDirection,
-            @RequestParam(required=false) String expectedTeamVersion, HttpServletResponse response) {
+            @RequestParam(required=false) String expectedTeamVersion, @RequestParam MultiValueMap<String,String> parameters,
+            HttpServletResponse response) {
         productionPathGuard.requireOpsWriteAllowed();
         response.setHeader("Cache-Control", "no-store");
         var listing = TeamListing.open(teamStatistics, SupportOwnershipService.hasAuthority("service_customer_team_read"),
-                teamSort, teamDirection, expectedTeamVersion);
+                teamSort, teamDirection, expectedTeamVersion, SupportCustomerSelection.flag(parameters,"includeTeamGrowth"),
+                SupportCustomerSelection.single(parameters,"teamWindow"), SupportCustomerSelection.single(parameters,"opportunity"));
         listing.requireVersion(pageNum);
+        var options = SupportCustomerSelection.Options.read(parameters);
+        var result = workbench.teamSnapshot(mode,groupId,agentId,filter,keyword,pageNum,pageSize,from,to,includeFunds,listing,options);
+        boolean onlyCustomers = options.filters() || listing.opportunity()!=null || "SEVERE_OVERDUE".equals(filter);
+        var robots = onlyCustomers ? null : robotSupport.getIfAvailable();
         var order = listing.order();
-        var result = workbench.snapshot(mode,groupId,agentId,filter,keyword,pageNum,pageSize,from,to,includeFunds,order);
-        var robots = robotSupport.getIfAvailable();
         if (robots != null && order != null) robots.appendCustomersLast(result,agentId,filter,keyword,mode,groupId);
         if (robots != null && order == null) robots.includeCustomers(result,agentId,filter,keyword,mode,groupId,
-                p -> workbench.snapshot(mode,groupId,agentId,filter,keyword,p,pageSize,from,to,includeFunds,null));
+                p -> workbench.teamSnapshot(mode,groupId,agentId,filter,keyword,p,pageSize,from,to,includeFunds,listing,options));
         listing.metadata(result);
         if (!listing.available()) return ApiResult.ok(withInvitationCounts(result));
         var customers = (Map<String,Object>) result.get("customers");
@@ -130,7 +138,7 @@ public class SupportWorkbenchController {
             @RequestParam(defaultValue="false") boolean includeFunds) {
         productionPathGuard.requireOpsWriteAllowed();
         var result = workbench.snapshot(mode,groupId,agentId,filter,keyword,pageNum,pageSize,from,to,includeFunds);
-        var robots = robotSupport.getIfAvailable();
+        var robots = "SEVERE_OVERDUE".equals(filter) ? null : robotSupport.getIfAvailable();
         if (robots != null) robots.includeCustomers(result, agentId, filter, keyword, mode, groupId,
                 p -> workbench.snapshot(mode,groupId,agentId,filter,keyword,p,pageSize,from,to,includeFunds));
         return ApiResult.ok(withInvitationCounts(result));
@@ -187,14 +195,15 @@ public class SupportWorkbenchController {
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
     @CustomerPhoneView("profile:id")
     public ApiResult<Map<String,Object>> teamProfile(@PathVariable Long customerId,
-            @RequestParam(required=false) String expectedTeamVersion, HttpServletResponse response) {
+            @RequestParam(required=false) String expectedTeamVersion, @RequestParam MultiValueMap<String,String> parameters,
+            HttpServletResponse response) {
         productionPathGuard.requireOpsWriteAllowed();
         response.setHeader("Cache-Control", "no-store");
         SupportWorkbenchService.requireSafeId(customerId);
         if (isRobotCustomer(customerId)) return ApiResult.ok(robotSupport.getObject().fullProfile(customerId));
         ownership.requireRead(customerId);
         var listing = TeamListing.open(teamStatistics, SupportOwnershipService.hasAuthority("service_customer_team_read"),
-                null, null, expectedTeamVersion);
+                null, null, expectedTeamVersion, SupportCustomerSelection.flag(parameters,"includeTeamGrowth"), null, null);
         return user360.teamDetail(customerId, true, listing);
     }
 

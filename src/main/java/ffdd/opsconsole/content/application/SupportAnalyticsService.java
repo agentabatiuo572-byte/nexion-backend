@@ -126,6 +126,14 @@ public class SupportAnalyticsService {
         return SupportAnalyticsPrivateQueryService.customerStatistics(result.currentCustomers().get(0));
     }
     NetSnapshot cachedNetForCustomer(long customerId){return factSampler.current().contributions(List.of(customerId));}
+    SupportDeviceReadFacade.Snapshot cachedPageDevices(Set<Long> ids) {
+        var compiled = factSampler.current().compiled();
+        var ready = compiled.customers().getOrDefault("HISTORY:*",List.of()).stream()
+                .map(Customer::customerId).collect(Collectors.toSet());
+        // A customer added since the last publication must not silently appear to have no devices.
+        return ready.containsAll(ids) ? cachedDevices(compiled, ids) : devices.readCurrent(List.copyOf(ids));
+    }
+
     SupportDeviceReadFacade.Snapshot cachedDevicesForCustomer(long customerId){
         var compiled=factSampler.current().compiled();
         if(compiled.customers().getOrDefault("HISTORY:*",List.of()).stream().noneMatch(c->c.customerId()==customerId))throw new ffdd.opsconsole.shared.exception.BizException(503,"SUPPORT_ANALYTICS_CACHE_SUBJECT_NOT_READY");

@@ -28,7 +28,8 @@ public record SupportAnalyticsQueryRequest(String view, String category, String 
 
     public static final Set<String> PARAMETERS = Set.of("view", "category", "firstState", "filter", "keyword",
         "basis", "from", "to", "businessZone", "groupId", "agentId", "currency", "sortKey", "direction",
-        "pageNum", "pageSize", "expectedVersion", "includePlatformCoverage");
+        "pageNum", "pageSize", "expectedVersion", "includePlatformCoverage", "mode",
+            "bindingSource", "payableOnly", "expectedPayableVersion", "includeDeviceCounts");
 
     /** Use the raw GET parameter multimap so duplicate, unit and client scope/role parameters cannot be ignored. */
     public static SupportAnalyticsQueryRequest fromParameters(Map<String, List<String>> parameters) {
@@ -37,6 +38,8 @@ public record SupportAnalyticsQueryRequest(String view, String category, String 
             if (!PARAMETERS.contains(entry.getKey()) || entry.getValue() == null || entry.getValue().size() != 1
                     || entry.getValue().get(0) == null) invalid("SUPPORT_ANALYTICS_QUERY_INVALID");
         }
+        if (parameters.containsKey("mode") && !"PERSONAL".equals(raw(parameters,"mode")))
+            invalid("SUPPORT_ANALYTICS_QUERY_INVALID");
         String coverage = raw(parameters, "includePlatformCoverage");
         if (coverage != null && !"false".equals(coverage)
                 && (!"true".equals(coverage) || !"OVERVIEW".equals(raw(parameters, "view"))))

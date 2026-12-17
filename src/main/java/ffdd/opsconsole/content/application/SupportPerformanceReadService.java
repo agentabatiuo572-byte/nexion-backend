@@ -99,7 +99,7 @@ public class SupportPerformanceReadService {
                     published().isPresent() ? "READY" : "UPGRADING", "performanceWindow", null));
             return independent;
         }
-        ReadScope scope = ownership.defaultQueryScope(query.groupId(), query.agentId());
+        ReadScope scope = ownership.analyticsScope(parameters.containsKey("mode"), query.groupId(), query.agentId());
         var grants = grants(scope.actorId());
         var groups = Set.copyOf(analytics.currentGrantedGroupIds(scope));
         var current = published();
@@ -261,7 +261,7 @@ public class SupportPerformanceReadService {
         var page = explicitDetails ? page(records, query.pageNum(), query.pageSize()) : records;
         var disclosedIds = disclosed.stream().map(Event::id).collect(Collectors.toSet());
 
-        if (!scope.equals(ownership.defaultQueryScope(query.groupId(), query.agentId()))
+        if (!scope.equals(ownership.analyticsScope(parameters.containsKey("mode"), query.groupId(), query.agentId()))
                 || !groups.equals(Set.copyOf(analytics.currentGrantedGroupIds(scope))) || !grants.equals(grants(scope.actorId()))) {
             throw new BizException(409, "SUPPORT_ANALYTICS_QUERY_CHANGED");
         }
@@ -286,6 +286,10 @@ public class SupportPerformanceReadService {
                 "exportReadiness", period ? exportReadiness(snapshot) : fields("state", "NOT_APPLICABLE", "reasonCodes", List.of()));
         // Keep the performance query version independent of the pinned team publication.
         if (listing != null && original.containsKey("teamStatus")) listing.metadata(result);
+        if (original.containsKey("payableVersion")) {
+            result.put("payableVersion", original.get("payableVersion"));
+            result.put("payableAsOf", original.get("payableAsOf"));
+        }
         if (firstUnavailable) {
             result.putAll(fields("pageNum", 1L, "records", List.of(), "recordsStatus", "UNKNOWN",
                     "total", null, "versionState", "UNKNOWN", "queryVersion", null, "canContinue", false,

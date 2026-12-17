@@ -59,13 +59,13 @@ public class TeamStatistics {
         long start = System.nanoTime();
         try {
             Source source = read.execute(tx -> readSource());
-            Map<Long, Entry> entries = aggregate(source.nodes);
+            Map<Long, Entry> entries = aggregate(source.nodes, source.windows);
             long[] sizes = entries.values().stream().map(Entry::stats)
                     .filter(s -> s != null && s.reason == null && s.total.count > 0)
                     .mapToLong(s -> s.total.count).sorted().toArray();
             int n = sizes.length;
             double median = n == 0 ? 0 : (sizes[(n - 1) / 2] + sizes[n / 2]) / 2.0;
-            published.set(new Snapshot(UUID.randomUUID().toString(), source.observedAt, entries, false));
+            published.set(new Snapshot(UUID.randomUUID().toString(), source.windows, entries, false));
             LOG.info("team_statistics_published sourceUsers={} sourceOrders={} users={} nonEmptyTeams={} "
                             + "medianTeam={} maxTeam={} elapsedMs={}",
                     source.nodes.size(), source.orders, source.users, n, median, n == 0 ? 0 : sizes[n - 1],
@@ -73,16 +73,31 @@ public class TeamStatistics {
         } catch (RuntimeException ex) {
             // Keep the last complete publication and its original cut, including when the transaction failed.
             Snapshot old = current();
-            published.set(new Snapshot(old.version, old.observedAt, old.entries, true));
+            published.set(new Snapshot(old.version, old.windows, old.entries, true));
             LOG.error("team_statistics_refresh_failed elapsedMs={}", (System.nanoTime() - start) / 1_000_000, ex);
         }
     }
 
-    private record Source(LocalDateTime observedAt, long orders, long users, Map<Long, Node> nodes) {}
+    private record Windows(LocalDateTime week, LocalDateTime month, LocalDateTime observedAt, LocalDateTime asOf) {
+        static Windows at(LocalDateTime observedAt) {
+            var calendar = BusinessCalendar.legacy();
+            var asOf = calendar.calendarTime(observedAt);
+            var today = asOf.toLocalDate();
+            return new Windows(calendar.storageStart(today.minusDays(6)), calendar.storageStart(today.minusDays(29)),
+                    observedAt, asOf);
+        }
+
+        boolean contains(LocalDateTime at, LocalDateTime start) {
+            return at != null && !at.isBefore(start) && !at.isAfter(observedAt);
+        }
+    }
+
+    private record Source(Windows windows, long orders, long users, Map<Long, Node> nodes) {}
 
     private Source readSource() {
         // The first InnoDB read establishes the cut. A truncated user tree must never replace a complete tree.
         var cut = mapper.cut();
+        var windows = Windows.at(cut.observedAt());
         Map<Long, Node> nodes = new HashMap<>();
         long users = 0;
         for (var row : mapper.users()) {
@@ -94,38 +109,37 @@ public class TeamStatistics {
         for (var order : mapper.orders()) {
             Node node = nodes.get(order.userId());
             if (node != null && node.identity != null) {
-                node.orders.add(order.amountUsdt(), order.paidAt(), order.refunded(), order.refundedUsdt());
+                node.orders.add(order.amountUsdt(), order.paidAt(), order.refunded(), order.refundedUsdt(), windows);
             }
         }
-        return new Source(cut.observedAt(), cut.orders(), users, nodes);
+        return new Source(windows, cut.orders(), users, nodes);
     }
 
-    private record Entry(UserIdentity identity, Inviter inviter, UserStats stats, List<Long> children) {}
+    private record Entry(UserIdentity identity, Inviter inviter, UserStats stats, List<Long> children,
+                         Period week, Period month) {}
 
     public static final class Snapshot {
         private final String version;
-        private final LocalDateTime observedAt;
-        private final LocalDateTime asOf;
+        private final Windows windows;
         private final Map<Long, Entry> entries;
         private final boolean failed;
 
-        private Snapshot(String version, LocalDateTime observedAt, Map<Long, Entry> entries, boolean failed) {
+        private Snapshot(String version, Windows windows, Map<Long, Entry> entries, boolean failed) {
             this.version = version;
-            this.observedAt = observedAt;
-            this.asOf = observedAt == null ? null : BusinessCalendar.legacy().calendarTime(observedAt);
+            this.windows = windows;
             this.entries = entries;
             this.failed = failed;
         }
 
         @JsonProperty("version") public String version() { return version; }
-        @JsonProperty("asOf") public LocalDateTime asOf() { return asOf; }
+        @JsonProperty("asOf") public LocalDateTime asOf() { return windows == null ? null : windows.asOf; }
         @JsonProperty("available") public boolean available() { return version != null; }
         @JsonProperty("lastUpdateFailed") public boolean lastUpdateFailed() { return failed; }
 
         @JsonProperty("status")
         public String status() {
             if (!available()) return "UNAVAILABLE";
-            if (Instant.now().isAfter(observedAt.atZone(StorageTime.ZONE).toInstant().plusSeconds(120))) return "DELAYED";
+            if (Instant.now().isAfter(windows.observedAt.atZone(StorageTime.ZONE).toInstant().plusSeconds(120))) return "DELAYED";
             return failed ? "FAILED" : "READY";
         }
 
@@ -137,6 +151,16 @@ public class TeamStatistics {
         public UserIdentity identity(long userId) {
             Entry entry = entries.get(userId);
             return entry == null ? null : entry.identity;
+        }
+
+        Period growth(long userId, String window) {
+            Entry entry = entries.get(userId);
+            if (entry == null || entry.stats == null || entry.stats.reason != null) return null;
+            return "7d".equals(window) ? entry.week : entry.month;
+        }
+
+        boolean registeredWithin(long userId, String window) {
+            return windows.contains(identity(userId).registeredAt, "7d".equals(window) ? windows.week : windows.month);
         }
 
         public Inviter inviter(long userId) {
@@ -180,22 +204,29 @@ public class TeamStatistics {
         private long remaining;
         private long paid;
         private BigDecimal amount = BigDecimal.ZERO;
+        private BigDecimal weekAmount = BigDecimal.ZERO;
+        private BigDecimal monthAmount = BigDecimal.ZERO;
         private boolean pending;
-        private boolean missingTime;
+        private boolean missingPaidTime;
+        private boolean missingPendingTime;
         private LocalDateTime firstPaid;
         private LocalDateTime firstPending;
+        private LocalDateTime lastPending;
 
         private Orders(long expected) {
             remaining = expected;
         }
 
-        private void add(BigDecimal gross, LocalDateTime at, boolean refunded, BigDecimal refund) {
+        private void add(BigDecimal gross, LocalDateTime at, boolean refunded, BigDecimal refund, Windows windows) {
             remaining--;
             if (refunded) {
                 if (refund == null || refund.signum() <= 0 || refund.compareTo(gross) > 0) {
                     pending = true;
-                    if (at == null) missingTime = true;
-                    else if (firstPending == null || at.isBefore(firstPending)) firstPending = at;
+                    if (at == null) missingPendingTime = true;
+                    else {
+                        if (firstPending == null || at.isBefore(firstPending)) firstPending = at;
+                        if (!at.isAfter(windows.observedAt) && (lastPending == null || at.isAfter(lastPending))) lastPending = at;
+                    }
                     return;
                 }
                 if (refund.compareTo(gross) == 0) return;
@@ -203,7 +234,9 @@ public class TeamStatistics {
             }
             paid++;
             amount = amount.add(gross);
-            if (at == null) missingTime = true;
+            if (windows.contains(at, windows.week)) weekAmount = weekAmount.add(gross);
+            if (windows.contains(at, windows.month)) monthAmount = monthAmount.add(gross);
+            if (at == null) missingPaidTime = true;
             else if (firstPaid == null || at.isBefore(firstPaid)) firstPaid = at;
         }
 
@@ -212,10 +245,82 @@ public class TeamStatistics {
                     "ORDER_READ_INCOMPLETE", "FIRST_PAYMENT_UNKNOWN");
             if (paid == 0) return pending ? new Payment("UNKNOWN", null, null, null,
                     "REFUND_AMOUNT_UNKNOWN", "FIRST_PAYMENT_UNKNOWN") : Payment.UNPAID;
-            boolean unknown = missingTime || firstPending != null && firstPending.isBefore(firstPaid);
+            boolean unknown = missingPaidTime || missingPendingTime || firstPending != null && firstPending.isBefore(firstPaid);
             return new Payment("PAID", pending ? null : paid, pending ? null : amount,
                     unknown ? null : BusinessCalendar.legacy().calendarTime(firstPaid),
                     pending ? "REFUND_AMOUNT_UNKNOWN" : null, unknown ? "FIRST_PAYMENT_UNKNOWN" : null);
+        }
+
+        private Growth member(Windows windows, LocalDateTime start, LocalDateTime registration, BigDecimal net) {
+            Count count = registration == null ? new Count(null, "REGISTRATION_TIME_UNKNOWN")
+                    : windows.contains(registration, start) ? Count.ONE : Count.ZERO;
+            // A confirmed payment before the window rules out a first payment within it.
+            Count payers;
+            if (firstPaid != null && firstPaid.isBefore(start)) payers = Count.ZERO;
+            else if (remaining != 0) payers = new Count(null, "ORDER_READ_INCOMPLETE");
+            else if (paid == 0) payers = pending ? new Count(null, "ONLY_PENDING_ORDERS") : Count.ZERO;
+            else if (missingPaidTime) payers = new Count(null, "FIRST_PAYMENT_UNKNOWN");
+            else if (missingPendingTime || firstPending != null && firstPending.isBefore(firstPaid))
+                payers = new Count(null, "EARLIER_ORDER_POSSIBLE");
+            else payers = windows.contains(firstPaid, start) ? Count.ONE : Count.ZERO;
+
+            Amount amount;
+            if (remaining != 0) amount = new Amount(null, "ORDER_READ_INCOMPLETE");
+            else if (missingPaidTime) amount = new Amount(null, "PAYMENT_TIME_UNKNOWN");
+            else if (missingPendingTime || windows.contains(lastPending, start)) amount = new Amount(null, "REFUND_AMOUNT_UNKNOWN");
+            else amount = net.signum() == 0 ? Amount.ZERO : new Amount(net, null);
+            return new Growth(count, payers, amount);
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Count(@JsonInclude(JsonInclude.Include.ALWAYS) Long value, String reason) {
+        private static final Count ZERO = new Count(0L, null);
+        private static final Count ONE = new Count(1L, null);
+
+        private Count plus(Count other) {
+            if (value == null || other == ZERO) return this;
+            if (other.value == null || this == ZERO) return other;
+            return new Count(value + other.value, null);
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Amount(@JsonInclude(JsonInclude.Include.ALWAYS)
+                         @JsonSerialize(using = ToStringSerializer.class) BigDecimal value, String reason) {
+        private static final Amount ZERO = new Amount(BigDecimal.ZERO, null);
+
+        private Amount plus(Amount other) {
+            if (value == null || other == ZERO) return this;
+            if (other.value == null || this == ZERO) return other;
+            return new Amount(value.add(other.value), null);
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Growth(Count count, Count paidCount, Amount amountUsdt) {
+        private static final Growth EMPTY = new Growth(Count.ZERO, Count.ZERO, Amount.ZERO);
+
+        private Growth plus(Growth other) {
+            if (other == EMPTY) return this;
+            if (this == EMPTY) return other;
+            return new Growth(count.plus(other.count), paidCount.plus(other.paidCount), amountUsdt.plus(other.amountUsdt));
+        }
+
+        private Growth countsOnly() {
+            return new Growth(count, null, null);
+        }
+    }
+
+    public record Period(Growth total, Growth direct) {
+        private static final Period EMPTY = new Period(Growth.EMPTY, Growth.EMPTY);
+
+        private Period include(Growth member, Period descendants) {
+            return new Period(total.plus(member).plus(descendants.total), direct.plus(member));
+        }
+
+        Period countsOnly() {
+            return new Period(total.countsOnly(), direct.countsOnly());
         }
     }
 
@@ -278,6 +383,8 @@ public class TeamStatistics {
         private final Orders orders;
         private final List<Long> children = new ArrayList<>();
         private final Group[] layers = new Group[8];
+        private Period week = Period.EMPTY;
+        private Period month = Period.EMPTY;
         private int outstanding;
         private int maxDepth;
         private String reason;
@@ -293,13 +400,17 @@ public class TeamStatistics {
             if (sandbox != 0 && sandbox != 1) reason = "UNKNOWN_ENVIRONMENT";
         }
 
-        private void include(Node child) {
+        private void include(Node child, Windows windows) {
             if (reason != null) return;
             if (child.reason != null || sandbox != child.sandbox) {
                 reason = child.reason != null ? child.reason : "ENVIRONMENT_CONFLICT";
                 return;
             }
             if (child.identity != null) layers[0] = layers[0].plus(Group.member(child.payment));
+            week = week.include(child.identity == null ? Growth.EMPTY
+                    : child.orders.member(windows, windows.week, child.identity.registeredAt, child.orders.weekAmount), child.week);
+            month = month.include(child.identity == null ? Growth.EMPTY
+                    : child.orders.member(windows, windows.month, child.identity.registeredAt, child.orders.monthAmount), child.month);
             // A deleted intermediate still shifts every descendant by one level.
             if (child.identity != null || child.maxDepth > 0) maxDepth = Math.max(maxDepth, child.maxDepth + 1);
             for (int i = 0; i < layers.length; i++) {
@@ -333,7 +444,7 @@ public class TeamStatistics {
         }
     }
 
-    private static Map<Long, Entry> aggregate(Map<Long, Node> nodes) {
+    private static Map<Long, Entry> aggregate(Map<Long, Node> nodes, Windows windows) {
         for (Node child : nodes.values()) {
             Node parent = nodes.get(child.sponsor);
             if (parent != null) parent.children.add(child.id);
@@ -349,13 +460,13 @@ public class TeamStatistics {
             Node child = ready.remove();
             Node parent = nodes.get(child.sponsor);
             if (parent == null) continue;
-            parent.include(child);
+            parent.include(child, windows);
             if (--parent.outstanding == 0) ready.add(parent);
         }
         Map<Long, Entry> entries = new HashMap<>();
         for (Node node : nodes.values()) {
             entries.put(node.id, new Entry(node.identity, node.inviter(nodes.get(node.sponsor)),
-                    node.stats(), List.copyOf(node.children)));
+                    node.stats(), List.copyOf(node.children), node.week, node.month));
         }
         return Map.copyOf(entries);
     }

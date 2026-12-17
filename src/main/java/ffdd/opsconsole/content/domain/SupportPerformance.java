@@ -48,7 +48,7 @@ public final class SupportPerformance {
 
     public record BindingPeriod(Instant from, Instant to) { }
 
-    public record Binding(long customerId, EventAttribution attribution, Instant from, Instant to) { }
+    public record Binding(long customerId, EventAttribution attribution, Instant from, Instant to, String source) { }
 
     public record FirstPayment(long customerId, String factId, String orderNo, String kind, String channel,
                                String currency, BigDecimal amount, Instant at, EventAttribution attribution,

@@ -314,7 +314,7 @@ public interface SupportAnalyticsMapper {
     record ProfileDisplayNameVersion(Long adminId,Long postVersion,String displayName) { }
 
     /** Current locking API-grant read; ordinary RR permission codes or the JWT cache are not this proof. */
-    @Select("""
+    String GRANT_ROWS = """
         SELECT rr.id roleRelationId,r.id roleId,rp.id rolePermissionId,p.id permissionId,p.permission_code permissionCode,
           r.status roleStatus,p.status permissionStatus
         FROM nx_admin a JOIN nx_admin_role_relation rr ON rr.admin_id=a.id AND rr.is_deleted=0
@@ -322,6 +322,12 @@ public interface SupportAnalyticsMapper {
         JOIN nx_admin_role_permission rp ON rp.role_id=r.id AND rp.is_deleted=0
         JOIN nx_admin_permission p ON p.id=rp.permission_id AND p.status=1 AND p.is_deleted=0 AND p.resource_type='API'
         WHERE a.id=#{actorId} AND a.status=1 AND a.is_deleted=0
+        """;
+    @Select(GRANT_ROWS + " AND p.permission_code=#{permission} FOR SHARE")
+    @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE)
+    List<PermissionStamp> activePermission(@Param("actorId") Long actorId, @Param("permission") String permission);
+
+    @Select(GRANT_ROWS + """
           AND p.permission_code IN ('service_m1_read','service_m3_read','platform_a1_read')
         ORDER BY rr.id,rp.id,p.id FOR SHARE
         """)

@@ -27,6 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 @ApplicationService
 public class SupportAnalyticsPrivateQueryService {
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(SupportAnalyticsPrivateQueryService.class);
+    @Autowired private SupportCustomerSelection selections;
     private final SupportOwnershipService ownership;
     private final SupportAnalyticsService stats;
     private final SupportAnalyticsMapper mapper;
@@ -74,7 +75,8 @@ public class SupportAnalyticsPrivateQueryService {
         var q=SupportAnalyticsQueryRequest.fromParameters(raw).normalize(CURRENCIES,SORTS);
         if(listing!=null && q.view()!=View.CUSTOMERS)throw new BizException(422,"SUPPORT_ANALYTICS_QUERY_INVALID");
         validateView(q);
-        ReadScope scope=ownership.defaultQueryScope(q.groupId(),q.agentId());
+        boolean personal=raw.containsKey("mode");
+        ReadScope scope=ownership.analyticsScope(personal,q.groupId(),q.agentId());
         var grants=grants(scope.actorId());
         var groups=checked(mapper.currentGrantedGroupIds(scope));
         boolean directory=grants.stream().anyMatch(g->"platform_a1_read".equals(g.permissionCode()));
@@ -87,15 +89,26 @@ public class SupportAnalyticsPrivateQueryService {
             sources=readSources(scope,c,grants,groups);
             baseVersion=SupportAnalyticsQueryVersion.evaluate(q,evidence(q,evaluation,sources));
         } catch(DataAccessException | IllegalArgumentException | IllegalStateException | NullPointerException ex) {
-            reauthorize(q,scope,grants,groups);throw unavailable();
+            reauthorize(q,scope,grants,groups,personal);throw unavailable();
         } catch(BizException ex) {
-            reauthorize(q,scope,grants,groups);if(ex.getCode()==503){throw unavailable();}throw ex;
+            reauthorize(q,scope,grants,groups,personal);if(ex.getCode()==503){throw unavailable();}throw ex;
         }
         // Reauthorization always precedes version comparison, including unverifiable/failed sources.
-        reauthorize(q,scope,grants,groups);
+        reauthorize(q,scope,grants,groups,personal);
+        var options = SupportCustomerSelection.Options.read(raw);
+        if (listing == null && (options.filters() || options.deviceCounts()))
+            throw new BizException(422,"SUPPORT_ANALYTICS_QUERY_INVALID");
         var teams=listing!=null && SupportOwnershipService.hasAuthority("service_customer_team_read")?listing:null;
+        if (listing != null && listing.opportunity()!=null && teams==null)
+            throw new BizException(403,"SUPPORT_SCOPE_FORBIDDEN");
+        var selection = listing == null ? null : selections.select(scope,options,teams,q.keyword(),q.pageNum());
         var version=teams!=null && teams.available()
-                ?SupportAnalyticsQueryVersion.withTeamSort(baseVersion,teams.sort(),teams.direction()):baseVersion;
+                ?SupportAnalyticsQueryVersion.withTeamSort(baseVersion,teams.versionSort(),teams.direction()):baseVersion;
+        if (options.filters()) {
+            String sourceKey = options.source() == null ? "" : options.source()+new TreeSet<>(selection.ids());
+            String ordersKey = options.payable() ? selection.payable().queryVersion() : "";
+            version = SupportAnalyticsQueryVersion.withTeamSort(version,"FILTER:"+sourceKey,ordersKey);
+        }
         if(version.status()==SupportAnalyticsQueryVersion.Status.FAILED){throw unavailable();}
         try {if(verifyVersion) SupportAnalyticsQueryVersion.requireExpected(q,version);}
         catch(SupportAnalyticsQueryVersion.VersionConflict ex){throw new BizException(409,ex.getMessage());}
@@ -105,13 +118,15 @@ public class SupportAnalyticsPrivateQueryService {
         var customers=evaluation.result().currentCustomers();
         if(first!=null) customers=customers.stream().map(c->new Customer(c.customerId(),c.category(),c.placement(),
                 c.handoverRequired(),first.apply(c.customerId()),c.owner(),c.metrics())).toList();
-        var eligible=customers.stream().filter(row->matches(q,row,sources)).toList();
+        boolean requireBinding = teams!=null && teams.opportunity()!=null;
+        var eligible=customers.stream().filter(row -> !requireBinding || "BOUND".equals(row.category().name()))
+                .filter(row -> selection==null || selection.matches(row.customerId()))
+                .filter(row->matches(q,row,sources)).toList();
         var selected=q.firstState()==First.ALL?eligible:eligible.stream()
                 .filter(row->q.firstState().name().equals(row.first().state().name())).toList();
-        Comparator<Long> teamOrder=null;
+        Comparator<Long> teamOrder=selection == null ? null : selection.order();
         var orderQuery=q;
         if(teams!=null && teams.available()) {
-            teamOrder=teams.order();
             if(teamOrder==null && (q.sortKey()==Sort.TEAM_CUSTOMER_COUNT || q.sortKey()==Sort.DIRECT_INVITATION_COUNT)) {
                 String metric=q.sortKey()==Sort.TEAM_CUSTOMER_COUNT?"TEAM_COUNT":"DIRECT_COUNT";
                 teamOrder=TeamListing.comparator(teams.snapshot(),metric,q.direction().name(),id->true);
@@ -133,6 +148,10 @@ public class SupportAnalyticsPrivateQueryService {
         // The inviter batch read only covers the rows that are actually returned; filtering,
         // ordering and paging stay ahead of it and an empty page issues no query.
         var pageRows=pageInviters(rows.subList(start,end),q.view(),customers,sources);
+        var deviceCounts = options.deviceCounts()
+                ? SupportCustomerProfileService.deviceCounts(evaluation.evidence().stock,
+                        pageRows.stream().map(Row::id).collect(java.util.stream.Collectors.toSet()))
+                : Map.<Long,Map<String,Object>>of();
         var summary = scopeSummary(evaluation.result(), sources);
         if (List.of("true").equals(raw.get("includePlatformCoverage")) && scope.mode() == ReadMode.ALL
                 && q.groupId() == null && q.agentId() == null) {
@@ -146,7 +165,11 @@ public class SupportAnalyticsPrivateQueryService {
                     "globalUnrouted", counts.get(Placement.GLOBAL_QUEUE), "abnormal", counts.get(Placement.UNKNOWN)));
         }
         var payload=map("view",q.view().name(),"basis",q.basis().name(),"businessZone",SupportAnalyticsQueryRequest.BUSINESS_ZONE.getId(),
-            "pageNum",q.pageNum(),"pageSize",q.pageSize(),"total",version.status()==SupportAnalyticsQueryVersion.Status.READY?(long)rows.size():null,"observedTotal",(long)rows.size(),"records",pageRows.stream().map(row->pageBody(row,teams)).toList(),
+            "pageNum",q.pageNum(),"pageSize",q.pageSize(),"total",version.status()==SupportAnalyticsQueryVersion.Status.READY?(long)rows.size():null,"observedTotal",(long)rows.size(),"records",pageRows.stream().map(row->{
+                    var body=pageBody(row,teams);
+                    if (options.deviceCounts()) body.put("deviceCounts",deviceCounts.get(row.id()));
+                    return body;
+                }).toList(),
             "versionState",version.status().name(),"queryVersion",version.value(),"canContinue",version.status()==SupportAnalyticsQueryVersion.Status.READY && end<rows.size(),
             "recordsStatus",q.view()==View.AGENTS?evaluation.result().personnel().status().name():version.status().name(),
             "selectedCustomerCount",(long)selected.size(),"selectedCurrent",current(stats.selectedCurrent(evaluation,selected)),
@@ -154,6 +177,7 @@ public class SupportAnalyticsPrivateQueryService {
         // asOf is display-only; no request clock enters the version.
         payload.put("asOf",evaluation.result().asOf().toString());
         if(teams!=null)teams.metadata(payload);
+        if(selection!=null)selection.metadata(payload);
         if(detailSummary!=null)payload.put("detailSummary",detailSummary);
         if(q.view()==View.AGENTS && evaluation.result().personnel().status()!=SupportAnalyticsStats.Status.AVAILABLE)payload.put("total",null);
         stats.requireFresh(evaluation);
@@ -185,8 +209,8 @@ public class SupportAnalyticsPrivateQueryService {
     private static Set<Long> customerIds(List<Customer> customers) {
         return customers.stream().map(Customer::customerId).collect(java.util.stream.Collectors.toSet());
     }
-    private void reauthorize(Normalized q,ReadScope scope,List<PermissionStamp> grants,List<Long> groups) {
-        ReadScope finalScope=ownership.defaultQueryScope(q.groupId(),q.agentId());
+    private void reauthorize(Normalized q,ReadScope scope,List<PermissionStamp> grants,List<Long> groups,boolean personal) {
+        ReadScope finalScope=ownership.analyticsScope(personal,q.groupId(),q.agentId());
         var finalGrants=grants(finalScope.actorId());
         var finalGroups=checked(mapper.currentGrantedGroupIds(finalScope));
         if(!scope.equals(finalScope) || !grantKeys(grants).equals(grantKeys(finalGrants)) || !new TreeSet<>(groups).equals(new TreeSet<>(finalGroups)))

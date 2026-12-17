@@ -26,7 +26,8 @@ public class SupportPerformanceQueriesController {
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
     public ApiResult<Map<String, String>> capabilities() {
         guard.requireOpsWriteAllowed();
-        return ApiResult.ok(Map.of("B313", "supported", "B315", "supported"));
+        return ApiResult.ok(Map.of("B310","supported", "B311","supported", "B312","supported",
+                "B313","supported", "B314","supported", "B315","supported", "B316","supported", "B317","supported"));
     }
 
     @GetMapping(value = "/analytics", params = "metricVersion")
