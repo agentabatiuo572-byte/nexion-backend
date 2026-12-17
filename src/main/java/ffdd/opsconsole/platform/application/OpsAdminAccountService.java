@@ -28,6 +28,7 @@ import ffdd.opsconsole.platform.infrastructure.AdminRbacActionEntity;
 import ffdd.opsconsole.platform.infrastructure.AdminRbacGrantEntity;
 import ffdd.opsconsole.platform.infrastructure.AdminRoleOptionEntity;
 import ffdd.opsconsole.platform.infrastructure.AdminSecurityBaselineEntity;
+import ffdd.opsconsole.platform.mapper.AdminAccountOverviewMapper;
 import ffdd.opsconsole.platform.mapper.AdminAccountStateMapper;
 import ffdd.opsconsole.platform.mapper.AdminRbacActionMapper;
 import ffdd.opsconsole.platform.mapper.AdminRbacGrantMapper;
@@ -131,9 +132,14 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
     private final ffdd.opsconsole.content.application.SupportAdminAvatarService avatars;
     private final ffdd.opsconsole.content.application.SupportGroupService supportGroups;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private AdminAccountOverviewMapper overviewMapper;
+
     public ApiResult<AdminAccountOverview> overview() {
-        seedSecurityBaselines();
-        List<AdminAccountOverview.OperatorRecord> operators = operators();
+        var lockSettings = seedSecurityBaselines();
+        var roles = roleDefinitions();
+        var roleKeys = roles.stream().map(AdminAccountOverview.RoleDefinition::key).toList();
+        List<AdminAccountOverview.OperatorRecord> operators = overviewOperators(roleKeys);
         int active = (int) operators.stream().filter(operator -> "enabled".equals(operator.status())).count();
         int activeSessions = operators.stream().mapToInt(AdminAccountOverview.OperatorRecord::sessions).sum();
         AdminAccountOverview.AdminAccountStats stats = new AdminAccountOverview.AdminAccountStats(
@@ -146,10 +152,10 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
 
         return ApiResult.ok(new AdminAccountOverview(
                 stats,
-                roleDefinitions(),
+                roles,
                 operators,
-                rbacActions(),
-                securityBaselines()));
+                rbacActions(roleKeys),
+                securityBaselines(lockSettings)));
     }
 
     @Transactional
@@ -853,20 +859,22 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
      * lock 行只 seed 一个占位壳,真实值由 {@link #securityBaseline(AdminSecurityBaselineEntity)}
      * 从 auth.risk.* 实时派生 —— 见 {@link #LOCK_BASELINE_KEY} 的说明。</p>
      */
-    private void seedSecurityBaselines() {
+    private Map<String, String> seedSecurityBaselines() {
         seedBaselineIfAbsent("session", "会话基线",
                 AdminSessionPolicy.BASELINE_DESCRIPTION,
                 AdminSessionPolicy.BASELINE_VALUE, 1, 10);
-        seedDerivedLockBaseline();
+        var lockSettings = lockSettings();
+        seedDerivedLockBaseline(lockSettings);
+        return lockSettings;
     }
 
     /**
      * 锁定基线是派生行:存量里那条历史固定串("5次 / 15min")会与 C6 漂移,必须收敛到
      * auth.risk.* 的当前值。该行恒 locked,运营改不了,所以重写不会覆盖任何人工调整。
      */
-    private void seedDerivedLockBaseline() {
-        String value = lockBaselineValue();
-        String description = lockBaselineDescription();
+    private void seedDerivedLockBaseline(Map<String, String> settings) {
+        String value = lockBaselineValue(settings);
+        String description = lockBaselineDescription(settings);
         AdminSecurityBaselineEntity row = securityBaselineMapper.selectActiveByKey(LOCK_BASELINE_KEY);
         if (row == null) {
             securityBaselineMapper.upsertBaseline(LOCK_BASELINE_KEY, "登录锁定基线", description, value, 1, 20);
@@ -885,33 +893,41 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
      * /\+\s*\d+\s*(?:times|次)\s*\/\s*(\d+)\s*h/ 四个正则分别提取四个数字,
      * 少任何一段都会让对应行显示为 "—"。</p>
      */
-    private String lockBaselineValue() {
-        return lockBaselineCount(LOCK_SHORT_COUNT_KEY, 5) + "次 / "
-                + lockBaselineCount(LOCK_SHORT_MINUTES_KEY, 15) + "min + "
-                + lockBaselineCount(LOCK_LONG_COUNT_KEY, 10) + "次 / "
-                + lockBaselineCount(LOCK_LONG_HOURS_KEY, 24) + "h";
+    private String lockBaselineValue(Map<String, String> settings) {
+        return lockBaselineCount(settings, LOCK_SHORT_COUNT_KEY, 5) + "次 / "
+                + lockBaselineCount(settings, LOCK_SHORT_MINUTES_KEY, 15) + "min + "
+                + lockBaselineCount(settings, LOCK_LONG_COUNT_KEY, 10) + "次 / "
+                + lockBaselineCount(settings, LOCK_LONG_HOURS_KEY, 24) + "h";
     }
 
-    private String lockBaselineDescription() {
-        return "登录失败 " + lockBaselineCount(LOCK_SHORT_COUNT_KEY, 5) + " 次短锁 "
-                + lockBaselineCount(LOCK_SHORT_MINUTES_KEY, 15) + " 分钟;累计失败 "
-                + lockBaselineCount(LOCK_LONG_COUNT_KEY, 10) + " 次升级长锁 "
-                + lockBaselineCount(LOCK_LONG_HOURS_KEY, 24) + " 小时。"
+    private String lockBaselineDescription(Map<String, String> settings) {
+        return "登录失败 " + lockBaselineCount(settings, LOCK_SHORT_COUNT_KEY, 5) + " 次短锁 "
+                + lockBaselineCount(settings, LOCK_SHORT_MINUTES_KEY, 15) + " 分钟;累计失败 "
+                + lockBaselineCount(settings, LOCK_LONG_COUNT_KEY, 10) + " 次升级长锁 "
+                + lockBaselineCount(settings, LOCK_LONG_HOURS_KEY, 24) + " 小时。"
                 + "阈值由 C6 登录风控(auth.risk.*)统一配置,此处仅展示当前生效值。";
     }
 
-    private int lockBaselineCount(String configKey, int fallback) {
-        if (configFacade == null) {
-            return fallback;
-        }
+    private Map<String, String> lockSettings() {
+        if (configFacade == null) return Map.of();
         try {
-            return configFacade.activeValue(configKey)
+            return configFacade.activeValuesByKeys(List.of(
+                    LOCK_SHORT_COUNT_KEY, LOCK_SHORT_MINUTES_KEY, LOCK_LONG_COUNT_KEY, LOCK_LONG_HOURS_KEY));
+        } catch (RuntimeException unavailable) {
+            log.warn("A1 login lock thresholds unavailable, using existing defaults", unavailable);
+            return Map.of();
+        }
+    }
+
+    private int lockBaselineCount(Map<String, String> settings, String configKey, int fallback) {
+        try {
+            return Optional.ofNullable(settings.get(configKey))
                     .filter(StringUtils::hasText)
                     .map(String::trim)
                     .map(Integer::parseInt)
                     .filter(value -> value > 0)
                     .orElse(fallback);
-        } catch (RuntimeException ignored) {
+        } catch (NumberFormatException invalid) {
             return fallback;
         }
     }
@@ -1042,6 +1058,29 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
                 .toList();
     }
 
+    private List<AdminAccountOverview.OperatorRecord> overviewOperators(List<String> roles) {
+        if (overviewMapper == null) return operators();
+        var accounts = overviewMapper.accounts();
+        if (accounts.isEmpty()) return List.of();
+        Map<String, List<AuditLogRecord>> histories = overviewRoleHistory(accounts);
+        return accounts.stream().map(admin -> {
+            String role = Optional.ofNullable(admin.getRoleCode()).map(this::roleKey)
+                    .filter(roles::contains).orElseGet(() -> defaultRole(admin, roles));
+            var history = histories.getOrDefault(String.valueOf(admin.getId()), List.of());
+            return operatorRecord(admin, admin.getState(), role, roleHistory(history, role));
+        }).toList();
+    }
+
+    private Map<String, List<AuditLogRecord>> overviewRoleHistory(List<AdminAccountOverviewMapper.AccountRow> accounts) {
+        try {
+            return overviewMapper.roleHistory(accounts.stream().map(admin -> String.valueOf(admin.getId())).toList())
+                    .stream().collect(Collectors.groupingBy(AuditLogRecord::getResourceId));
+        } catch (RuntimeException unavailable) {
+            log.warn("A1 role history unavailable for account overview", unavailable);
+            return Map.of();
+        }
+    }
+
     private List<AdminAccountOverview.OperatorRecord> operators() {
         List<AdminEntity> admins = adminRows();
         return admins.stream()
@@ -1053,8 +1092,14 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
     private AdminAccountOverview.OperatorRecord operatorRecord(AdminEntity admin) {
         String id = String.valueOf(admin.getId());
         AdminAccountStateEntity state = accountStateMapper.selectActiveByAdminId(admin.getId());
-        boolean enabled = Integer.valueOf(1).equals(admin.getStatus());
         String role = roleFromRelation(admin.getId()).orElseGet(() -> defaultRole(admin));
+        return operatorRecord(admin, state, role, roleHistory(id, role));
+    }
+
+    private AdminAccountOverview.OperatorRecord operatorRecord(AdminEntity admin, AdminAccountStateEntity state,
+            String role, List<AdminAccountOverview.RoleHistoryRecord> history) {
+        String id = String.valueOf(admin.getId());
+        boolean enabled = Integer.valueOf(1).equals(admin.getStatus());
         List<AdminSessionRegistry.SessionView> activeSessionRows = enabled
                 ? Optional.ofNullable(adminSessionRegistry.activeSessions(admin.getId())).orElse(List.of())
                 : List.of();
@@ -1076,7 +1121,7 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
                 activeSessionRows.stream().map(session -> new AdminAccountOverview.SessionRecord(
                         session.sessionId(), session.ipAddress(), session.device(), session.issuedAt(), session.lastSeenAt()))
                         .toList(),
-                roleHistory(id, role),
+                history,
                 accountVersion(admin, state),
                 null,state==null?null:state.getAvatarAssetId(),state==null || state.getAvatarVersion()==null?0L:state.getAvatarVersion(),state==null?null:state.getAvatarGender());
     }
@@ -1114,22 +1159,26 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
             query.setResourceType("A1_ADMIN_ACCOUNT");
             query.setResourceId(accountId);
             query.setLimit(20);
-            List<AuditLogRecord> records = auditLogService.list(query);
-            List<AdminAccountOverview.RoleHistoryRecord> history = (records == null ? List.<AuditLogRecord>of() : records)
-                    .stream()
-                    .map(record -> new AdminAccountOverview.RoleHistoryRecord(
-                            auditRole(record.getDetailJson(), AUDIT_FROM_ROLE_PATTERN),
-                            auditRole(record.getDetailJson(), AUDIT_TO_ROLE_PATTERN),
-                            record.getCreatedAt() == null ? "" : record.getCreatedAt().format(ISO),
-                            firstText(record.getActorUsername(), record.getActorId() == null ? null : String.valueOf(record.getActorId()), "system"),
-                            "AUDIT"))
-                    .filter(record -> StringUtils.hasText(record.toRole()))
-                    .toList();
-            if (!history.isEmpty()) {
-                return history;
-            }
+            return roleHistory(auditLogService.list(query), currentRole);
         } catch (RuntimeException ex) {
             log.warn("A1 role history unavailable for accountId={}", accountId, ex);
+            return roleHistory(List.of(), currentRole);
+        }
+    }
+
+    private List<AdminAccountOverview.RoleHistoryRecord> roleHistory(List<AuditLogRecord> records, String currentRole) {
+        List<AdminAccountOverview.RoleHistoryRecord> history = (records == null ? List.<AuditLogRecord>of() : records)
+                .stream()
+                .map(record -> new AdminAccountOverview.RoleHistoryRecord(
+                        auditRole(record.getDetailJson(), AUDIT_FROM_ROLE_PATTERN),
+                        auditRole(record.getDetailJson(), AUDIT_TO_ROLE_PATTERN),
+                        record.getCreatedAt() == null ? "" : record.getCreatedAt().format(ISO),
+                        firstText(record.getActorUsername(), record.getActorId() == null ? null : String.valueOf(record.getActorId()), "system"),
+                        "AUDIT"))
+                .filter(record -> StringUtils.hasText(record.toRole()))
+                .toList();
+        if (!history.isEmpty()) {
+            return history;
         }
         return List.of(new AdminAccountOverview.RoleHistoryRecord(
                 "", currentRole, "", "system", "CURRENT_ASSIGNMENT"));
@@ -1144,6 +1193,10 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
     }
 
     private List<AdminAccountOverview.RbacAction> rbacActions() {
+        return rbacActions(roleKeys());
+    }
+
+    private List<AdminAccountOverview.RbacAction> rbacActions(List<String> roles) {
         List<AdminRbacActionEntity> actionRows = rbacActionMapper.selectList(new LambdaQueryWrapper<AdminRbacActionEntity>()
                 .eq(AdminRbacActionEntity::getStatus, 1)
                 .eq(AdminRbacActionEntity::getIsDeleted, 0)
@@ -1177,7 +1230,6 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
                                 AdminRbacGrantEntity::getGrantValue,
                                 (left, right) -> right,
                                 LinkedHashMap::new)));
-        List<String> roles = roleKeys();
         return actionRows.stream()
                 .map(row -> rbacAction(row, roles, grantMap.getOrDefault(row.getActionId(), Map.of())))
                 .toList();
@@ -1206,7 +1258,7 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
         return GRANT_OPTIONS.contains(normalized) ? normalized : fallback;
     }
 
-    private List<AdminAccountOverview.SecurityBaseline> securityBaselines() {
+    private List<AdminAccountOverview.SecurityBaseline> securityBaselines(Map<String, String> lockSettings) {
         List<AdminSecurityBaselineEntity> rows = securityBaselineMapper.selectList(
                 new LambdaQueryWrapper<AdminSecurityBaselineEntity>()
                         .eq(AdminSecurityBaselineEntity::getStatus, 1)
@@ -1218,7 +1270,7 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
         }
         return rows.stream()
                 .filter(row -> row != null && StringUtils.hasText(row.getBaselineKey()))
-                .map(this::securityBaseline)
+                .map(row -> securityBaseline(row, lockSettings))
                 .toList();
     }
 
@@ -1231,16 +1283,20 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
     }
 
     private AdminAccountOverview.SecurityBaseline securityBaseline(AdminSecurityBaselineEntity row) {
+        return securityBaseline(row, LOCK_BASELINE_KEY.equals(roleKey(row.getBaselineKey())) ? lockSettings() : Map.of());
+    }
+
+    private AdminAccountOverview.SecurityBaseline securityBaseline(AdminSecurityBaselineEntity row, Map<String, String> settings) {
         boolean derivedLock = LOCK_BASELINE_KEY.equals(roleKey(row.getBaselineKey()));
         boolean session = "session".equals(roleKey(row.getBaselineKey()));
         boolean idleDisabled = session && adminSessionRegistry.isIdleDisabled();
         return new AdminAccountOverview.SecurityBaseline(
                 roleKey(row.getBaselineKey()),
                 firstText(row.getLabel(), row.getBaselineKey()),
-                derivedLock ? lockBaselineDescription() : idleDisabled
+                derivedLock ? lockBaselineDescription(settings) : idleDisabled
                         ? "后台闲置自动登出已停用；会话由主动登出或撤销结束，无绝对登录时限。"
                         : session ? AdminSessionPolicy.BASELINE_DESCRIPTION : firstText(row.getDescription()),
-                derivedLock ? lockBaselineValue() : idleDisabled ? "disabled / unlimited"
+                derivedLock ? lockBaselineValue(settings) : idleDisabled ? "disabled / unlimited"
                         : session ? AdminSessionPolicy.BASELINE_VALUE : firstText(row.getBaselineValue()),
                 derivedLock || session || Integer.valueOf(1).equals(row.getLocked()));
     }
@@ -1461,7 +1517,10 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
     }
 
     private String defaultRole(AdminEntity admin) {
-        List<String> keys = roleKeys();
+        return defaultRole(admin, roleKeys());
+    }
+
+    private String defaultRole(AdminEntity admin, List<String> keys) {
         if (Integer.valueOf(1).equals(admin.getSuperAdmin())) {
             return keys.contains("super") || keys.isEmpty() ? "super" : keys.get(0);
         }

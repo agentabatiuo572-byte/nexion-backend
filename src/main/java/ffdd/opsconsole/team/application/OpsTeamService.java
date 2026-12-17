@@ -281,16 +281,17 @@ public class OpsTeamService implements AuditReplayable {
     private final AmbassadorMaterialService ambassadorMaterials;
 
     public ApiResult<Map<String, Object>> overview() {
+        var settings = teamReadConfig();
         Map<String, Object> binarySummary = binarySettlementSummary();
-        Map<String, String> values = configValues();
+        Map<String, String> values = configValues(settings);
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("domain", "F");
-        response.put("commissionPolicy", commissionPolicy());
+        response.put("commissionPolicy", commissionPolicy(settings));
         response.put("rankLadder", rankLadder());
         response.put("vrankRows", vrankRows(values.get("F.vrank.titles")));
         response.put("fulfillmentQueues", fulfillmentQueues());
         response.put("unilevelRates", unilevelRates());
-        response.put("policyParams", policyParams());
+        response.put("policyParams", policyParams(settings));
         response.put("rateTiers", rateTiers());
         response.put("binarySettlements", binarySettlements());
         response.put("binaryMaxTrackGmv", intValue(binarySummary.get("maxTrackGmv"), 0));
@@ -302,18 +303,18 @@ public class OpsTeamService implements AuditReplayable {
         response.put("binaryMaxDailyCapUsdRaw", decimalValue(binarySummary.get("maxDailyCapUsdRaw"), null));
         response.put("binaryResidualPoolUsdRaw", decimalValue(binarySummary.get("residualPoolUsdRaw"), null));
         response.put("binaryAutoPlacement7dCount", intValue(binarySummary.get("autoPlacement7dCount"), 0));
-        Map<String, Object> dailyCap = f3DailyCap();
+        Map<String, Object> dailyCap = f3DailyCap(settings);
         response.put("binaryDailyCapCurrentLabel", dailyCap.get("currentLabel"));
         response.put("binaryDailyCapWindowLabel", dailyCap.get("windowLabel"));
         response.put("binaryDailyCapNextTrigger", dailyCap.get("nextTrigger"));
         response.put("binaryDailyCapNextLabel", dailyCap.get("nextLabel"));
         response.put("binaryDailyCapRaw", dailyCap.get("h1BinaryDailyCap"));
         response.put("binaryStatistics", f3Statistics(dailyCap));
-        response.put("leadershipPool", leadershipPoolReadModel());
-        response.put("quotaPolicy", quotaPolicy());
+        response.put("leadershipPool", leadershipPoolReadModel(settings));
+        response.put("quotaPolicy", quotaPolicy(settings));
         response.put("payoutGuardrails", guardrails());
         response.put("configValues", values);
-        response.put("sunsetExclusions", sunsetExclusions());
+        response.put("sunsetExclusions", sunsetExclusions(settings));
         response.put("sources", List.of(
                 "nx_config_item:team.* policy keys",
                 "nx_config_item:team.ui.F.sunset.exclusions",
@@ -433,15 +434,16 @@ public class OpsTeamService implements AuditReplayable {
     }
 
     public ApiResult<Map<String, Object>> leadershipPool() {
+        var settings = teamReadConfig();
         Map<String, Object> response = new LinkedHashMap<>();
-        Map<String, Object> pool = leadershipPoolReadModel();
+        Map<String, Object> pool = leadershipPoolReadModel(settings);
         response.put("domain", "F4");
         response.put("metrics", f4Metrics(pool));
         response.putAll(pool);
         response.put("config", f4Config(pool));
-        response.put("commissionPolicy", commissionPolicy());
+        response.put("commissionPolicy", commissionPolicy(settings));
         response.put("guardrails", guardrails());
-        response.put("configValues", configValues());
+        response.put("configValues", configValues(settings));
         // B1 备付金覆盖率快照:供前端 F4 OperationConfirmModal 对资金类调参(领导池比例/榜单奖池)显示覆盖率 + covBlocked 拦截,范式同 ranks()。
         TreasuryCoverageSnapshot coverage = coverageFacade.snapshot();
         Map<String, Object> coverageOverview = new LinkedHashMap<>();
@@ -775,17 +777,18 @@ public class OpsTeamService implements AuditReplayable {
     }
 
     public ApiResult<Map<String, Object>> commissions() {
+        var settings = teamReadConfig();
         List<Map<String, Object>> commissionEvents = commissionEvents();
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("domain", "F5");
-        response.put("commissionPolicy", commissionPolicy());
+        response.put("commissionPolicy", commissionPolicy(settings));
         response.put("rateTiers", rateTiers());
         response.put("payoutAssetPolicy", Map.of(
                 "primary", "USDT",
                 "secondary", "UVT",
                 "points", "SUNSET_HISTORY_ONLY"));
         response.put("guardrails", guardrails());
-        response.put("configValues", configValues());
+        response.put("configValues", configValues(settings));
         response.put("summary", commissionSummary(commissionEvents));
         response.put("commissionKinds", commissionKinds());
         response.put("commissionFilters", commissionFilters());
@@ -810,7 +813,8 @@ public class OpsTeamService implements AuditReplayable {
     }
 
     public ApiResult<Map<String, Object>> ranks() {
-        Map<String, String> values = configValues();
+        var settings = teamReadConfig();
+        Map<String, String> values = configValues(settings);
         var calendar = BusinessCalendar.growthTeam();
         var month = calendar.month(Instant.now());
         Map<String, Object> response = new LinkedHashMap<>();
@@ -826,9 +830,9 @@ public class OpsTeamService implements AuditReplayable {
         response.put("voucherLabels", voucherLabels);
         response.put("skuOptions", new ArrayList<>(skuLabels.keySet()));
         response.put("skuLabels", skuLabels);
-        response.put("leadership", leadershipSnapshot());
-        response.put("promotionWindowDays", configDecimal("team.rank_window_days", BigDecimal.ZERO).intValue());
-        response.put("quotaPolicy", quotaPolicy());
+        response.put("leadership", leadershipSnapshot(settings));
+        response.put("promotionWindowDays", settings.decimal("team.rank_window_days").intValue());
+        response.put("quotaPolicy", quotaPolicy(settings));
         response.put("configValues", values);
         // B1 备付金覆盖率快照:供前端 F1 OperationConfirmModal 对资金类奖励显示覆盖率 + covBlocked 拦截。
         TreasuryCoverageSnapshot coverage = coverageFacade.snapshot();
@@ -849,6 +853,7 @@ public class OpsTeamService implements AuditReplayable {
     }
 
     public ApiResult<Map<String, Object>> rates() {
+        var settings = teamReadConfig();
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("domain", "F2");
         response.put("metrics", f2Metrics());
@@ -857,10 +862,10 @@ public class OpsTeamService implements AuditReplayable {
         var directPolicy=directPolicies==null?null:directPolicies.getIfAvailable();
         response.put("sevenLayerRevision",directPolicy==null?0L:directPolicy.sevenLayerRevision());
         response.put("rateTiers", rateTiers());
-        response.put("policyParams", f2PolicyParams());
-        response.put("commissionPolicy", commissionPolicy());
+        response.put("policyParams", f2PolicyParams(settings));
+        response.put("commissionPolicy", commissionPolicy(settings));
         response.put("guardrails", guardrails());
-        response.put("configValues", configValues());
+        response.put("configValues", configValues(settings));
         // B1 备付金覆盖率快照:供前端 F2 OperationConfirmModal 对版税费率/peer/promo 资金类调参显示覆盖率 + covBlocked 拦截,范式同 ranks()。
         TreasuryCoverageSnapshot coverage = coverageFacade.snapshot();
         Map<String, Object> coverageOverview = new LinkedHashMap<>();
@@ -878,11 +883,12 @@ public class OpsTeamService implements AuditReplayable {
     }
 
     public ApiResult<Map<String, Object>> binary() {
+        var settings = teamReadConfig();
         Map<String, Object> summary = binarySettlementSummary();
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("domain", "F3");
         response.put("metrics", f3Metrics(summary));
-        response.put("formula", f3Formula());
+        response.put("formula", f3Formula(settings));
         response.put("settlements", binarySettlements());
         response.put("blockedAttempts", auditLogService.f3BlockedSettlementAttempts(100));
         response.put("maxTrackGmv", intValue(summary.get("maxTrackGmv"), 0));
@@ -896,13 +902,13 @@ public class OpsTeamService implements AuditReplayable {
         response.put("dailyMatchUsd", intValue(summary.get("dailyMatchUsd"), 0));
         response.put("dailyMatchUsdRaw", decimalValue(summary.get("dailyMatchUsdRaw"), null));
         response.put("residualPoolUsdRaw", decimalValue(summary.get("residualPoolUsdRaw"), null));
-        Map<String, Object> dailyCap = f3DailyCap();
+        Map<String, Object> dailyCap = f3DailyCap(settings);
         response.put("dailyCap", dailyCap);
         response.put("statistics", f3Statistics(dailyCap));
-        response.put("config", f3Config(summary));
-        response.put("commissionPolicy", commissionPolicy());
+        response.put("config", f3Config(summary, settings));
+        response.put("commissionPolicy", commissionPolicy(settings));
         response.put("guardrails", guardrails());
-        response.put("configValues", configValues());
+        response.put("configValues", configValues(settings));
         // B1 备付金覆盖率快照:供前端 F3 OperationConfirmModal 对平衡匹配率/门槛资金类调参显示覆盖率 + covBlocked 拦截,范式同 ranks()。
         TreasuryCoverageSnapshot coverage = coverageFacade.snapshot();
         Map<String, Object> coverageOverview = new LinkedHashMap<>();
@@ -2514,14 +2520,14 @@ public class OpsTeamService implements AuditReplayable {
         }
     }
 
-    private Map<String, Object> commissionPolicy() {
+    private Map<String, Object> commissionPolicy(TeamReadConfig settings) {
         Map<String, Object> policy = new LinkedHashMap<>();
-        policy.put("directRoyaltyPct", percent(configDecimal("team.direct_royalty_pct", BigDecimal.ZERO)));
-        policy.put("networkRoyaltyPct", percent(configDecimal("team.network_royalty_pct", BigDecimal.ZERO)));
-        policy.put("binaryPairRatePct", percent(configDecimal("team.binary_pair_rate_pct", BigDecimal.ZERO)));
-        policy.put("maxCombinedOutflowPct", percent(configDecimal("team.max_combined_outflow_pct", BigDecimal.ZERO)));
-        policy.put("minPayoutUsdt", configDecimal("team.min_payout_usdt", BigDecimal.ZERO));
-        policy.put("settlementStatus", configText("F.settlement.status", ""));
+        policy.put("directRoyaltyPct", percent(settings.decimal("team.direct_royalty_pct")));
+        policy.put("networkRoyaltyPct", percent(settings.decimal("team.network_royalty_pct")));
+        policy.put("binaryPairRatePct", percent(settings.decimal("team.binary_pair_rate_pct")));
+        policy.put("maxCombinedOutflowPct", percent(settings.decimal("team.max_combined_outflow_pct")));
+        policy.put("minPayoutUsdt", settings.decimal("team.min_payout_usdt"));
+        policy.put("settlementStatus", settings.text("F.settlement.status"));
         return policy;
     }
 
@@ -2712,24 +2718,23 @@ public class OpsTeamService implements AuditReplayable {
         return row;
     }
 
-    private List<Map<String, Object>> policyParams() {
+    private List<Map<String, Object>> policyParams(TeamReadConfig settings) {
         List<Map<String, Object>> params = new ArrayList<>();
-        F2_POLICY_PARAM_SEEDS.stream().map(this::policyParam).forEach(params::add);
-        F_SHARED_POLICY_PARAM_SEEDS.stream().map(this::policyParam).forEach(params::add);
+        F2_POLICY_PARAM_SEEDS.stream().map(seed -> policyParam(seed, settings)).forEach(params::add);
+        F_SHARED_POLICY_PARAM_SEEDS.stream().map(seed -> policyParam(seed, settings)).forEach(params::add);
         return params;
     }
 
-    private List<Map<String, Object>> f2PolicyParams() {
-        return F2_POLICY_PARAM_SEEDS.stream().map(this::policyParam).toList();
+    private List<Map<String, Object>> f2PolicyParams(TeamReadConfig settings) {
+        return F2_POLICY_PARAM_SEEDS.stream().map(seed -> policyParam(seed, settings)).toList();
     }
 
-    private Map<String, Object> policyParam(F2PolicyParamSeed seed) {
+    private Map<String, Object> policyParam(F2PolicyParamSeed seed, TeamReadConfig settings) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("id", seed.id());
         row.put("name", seed.name());
         row.put("key", seed.key());
-        row.put("value", configFacade.activeValue(uiConfigKey(seed.key()))
-                .orElse(""));
+        row.put("value", settings.stored().getOrDefault(uiConfigKey(seed.key()), ""));
         row.put("defaultValue", "");
         row.put("viewClass", seed.viewClass());
         row.put("sub", seed.sub());
@@ -2739,9 +2744,9 @@ public class OpsTeamService implements AuditReplayable {
         return row;
     }
 
-    private Map<String, Object> quotaPolicy() {
+    private Map<String, Object> quotaPolicy(TeamReadConfig settings) {
         return Map.of(
-                "hardwareQuotaPerRank", configDecimal("team.hardware_quota_per_rank", BigDecimal.ZERO).intValue(),
+                "hardwareQuotaPerRank", settings.decimal("team.hardware_quota_per_rank").intValue(),
                 "quotaOwner", "F5",
                 "deviceReleasePacing", "mirrors H1 but does not own H1 phase dials",
                 "b1PrecheckOnLoosening", true);
@@ -2792,7 +2797,7 @@ public class OpsTeamService implements AuditReplayable {
         return row;
     }
 
-    private Map<String, Object> f3Formula() {
+    private Map<String, Object> f3Formula(TeamReadConfig settings) {
         Map<String, Object> settlement = binarySettlements().stream().findFirst().orElse(Map.of());
         Map<String, Object> formula = new LinkedHashMap<>();
         formula.put("user", String.valueOf(settlement.getOrDefault("user", "")));
@@ -2803,26 +2808,26 @@ public class OpsTeamService implements AuditReplayable {
         formula.put("matchAmount", intValue(settlement.get("matchAmount"), 0));
         formula.put("matchAmountRaw", settlement.get("matchAmountRaw"));
         formula.put("todayPaidRaw", settlement.get("todayPaidRaw"));
-        formula.put("matchRate", configText("F.binary.matchRate", ""));
-        formula.put("threshold", configText("F.binary.threshold", ""));
-        formula.put("settlePeriod", configText("F.binary.settlePeriod", ""));
+        formula.put("matchRate", settings.text("F.binary.matchRate"));
+        formula.put("threshold", settings.text("F.binary.threshold"));
+        formula.put("settlePeriod", settings.text("F.binary.settlePeriod"));
         return formula;
     }
 
-    private Map<String, Object> f3Config(Map<String, Object> summary) {
-        String spillover = configText("F.binary.spillover", "");
+    private Map<String, Object> f3Config(Map<String, Object> summary, TeamReadConfig settings) {
+        String spillover = settings.text("F.binary.spillover");
         Map<String, Object> config = new LinkedHashMap<>();
-        config.put("threshold", configText("F.binary.threshold", ""));
-        config.put("matchRate", configText("F.binary.matchRate", ""));
+        config.put("threshold", settings.text("F.binary.threshold"));
+        config.put("matchRate", settings.text("F.binary.matchRate"));
         config.put("spillover", spillover);
         config.put("spilloverEnabled", !"已关闭".equals(spillover));
-        config.put("gvResetCron", configText("F.binary.gvResetCron", ""));
-        config.put("settlePeriod", configText("F.binary.settlePeriod", ""));
-        config.put("residualPolicy", configText("F.binary.residualPolicy", ""));
-        config.put("paused", BinarySettlementPolicyProvider.parsePaused(configText("F.binary.paused", "")));
-        config.put("autoSettle", BinarySettlementPolicyProvider.parsePaused(proposalUiConfigValue(configFacade, AUTO_SETTLE_UI_KEY)));
+        config.put("gvResetCron", settings.text("F.binary.gvResetCron"));
+        config.put("settlePeriod", settings.text("F.binary.settlePeriod"));
+        config.put("residualPolicy", settings.text("F.binary.residualPolicy"));
+        config.put("paused", BinarySettlementPolicyProvider.parsePaused(settings.text("F.binary.paused")));
+        config.put("autoSettle", BinarySettlementPolicyProvider.parsePaused(settings.stored().getOrDefault(uiConfigStorageKey(AUTO_SETTLE_UI_KEY), uiConfigDefault(AUTO_SETTLE_UI_KEY))));
         config.put("platformCapPct", BinarySettlementPolicyProvider.parsePlatformCapPct(
-                proposalUiConfigValue(configFacade, PLATFORM_CAP_PCT_UI_KEY)));
+                settings.stored().getOrDefault(uiConfigStorageKey(PLATFORM_CAP_PCT_UI_KEY), uiConfigDefault(PLATFORM_CAP_PCT_UI_KEY))));
         config.put("residualPool", f3ResidualPool(summary));
         config.put("residualSub", "未匹配体量按当前沉淀策略处理");
         return config;
@@ -2884,15 +2889,15 @@ public class OpsTeamService implements AuditReplayable {
         return statistic;
     }
 
-    private Map<String, Object> f3DailyCap() {
+    private Map<String, Object> f3DailyCap(TeamReadConfig settings) {
         GrowthRhythmSnapshot rhythm = GrowthRhythmSnapshot.from(configFacade, readTimeSeedPolicy);
         Map<String, Object> cap = new LinkedHashMap<>();
         cap.put("currentLabel", rhythm.binaryDailyCap() == null
                 ? ""
                 : moneyCompact(rhythm.binaryDailyCap().setScale(0, RoundingMode.HALF_UP).intValue()));
         cap.put("windowLabel", "月 " + rhythm.currentMonth() + " · " + rhythm.currentPhase());
-        cap.put("nextTrigger", configText("F3.dailyCap.nextTrigger", ""));
-        cap.put("nextLabel", configText("F3.dailyCap.nextLabel", ""));
+        cap.put("nextTrigger", settings.text("F3.dailyCap.nextTrigger"));
+        cap.put("nextLabel", settings.text("F3.dailyCap.nextLabel"));
         cap.put("currentMonth", rhythm.currentMonth());
         cap.put("currentPhase", rhythm.currentPhase());
         cap.put("h1BinaryDailyCap", rhythm.binaryDailyCap());
@@ -2961,13 +2966,13 @@ public class OpsTeamService implements AuditReplayable {
                 .orElse(0);
     }
 
-    private Map<String, Object> leadershipPoolReadModel() {
-        PoolRatioReadModel ratio = poolRatioReadModel();
+    private Map<String, Object> leadershipPoolReadModel(TeamReadConfig settings) {
+        PoolRatioReadModel ratio = poolRatioReadModel(settings);
         Map<String, Object> summary = commissionRepository.leadershipPoolSummary();
         int weeklyGmvUsd = intValue(summary.get("weeklyGmvUsd"), 0);
         BigDecimal currentWeekPoolUsd = null;
         int unlockRank = leadershipUnlockRank();
-        int topN = intConfig(uiConfigKey("F.vrank.leadership.topN"), 0);
+        int topN = settings.decimal(uiConfigKey("F.vrank.leadership.topN")).intValue();
         List<Map<String, Object>> ranks = leadershipRanks();
         int participantCount = 0;
         List<Map<String, Object>> quotaRows = quotaRows();
@@ -2979,7 +2984,7 @@ public class OpsTeamService implements AuditReplayable {
         Map<String, Object> leaderboard = commissionRepository.leaderboardSummary();
         String leaderboardStatus = textValue(leaderboard, "periodStatus", "");
         LeaderboardPauseSnapshotService.State pause = pauseSnapshots != null ? pauseSnapshots.current()
-                : boolConfig(uiConfigKey("F.leaderboard.paused"), false)
+                : boolConfig(settings.stored().get(uiConfigKey("F.leaderboard.paused")))
                     ? LeaderboardPauseSnapshotService.State.unavailable("PRE_SNAPSHOT_PAUSE")
                     : LeaderboardPauseSnapshotService.State.live();
         Map<String, Map<String, Object>> leaderboardPeriods = pauseSnapshots == null ? Map.of()
@@ -2988,10 +2993,10 @@ public class OpsTeamService implements AuditReplayable {
         Map<String, Object> pool = new LinkedHashMap<>();
         // Read-only projection of the same mandatory CAS version consumed by
         // LeadershipPoolConfigGuard; never synthesize a browser/default version.
-        pool.put("configVersion", configText("F.pool.configVersion", ""));
+        pool.put("configVersion", settings.text("F.pool.configVersion"));
         pool.put("nextSettlementAt", "");
         try {
-            var settlementConfig = new LeadershipPoolConfigGuard(configFacade).requireValid();
+            var settlementConfig = new LeadershipPoolConfigGuard(configFacade).requireValid(key -> Optional.ofNullable(settings.stored().get(key)));
             var nextSettlement = CronExpression.parse(settlementConfig.springCron())
                     .next(ZonedDateTime.now(ffdd.opsconsole.shared.config.BusinessCalendar.growthTeam().zoneAt(java.time.Instant.now())));
             pool.put("nextSettlementAt", nextSettlement == null ? "" : nextSettlement.toInstant().toString());
@@ -3020,8 +3025,8 @@ public class OpsTeamService implements AuditReplayable {
         pool.put("poolRatioStatus", ratio.available() ? "READY" : "HOLD");
         pool.put("poolRatioAvailable", ratio.available());
         pool.put("poolRatioUnavailableReason", ratio.unavailableReason());
-        pool.put("monthlyCapLabel", configText("F.pool.monthlyCap", ""));
-        pool.put("monthlyCapUsd", moneyLabelToInt(configText("F.pool.monthlyCap", ""), 0));
+        pool.put("monthlyCapLabel", settings.text("F.pool.monthlyCap"));
+        pool.put("monthlyCapUsd", moneyLabelToInt(settings.text("F.pool.monthlyCap"), 0));
         pool.put("monthLeadershipUsd", intValue(summary.get("monthLeadershipUsd"), 0));
         pool.put("participantCount", participantCount);
         pool.put("topN", topN);
@@ -3080,8 +3085,8 @@ public class OpsTeamService implements AuditReplayable {
         return pool;
     }
 
-    private PoolRatioReadModel poolRatioReadModel() {
-        String ratioLabel = configText("F.pool.ratio", "");
+    private PoolRatioReadModel poolRatioReadModel(TeamReadConfig settings) {
+        String ratioLabel = settings.text("F.pool.ratio");
         if (ratioLabel.isBlank()) {
             return new PoolRatioReadModel("", BigDecimal.ZERO, false, "F4_POOL_RATE_MISSING");
         }
@@ -3947,11 +3952,34 @@ public class OpsTeamService implements AuditReplayable {
         }
     }
 
-    private Map<String, String> configValues() {
+    private TeamReadConfig teamReadConfig() {
+        Set<String> keys = new LinkedHashSet<>();
+        UI_CONFIG_KEYS.forEach(key -> keys.add(uiConfigStorageKey(key)));
+        // Policy rows still read team.ui.F.cooldown, while configValues projects the canonical cooling days.
+        F2_POLICY_PARAM_SEEDS.forEach(seed -> keys.add(uiConfigKey(seed.key())));
+        F_SHARED_POLICY_PARAM_SEEDS.forEach(seed -> keys.add(uiConfigKey(seed.key())));
+        keys.addAll(List.of("team.direct_royalty_pct", "team.network_royalty_pct", "team.binary_pair_rate_pct",
+                "team.max_combined_outflow_pct", "team.min_payout_usdt", "team.hardware_quota_per_rank",
+                "team.rank_window_days", uiConfigKey("F.settlement.status"), LeadershipPoolConfigGuard.VERSION_KEY));
+        return new TeamReadConfig(configFacade.activeValuesByKeys(keys));
+    }
+
+    private record TeamReadConfig(Map<String, String> stored) {
+        String text(String key) {
+            return Optional.ofNullable(stored.get(uiConfigKey(key))).filter(StringUtils::hasText).map(String::trim).orElse("");
+        }
+
+        BigDecimal decimal(String key) {
+            return parseDecimal(stored.get(key), BigDecimal.ZERO);
+        }
+    }
+
+    private Map<String, String> configValues(TeamReadConfig settings) {
         Map<String, String> values = new LinkedHashMap<>();
         for (String key : UI_CONFIG_KEYS) {
             String canonicalKey = uiConfigStorageKey(key);
-            configFacade.activeValue(canonicalKey).ifPresent(value -> values.put(key, projectLegacyUiValue(key, value)));
+            String value = settings.stored().get(canonicalKey);
+            if (value != null) values.put(key, projectLegacyUiValue(key, value));
         }
         values.putIfAbsent("F.leaderboard.minComputePoints", "1");
         return values;
@@ -3961,8 +3989,8 @@ public class OpsTeamService implements AuditReplayable {
         return value;
     }
 
-    private List<String> sunsetExclusions() {
-        Optional<String> raw = configFacade.activeValue(uiConfigKey("F.sunset.exclusions"));
+    private List<String> sunsetExclusions(TeamReadConfig settings) {
+        Optional<String> raw = Optional.ofNullable(settings.stored().get(uiConfigKey("F.sunset.exclusions")));
         if (raw.isEmpty()) {
             return List.of();
         }
@@ -4126,12 +4154,12 @@ public class OpsTeamService implements AuditReplayable {
         return labels;
     }
 
-    private Map<String, Object> leadershipSnapshot() {
-        PoolRatioReadModel ratio = poolRatioReadModel();
+    private Map<String, Object> leadershipSnapshot(TeamReadConfig settings) {
+        PoolRatioReadModel ratio = poolRatioReadModel(settings);
         Map<String, Object> summary = commissionRepository.leadershipPoolSummary();
         Map<String, Object> leaderboard = commissionRepository.leaderboardSummary();
         int unlockRank = leadershipUnlockRank();
-        int topN = intConfig(uiConfigKey("F.vrank.leadership.topN"), 0);
+        int topN = settings.decimal(uiConfigKey("F.vrank.leadership.topN")).intValue();
         List<Map<String, Object>> ranks = leadershipRanks();
         int totalMembers = ranks.stream().mapToInt(rank -> ((Number) rank.get("pop")).intValue()).sum();
         int qualifiers = ranks.stream()
@@ -4270,10 +4298,6 @@ public class OpsTeamService implements AuditReplayable {
                 .orElse("");
     }
 
-    private int intConfig(String key, int fallback) {
-        return configDecimal(key, BigDecimal.valueOf(fallback)).setScale(0, RoundingMode.DOWN).intValue();
-    }
-
     private static String uiConfigStorageKey(String key) {
         return "F.cooldown".equals(key) ? COMMISSION_COOLING_DAYS_KEY : uiConfigKey(key);
     }
@@ -4402,8 +4426,8 @@ public class OpsTeamService implements AuditReplayable {
                 .orElse("");
     }
 
-    private boolean boolConfig(String key, boolean fallback) {
-        return configFacade.activeValue(key)
+    private boolean boolConfig(String raw) {
+        return Optional.ofNullable(raw)
                 .filter(StringUtils::hasText)
                 .map(value -> {
                     String normalized = value.trim().toLowerCase(Locale.ROOT);

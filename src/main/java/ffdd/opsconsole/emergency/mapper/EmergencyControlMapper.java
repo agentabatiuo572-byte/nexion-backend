@@ -583,6 +583,16 @@ public interface EmergencyControlMapper extends BaseMapper<Object> {
     String settingValue(@Param("settingKey") String settingKey);
 
     @Select("""
+            <script>
+            SELECT setting_key AS settingKey, setting_value AS settingValue
+              FROM nx_emergency_control_setting
+             WHERE is_deleted = 0 AND setting_key IN
+               <foreach collection="keys" item="key" open="(" separator="," close=")">#{key}</foreach>
+            </script>
+            """)
+    List<Map<String, String>> settingValues(@Param("keys") List<String> keys);
+
+    @Select("""
             SELECT setting_value FROM nx_emergency_control_setting
              WHERE setting_key = #{settingKey} AND is_deleted = 0
              FOR UPDATE

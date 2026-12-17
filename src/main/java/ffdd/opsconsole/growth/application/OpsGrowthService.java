@@ -157,6 +157,9 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
             "binaryDailyCap",
             "questBonusMultiplier",
             "complianceHoldEnabled");
+    private static final List<String> RHYTHM_READ_KEYS = List.of(
+            RHYTHM_TOTAL_MONTHS_KEY, RHYTHM_CURRENT_MONTH_KEY, RHYTHM_PHASE_PROGRESS_KEY,
+            CURRENT_PHASE_KEY, PHASE_CONFIG_KEY, CONTROL_PREFIX + "schedule");
     private static final List<Integer> RHYTHM_TOTAL_OPTIONS = List.of(9, 12, 15, 18, 24);
     private static final List<Integer> RHYTHM_PHASE_WEIGHTS = List.of(2, 2, 3, 1, 2, 2);
     private static final Set<String> PHASE_CONTROL_KEYS = Set.of("schedule", "pin", "override");
@@ -337,35 +340,48 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
 
     public ApiResult<Map<String, Object>> phases() {
         ensurePhaseSeedData();
-        int totalMonths = rhythmTotalMonths();
-        int currentMonth = currentMonth();
+        ensureWithdrawGateSeedData();
+        List<String> keys = new ArrayList<>(RHYTHM_READ_KEYS);
+        keys.addAll(List.of(CONTROL_PREFIX + "pin", CONTROL_PREFIX + "override",
+                SUNSET_EXCLUSIONS_KEY, WITHDRAW_MIN_BALANCE_KEY, WITHDRAW_HOLD_DAYS_KEY));
+        // The schedule is bounded. Fetch every allowed month with its controlling rhythm in one read.
+        int maxMonths = java.util.Collections.max(RHYTHM_TOTAL_OPTIONS);
+        for (int month = 1; month <= maxMonths; month++) {
+            for (String key : PHASE_DIAL_KEYS) keys.add(monthDialConfigKey(month, key));
+            keys.add(monthDialConfigKey(month, COMPLIANCE_REVIEW_THRESHOLD_DIAL));
+        }
+        Map<String, String> values = configFacade.activeValuesByKeys(keys);
+        int totalMonths = rhythmTotalMonths(values);
+        int currentMonth = rhythmCurrentMonth(values, totalMonths);
+        Map<String, Object> rhythm = rhythmOverview(values, totalMonths, currentMonth);
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("domain", "H1");
         response.put("currentMonth", currentMonth);
-        response.put("currentPhase", currentPhaseForRhythm(currentMonth, totalMonths));
-        Map<String, Object> rhythm = rhythmOverview();
+        response.put("currentPhase", rhythm.get("currentPhase"));
         response.put("rhythm", rhythm);
         response.put("rhythmState", rhythm.get("rhythmState"));
-        response.put("schedule", phaseSchedule());
-        response.put("phaseConfig", phaseConfig());
-        Map<String, Object> activeDials = activeDials();
+        response.put("schedule", rhythm.get("schedule"));
+        response.put("phaseConfig", phaseConfig(values));
+        Map<String, Object> activeDials = activeDials(currentMonth, values);
         response.put("dialCount", activeDials.size());
         response.put("activeDials", activeDials);
-        response.put("monthlyDials", monthlyDials(currentMonth));
-        response.put("controls", phaseControls());
+        response.put("monthlyDials", monthlyDials(currentMonth, totalMonths, values));
+        response.put("controls", phaseControls(values));
         response.put("overrides", phaseOverrides());
         response.put("attribution", phaseAttribution());
         response.put("coverage", coverage());
-        response.put("withdrawNexGate", withdrawGate().getData());
+        response.put("withdrawNexGate", withdrawGate(values).getData());
         response.put("retiredDials", List.copyOf(RETIRED_KEYS));
-        response.put("sunsetExclusions", sunsetExclusions());
+        response.put("sunsetExclusions", sunsetExclusions(values));
         response.put("sources", List.of("nx_config_item:" + PHASE_CONFIG_KEY, "nx_config_item:" + SUNSET_EXCLUSIONS_KEY, "nx_config_item:growth.*"));
         return ApiResult.ok(response);
     }
 
     public ApiResult<Map<String, Object>> rhythm() {
         ensureRhythmSeedData();
-        return ApiResult.ok(rhythmOverview());
+        var values = configFacade.activeValuesByKeys(RHYTHM_READ_KEYS);
+        int total = rhythmTotalMonths(values);
+        return ApiResult.ok(rhythmOverview(values, total, rhythmCurrentMonth(values, total)));
     }
 
     @Transactional
@@ -3528,6 +3544,10 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
 
     public ApiResult<Map<String, Object>> withdrawGate() {
         ensureWithdrawGateSeedData();
+        return withdrawGate(configFacade.activeValuesByKeys(List.of(WITHDRAW_MIN_BALANCE_KEY, WITHDRAW_HOLD_DAYS_KEY)));
+    }
+
+    private ApiResult<Map<String, Object>> withdrawGate(Map<String, String> values) {
         boolean disclosureGateActive = disclosureGateActive(WITHDRAW_STAKING_DISCLOSURE_GATE_KEY);
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("domain", "D5_H1");
@@ -3535,8 +3555,8 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
         response.put("enabled", !disclosureGateActive);
         response.put("blockedBy", disclosureGateActive ? "I5_DISCLOSURE_GATE" : null);
         response.put("disclosureGate", Map.of("staking", disclosureGateActive));
-        response.put("minBalanceNex", configDecimal(WITHDRAW_MIN_BALANCE_KEY, new BigDecimal("100")));
-        response.put("holdDays", configDecimal(WITHDRAW_HOLD_DAYS_KEY, new BigDecimal("7")).intValue());
+        response.put("minBalanceNex", parseDecimal(values.get(WITHDRAW_MIN_BALANCE_KEY), BigDecimal.ZERO));
+        response.put("holdDays", parseDecimal(values.get(WITHDRAW_HOLD_DAYS_KEY), BigDecimal.ZERO).intValue());
         response.put("canonicalOwner", "H1");
         response.put("mirrors", List.of("D5 withdrawal parameters", "D2 withdrawal queue readonly"));
         response.put("retiredReplacement", "withdrawPointsRatio -> withdrawNexGate");
@@ -5223,8 +5243,8 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
         return tick;
     }
 
-    private Map<String, Object> phaseConfig() {
-        Optional<String> raw = configFacade.activeValue(PHASE_CONFIG_KEY).filter(StringUtils::hasText);
+    private Map<String, Object> phaseConfig(Map<String, String> values) {
+        Optional<String> raw = Optional.ofNullable(values.get(PHASE_CONFIG_KEY)).filter(StringUtils::hasText);
         if (raw.isEmpty()) {
             return Map.of();
         }
@@ -5462,20 +5482,18 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
         return true;
     }
 
-    private Map<String, Object> rhythmOverview() {
-        int totalMonths = rhythmTotalMonths();
-        int currentMonth = rhythmCurrentMonth(totalMonths);
-        int phaseProgressPct = rhythmPhaseProgressPct();
-        String currentPhase = currentPhaseForRhythm(currentMonth, totalMonths);
+    private Map<String, Object> rhythmOverview(Map<String, String> values, int totalMonths, int currentMonth) {
+        int phaseProgressPct = rhythmPhaseProgressPct(values);
+        String currentPhase = Optional.ofNullable(values.get(CURRENT_PHASE_KEY)).filter(StringUtils::hasText).orElse("");
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("domain", "H1");
         response.put("totalMonths", totalMonths);
         response.put("currentMonth", currentMonth);
         response.put("currentPhase", currentPhase);
         response.put("phaseProgressPct", phaseProgressPct);
-        response.put("rhythmState", rhythmConfigState(totalMonths, currentMonth, phaseProgressPct));
+        response.put("rhythmState", rhythmConfigState(values, totalMonths, currentMonth, phaseProgressPct));
         response.put("options", RHYTHM_TOTAL_OPTIONS);
-        response.put("schedule", phaseSchedule());
+        response.put("schedule", phaseSchedule(values));
         response.put("sources", List.of(
                 "nx_config_item:" + RHYTHM_TOTAL_MONTHS_KEY,
                 "nx_config_item:" + RHYTHM_CURRENT_MONTH_KEY,
@@ -5495,8 +5513,8 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
      * 运营经 updateRhythmParam 显式改写,唯一的 growth 域 @Scheduled 是 H2 试用生命周期。
      * 所以未配置排程时不声称自动,已配置时也只陈述配置原文,不编造 cron/时区/下次执行时刻。</p>
      */
-    private Map<String, Object> phaseSchedule() {
-        String expression = configFacade.activeValue(CONTROL_PREFIX + "schedule")
+    private Map<String, Object> phaseSchedule(Map<String, String> values) {
+        String expression = Optional.ofNullable(values.get(CONTROL_PREFIX + "schedule"))
                 .map(String::trim)
                 .filter(StringUtils::hasText)
                 .orElse(null);
@@ -5513,12 +5531,12 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
      * Read-only config state for H1 rhythm. It never fills a missing value and never changes
      * the legacy totalMonths/currentMonth/currentPhase/phaseProgressPct fields.
      */
-    private Map<String, Object> rhythmConfigState(int totalMonths, int currentMonth, int phaseProgressPct) {
+    private Map<String, Object> rhythmConfigState(Map<String, String> values, int totalMonths, int currentMonth, int phaseProgressPct) {
         List<String> missing = new ArrayList<>();
         List<Map<String, Object>> invalid = new ArrayList<>();
         List<String> zero = new ArrayList<>();
 
-        Optional<String> totalRaw = nonBlankConfig(RHYTHM_TOTAL_MONTHS_KEY);
+        Optional<String> totalRaw = nonBlankConfig(values, RHYTHM_TOTAL_MONTHS_KEY);
         Integer totalValue = totalRaw.map(this::normalizedConfigInteger).orElse(null);
         if (totalRaw.isEmpty()) {
             missing.add(RHYTHM_TOTAL_MONTHS_KEY);
@@ -5529,7 +5547,7 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
         // The old read chain calls configDecimal(primary, legacy), but configDecimal returns 0
         // for a missing/invalid primary and never uses the fallback. Do not let the legacy key
         // make a missing primary look available.
-        Optional<String> currentRaw = nonBlankConfig(RHYTHM_CURRENT_MONTH_KEY);
+        Optional<String> currentRaw = nonBlankConfig(values, RHYTHM_CURRENT_MONTH_KEY);
         Integer currentValue = currentRaw.map(this::normalizedConfigInteger).orElse(null);
         if (currentRaw.isEmpty()) {
             missing.add(RHYTHM_CURRENT_MONTH_KEY);
@@ -5538,7 +5556,7 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
             invalid.add(configIssue(RHYTHM_CURRENT_MONTH_KEY, "RHYTHM_CURRENT_MONTH_OUT_OF_RANGE"));
         }
 
-        Optional<String> progressRaw = nonBlankConfig(RHYTHM_PHASE_PROGRESS_KEY);
+        Optional<String> progressRaw = nonBlankConfig(values, RHYTHM_PHASE_PROGRESS_KEY);
         Integer progressValue = progressRaw.map(this::normalizedConfigInteger).orElse(null);
         if (progressRaw.isEmpty()) {
             missing.add(RHYTHM_PHASE_PROGRESS_KEY);
@@ -5548,18 +5566,18 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
             zero.add(RHYTHM_PHASE_PROGRESS_KEY);
         }
 
-        Optional<String> phaseRaw = nonBlankConfig(CURRENT_PHASE_KEY);
+        Optional<String> phaseRaw = nonBlankConfig(values, CURRENT_PHASE_KEY);
         if (phaseRaw.isEmpty()) {
             missing.add(CURRENT_PHASE_KEY);
         } else if (!phaseRaw.get().matches("P[1-6]")) {
             invalid.add(configIssue(CURRENT_PHASE_KEY, "CURRENT_PHASE_INVALID"));
         }
 
-        Optional<String> phaseConfigRaw = nonBlankConfig(PHASE_CONFIG_KEY);
+        Optional<String> phaseConfigRaw = nonBlankConfig(values, PHASE_CONFIG_KEY);
         if (phaseConfigRaw.isEmpty()) {
             missing.add(PHASE_CONFIG_KEY);
         } else {
-            Map<String, Object> parsedPhaseConfig = phaseConfig();
+            Map<String, Object> parsedPhaseConfig = phaseConfig(values);
             if (parsedPhaseConfig == null || parsedPhaseConfig.containsKey("invalidSource")) {
                 invalid.add(configIssue(PHASE_CONFIG_KEY, "PHASE_CONFIG_INVALID"));
             }
@@ -5576,8 +5594,8 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
         return state;
     }
 
-    private Optional<String> nonBlankConfig(String key) {
-        return configFacade.activeValue(key)
+    private Optional<String> nonBlankConfig(Map<String, String> values, String key) {
+        return Optional.ofNullable(values.get(key))
                 .map(String::trim)
                 .filter(StringUtils::hasText);
     }
@@ -5596,6 +5614,16 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
         issue.put("key", key);
         issue.put("reason", reason);
         return issue;
+    }
+
+    private int rhythmTotalMonths(Map<String, String> values) {
+        int total = parseDecimal(values.get(RHYTHM_TOTAL_MONTHS_KEY), BigDecimal.ZERO).intValue();
+        return RHYTHM_TOTAL_OPTIONS.contains(total) ? total : 0;
+    }
+
+    private int rhythmCurrentMonth(Map<String, String> values, int totalMonths) {
+        int month = parseDecimal(values.get(RHYTHM_CURRENT_MONTH_KEY), BigDecimal.ZERO).intValue();
+        return Math.max(0, Math.min(month, totalMonths));
     }
 
     private int rhythmTotalMonths() {
@@ -5622,8 +5650,8 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
         return Math.min(month, totalMonths);
     }
 
-    private int rhythmPhaseProgressPct() {
-        int progress = configDecimal(RHYTHM_PHASE_PROGRESS_KEY, new BigDecimal("58"))
+    private int rhythmPhaseProgressPct(Map<String, String> values) {
+        int progress = parseDecimal(values.get(RHYTHM_PHASE_PROGRESS_KEY), BigDecimal.ZERO)
                 .setScale(0, RoundingMode.DOWN)
                 .intValue();
         return Math.max(0, Math.min(100, progress));
@@ -5676,13 +5704,19 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
     }
 
     private Map<String, Object> activeDials() {
-        Map<String, Object> dials = new LinkedHashMap<>();
         int month = currentMonth();
+        if (month < 1) return new LinkedHashMap<>();
+        return activeDials(month, configFacade.activeValuesByKeys(
+                PHASE_DIAL_KEYS.stream().map(key -> monthDialConfigKey(month, key)).toList()));
+    }
+
+    private Map<String, Object> activeDials(int month, Map<String, String> values) {
+        Map<String, Object> dials = new LinkedHashMap<>();
         if (month < 1) {
             return dials;
         }
         for (String key : PHASE_DIAL_KEYS) {
-            dials.put(key, displayPhaseDialValue(key, monthDialValue(month, key)));
+            dials.put(key, displayPhaseDialValue(key, monthDialValue(month, key, values.get(monthDialConfigKey(month, key)))));
         }
         return dials;
     }
@@ -5747,15 +5781,12 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
                 .orElse("");
     }
 
-    private List<Map<String, Object>> monthlyDials(int currentMonth) {
-        java.util.ArrayList<Map<String, Object>> rows = new java.util.ArrayList<>();
-        int totalMonths = rhythmTotalMonths();
+    private List<Map<String, Object>> monthlyDials(int currentMonth, int totalMonths, Map<String, String> values) {
+        List<Map<String, Object>> rows = new ArrayList<>();
         for (int month = 1; month <= totalMonths; month++) {
-            Map<String, Object> dials = new LinkedHashMap<>();
-            for (String key : PHASE_DIAL_KEYS) {
-                dials.put(key, displayPhaseDialValue(key, monthDialValue(month, key)));
-            }
-            dials.put(COMPLIANCE_REVIEW_THRESHOLD_DIAL, monthDialValue(month, COMPLIANCE_REVIEW_THRESHOLD_DIAL));
+            Map<String, Object> dials = activeDials(month, values);
+            dials.put(COMPLIANCE_REVIEW_THRESHOLD_DIAL, GrowthRhythmSnapshot.parseComplianceReviewThreshold(
+                    values.get(monthDialConfigKey(month, COMPLIANCE_REVIEW_THRESHOLD_DIAL))));
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("month", month);
             row.put("phase", phaseForRhythmMonth(month, totalMonths));
@@ -5766,19 +5797,19 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
         return rows;
     }
 
-    private List<Map<String, Object>> phaseControls() {
+    private List<Map<String, Object>> phaseControls(Map<String, String> values) {
         // 三项阶段控制是固定目录,不再按 value 是否配置过滤(value 空时前端显示"未配置")。
         return List.of(
-                phaseControl("schedule", "排程", "保存排程配置，不触发独立调度"),
-                phaseControl("pin", "锁定阶段", "保存阶段锁定配置，不锁定当前阶段"),
-                phaseControl("override", "覆盖策略", "保存人群覆盖配置，不执行分组覆盖"));
+                phaseControl(values, "schedule", "排程", "保存排程配置，不触发独立调度"),
+                phaseControl(values, "pin", "锁定阶段", "保存阶段锁定配置，不锁定当前阶段"),
+                phaseControl(values, "override", "覆盖策略", "保存人群覆盖配置，不执行分组覆盖"));
     }
 
-    private Map<String, Object> phaseControl(String key, String label, String description) {
+    private Map<String, Object> phaseControl(Map<String, String> values, String key, String label, String description) {
         Map<String, Object> control = new LinkedHashMap<>();
         control.put("key", key);
         control.put("label", label);
-        control.put("value", configFacade.activeValue(CONTROL_PREFIX + key).orElse(""));
+        control.put("value", values.getOrDefault(CONTROL_PREFIX + key, ""));
         control.put("description", description);
         control.put("executionMode", "CONFIG_ONLY");
         return control;
@@ -6273,14 +6304,15 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
     }
 
     private BigDecimal monthDialValue(int month, String key) {
+        return monthDialValue(month, key, configFacade.activeValue(monthDialConfigKey(month, key)).orElse(null));
+    }
+
+    private BigDecimal monthDialValue(int month, String key, String raw) {
         if (COMPLIANCE_REVIEW_THRESHOLD_DIAL.equals(key)) {
-            return GrowthRhythmSnapshot.parseComplianceReviewThreshold(
-                    configFacade.activeValue(monthDialConfigKey(month, key)).orElse(null));
+            return GrowthRhythmSnapshot.parseComplianceReviewThreshold(raw);
         }
         BigDecimal fallback = defaultPhaseMonthDialValue(month, key);
-        return configFacade.activeValue(monthDialConfigKey(month, key))
-                .map(value -> parseDecimal(value, fallback))
-                .orElse(fallback);
+        return raw == null ? fallback : parseDecimal(raw, fallback);
     }
 
     private boolean monthTransitionAmplifiesPayout(int currentMonth, int nextMonth) {
@@ -6901,8 +6933,8 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
                 .orElse(BigDecimal.ZERO);
     }
 
-    private List<String> sunsetExclusions() {
-        Optional<String> raw = configFacade.activeValue(SUNSET_EXCLUSIONS_KEY).filter(StringUtils::hasText);
+    private List<String> sunsetExclusions(Map<String, String> config) {
+        Optional<String> raw = Optional.ofNullable(config.get(SUNSET_EXCLUSIONS_KEY)).filter(StringUtils::hasText);
         if (raw.isEmpty()) {
             return List.of();
         }
