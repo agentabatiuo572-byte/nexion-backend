@@ -14,9 +14,15 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
         WHERE c.is_deleted=0 AND m.is_deleted=0 AND m.sender_type='user'
           AND m.id&gt;COALESCE(r.through_message_id,0)
         """;
-    String OPEN_ONLY = " <if test='filter == \"SEVERE_OVERDUE\"'> AND c.archived=0 </if> ";
+    String OPEN_ONLY = " <if test='severeOnly'> AND c.archived=0 </if> ";
     String PENDING_FOR_USER = PENDING + " AND c.user_id=u.id " + OPEN_ONLY;
+    String TARGET_CONVERSATION = """
+        <choose><when test='severeOnly'>
+          GROUP BY c.conversation_no ORDER BY MIN(m.created_at),MIN(m.id)
+        </when><otherwise>ORDER BY m.id DESC</otherwise></choose> LIMIT 1
+        """;
     String PROJECTION = """
+        <bind name="severeOnly" value="_parameter.containsKey('filter') and filter == 'SEVERE_OVERDUE'"/>
         WITH facts AS (
           SELECT u.id customerId,CAST(u.id AS CHAR) customerNo,u.nickname,u.avatar_url customerAvatarKey,
             a.id assignmentId,a.version assignmentVersion,a.agent_admin_id agentAdminId,a.starts_at assignmentStartsAt,
@@ -32,9 +38,10 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
             (SELECT c.id FROM nx_support_maintenance_cycle c WHERE c.assignment_id=a.id AND c.status='OPEN') openCycleId,
             (SELECT COUNT(*)
         """ + PENDING_FOR_USER + ") pendingReplyCount,(SELECT c.conversation_no " + PENDING_FOR_USER
-            + " ORDER BY m.id DESC LIMIT 1) pendingConversationNo,(SELECT m.id " + PENDING_FOR_USER
-            + " ORDER BY m.id DESC LIMIT 1) pendingThroughMessageId," + """
-            <if test='filter == "SEVERE_OVERDUE"'>
+            + TARGET_CONVERSATION + ") pendingConversationNo,(SELECT "
+            + "<choose><when test='severeOnly'>MAX(m.id)</when><otherwise>m.id</otherwise></choose> "
+            + PENDING_FOR_USER + TARGET_CONVERSATION + ") pendingThroughMessageId," + """
+            <if test='severeOnly'>
             (SELECT MIN(m.created_at)
         """ + PENDING_FOR_USER + """
             ) severeSince,
@@ -52,7 +59,7 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
           WHERE u.is_deleted=0
         """ + SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE + """
           <if test='customerId != null'>AND u.id=#{customerId}</if>
-          <if test='filter == "SEVERE_OVERDUE"'>AND u.sandbox=0</if>
+          <if test='severeOnly'>AND u.sandbox=0</if>
           <if test="_parameter.containsKey('teamView') and teamView">
             AND u.sandbox=0
             <if test='teamPageIds != null'>

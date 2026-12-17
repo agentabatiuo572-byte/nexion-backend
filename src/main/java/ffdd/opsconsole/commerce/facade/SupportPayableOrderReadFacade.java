@@ -1,5 +1,6 @@
 package ffdd.opsconsole.commerce.facade;
 
+import ffdd.opsconsole.commerce.application.AppOrderCommandService;
 import ffdd.opsconsole.commerce.mapper.PayableOrderReadMapper;
 import ffdd.opsconsole.common.boundary.DomainFacade;
 import java.math.BigDecimal;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class SupportPayableOrderReadFacade implements DomainFacade {
     private final PayableOrderReadMapper mapper;
+    private final AppOrderCommandService orders;
     @Value("${nexion.commerce.pending-order-ttl-minutes:30}")
     private final int ttlMinutes;
 
@@ -32,6 +34,10 @@ public class SupportPayableOrderReadFacade implements DomainFacade {
     public List<Order> latest(Collection<Long> authorizedCustomers, LocalDateTime evaluatedAt) {
         if (authorizedCustomers.isEmpty()) return List.of();
         String ids = authorizedCustomers.stream().map(String::valueOf).collect(Collectors.joining(",", "[", "]"));
-        return mapper.latest(ids, evaluatedAt, Math.max(1, ttlMinutes));
+        int ttl = Math.max(1, ttlMinutes);
+        var conversionRequired = mapper.trialCandidates(ids, evaluatedAt, ttl).stream()
+                .filter(row -> orders.requiresTrialConversionForPendingOrder(row.customerId(), row.orderNo()))
+                .map(PayableOrderReadMapper.TrialCandidate::orderNo).toList();
+        return mapper.latest(ids, evaluatedAt, ttl, conversionRequired);
     }
 }

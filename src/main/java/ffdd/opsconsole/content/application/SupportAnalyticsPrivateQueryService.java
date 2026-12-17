@@ -148,10 +148,12 @@ public class SupportAnalyticsPrivateQueryService {
         // The inviter batch read only covers the rows that are actually returned; filtering,
         // ordering and paging stay ahead of it and an empty page issues no query.
         var pageRows=pageInviters(rows.subList(start,end),q.view(),customers,sources);
-        var deviceCounts = options.deviceCounts()
-                ? SupportCustomerProfileService.deviceCounts(evaluation.evidence().stock,
-                        pageRows.stream().map(Row::id).collect(java.util.stream.Collectors.toSet()))
-                : Map.<Long,Map<String,Object>>of();
+        final Map<Long,Map<String,Object>> deviceCounts;
+        if (options.deviceCounts() && !pageRows.isEmpty()) {
+            var ids = pageRows.stream().map(Row::id).collect(java.util.stream.Collectors.toSet());
+            var stock = evaluation.evidence().unobservedSubjects ? stats.cachedPageDevices(ids) : evaluation.evidence().stock;
+            deviceCounts = SupportCustomerProfileService.deviceCounts(stock, ids);
+        } else deviceCounts = Map.of();
         var summary = scopeSummary(evaluation.result(), sources);
         if (List.of("true").equals(raw.get("includePlatformCoverage")) && scope.mode() == ReadMode.ALL
                 && q.groupId() == null && q.agentId() == null) {
