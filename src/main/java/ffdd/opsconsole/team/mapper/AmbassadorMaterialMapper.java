@@ -70,7 +70,12 @@ public interface AmbassadorMaterialMapper {
             """)
     List<FileRow> materialFiles(@Param("refs") List<FileRef> refs);
 
-    record FileRef(long applicationId, String fileId) { }
+    record FileRef(long applicationId, String fileId) {
+        public FileRef {
+            // Match the file_id column's case-sensitive ascii_bin PAD SPACE comparison.
+            if (fileId != null) fileId = fileId.replaceFirst(" +\\z", "");
+        }
+    }
     record CurrentMaterial(long id, long userId, String status, String bucket, LocalDate eventDate, BigDecimal budget,
                            Long revision, String revisionBucket, BigDecimal revisionBudget,
                            String statement, String attachmentsJson) {
