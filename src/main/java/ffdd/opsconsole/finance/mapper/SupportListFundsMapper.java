@@ -48,7 +48,16 @@ public interface SupportListFundsMapper {
                      JOIN nx_hdpay_payin_order h ON h.merchant_order_id=e.resource_id
                      WHERE e.action IN ('D1_HDPAY_TOPUP_SETTLED','D1_HDPAY_MANUAL_CREDITED'))
           OR EXISTS (SELECT 1
-        """ + LIST_LEDGER_SOURCE + """
+            FROM (
+              SELECT user_id,asset,biz_type FROM nx_wallet_ledger
+              WHERE direction='IN' AND status='SUCCESS' AND is_deleted=0 AND user_id IN
+        """ + ACCOUNT_IDS + """
+              GROUP BY direction,status,is_deleted,user_id,asset,biz_type
+              HAVING CAST(biz_type AS BINARY) NOT IN ('TEAM_COMMISSION','COMPUTE_TASK_REWARD')
+            ) types
+            STRAIGHT_JOIN nx_wallet_ledger l ON l.user_id=types.user_id
+              AND l.asset&lt;=&gt;types.asset AND l.biz_type&lt;=&gt;types.biz_type
+        """ + LIST_LEDGER_FILTER + """
           )) credits,
           (EXISTS (SELECT 1 FROM nx_withdrawal_order w JOIN accounts a ON a.customerId=w.user_id WHERE w.is_deleted=0)
            OR EXISTS (SELECT 1 FROM nx_hdpay_payout p JOIN accounts a ON a.customerId=p.user_id

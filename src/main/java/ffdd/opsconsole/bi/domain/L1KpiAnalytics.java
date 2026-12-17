@@ -413,7 +413,8 @@ public final class L1KpiAnalytics {
             LocalDateTime end,
             Predicate<EventFact> dimensions,
             int day0WindowSeconds, LocalDate collectionFrom) {
-        List<EventFact> events = index.ordered();
+        // Only direct referral conversion needs commission events, matched by source actor.
+        List<EventFact> events = id == 7 ? index.ordered() : index.withoutCommissions();
         return switch (id) {
             case 1 -> orderedRatio(
                     anchors(events, "auth.register_completed", from, end, dimensions),
@@ -832,9 +833,14 @@ public final class L1KpiAnalytics {
                              String commissionKind, LocalDateTime at, String cohort,
                              String phase, String locale, String ref, Double latencySec, long quantity) { }
     // facts() 去重并稳定按时间排序。各窗口按原顺序选首个事件，后续转化只查同一人的完整记录。
-    private record EventIndex(List<EventFact> ordered, Map<String, List<EventFact>> byActor) {
+    private record EventIndex(List<EventFact> ordered, List<EventFact> withoutCommissions,
+                              Map<String, List<EventFact>> byActor) {
         static EventIndex of(List<EventFact> ordered) {
-            return new EventIndex(ordered, ordered.stream().collect(Collectors.groupingBy(EventFact::actor)));
+            List<EventFact> withoutCommissions = ordered.stream()
+                    .filter(event -> !event.name().equals("commission.paid"))
+                    .toList();
+            return new EventIndex(ordered, withoutCommissions,
+                    withoutCommissions.stream().collect(Collectors.groupingBy(EventFact::actor)));
         }
     }
 
