@@ -18,6 +18,8 @@ SWITCH = Path('/run/nexgrid-bg-active.map')
 CURRENT = Path('/srv/nexgrid/current')
 GUARD = 'BOOT-INF/classes/ffdd/opsconsole/shared/config/TestHttpOnlyDeployment.class'
 START = 'UVEL_BACKEND_READY role='
+START_HEADROOM_GIB = 28
+HANDOFF_HEADROOM_GIB = 20
 
 
 def log(message):
@@ -184,12 +186,27 @@ def green_ok(b, target, pc):
             'PC_BACKEND_AUTH_CHECK_FAILED')
 
 
+def check_memory(minimum_gib, seconds=0):
+    # MemAvailable is in KiB. Include both ends of the observation window.
+    samples = []
+    for second in range(seconds + 1):
+        if second:
+            time.sleep(1)
+        available = int(re.search(r'^MemAvailable:\s+(\d+)', Path('/proc/meminfo').read_text(), re.M)[1])
+        samples.append(available)
+        require(available >= minimum_gib * 1024**2, 'INSUFFICIENT_PROD_MEMORY_HEADROOM')
+    # Linux PSI full measures time when all non-idle tasks stalled on memory.
+    pressure = Path('/proc/pressure/memory').read_text()
+    full = float(re.search(r'^full\s+.*?\bavg60=([0-9.]+)', pressure, re.M)[1])
+    log(f'memory minimum={min(samples) / 1024**2:.2f} GiB over {seconds}s, '
+        f'required={minimum_gib} GiB, full avg60={full:.2f}%')
+    require(full == 0, 'PROD_MEMORY_PRESSURE')
+
+
 def warm(b, target, manifest, pc):
     with zipfile.ZipFile(target / 'backend.jar') as jar:
         require(GUARD in jar.namelist() and b'nexion.deployment.prod-http-only' in jar.read(GUARD),
                 'UNSUPPORTED_PROD_HTTP_ONLY_JAR')
-    require(int(re.search(r'MemAvailable:\s+(\d+)', Path('/proc/meminfo').read_text())[1])
-            >= 31 * 1024**2, 'INSUFFICIENT_PROD_MEMORY_HEADROOM')
     for port in (8111, 3003):
         require(not run('ss', '-Hlnt', 'sport', '=', ':' + str(port)), 'TEMPORARY_PORT_IN_USE')
     for unit in (GREEN, GREEN_PC):
@@ -231,6 +248,7 @@ def warm(b, target, manifest, pc):
             and prop(GREEN, 'EnvironmentFiles') == prop(BLUE, 'EnvironmentFiles')
             and prop(GREEN, 'User') == prop(BLUE, 'User') == 'nexgrid'
             and prop(GREEN_PC, 'User') == prop(PC, 'User') == 'nexgrid', 'UNIT_POLICY_DRIFT')
+    check_memory(START_HEADROOM_GIB)
     run('systemctl', 'start', GREEN)
     ready(GREEN, target, START + 'PROD_HTTP_ONLY port=8111')
     api_checks(b, 8111)
@@ -286,6 +304,8 @@ def cutover(b, tx, manifest):
     window()
     require(not SWITCH.exists() and not any((UNITS / u).exists() for u in (GREEN, GREEN_PC)),
             'UNRESOLVED_OLD_HANDOFF')
+    check_memory(START_HEADROOM_GIB, seconds=60)
+    window()
     require(not workers(retiring=True), 'EARLIER_NGINX_CONNECTIONS_STILL_DRAINING')
     b.health('backend', str(previous))
     b.health('pc', str(pc))
@@ -293,6 +313,8 @@ def cutover(b, tx, manifest):
     b.save(b.STATE / 'transaction.json', tx)
     warm(b, target, manifest, pc)
     require(b.schema_hash() == tx['schema_before'], 'WARMUP_CHANGED_SCHEMA')
+    check_memory(HANDOFF_HEADROOM_GIB)
+    window()
     tx['bg'] = 'switching'
     b.save(b.STATE / 'transaction.json', tx)
     route(True)
@@ -307,6 +329,7 @@ def cutover(b, tx, manifest):
     require(process(BLUE, previous), 'OLD_PRIMARY_CHANGED')
     window()
     green_ok(b, target, pc)
+    check_memory(HANDOFF_HEADROOM_GIB)
     tx['bg'] = 'promoting'
     b.save(b.STATE / 'transaction.json', tx)
     stop_blue(b)
