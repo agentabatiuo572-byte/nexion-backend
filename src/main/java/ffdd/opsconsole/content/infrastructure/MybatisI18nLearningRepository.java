@@ -93,19 +93,24 @@ public class MybatisI18nLearningRepository implements I18nLearningRepository {
 
     @Override
     public List<I18nNamespaceView> listNamespaces() {
+        return listNamespaces(messageCatalog());
+    }
+
+    @Override
+    public List<I18nNamespaceView> listNamespaces(MessageCatalog catalog) {
         Map<String, I18nNamespaceEntity> configured = new LinkedHashMap<>();
         namespaceMapper.selectList(new LambdaQueryWrapper<I18nNamespaceEntity>()
                         .eq(I18nNamespaceEntity::getIsDeleted, 0)
                         .eq(I18nNamespaceEntity::getStatus, 1))
                 .forEach(row -> configured.put(row.getNamespaceCode(), row));
         Map<String, List<I18nMessagePairView>> grouped = new java.util.TreeMap<>();
-        for (I18nMessagePairView message : listMessagePairs()) {
+        for (I18nMessagePairView message : catalog.current().values()) {
             grouped.computeIfAbsent(message.namespace(), ignored -> new ArrayList<>()).add(message);
         }
         List<I18nNamespaceView> rows = new ArrayList<>();
         grouped.forEach((namespace, messages) -> {
             long complete = messages.stream()
-                    .map(row -> findPublishedMessagePair(row.messageKey()).orElse(row))
+                    .map(row -> catalog.published().getOrDefault(row.messageKey(), row))
                     .filter(I18nCopyQuality::isComplete).count();
             int coverage = messages.isEmpty() ? 0 : (int) Math.round(complete * 100.0D / messages.size());
             I18nNamespaceEntity metadata = configured.get(namespace);
@@ -171,16 +176,39 @@ public class MybatisI18nLearningRepository implements I18nLearningRepository {
 
     @Override
     public List<I18nMessagePairView> listMessagePairs() {
-        Map<String, I18nMessagePairView> result = new LinkedHashMap<>();
+        return new ArrayList<>(messageCatalog().current().values());
+    }
+
+    @Override
+    public MessageCatalog messageCatalog() {
+        Map<String, List<I18nMessageEntity>> copies = new LinkedHashMap<>();
         messageMapper.selectList(new LambdaQueryWrapper<I18nMessageEntity>()
                         .eq(I18nMessageEntity::getIsDeleted, 0).orderByAsc(I18nMessageEntity::getMessageKey)
-                        .orderByAsc(I18nMessageEntity::getLocale)).stream().map(I18nMessageEntity::getMessageKey).distinct()
-                .forEach(key -> findMessagePair(key).ifPresent(pair -> result.put(key, pair)));
-        messageVersionMapper.selectList(new LambdaQueryWrapper<I18nMessageVersionEntity>()
-                        .eq(I18nMessageVersionEntity::getIsDeleted, 0).orderByAsc(I18nMessageVersionEntity::getMessageKey)
-                        .orderByDesc(I18nMessageVersionEntity::getVersionNo))
-                .forEach(row -> result.putIfAbsent(row.getMessageKey(), toVersionPair(row)));
-        return new ArrayList<>(result.values());
+                        .orderByAsc(I18nMessageEntity::getLocale))
+                .forEach(row -> copies.computeIfAbsent(row.getMessageKey(), key -> new ArrayList<>()).add(row));
+        Map<String, I18nMessageVersionEntity> latest = new LinkedHashMap<>();
+        Map<String, String> publishedVersions = new LinkedHashMap<>();
+        for (var version : messageVersionMapper.selectList(new LambdaQueryWrapper<I18nMessageVersionEntity>()
+                .eq(I18nMessageVersionEntity::getIsDeleted, 0).orderByAsc(I18nMessageVersionEntity::getMessageKey)
+                .orderByDesc(I18nMessageVersionEntity::getVersionNo))) {
+            latest.putIfAbsent(version.getMessageKey(), version);
+            if ("PUBLISHED".equalsIgnoreCase(version.getStatus())) {
+                publishedVersions.putIfAbsent(version.getMessageKey(), versionLabel(version.getVersionNo()));
+            }
+        }
+        Map<String, I18nMessagePairView> current = new LinkedHashMap<>();
+        Map<String, I18nMessagePairView> published = new LinkedHashMap<>();
+        // Preserve message-key order, followed by keys that exist only in the version table.
+        copies.forEach((key, rows) -> {
+            var version = latest.get(key);
+            current.put(key, version == null ? toPair(key, rows, "v1", "published") : toVersionPair(version));
+            var active = rows.stream().filter(row -> Integer.valueOf(1).equals(row.getStatus())).toList();
+            if (!active.isEmpty()) {
+                published.put(key, toPair(key, active, publishedVersions.getOrDefault(key, "v1"), "published"));
+            }
+        });
+        latest.forEach((key, version) -> current.computeIfAbsent(key, ignored -> toVersionPair(version)));
+        return new MessageCatalog(current, published);
     }
 
     @Override
@@ -494,6 +522,14 @@ public class MybatisI18nLearningRepository implements I18nLearningRepository {
             }
         }
         return List.copyOf(rewards.values());
+    }
+
+    @Override
+    public List<LearningCourseView> listCourses(MessageCatalog catalog) {
+        return learningCourseEntities().stream().map(entity -> {
+            String prefix = "learn." + courseId(entity.getArticleCode());
+            return toCourseView(entity, catalog.current().get(prefix + ".title"), catalog.current().get(prefix + ".body"));
+        }).toList();
     }
 
     @Override

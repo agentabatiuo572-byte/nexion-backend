@@ -220,6 +220,17 @@ public class MybatisEmergencyControlRepository implements EmergencyControlReposi
     }
 
     @Override
+    public Map<String, String> settingValues(List<String> keys) {
+        if (keys.isEmpty()) return Map.of();
+        Map<String, String> values = new LinkedHashMap<>();
+        for (var row : mapper.settingValues(keys)) {
+            String value = row.get("settingValue");
+            if (StringUtils.hasText(value)) values.put(row.get("settingKey"), value);
+        }
+        return values;
+    }
+
+    @Override
     public Optional<String> settingValueForUpdate(String settingKey) {
         return Optional.ofNullable(mapper.settingValueForUpdate(settingKey));
     }

@@ -8,6 +8,8 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Function;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -26,12 +28,16 @@ public class LeadershipPoolConfigGuard {
     private final PlatformConfigFacade configFacade;
 
     public SettlementConfig requireValid() {
+        return requireValid(configFacade::activeValue);
+    }
+
+    SettlementConfig requireValid(Function<String, Optional<String>> read) {
         Map<String, String> raw = new LinkedHashMap<>();
-        raw.put(VERSION_KEY, required(VERSION_KEY));
-        raw.put(RATE_KEY, required(RATE_KEY));
-        raw.put(UNLOCK_KEY, required(UNLOCK_KEY));
-        raw.put(MONTHLY_CAP_KEY, required(MONTHLY_CAP_KEY));
-        raw.put(CRON_KEY, required(CRON_KEY));
+        raw.put(VERSION_KEY, required(read, VERSION_KEY));
+        raw.put(RATE_KEY, required(read, RATE_KEY));
+        raw.put(UNLOCK_KEY, required(read, UNLOCK_KEY));
+        raw.put(MONTHLY_CAP_KEY, required(read, MONTHLY_CAP_KEY));
+        raw.put(CRON_KEY, required(read, CRON_KEY));
 
         long version = parseVersion(raw.get(VERSION_KEY));
         BigDecimal injectRate = parseRate(raw.get(RATE_KEY));
@@ -64,9 +70,9 @@ public class LeadershipPoolConfigGuard {
     /** Bootstrap value written by 20260811_f15 until an operator saves an audited value. */
     static final String UNCONFIGURED_SENTINEL = "__UNCONFIGURED__";
 
-    private String required(String key) {
+    private String required(Function<String, Optional<String>> read, String key) {
         // B-4: the bootstrap sentinel means "not configured yet", not a corrupt value; report it as MISSING.
-        return configFacade.activeValue(key)
+        return read.apply(key)
                 .filter(value -> !value.isBlank() && !UNCONFIGURED_SENTINEL.equals(value.trim()))
                 .orElseThrow(() -> invalid(key, "MISSING", null));
     }

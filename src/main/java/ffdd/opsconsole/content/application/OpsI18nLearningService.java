@@ -922,18 +922,15 @@ public class OpsI18nLearningService {
     }
 
     private I18nLearningOverview currentOverview(LocalDateTime scanAtOverride) {
-        List<I18nNamespaceView> namespaces = learningRepository.listNamespaces();
-        List<I18nMessagePairView> messages = learningRepository.listMessagePairs();
+        var catalog = learningRepository.messageCatalog();
+        List<I18nNamespaceView> namespaces = learningRepository.listNamespaces(catalog);
+        List<I18nMessagePairView> messages = List.copyOf(catalog.current().values());
         List<I18nIntegrityIssueView> issues = learningRepository.listIntegrityIssues();
         List<I18nHardcodedFindingView> findings = learningRepository.listHardcodedFindings();
-        List<LearningCourseView> courses = learningRepository.listCourses();
+        List<LearningCourseView> courses = learningRepository.listCourses(catalog);
         TreasuryCoverageSnapshot coverage = coverageFacade.snapshot();
         int totalKeys = namespaces.stream().mapToInt(I18nNamespaceView::keys).sum();
-        Map<String, I18nMessagePairView> publishedMessages = new LinkedHashMap<>();
-        for (I18nMessagePairView message : messages) {
-            learningRepository.findPublishedMessagePair(message.messageKey())
-                    .ifPresent(published -> publishedMessages.put(message.messageKey(), published));
-        }
+        Map<String, I18nMessagePairView> publishedMessages = catalog.published();
         int managedKeys = (int) publishedMessages.values().stream().filter(I18nCopyQuality::isComplete).count();
         int openIssues = issues.stream()
                 .filter(row -> !"fixed".equals(row.status()))

@@ -12,6 +12,26 @@ public interface I18nLearningRepository {
 
     List<I18nNamespaceView> listNamespaces();
 
+    record MessageCatalog(Map<String, I18nMessagePairView> current, Map<String, I18nMessagePairView> published) {}
+
+    default MessageCatalog messageCatalog() {
+        Map<String, I18nMessagePairView> current = new java.util.LinkedHashMap<>();
+        Map<String, I18nMessagePairView> published = new java.util.LinkedHashMap<>();
+        for (var message : listMessagePairs()) {
+            current.put(message.messageKey(), message);
+            findPublishedMessagePair(message.messageKey()).ifPresent(row -> published.put(message.messageKey(), row));
+        }
+        return new MessageCatalog(current, published);
+    }
+
+    default List<I18nNamespaceView> listNamespaces(MessageCatalog catalog) {
+        return listNamespaces();
+    }
+
+    default List<LearningCourseView> listCourses(MessageCatalog catalog) {
+        return listCourses();
+    }
+
     Optional<I18nMessagePairView> findMessagePair(String messageKey);
 
     Optional<I18nMessagePairView> findPublishedMessagePair(String messageKey);

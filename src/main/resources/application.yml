@@ -35,6 +35,12 @@ spring:
       minimum-idle: 10
       maximum-pool-size: 100
       connection-init-sql: "SET time_zone = '${nexion.time.storage-offset}'"
+      # Apply driver defaults even when the deployment supplies the entire JDBC URL.
+      data-source-properties:
+        useLocalSessionState: true
+        cachePrepStmts: true
+        prepStmtCacheSize: 250
+        prepStmtCacheSqlLimit: 4096
   data:
     redis:
       host: ${NEXION_REDIS_HOST:127.0.0.1}

@@ -90,6 +90,12 @@ public interface EmergencyControlRepository {
 
     Optional<String> settingValue(String settingKey);
 
+    default Map<String, String> settingValues(List<String> keys) {
+        Map<String, String> values = new java.util.LinkedHashMap<>();
+        for (String key : keys) settingValue(key).ifPresent(value -> values.put(key, value));
+        return values;
+    }
+
     default Optional<String> settingValueForUpdate(String settingKey) {
         return Optional.empty();
     }

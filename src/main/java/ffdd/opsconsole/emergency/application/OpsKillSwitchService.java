@@ -41,6 +41,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.HexFormat;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import ffdd.opsconsole.platform.application.A2ReplayContext;
 import ffdd.opsconsole.platform.domain.AuditLockTarget;
@@ -106,9 +107,25 @@ public class OpsKillSwitchService {
         return matrix(coverageFacade.snapshot());
     }
 
+    private Function<String, Optional<String>> gateSettings() {
+        List<String> keys = new ArrayList<>();
+        for (String gate : ACTIVE_GATES) {
+            keys.add(configKey(gate));
+            if (!GIFT_CODE.equals(gate)) keys.add(legacyConfigKey(gate));
+            keys.add(lastChangeConfigKey(gate));
+            keys.add(emergencyFlagConfigKey(gate));
+            for (String field : List.of("pending", "dueAt", "incidentId", "ruleId", "signalValue", "threshold", "triggeredAt")) {
+                keys.add(autoConfirmationKey(gate, field));
+            }
+        }
+        Map<String, String> values = emergencyRepository.settingValues(keys);
+        return key -> Optional.ofNullable(values.get(key));
+    }
+
     public ApiResult<Map<String, Object>> alerts() {
-        List<Map<String, Object>> gates = activeGateKeys().stream().map(key -> {
-            Map<String, Object> gate = gateView(key);
+        var settings = gateSettings();
+        List<Map<String, Object>> gates = activeGateKeys(settings).stream().map(key -> {
+            Map<String, Object> gate = gateView(key, settings);
             return Map.<String, Object>of(
                     "key", gate.get("key"),
                     "name", gate.get("name"),
@@ -116,7 +133,7 @@ public class OpsKillSwitchService {
                     "emergency", gate.get("emergency"),
                     "lastChange", gate.get("lastChange"));
         }).toList();
-        List<Map<String, Object>> confirmations = autoConfirmationRows().stream()
+        List<Map<String, Object>> confirmations = autoConfirmationRows(LocalDateTime.now(), settings).stream()
                 .map(row -> Map.<String, Object>of(
                         "key", row.get("key"),
                         "name", row.get("name"),
@@ -130,7 +147,9 @@ public class OpsKillSwitchService {
     }
 
     private ApiResult<Map<String, Object>> matrix(TreasuryCoverageSnapshot coverage) {
-        List<Map<String, Object>> gates = activeGateKeys().stream().map(this::gateView).toList();
+        var settings = gateSettings();
+        List<Map<String, Object>> gates = activeGateKeys(settings).stream()
+                .map(key -> gateView(key, settings)).toList();
         long live = gates.stream().filter(gate -> Boolean.TRUE.equals(gate.get("enabled"))).count();
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("domain", "J1");
@@ -154,7 +173,7 @@ public class OpsKillSwitchService {
                         "J1_COVERAGE_RESTORE_BLOCKED", "KILL_SWITCH")));
         response.put("emergencySla", emergencySlaRows(coverage));
         response.put("autoRules", autoRuleRows());
-        response.put("autoConfirmations", autoConfirmationRows());
+        response.put("autoConfirmations", autoConfirmationRows(LocalDateTime.now(), settings));
         response.put("executionModel", "immediate kill; restore only after A2 approval");
         response.put("sources", List.of("nx_emergency_control_setting:killswitch.*", "nx_emergency_control_setting:ops.J.emergency.*", "nx_emergency_control_setting:emergency.autorule.*", "B1 treasury coverage facade"));
         return ApiResult.ok(response);
@@ -870,9 +889,9 @@ public class OpsKillSwitchService {
         return ApiResult.ok(response);
     }
 
-    private Map<String, Object> gateView(String key) {
+    private Map<String, Object> gateView(String key, Function<String, Optional<String>> settings) {
         GateSeed seed = gateSeed(key);
-        boolean enabled = gateEnabled(key);
+        boolean enabled = gateEnabled(key, settings);
         Map<String, Object> gate = new LinkedHashMap<>();
         gate.put("key", key);
         gate.put("name", seed.name());
@@ -887,19 +906,27 @@ public class OpsKillSwitchService {
         gate.put("coverageImpactCategory", seed.coverageImpactCategory());
         gate.put("amplifies", seed.amplifies());
         gate.put("ownerDomain", "J1");
-        gate.put("lastChange", activeValue(lastChangeConfigKey(key))
+        gate.put("lastChange", settings.apply(lastChangeConfigKey(key))
                 .orElse(""));
-        gate.put("emergency", Boolean.parseBoolean(activeValue(emergencyFlagConfigKey(key)).orElse("false")));
+        gate.put("emergency", Boolean.parseBoolean(settings.apply(emergencyFlagConfigKey(key)).orElse("false")));
         return gate;
     }
 
     private List<String> activeGateKeys() {
-        return ACTIVE_GATES.stream().filter(this::gateRegistered).toList();
+        return activeGateKeys(this::activeValue);
+    }
+
+    private List<String> activeGateKeys(Function<String, Optional<String>> settings) {
+        return ACTIVE_GATES.stream().filter(key -> gateRegistered(key, settings)).toList();
     }
 
     // The migration registers this gate only after the compatible PC release.
     private boolean gateRegistered(String key) {
-        return !GIFT_CODE.equals(key) || activeValue(configKey(key)).isPresent();
+        return gateRegistered(key, this::activeValue);
+    }
+
+    private boolean gateRegistered(String key, Function<String, Optional<String>> settings) {
+        return !GIFT_CODE.equals(key) || settings.apply(configKey(key)).isPresent();
     }
 
     private List<Map<String, Object>> retiredGates() {
@@ -1010,8 +1037,12 @@ public class OpsKillSwitchService {
     }
 
     private boolean gateEnabled(String key) {
-        if (GIFT_CODE.equals(key)) return KillSwitchState.enabled(activeValue(configKey(key)), Optional.empty());
-        return KillSwitchState.enabled(activeValue(configKey(key)), activeValue(legacyConfigKey(key)));
+        return gateEnabled(key, this::activeValue);
+    }
+
+    private boolean gateEnabled(String key, Function<String, Optional<String>> settings) {
+        return KillSwitchState.enabled(settings.apply(configKey(key)),
+                GIFT_CODE.equals(key) ? Optional.empty() : settings.apply(legacyConfigKey(key)));
     }
 
     /**
@@ -1549,7 +1580,7 @@ public class OpsKillSwitchService {
     public int remindOverdueAutoConfirmations() {
         LocalDateTime now = LocalDateTime.now();
         int reminded = 0;
-        for (Map<String, Object> row : autoConfirmationRows(now)) {
+        for (Map<String, Object> row : autoConfirmationRows(now, this::activeValue)) {
             if (!Boolean.TRUE.equals(row.get("overdue"))) {
                 continue;
             }
@@ -1575,26 +1606,22 @@ public class OpsKillSwitchService {
         return reminded;
     }
 
-    private List<Map<String, Object>> autoConfirmationRows() {
-        return autoConfirmationRows(LocalDateTime.now());
-    }
-
-    private List<Map<String, Object>> autoConfirmationRows(LocalDateTime now) {
+    private List<Map<String, Object>> autoConfirmationRows(LocalDateTime now, Function<String, Optional<String>> settings) {
         List<Map<String, Object>> rows = new ArrayList<>();
-        for (String key : activeGateKeys()) {
-            if (!autoConfirmationPending(key)) {
+        for (String key : activeGateKeys(settings)) {
+            if (!autoConfirmationPending(key, settings)) {
                 continue;
             }
-            String dueAtValue = activeValue(autoConfirmationKey(key, "dueAt")).orElse("");
+            String dueAtValue = settings.apply(autoConfirmationKey(key, "dueAt")).orElse("");
             LocalDateTime dueAt = parseDateTime(dueAtValue);
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("key", key);
             row.put("name", gateSeed(key).name());
-            row.put("incidentId", activeValue(autoConfirmationKey(key, "incidentId")).orElse(""));
-            row.put("ruleId", activeValue(autoConfirmationKey(key, "ruleId")).orElse(""));
-            row.put("signalValue", activeValue(autoConfirmationKey(key, "signalValue")).orElse(""));
-            row.put("threshold", activeValue(autoConfirmationKey(key, "threshold")).orElse(""));
-            row.put("triggeredAt", activeValue(autoConfirmationKey(key, "triggeredAt")).orElse(""));
+            row.put("incidentId", settings.apply(autoConfirmationKey(key, "incidentId")).orElse(""));
+            row.put("ruleId", settings.apply(autoConfirmationKey(key, "ruleId")).orElse(""));
+            row.put("signalValue", settings.apply(autoConfirmationKey(key, "signalValue")).orElse(""));
+            row.put("threshold", settings.apply(autoConfirmationKey(key, "threshold")).orElse(""));
+            row.put("triggeredAt", settings.apply(autoConfirmationKey(key, "triggeredAt")).orElse(""));
             row.put("dueAt", dueAtValue);
             row.put("overdue", dueAt == null || !dueAt.isAfter(now));
             rows.add(row);
@@ -1603,15 +1630,23 @@ public class OpsKillSwitchService {
     }
 
     private boolean autoConfirmationPending(String key) {
-        Optional<String> pending = activeValue(autoConfirmationKey(key, "pending"));
-        return pending.map(Boolean::parseBoolean).orElseGet(() -> isAutoConfirmationOrphan(key));
+        return autoConfirmationPending(key, this::activeValue);
+    }
+
+    private boolean autoConfirmationPending(String key, Function<String, Optional<String>> settings) {
+        Optional<String> pending = settings.apply(autoConfirmationKey(key, "pending"));
+        return pending.map(Boolean::parseBoolean).orElseGet(() -> isAutoConfirmationOrphan(key, settings));
     }
 
     private boolean isAutoConfirmationOrphan(String key) {
-        return activeValue(autoConfirmationKey(key, "pending")).isEmpty()
-                && !gateEnabled(key)
-                && Boolean.parseBoolean(activeValue(emergencyFlagConfigKey(key)).orElse("false"))
-                && activeValue(lastChangeConfigKey(key))
+        return isAutoConfirmationOrphan(key, this::activeValue);
+    }
+
+    private boolean isAutoConfirmationOrphan(String key, Function<String, Optional<String>> settings) {
+        return settings.apply(autoConfirmationKey(key, "pending")).isEmpty()
+                && !gateEnabled(key, settings)
+                && Boolean.parseBoolean(settings.apply(emergencyFlagConfigKey(key)).orElse("false"))
+                && settings.apply(lastChangeConfigKey(key))
                 .filter(value -> value.contains("system:j1-auto-trigger"))
                 .isPresent();
     }
