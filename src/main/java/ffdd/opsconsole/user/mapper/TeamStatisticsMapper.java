@@ -12,6 +12,14 @@ import org.apache.ibatis.annotations.Select;
 @SuppressWarnings("MybatisPlusBaseMapper")
 public interface TeamStatisticsMapper {
     record Cut(LocalDateTime observedAt, long users, long orders) {}
+    record AnalysisRoot(int sandbox, boolean deleted) {}
+
+    @Select("SELECT sandbox, is_deleted AS deleted FROM nx_user WHERE id = #{id}")
+    AnalysisRoot analysisRoot(@Param("id") long id);
+
+    @Select("SELECT EXISTS(SELECT 1 FROM nx_robot_account WHERE id = #{id})")
+    boolean robotExists(@Param("id") long id);
+
     record UserRow(long id, long sponsorId, int sandbox, boolean deleted, String nickname,
                    LocalDateTime registeredAt, long expected) {}
     record OrderRow(long userId, LocalDateTime paidAt, BigDecimal amountUsdt, boolean refunded,

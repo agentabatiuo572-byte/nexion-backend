@@ -129,6 +129,17 @@ public class OpsUserController {
         return ApiResult.ok(Map.of("B316", "supported"));
     }
 
+    @GetMapping("/profiles/{userKey}/team-analysis")
+    @PreAuthorize("hasAuthority('user_c1hub_read')")
+    public ApiResult<Map<String, Object>> teamAnalysis(@PathVariable String userKey,
+            @RequestParam(required = false) String includeTeamGrowth,
+            @RequestParam(required = false) String expectedTeamVersion, HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        // Existing B307 clients probe this path before deciding whether to open the analysis page.
+        if (!"true".equals(includeTeamGrowth)) return ApiResult.fail(404, "RESOURCE_NOT_FOUND");
+        return ApiResult.ok(teamMembers.profileAnalysis(userKey, expectedTeamVersion));
+    }
+
     @GetMapping("/profiles/{userKey}/team-members")
     @PreAuthorize("hasAuthority('user_c1hub_read')")
     public ApiResult<Map<String, Object>> teamMembers(@PathVariable String userKey,

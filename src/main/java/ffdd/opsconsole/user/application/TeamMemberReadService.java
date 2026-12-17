@@ -19,6 +19,7 @@ import ffdd.opsconsole.user.mapper.TeamStatisticsMapper.CurrentUser;
 import ffdd.opsconsole.user.mapper.UserOpsMapper;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -100,11 +101,129 @@ public class TeamMemberReadService {
     }
 
     public Map<String, Object> support(long customerId, Query query) {
+        requireSupportTeam();
+        return members(customerId, "SUPPORT", true, query);
+    }
+
+    private static void requireSupportTeam() {
         if ((!hasAuthority("service_m1_read") && !hasAuthority("service_m3_read"))
                 || !hasAuthority("service_customer_team_read")) {
             throw new BizException(403, "SUPPORT_TEAM_READ_FORBIDDEN");
         }
-        return members(customerId, "SUPPORT", true, query);
+    }
+
+    public Map<String, Object> profileAnalysis(String userKey, String expectedTeamVersion) {
+        String role = profileRole();
+        if (role == null) throw new BizException(403, "USER_TEAM_READ_FORBIDDEN");
+        boolean scoped = "SUPPORT".equals(role);
+        // This endpoint takes the user code, never an email, phone number or referral code.
+        if (!userKey.matches("[Uu](?:[0-9]{8}|[1-9][0-9]{8,17})|[1-9][0-9]{0,17}"))
+            throw new BizException(404, scoped ? "SUPPORT_CUSTOMER_NOT_FOUND" : "USER_NOT_FOUND");
+        long root = Long.parseLong(userKey.replaceFirst("^[Uu]", ""));
+        return analysis(root, scoped, false, expectedTeamVersion);
+    }
+
+    public Map<String, Object> supportAnalysis(long customerId, String expectedTeamVersion) {
+        requireSupportTeam();
+        return analysis(customerId, true, true, expectedTeamVersion);
+    }
+
+    private Map<String, Object> analysis(long root, boolean scoped, boolean supportEntry, String expectedTeamVersion) {
+        if (scoped) ownership.requireRead(root);
+        var account = statisticsMapper.analysisRoot(root);
+        if (scoped && (account == null || account.deleted() || (supportEntry && account.sandbox() != 0)))
+            throw new BizException(404, "SUPPORT_CUSTOMER_NOT_FOUND");
+        if (account == null) {
+            if (statisticsMapper.robotExists(root)) throw new BizException(422, "ROBOT_NOT_SUPPORTED");
+            throw new BizException(404, "USER_NOT_FOUND");
+        }
+        if (account.deleted()) throw new BizException(404, "USER_DELETED");
+
+        var listing = TeamListing.open(statistics, true, null, null, expectedTeamVersion, true, null, null);
+        listing.requireVersion(1);
+        Snapshot snapshot = listing.snapshot();
+        var result = new LinkedHashMap<String, Object>();
+        listing.metadata(result);
+        result.put("root", Map.of("userNo", TeamStatistics.userNo(root), "sandbox", account.sandbox() == 1));
+        var stats = snapshot.user(root);
+        if (stats == null) {
+            result.put("rootStatus", snapshot.available() ? "PENDING" : "NO_STATS");
+            if (snapshot.available()) result.put("teamStatus", "PENDING");
+            return result;
+        }
+
+        result.put("chain", chain(snapshot, root, account.sandbox(), scoped, supportEntry));
+        if (stats.reason() != null) {
+            result.put("rootStatus", "RELATION_ERROR");
+            result.put("reason", stats.reason());
+            return result;
+        }
+        result.put("rootStatus", "READY");
+        var distribution = snapshot.distribution(root);
+        var summary = new LinkedHashMap<String, Object>();
+        summary.put("total", analysisGroup(stats.total()));
+        summary.put("firstSeven", breakdown(distribution.firstSeven()));
+        summary.put("beyondSeven", breakdown(distribution.beyondSeven()));
+        summary.put("growth", Map.of("7d", snapshot.growth(root, "7d"), "30d", snapshot.growth(root, "30d")));
+        summary.put("maxDepth", stats.maxDepth());
+        result.put("summary", summary);
+        var layers = new ArrayList<Map<String, Object>>();
+        for (var group : distribution.layers()) {
+            var layer = breakdown(group);
+            layer.put("layer", layers.size() + 1);
+            layers.add(layer);
+        }
+        result.put("layers", layers);
+        return result;
+    }
+
+    private static Map<String, Object> breakdown(TeamStatistics.Layer layer) {
+        var fields = analysisGroup(layer.group());
+        fields.put("newMembers", layer.newMembers());
+        return fields;
+    }
+
+    private static Map<String, Object> analysisGroup(TeamStatistics.Group group) {
+        var fields = new LinkedHashMap<String, Object>();
+        fields.put("count", group.count());
+        if (group.paidCount() != null) fields.put("paidCount", group.paidCount());
+        if (group.amountUsdt() != null) fields.put("amountUsdt", group.amountUsdt().toPlainString());
+        if (group.reason() != null) fields.put("reason", group.reason());
+        return fields;
+    }
+
+    private Map<String, Object> chain(Snapshot snapshot, long root, int sandbox, boolean scoped, boolean supportEntry) {
+        // A cycle or invalid edge ends at UNKNOWN in the publication. Never return a partial lineage.
+        var ids = new ArrayList<Long>();
+        var parent = snapshot.inviter(root);
+        while (parent.userId() != null) {
+            ids.add(parent.userId());
+            parent = snapshot.inviter(parent.userId());
+        }
+        if ("UNKNOWN".equals(parent.status())) return Map.of("state", "UNKNOWN", "reason", "INVITER_RELATION_UNKNOWN");
+        if (ids.isEmpty()) return Map.of("state", "NONE");
+        Collections.reverse(ids);
+        var ancestors = new ArrayList<Map<String, Object>>();
+        for (int i = 0; i < ids.size(); i += BATCH_SIZE) {
+            var batch = ids.subList(i, Math.min(i + BATCH_SIZE, ids.size()));
+            var current = new HashMap<Long, CurrentUser>();
+            for (var row : statisticsMapper.currentUsers(batch, sandbox)) current.put(row.id(), row);
+            var readable = scoped ? ownership.readableCustomerIds(batch) : Set.<Long>of();
+            for (long id : batch) {
+                var user = current.get(id);
+                if (user == null) return Map.of("state", "UNKNOWN", "reason", "INVITER_UNAVAILABLE");
+                String code = TeamStatistics.userNo(id);
+                boolean navigable = user.active() && (!scoped || readable.contains(id));
+                var view = new LinkedHashMap<String, Object>();
+                view.put("userNo", code);
+                view.put("state", user.active() ? "PRESENT" : "DELETED");
+                view.put("navigable", navigable);
+                if (user.active()) view.put("nickname", user.nickname());
+                if (navigable) view.put("targetId", supportEntry ? Long.toString(id) : code);
+                ancestors.add(view);
+            }
+        }
+        return Map.of("state", "READY", "ancestors", ancestors);
     }
 
     private Map<String, Object> members(long root, String role, boolean supportEntry, Query q) {

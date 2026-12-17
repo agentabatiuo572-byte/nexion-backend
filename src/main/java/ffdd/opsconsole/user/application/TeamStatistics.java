@@ -168,6 +168,36 @@ public class TeamStatistics {
             return entry == null ? Inviter.UNKNOWN : entry.inviter;
         }
 
+        /** Walk a READY root one level at a time, reusing the first seven published groups. */
+        Distribution distribution(long rootId) {
+            Entry root = entries.get(rootId);
+            UserStats stats = root.stats;
+            int depth = stats.maxDepth == null ? 0 : stats.maxDepth;
+            var layers = new ArrayList<Layer>(depth);
+            var parents = new ArrayDeque<Entry>();
+            parents.add(root);
+            for (int level = 1; level <= depth; level++) {
+                Group group = level <= 7 ? stats.levels.get(level - 1) : Group.EMPTY;
+                Count week = Count.ZERO, month = Count.ZERO;
+                for (int left = parents.size(); left > 0; left--) {
+                    Entry parent = parents.remove();
+                    // Deleted parents still have direct registration counts and occupy a level.
+                    week = week.plus(parent.week.direct.count);
+                    month = month.plus(parent.month.direct.count);
+                    if (level == depth && level <= 7) continue;
+                    for (Long id : parent.children) {
+                        Entry child = entries.get(id);
+                        if (level > 7 && child.identity != null) group = group.plus(Group.member(child.stats.payment));
+                        if (level < depth && !child.children.isEmpty()) parents.add(child);
+                    }
+                }
+                layers.add(new Layer(group, week, month));
+            }
+            int split = Math.min(7, depth);
+            return new Distribution(List.copyOf(layers), Layer.subtotal(stats.firstSeven, layers.subList(0, split)),
+                    Layer.subtotal(stats.beyondSeven, layers.subList(split, depth)));
+        }
+
         public Map<Long, Integer> members(long rootId) {
             UserStats root = user(rootId);
             if (root == null || root.reason != null || root.total.count == 0) return Map.of();
@@ -183,6 +213,23 @@ public class TeamStatistics {
                 }
             }
             return Collections.unmodifiableMap(depths);
+        }
+    }
+
+    record Distribution(List<Layer> layers, Layer firstSeven, Layer beyondSeven) {}
+
+    record Layer(Group group, Count week, Count month) {
+        Map<String, Count> newMembers() {
+            return Map.of("7d", week, "30d", month);
+        }
+
+        private static Layer subtotal(Group group, List<Layer> layers) {
+            Count week = Count.ZERO, month = Count.ZERO;
+            for (Layer layer : layers) {
+                week = week.plus(layer.week);
+                month = month.plus(layer.month);
+            }
+            return new Layer(group, week, month);
         }
     }
 
