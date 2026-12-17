@@ -41,6 +41,12 @@ public class MybatisTeamCommissionRepository implements TeamCommissionRepository
     }
 
     @Override
+    public Map<String, Object> binarySettlementSummaryWithPolicy(String residualPolicy) {
+        Map<String, Object> row = mapper.binarySettlementSummaryWithPolicy(residualPolicy);
+        return row == null ? new LinkedHashMap<>() : row;
+    }
+
+    @Override
     public List<Map<String, Object>> vRankRows() {
         return mapper.vRankRows();
     }

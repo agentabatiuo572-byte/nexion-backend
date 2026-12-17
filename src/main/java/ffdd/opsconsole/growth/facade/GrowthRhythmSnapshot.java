@@ -34,6 +34,8 @@ public record GrowthRhythmSnapshot(
     private static final String RHYTHM_TOTAL_MONTHS_KEY = "H1.rhythm.totalMonths";
     private static final String RHYTHM_CURRENT_MONTH_KEY = "H1.rhythm.currentMonth";
     private static final String RHYTHM_PHASE_PROGRESS_KEY = "H1.rhythm.phaseProgressPct";
+    private static final List<String> CURRENT_KEYS = List.of(
+            RHYTHM_TOTAL_MONTHS_KEY, RHYTHM_CURRENT_MONTH_KEY, CURRENT_PHASE_KEY);
     private static final List<Integer> RHYTHM_TOTAL_OPTIONS = List.of(9, 12, 15, 18, 24);
     private static final Map<String, String> PHASE_NAMES = Map.of(
             "P1", "新手上手期",
@@ -77,13 +79,33 @@ public record GrowthRhythmSnapshot(
     }
 
     public static GrowthRhythmSnapshot from(PlatformConfigFacade configFacade, OpsReadTimeSeedPolicy readTimeSeedPolicy) {
+        return current(configFacade, new LinkedHashMap<>(configFacade.activeValuesByKeys(CURRENT_KEYS)), false);
+    }
+
+    public static String[] currentBatchKeys() {
+        var keys = new java.util.LinkedHashSet<>(CURRENT_KEYS);
+        int maxMonths = java.util.Collections.max(RHYTHM_TOTAL_OPTIONS);
+        for (int month = 1; month <= maxMonths; month++) keys.addAll(monthReadKeys(month));
+        return keys.toArray(String[]::new);
+    }
+
+    public static GrowthRhythmSnapshot fromCurrentBatch(PlatformConfigFacade configFacade, Map<String, String> values) {
+        return current(configFacade, values, true);
+    }
+
+    private static GrowthRhythmSnapshot current(
+            PlatformConfigFacade configFacade, Map<String, String> configValues, boolean monthsLoaded) {
         boolean allowFallback = false;
-        Map<String, String> configValues = new LinkedHashMap<>(configFacade.activeValuesByKeys(
-                List.of(RHYTHM_TOTAL_MONTHS_KEY, RHYTHM_CURRENT_MONTH_KEY, CURRENT_PHASE_KEY)));
         int totalMonths = rhythmTotalMonths(configValues, allowFallback);
         int currentMonth = rhythmCurrentMonth(configValues, totalMonths, allowFallback);
         String computedPhase = currentMonth > 0 && totalMonths > 0 ? phaseForRhythmMonth(currentMonth, totalMonths) : "";
         String currentPhase = activeValue(configValues, CURRENT_PHASE_KEY, computedPhase, allowFallback);
+        if (monthsLoaded) {
+            if (totalMonths > 0) return snapshot(configValues, totalMonths, currentMonth, currentPhase, allowFallback);
+            // Invalid schedules can select a month outside the batch. Reload its dials from scratch.
+            configValues = new LinkedHashMap<>(configValues);
+            configValues.keySet().retainAll(CURRENT_KEYS);
+        }
         return create(configFacade, configValues, totalMonths, currentMonth, currentPhase, allowFallback);
     }
 
@@ -107,13 +129,23 @@ public record GrowthRhythmSnapshot(
             int currentMonth,
             String currentPhase,
             boolean allowFallback) {
-        String prefix = "growth.phase.month." + currentMonth + ".";
-        configValues.putAll(configFacade.activeValuesByKeys(List.of(
+        configValues.putAll(configFacade.activeValuesByKeys(monthReadKeys(currentMonth)));
+        return snapshot(configValues, totalMonths, currentMonth, currentPhase, allowFallback);
+    }
+
+    private static List<String> monthReadKeys(int month) {
+        String prefix = "growth.phase.month." + month + ".";
+        return List.of(
                 RHYTHM_PHASE_PROGRESS_KEY,
                 prefix + "newUserBonusMultiplier", prefix + "inviteRewardMultiplier", prefix + "reinvestMultiplier",
                 prefix + "withdrawPenaltyFeeRate", prefix + "withdrawCooldownDays", prefix + "binaryDailyCap",
                 prefix + "questBonusMultiplier", prefix + "complianceHoldEnabled",
-                prefix + COMPLIANCE_REVIEW_THRESHOLD_DIAL)));
+                prefix + COMPLIANCE_REVIEW_THRESHOLD_DIAL);
+    }
+
+    private static GrowthRhythmSnapshot snapshot(
+            Map<String, String> configValues, int totalMonths, int currentMonth, String currentPhase, boolean allowFallback) {
+        String prefix = "growth.phase.month." + currentMonth + ".";
         List<String> reliabilityErrors = validateRequiredFacts(configValues, totalMonths, currentMonth, currentPhase);
         return new GrowthRhythmSnapshot(
                 totalMonths,

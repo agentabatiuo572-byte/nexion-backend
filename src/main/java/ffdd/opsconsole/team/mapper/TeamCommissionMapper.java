@@ -1051,12 +1051,7 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
             """)
     List<Map<String, Object>> binarySettlements(@Param("limit") int limit);
 
-    @Select("""
-            WITH residual_settings AS (
-              SELECT (SELECT TRIM(config_value) FROM nx_config_item
-                       WHERE config_key='team.ui.F.binary.residualPolicy'
-                         AND status=1 AND is_deleted=0 LIMIT 1) policy,
-                     """ + VietnamBusinessPeriodSql.TODAY + """
+    String BINARY_SUMMARY_AFTER_POLICY = " policy, " + VietnamBusinessPeriodSql.TODAY + """
                       business_date
             ), captured AS (
               SELECT v.owner_user_id,
@@ -1123,8 +1118,18 @@ public interface TeamCommissionMapper extends BaseMapper<Object> {
                      ELSE NULL END FROM residual_settings p) AS residualPoolUsdRaw
               FROM nx_binary_commission_settlement
              WHERE is_deleted = 0
-            """)
+            """;
+
+    @Select("""
+            WITH residual_settings AS (
+              SELECT (SELECT TRIM(config_value) FROM nx_config_item
+                       WHERE config_key='team.ui.F.binary.residualPolicy'
+                         AND status=1 AND is_deleted=0 LIMIT 1)
+            """ + BINARY_SUMMARY_AFTER_POLICY)
     Map<String, Object> binarySettlementSummary();
+
+    @Select("WITH residual_settings AS (SELECT TRIM(#{residualPolicy})" + BINARY_SUMMARY_AFTER_POLICY)
+    Map<String, Object> binarySettlementSummaryWithPolicy(@Param("residualPolicy") String residualPolicy);
 
     @Select("""
             SELECT CONCAT('CM-', id) AS id,
