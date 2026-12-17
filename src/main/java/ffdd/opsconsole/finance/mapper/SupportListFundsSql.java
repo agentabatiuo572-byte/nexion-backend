@@ -146,8 +146,8 @@ public final class SupportListFundsSql {
         """ + CREDIT_EVIDENCE;
 
     // The C1 source check must see every candidate, including duplicates and non-positive amounts.
-    static final String LIST_LEDGER_SOURCE = """
-          FROM nx_wallet_ledger l JOIN accounts a ON a.customerId=l.user_id
+    static final String LIST_LEDGER_FILTER = """
+          JOIN accounts a ON a.customerId=l.user_id
           WHERE l.is_deleted=0 AND l.direction='IN' AND l.status='SUCCESS'
             AND CAST(l.biz_type AS BINARY) NOT IN ('TEAM_COMMISSION','COMPUTE_TASK_REWARD')
             AND (a.historyStart IS NULL OR l.created_at&gt;=a.historyStart)
@@ -159,7 +159,8 @@ public final class SupportListFundsSql {
     static final String LIST_CREDITS = """
         , ledger_candidates AS (
           SELECT DISTINCT l.id,l.user_id,l.biz_no,l.biz_type,l.asset,l.amount,l.created_at,a.historyStart
-        """ + LIST_LEDGER_SOURCE + """
+          FROM nx_wallet_ledger l
+        """ + LIST_LEDGER_FILTER + """
         ), credits AS (
           SELECT l.id,l.user_id,l.biz_no,l.biz_type,l.asset,l.amount,l.created_at
           FROM ledger_candidates l WHERE l.amount&gt;0
