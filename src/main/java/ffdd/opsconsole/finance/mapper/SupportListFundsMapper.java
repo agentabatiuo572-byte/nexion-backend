@@ -29,7 +29,8 @@ public interface SupportListFundsMapper {
 
     // Check the smaller sources first. A hit requires full reconciliation without scanning the ledger twice.
     @Select("<script>" + SCOPED_ACCOUNTS + """
-        SELECT (EXISTS (SELECT 1 FROM nx_purchase_payment_intent p JOIN accounts a ON a.customerId=p.user_id
+        SELECT /*+ SET_VAR(optimizer_switch='derived_merge=off') */
+          (EXISTS (SELECT 1 FROM nx_purchase_payment_intent p JOIN accounts a ON a.customerId=p.user_id
                      WHERE p.confirmed_at IS NOT NULL AND p.receipt_json IS NOT NULL)
           OR EXISTS (SELECT 1 FROM nx_deposit_order d JOIN accounts a ON a.customerId=d.user_id
                      WHERE d.is_deleted=0 AND (d.status IN ('CONFIRMED','CREDITED','SUCCESS') OR d.credited_at IS NOT NULL))

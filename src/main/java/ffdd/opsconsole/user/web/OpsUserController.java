@@ -63,6 +63,7 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -160,12 +161,16 @@ public class OpsUserController {
             @RequestParam(required = false) String teamDirection, @RequestParam(required = false) String expectedTeamVersion,
             @RequestParam(defaultValue = "false") boolean includeTeamGrowth,
             @RequestParam(required = false) String teamWindow,
+            @RequestAttribute(name = C1ProfileTiming.ATTRIBUTE, required = false) C1ProfileTiming.Marks timing,
             HttpServletResponse response) {
+        if (timing != null) timing.entered = System.nanoTime();
         response.setHeader("Cache-Control", "no-store");
         var listing = TeamListing.open(teamStatistics, teamMembers.canReadTeam(), teamSort, teamDirection, expectedTeamVersion,
                 includeTeamGrowth, teamWindow, null);
         listing.requireVersion(request.pageNum() == null ? 1 : request.pageNum());
-        return profiles(request, authentication, includeRobots, presence, listing);
+        var result = profiles(request, authentication, includeRobots, presence, listing);
+        if (timing != null) timing.returned = System.nanoTime();
+        return result;
     }
 
     @GetMapping("/profiles")
