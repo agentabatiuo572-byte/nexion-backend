@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import ffdd.opsconsole.common.boundary.ApplicationService;
 import ffdd.opsconsole.content.application.SupportOwnershipService;
 import ffdd.opsconsole.content.application.SupportOwnershipService.CustomerReadAccess;
+import ffdd.opsconsole.finance.application.SupportListFundsReadService;
 import ffdd.opsconsole.shared.customer.CustomerPhoneFilter;
 import ffdd.opsconsole.shared.customer.mapper.CustomerPhoneMapper;
 import ffdd.opsconsole.shared.exception.BizException;
@@ -48,6 +49,7 @@ public class TeamMemberReadService {
     private final SupportOwnershipService ownership;
     private final AdminOperatorRoleResolver roles;
     private final OpsUser360Service details;
+    private final SupportListFundsReadService pageFunds;
     private final OpsUserService users;
     private final UserOpsMapper userMapper;
     private final TeamStatisticsMapper statisticsMapper;
@@ -338,7 +340,8 @@ public class TeamMemberReadService {
         var personal = scoped ? Set.copyOf(pageScope.personal()) : Set.<Long>of();
         var fundIds = !fundsVisible ? List.<Long>of() : scoped ? page.stream().filter(personal::contains).toList() : page;
         long fundsStarted = System.nanoTime();
-        var funds = fundIds.isEmpty() ? Map.<Long, Map<String, Object>>of() : details.profileFunds(fundIds);
+        var funds = fundIds.isEmpty() ? Map.<Long, Map<String, Object>>of()
+                : supportEntry ? details.profileFunds(fundIds) : pageFunds.c1PageFunds(fundIds);
         long fundsNanos = System.nanoTime() - fundsStarted;
         var profiles = page.isEmpty() ? Map.<Long, UserOpsMapper.InviteeProfile>of() : userMapper.inviteeProfiles(page);
         var window = users.presenceWindow();
