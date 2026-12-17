@@ -15,6 +15,10 @@ public interface C1LedgerMapper {
     String COMMISSION = INCOME + " REGEXP 'REFERRAL|TEAM|COMMISSION')";
     String EXCHANGE = KIND + " REGEXP 'EXCHANGE|SWAP|CONVERT'";
     String STAKING = KIND + " REGEXP 'STAKING|STAKE|YIELD'";
+    // DirectReferralService writes this literal plus a hex UUID. Neither can contain an
+    // exchange or staking keyword. Other commissions still require both remark checks.
+    String DIRECT_RELEASE = "l.biz_type = _binary'TEAM_COMMISSION' AND "
+            + "REGEXP_LIKE(l.remark, '^Direct referral wallet release [|] DR-[0-9A-F]{32}$', 'c')";
 
     record Totals(String asset, long throughId, long total, BigDecimal net,
                   long earnings, BigDecimal earned, BigDecimal commission, long exchanges, long stakes,
@@ -25,8 +29,8 @@ public interface C1LedgerMapper {
             + " SUM(IF(" + EARNING + ", 1, 0)) AS earnings,"
             + " SUM(IF(" + EARNING + ", l.amount, 0)) AS earned,"
             + " SUM(IF(" + COMMISSION + ", l.amount, 0)) AS commission,"
-            + " SUM(IF(" + EXCHANGE + ", 1, 0)) AS exchanges,"
-            + " SUM(IF(" + STAKING + ", 1, 0)) AS stakes,"
+            + " SUM(CASE WHEN " + DIRECT_RELEASE + " THEN 0 WHEN " + EXCHANGE + " THEN 1 ELSE 0 END) AS exchanges,"
+            + " SUM(CASE WHEN " + DIRECT_RELEASE + " THEN 0 WHEN " + STAKING + " THEN 1 ELSE 0 END) AS stakes,"
             + " SUM(IF(l.biz_type IN ('CHAIN_TOPUP','DEPOSIT','TOPUP','CARD_TOPUP','VIETQR_DEPOSIT'),1,0)) AS depositRows"
             + " FROM nx_wallet_ledger l WHERE l.user_id = #{userId} AND l.is_deleted = 0 GROUP BY l.asset")
     List<Totals> totals(@Param("userId") long userId);
