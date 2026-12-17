@@ -919,8 +919,9 @@ public class OpsTeamService implements AuditReplayable {
 
     public ApiResult<Map<String, Object>> binary() {
         boolean admin = adminGet("binary");
-        var settings = teamReadConfig();
-        Map<String, Object> summary = binarySettlementSummary();
+        var settings = admin ? teamReadConfig(GrowthRhythmSnapshot.currentBatchKeys()) : teamReadConfig();
+        String residualPolicy = admin ? settings.stored().get(uiConfigKey("F.binary.residualPolicy")) : null;
+        Map<String, Object> summary = binarySettlementSummary(residualPolicy);
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("domain", "F3");
         response.put("metrics", f3Metrics(summary));
@@ -939,7 +940,9 @@ public class OpsTeamService implements AuditReplayable {
         response.put("dailyMatchUsd", intValue(summary.get("dailyMatchUsd"), 0));
         response.put("dailyMatchUsdRaw", decimalValue(summary.get("dailyMatchUsdRaw"), null));
         response.put("residualPoolUsdRaw", decimalValue(summary.get("residualPoolUsdRaw"), null));
-        Map<String, Object> dailyCap = f3DailyCap(settings);
+        Map<String, Object> dailyCap = admin
+                ? f3DailyCap(settings, GrowthRhythmSnapshot.fromCurrentBatch(configFacade, settings.stored()))
+                : f3DailyCap(settings);
         response.put("dailyCap", dailyCap);
         response.put("statistics", f3Statistics(dailyCap));
         response.put("config", f3Config(summary, settings));
@@ -2933,7 +2936,10 @@ public class OpsTeamService implements AuditReplayable {
     }
 
     private Map<String, Object> f3DailyCap(TeamReadConfig settings) {
-        GrowthRhythmSnapshot rhythm = GrowthRhythmSnapshot.from(configFacade, readTimeSeedPolicy);
+        return f3DailyCap(settings, GrowthRhythmSnapshot.from(configFacade, readTimeSeedPolicy));
+    }
+
+    private Map<String, Object> f3DailyCap(TeamReadConfig settings, GrowthRhythmSnapshot rhythm) {
         Map<String, Object> cap = new LinkedHashMap<>();
         cap.put("currentLabel", rhythm.binaryDailyCap() == null
                 ? ""
@@ -2971,7 +2977,13 @@ public class OpsTeamService implements AuditReplayable {
     }
 
     private Map<String, Object> binarySettlementSummary() {
-        Map<String, Object> row = new LinkedHashMap<>(commissionRepository.binarySettlementSummary());
+        return binarySettlementSummary(null);
+    }
+
+    private Map<String, Object> binarySettlementSummary(String residualPolicy) {
+        Map<String, Object> row = new LinkedHashMap<>(residualPolicy == null
+                ? commissionRepository.binarySettlementSummary()
+                : commissionRepository.binarySettlementSummaryWithPolicy(residualPolicy));
         row.putIfAbsent("autoPlacement7dCount", 0);
         return row;
     }

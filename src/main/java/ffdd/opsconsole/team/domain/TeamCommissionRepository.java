@@ -11,6 +11,10 @@ public interface TeamCommissionRepository {
 
     Map<String, Object> binarySettlementSummary();
 
+    default Map<String, Object> binarySettlementSummaryWithPolicy(String residualPolicy) {
+        return binarySettlementSummary();
+    }
+
     List<Map<String, Object>> vRankRows();
 
     record RankOverview(List<Map<String, Object>> ranks, Map<String, List<Map<String, Object>>> rewards) { }
