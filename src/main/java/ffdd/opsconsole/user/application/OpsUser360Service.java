@@ -255,7 +255,15 @@ public class OpsUser360Service {
                 : riskScoreRead.ready() && riskScore != null ? "READY" : "UNAVAILABLE");
         Map<String, Object> deviceSection = devices(devices);
         sourceStatus(deviceSection, deviceRead);
-        Read<Map<String,Object>> totalsRead=canFinance?read(()->ApiResult.ok(financeSupport.displayTotals(userId))):Read.hiddenRead();
+        Read<List<C1LedgerMapper.Totals>> totalsByAsset = canFinance && ledgerRequest != null
+                ? read(() -> c1Ledger.count(userId) > C1_LEDGER_LIMIT
+                        ? ApiResult.fail(422, "D4_USER_LEDGER_TOO_LARGE_REFINE_RANGE") : ApiResult.ok(c1Ledger.totals(userId)))
+                : Read.hiddenRead();
+        // All three reads share this detail transaction. Missing evidence must not be treated as zero.
+        boolean noDeposits = totalsByAsset.ready() && totalsByAsset.value().stream().noneMatch(row -> row.depositRows() != 0)
+                && Boolean.FALSE.equals(read(() -> ApiResult.ok(c1Ledger.hasDepositSource(userId))).value());
+        Read<Map<String,Object>> totalsRead = canFinance ? read(() -> ApiResult.ok(noDeposits
+                ? financeSupport.c1TotalsWithoutDeposits(userId) : financeSupport.displayTotals(userId))) : Read.hiddenRead();
         Map<String,Object> totals=mapOrEmpty(totalsRead.value());
         Map<String, Object> depositSection = deposits(deposits.getRecords(),totals);
         depositSection.put("total",deposits.getTotal());
@@ -284,8 +292,6 @@ public class OpsUser360Service {
         Map<String, Object> vrankSection = vrank(profile, rankBasis);
         Map<String, Object> financialSection = financial(profile, ledger, ledgerRows);
         if (canFinance && ledgerRequest != null) {
-            Read<List<C1LedgerMapper.Totals>> totalsByAsset = read(() -> c1Ledger.count(userId) > C1_LEDGER_LIMIT
-                    ? ApiResult.fail(422, "D4_USER_LEDGER_TOO_LARGE_REFINE_RANGE") : ApiResult.ok(c1Ledger.totals(userId)));
             if (totalsByAsset.ready()) {
                 applyLedgerSummary(totalsByAsset.value(), ledger, earningsSection, referralSection, financialSection);
             } else {

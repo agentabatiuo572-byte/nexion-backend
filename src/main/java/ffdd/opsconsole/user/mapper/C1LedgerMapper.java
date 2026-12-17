@@ -17,7 +17,8 @@ public interface C1LedgerMapper {
     String STAKING = KIND + " REGEXP 'STAKING|STAKE|YIELD'";
 
     record Totals(String asset, long throughId, long total, BigDecimal net,
-                  long earnings, BigDecimal earned, BigDecimal commission, long exchanges, long stakes) {}
+                  long earnings, BigDecimal earned, BigDecimal commission, long exchanges, long stakes,
+                  long depositRows) {}
 
     @Select("SELECT l.asset, MAX(l.id) AS throughId, COUNT(*) AS total,"
             + " SUM(IF(UPPER(l.direction) IN ('IN','CREDIT'), l.amount, -l.amount)) AS net,"
@@ -25,9 +26,23 @@ public interface C1LedgerMapper {
             + " SUM(IF(" + EARNING + ", l.amount, 0)) AS earned,"
             + " SUM(IF(" + COMMISSION + ", l.amount, 0)) AS commission,"
             + " SUM(IF(" + EXCHANGE + ", 1, 0)) AS exchanges,"
-            + " SUM(IF(" + STAKING + ", 1, 0)) AS stakes"
+            + " SUM(IF(" + STAKING + ", 1, 0)) AS stakes,"
+            + " SUM(IF(l.biz_type IN ('CHAIN_TOPUP','DEPOSIT','TOPUP','CARD_TOPUP','VIETQR_DEPOSIT'),1,0)) AS depositRows"
             + " FROM nx_wallet_ledger l WHERE l.user_id = #{userId} AND l.is_deleted = 0 GROUP BY l.asset")
     List<Totals> totals(@Param("userId") long userId);
+
+    // Superset of the non-ledger sources in supportCredits and supportCreditAnomalies.
+    // HDPAY settlement is attributed via the customer's VietQR intent.
+    @Select("""
+            SELECT EXISTS (SELECT 1 FROM nx_deposit_order WHERE user_id=#{userId} AND is_deleted=0)
+                OR EXISTS (SELECT 1 FROM nx_topup_card_admission WHERE user_id=#{userId} AND is_deleted=0)
+                OR EXISTS (SELECT 1 FROM nx_payment_record WHERE user_id=#{userId} AND is_deleted=0
+                            AND payment_status IN ('CONFIRMED','CREDITED','SUCCESS'))
+                OR EXISTS (SELECT 1 FROM nx_vietqr_reconciliation WHERE user_id=#{userId} AND is_deleted=0)
+                OR EXISTS (SELECT 1 FROM nx_vietqr_intent WHERE user_id=#{userId} AND is_deleted=0)
+                OR EXISTS (SELECT 1 FROM nx_purchase_payment_intent WHERE user_id=#{userId})
+            """)
+    boolean hasDepositSource(@Param("userId") long userId);
 
     @Select("SELECT COUNT(*) FROM nx_wallet_ledger WHERE user_id = #{userId} AND is_deleted = 0")
     long count(@Param("userId") long userId);

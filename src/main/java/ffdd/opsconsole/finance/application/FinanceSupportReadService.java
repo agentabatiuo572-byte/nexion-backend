@@ -45,7 +45,14 @@ public class FinanceSupportReadService {
      */
     public Map<String,Object> displayTotals(Long customer) { return totals(customer,true); }
 
+    /** C1 summary only, after the same snapshot proved both credit sources and anomalies absent. */
+    public Map<String,Object> c1TotalsWithoutDeposits(Long customer) { return totals(customer,true,false); }
+
     private Map<String,Object> totals(Long customer,boolean display) {
+        return totals(customer,display,true);
+    }
+
+    private Map<String,Object> totals(Long customer,boolean display,boolean checkDeposits) {
         Map<String,Map<String,Object>> currencies=new TreeMap<>();
         var balances=deposits.supportBalances(customer);
         for(var balance:balances) {
@@ -54,7 +61,7 @@ public class FinanceSupportReadService {
             statuses(row).put("balance",balance.get("availableBalance")==null?"UNKNOWN":"READY");
             statuses(row).put("availableBalance",balance.get("availableBalance")==null?"UNKNOWN":"READY");
         }
-        for(var credit:deposits.supportCredits(customer)) {
+        if(checkDeposits) for(var credit:deposits.supportCredits(customer)) {
             var row=currencies.computeIfAbsent(text(credit,"currency"),c->row(c));
             observed(row,"creditedDepositTotal",credit.get("creditedDepositTotal"),display&&"USDT".equals(row.get("currency")));
         }
@@ -72,7 +79,7 @@ public class FinanceSupportReadService {
                 put(row,"processingWithdrawalPrincipalTotal",withdrawal,"processing","processingAnomalies",zero);
             }
         }
-        for(var anomaly:deposits.supportCreditAnomalies(customer)) {
+        if(checkDeposits) for(var anomaly:deposits.supportCreditAnomalies(customer)) {
             if(((Number)anomaly.get("anomalies")).longValue()>0) {
                 var row=currencies.computeIfAbsent(text(anomaly,"currency"),c->row(c));
                 row.put("creditedDepositTotal",null);statuses(row).put("creditedDepositTotal","UNKNOWN");
