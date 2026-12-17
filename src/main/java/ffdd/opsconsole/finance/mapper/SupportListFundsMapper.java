@@ -37,6 +37,7 @@ public interface SupportListFundsMapper {
           OR EXISTS (SELECT 1 FROM nx_cregis_deposit_event e JOIN accounts a ON a.customerId=e.user_id WHERE e.status='CREDITED')
           OR EXISTS (SELECT 1 FROM nx_payment_record p JOIN accounts a ON a.customerId=p.user_id
                      WHERE p.is_deleted=0 AND p.amount_usdt&gt;0
+                       AND (a.historyStart IS NULL OR COALESCE(p.paid_at,p.created_at)&gt;=a.historyStart)
                        AND NOT EXISTS (SELECT 1 FROM nx_order o WHERE o.user_id=p.user_id
                                        AND o.order_no=p.order_no AND o.payment_no=p.payment_no))
           OR EXISTS (SELECT 1 FROM nx_vietqr_reconciliation r JOIN accounts a ON a.customerId=r.user_id
