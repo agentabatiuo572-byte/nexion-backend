@@ -119,9 +119,26 @@ public class SupportAnalyticsPrivateQueryService {
         if(first!=null) customers=customers.stream().map(c->new Customer(c.customerId(),c.category(),c.placement(),
                 c.handoverRequired(),first.apply(c.customerId()),c.owner(),c.metrics())).toList();
         boolean requireBinding = teams!=null && teams.opportunity()!=null;
+        // Search the scoped roster first so a matching agent with no customers still gets a row.
+        boolean byAgent = q.view()==View.AGENTS && scope.mode()!=ReadMode.PERSONAL && q.keyword()!=null;
+        Map<Long,PersonStamp> agents = new HashMap<>();
+        if (q.view()==View.AGENTS) {
+            var people = index(sources.people(), PersonStamp::id);
+            String term = byAgent ? q.keyword().strip().toLowerCase(Locale.ROOT) : null;
+            var roster = byAgent ? evaluation.result().personnel().accounts() : evaluation.evidence().accounts;
+            for (var account : roster) {
+                if (byAgent && q.agentId()!=null && q.agentId()!=account.accountId()) continue;
+                var person = people.get(account.accountId());
+                if (!byAgent || person.username().toLowerCase(Locale.ROOT).contains(term)
+                        || person.nickname()!=null && person.nickname().toLowerCase(Locale.ROOT).contains(term)) {
+                    agents.put(account.accountId(), person);
+                }
+            }
+        }
+        Set<Long> agentFilter = byAgent ? agents.keySet() : null;
         var eligible=customers.stream().filter(row -> !requireBinding || "BOUND".equals(row.category().name()))
                 .filter(row -> selection==null || selection.matches(row.customerId()))
-                .filter(row->matches(q,row,sources)).toList();
+                .filter(row->matches(q,row,sources,agentFilter)).toList();
         var selected=q.firstState()==First.ALL?eligible:eligible.stream()
                 .filter(row->q.firstState().name().equals(row.first().state().name())).toList();
         Comparator<Long> teamOrder=selection == null ? null : selection.order();
@@ -139,7 +156,7 @@ public class SupportAnalyticsPrivateQueryService {
                 orderQuery=SupportAnalyticsQueryRequest.fromParameters(defaults).normalize(CURRENCIES,SORTS);
             }
         }
-        var rows=FINANCIAL_DETAILS.contains(q.view())?new ArrayList<Row>():rows(orderQuery,evaluation,sources,selected,teamOrder==null?amount:null);
+        var rows=FINANCIAL_DETAILS.contains(q.view())?new ArrayList<Row>():rows(orderQuery,evaluation,sources,selected,agents,teamOrder==null?amount:null);
         var detailSummary=FINANCIAL_DETAILS.contains(q.view())?financialDetails(q,evaluation,sources,rows):null;
         var normalOrder=rowOrder(orderQuery.direction());
         rows.sort(teamOrder==null?normalOrder:Comparator.comparing(Row::id,teamOrder).thenComparing(normalOrder));
@@ -478,10 +495,12 @@ public class SupportAnalyticsPrivateQueryService {
         return new SupportAnalyticsQueryVersion.Device(d,null,purchase==null?SupportAnalyticsQueryVersion.Acquisition.UNKNOWN:SupportAnalyticsQueryVersion.Acquisition.PAID_PURCHASE,purchase==null?null:purchase.factId(),purchase==null?List.of("ACQUISITION_NOT_PROVEN"):List.of());
     }
 
-    private static boolean matches(Normalized q,SupportAnalyticsStats.Customer c,Sources s) {
+    private static boolean matches(Normalized q,SupportAnalyticsStats.Customer c,Sources s,Set<Long> agentFilter) {
         if(q.category()!=SupportAnalyticsQueryRequest.Category.ALL && !q.category().name().equals(c.category().name()))return false;
         var d=s.display().get(c.customerId());
-        if(q.keyword()!=null && !(d.nickname()!=null && d.nickname().toLowerCase(Locale.ROOT).contains(q.keyword().toLowerCase(Locale.ROOT)))
+        if(agentFilter!=null) {
+            if(!agentFilter.contains(c.owner().agentId()))return false;
+        } else if(q.keyword()!=null && !(d.nickname()!=null && d.nickname().toLowerCase(Locale.ROOT).contains(q.keyword().toLowerCase(Locale.ROOT)))
                 && !q.keyword().equalsIgnoreCase(d.customerNo()) && !Long.toString(c.customerId()).equals(q.keyword()))return false;
         var t=s.tasks().get(c.customerId());
         return switch(q.filter()) {
@@ -506,14 +525,18 @@ public class SupportAnalyticsPrivateQueryService {
     @SuppressWarnings({"rawtypes","unchecked"})
     static int compare(Object a,Object b,Direction d) {if(a==null)return b==null?0:1;if(b==null)return -1;int n=((Comparable)a).compareTo(b);return d==Direction.ASC?n:-Integer.signum(n);}
     private List<Row> rows(Normalized q,SupportAnalyticsService.QueryEvaluation e,Sources s,List<SupportAnalyticsStats.Customer> selected,
-            java.util.function.LongFunction<BigDecimal> amount) {
+            Map<Long,PersonStamp> agents,java.util.function.LongFunction<BigDecimal> amount) {
         List<Row> out=new ArrayList<>();Map<Long,SupportAnalyticsStats.Customer> roots=new HashMap<>();for(var c:selected)roots.put(c.customerId(),c);
         switch(q.view()) {
             case OVERVIEW,CUSTOMERS,ACTIVITY -> {for(var c:selected)out.add(new Row(c.customerId(),"",amount==null?customerSort(q,c,s):amount.apply(c.customerId()),()->customer(c,s,null)));}
             case FINANCE -> {for(var f:e.evidence().selected)if(roots.containsKey(f.customerId())){var c=roots.get(f.customerId());Object sort=q.sortKey()==Sort.AMOUNT?f.amount():f.succeededAt();
                 out.add(new Row(f.customerId(),f.factId(),sort,map("customerId",Long.toString(f.customerId()),"customerNo",s.display().get(f.customerId()).customerNo(),"nickname",s.display().get(f.customerId()).nickname(),"kind",f.kind().name(),"currency",f.currency(),"amount",decimal(f.amount()),"succeededAt",time(f.succeededAt()),"orderNo",f.orderNo(),"historyStatus",e.evidence().firstHistory.get(f.customerId())==null?"UNKNOWN":e.evidence().firstHistory.get(f.customerId()).status().name())));}}
             case DEVICES -> {if(e.evidence().stock!=null){for(var d:e.evidence().stock.devices())if(roots.containsKey(d.customerId()) && SupportAnalyticsService.productionDevice(d)>=0)out.add(deviceRow(q,d,roots.get(d.customerId()),s,e.evidence(),SupportAnalyticsService.productionDevice(d)==0));for(var d:e.evidence().stock.unknownHoldingDevices())if(roots.containsKey(d.customerId()) && SupportAnalyticsService.productionDevice(d)>=0)out.add(deviceRow(q,d,roots.get(d.customerId()),s,e.evidence(),true));}}
-            case AGENTS -> {for(var a:e.evidence().accounts){var members=selected.stream().filter(c->Objects.equals(c.owner().agentId(),a.accountId())).toList();var metric=stats.selectedCurrent(e,members);var person=s.people().stream().filter(p->p.id()==a.accountId()).findFirst().orElseThrow(SupportAnalyticsPrivateQueryService::unavailable);
+            case AGENTS -> {for(var a:e.evidence().accounts){
+                var person=agents.get(a.accountId());
+                if(person==null)continue;
+                var members=selected.stream().filter(c->Objects.equals(c.owner().agentId(),a.accountId())).toList();
+                var metric=stats.selectedCurrent(e,members);
                 Object sort=switch(q.sortKey()){case BOUND_CUSTOMER_COUNT -> (long)members.size();case ACTIVE_CUSTOMER_COUNT -> confirmed(metric.activity().active());case FIRST_CONFIRMED_CUSTOMER_COUNT -> confirmed(metric.firstConfirmed());case DEVICE_COUNT -> confirmed(metric.devices().held());case PERSONAL_DEPOSIT -> deposit(metric.ownLifetime(),q.currency());default -> null;};
                 out.add(new Row(a.accountId(),"",sort,map("accountId",Long.toString(a.accountId()),"displayName",person.nickname()==null?person.username():person.nickname(),"avatar",personAvatar(person),"avatarRef",a.serviceAccount() && s.grants().stream().anyMatch(g->"service_m1_read".equals(g.permissionCode()))?personAvatarRef(person,null):null,"account",account(a),"current",current(metric),"funds",funds(s,members.stream().map(SupportAnalyticsStats.Customer::customerId).collect(java.util.stream.Collectors.toSet())))));}}
         }
