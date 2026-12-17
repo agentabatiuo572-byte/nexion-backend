@@ -53,6 +53,16 @@ public interface WeeklyQuestSnapshotMapper extends BaseMapper<Object> {
             + "WHERE user_id=#{userId} ORDER BY local_week_start DESC LIMIT 1 FOR UPDATE")
     Assignment latestAssignment(@Param("userId") Long userId);
 
+    @Select("""
+            SELECT p.user_id userId,p.local_week_start localWeekStart,p.instance_key instanceKey,
+                   p.country_calling_code countryCallingCode,p.mapping_version mappingVersion
+              FROM nx_growth_account_weekly_period p
+              JOIN nx_growth_weekly_definition h ON h.instance_key=p.instance_key
+             WHERE p.user_id=#{userId} AND h.eligible_from<=#{at}
+             ORDER BY p.local_week_start DESC LIMIT 1 FOR SHARE
+            """)
+    Assignment assignmentAtOrBefore(@Param("userId") Long userId,@Param("at") LocalDateTime at);
+
     @Select("SELECT COUNT(*) FROM nx_growth_account_weekly_period WHERE user_id=#{userId} AND instance_key=#{key} FOR SHARE")
     int assigned(@Param("userId") Long userId,@Param("key") String key);
 

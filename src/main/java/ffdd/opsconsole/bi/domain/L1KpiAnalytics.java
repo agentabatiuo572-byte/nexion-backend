@@ -73,18 +73,21 @@ public final class L1KpiAnalytics {
     public static Map<String, Object> calculate(
             List<Map<String, Object>> rawRows, String window, String cohort, String phase, String locale, String ref,
             int day0WindowSeconds, LocalDate collectionFrom) {
+        return calculateWindow(rawRows, readWindow(window), cohort, phase, locale, ref, day0WindowSeconds, collectionFrom);
+    }
+
+    public static Map<String, Object> calculateWindow(
+            List<Map<String, Object>> rawRows, WindowRange range, String cohort, String phase, String locale, String ref,
+            int day0WindowSeconds, LocalDate collectionFrom) {
         if (day0WindowSeconds < 30 || day0WindowSeconds > 600) {
             throw new IllegalArgumentException("A4_DAY0_POLICY_INVALID");
         }
-        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
-        WindowRange range = windowRange(window, now);
         String normalizedWindow = range.label();
         LocalDateTime from = range.from();
         LocalDateTime end = range.to();
         EventIndex all = EventIndex.of(facts(rawRows));
         Predicate<EventFact> dimensions = dimensions(cohort, phase, locale, ref);
-        long windowSeconds = Math.max(1, ChronoUnit.SECONDS.between(from, end));
-        LocalDateTime previousFrom = from.minusSeconds(windowSeconds);
+        LocalDateTime previousFrom = range.previousFrom();
 
         List<KpiSpec> specs = specs(day0WindowSeconds);
         List<Map<String, Object>> kpis = new ArrayList<>();
@@ -371,6 +374,10 @@ public final class L1KpiAnalytics {
             List<Map<String, Object>> rows, int kpiId, String window,
             String cohort, String phase, String locale, String ref, int day0WindowSeconds, LocalDate collectionFrom) {
         Map<String, Object> dashboard = calculate(rows, window, cohort, phase, locale, ref, day0WindowSeconds, collectionFrom);
+        return drilldown(dashboard, kpiId);
+    }
+
+    public static Map<String, Object> drilldown(Map<String, Object> dashboard, int kpiId) {
         Object selected = ((List<?>) dashboard.get("kpis")).stream()
                 .filter(row -> row instanceof Map<?, ?> map && Objects.equals(map.get("n"), kpiId))
                 .findFirst().orElse(null);
@@ -395,6 +402,10 @@ public final class L1KpiAnalytics {
             List<Map<String, Object>> rows, int kpiId, String window,
             String cohort, String phase, String locale, String ref, int day0WindowSeconds, LocalDate collectionFrom) {
         Map<String, Object> dashboard = calculate(rows, window, cohort, phase, locale, ref, day0WindowSeconds, collectionFrom);
+        return trend(dashboard, kpiId);
+    }
+
+    public static Map<String, Object> trend(Map<String, Object> dashboard, int kpiId) {
         Object selected = ((List<?>) dashboard.get("kpis")).stream()
                 .filter(row -> row instanceof Map<?, ?> map && Objects.equals(map.get("n"), kpiId))
                 .findFirst().orElse(null);
@@ -757,7 +768,8 @@ public final class L1KpiAnalytics {
         return expected == null || expected.isBlank() || "all".equalsIgnoreCase(expected) || expected.equalsIgnoreCase(actual);
     }
 
-    private static WindowRange windowRange(String value, LocalDateTime now) {
+    public static WindowRange readWindow(String value) {
+        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
         String normalized = defaultText(value, "7d").toLowerCase(Locale.ROOT);
         if (normalized.startsWith("custom|")) {
             String[] parts = normalized.split("\\|", -1);
@@ -901,7 +913,20 @@ public final class L1KpiAnalytics {
             return suppressed() ? null : value;
         }
     }
-    private record WindowRange(String label, LocalDateTime from, LocalDateTime to) { }
+    public record WindowRange(String label, LocalDateTime from, LocalDateTime to) {
+        public LocalDateTime previousFrom() {
+            return from.minusSeconds(Math.max(1, ChronoUnit.SECONDS.between(from, to)));
+        }
+
+        public LocalDateTime registrationFrom() {
+            // Day 7 may mature on the first day of the comparison period.
+            return BusinessCalendar.legacy().storageStart(businessDay(previousFrom()).minusDays(7));
+        }
+
+        public LocalDateTime activityFrom() {
+            return BusinessCalendar.legacy().storageStart(businessDay(previousFrom()));
+        }
+    }
     private record KpiSpec(int id, String name, double target, String unit, String direction,
                            List<Integer> band, String maturity, String plain, String formula,
                            List<String> events, String note, List<Map<String, Object>> jumps) { }

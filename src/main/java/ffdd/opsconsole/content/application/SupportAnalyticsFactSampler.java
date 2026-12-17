@@ -1,10 +1,8 @@
 package ffdd.opsconsole.content.application;
 
-import ffdd.opsconsole.content.dto.SupportAnalyticsQueryRequest;
 import ffdd.opsconsole.content.mapper.SupportAnalyticsFactMapper;
 import ffdd.opsconsole.finance.facade.FinanceSupportPaymentFactsFacade;
 import ffdd.opsconsole.finance.facade.SupportFundsReadFacade;
-import ffdd.opsconsole.finance.facade.SupportPaymentFacts;
 import ffdd.opsconsole.shared.exception.BizException;
 import java.time.*;
 import java.util.*;
@@ -29,8 +27,7 @@ public class SupportAnalyticsFactSampler implements SmartInitializingSingleton {
     @ffdd.opsconsole.shared.config.TestHttpOnlyDeployment.HttpOnly
     private boolean httpOnly;
     private final SupportAnalyticsFactMapper mapper;
-    private final FinanceSupportPaymentFactsFacade payments;
-    private final SupportFundsReadFacade funds;
+    private final SupportSamplingSource source;
     private final ProductionSupportPathGuard guard;
     private final TransactionTemplate reads;
     private final SupportAnalyticsRedisStore store;
@@ -47,7 +44,7 @@ public class SupportAnalyticsFactSampler implements SmartInitializingSingleton {
     public void contextClosed() { closing=true; }
     private record Decoded(SupportSnapshotRedis.Revision revision,String legacyJson,
                            SupportAnalyticsFactSnapshot snapshot) { }
-    private record Sampled(SupportAnalyticsFactSnapshot legacy,
+    private record Sampled(SupportSamplingSource.Batch batch,SupportAnalyticsFactSnapshot legacy,
                            SupportPerformanceCache.DaySnapshot performance) { }
     public SupportAnalyticsFactSampler(SupportAnalyticsFactMapper mapper,FinanceSupportPaymentFactsFacade payments,
             SupportFundsReadFacade funds,ProductionSupportPathGuard guard,PlatformTransactionManager transactions,
@@ -59,7 +56,7 @@ public class SupportAnalyticsFactSampler implements SmartInitializingSingleton {
             SupportFundsReadFacade funds,ProductionSupportPathGuard guard,PlatformTransactionManager transactions,
             SupportAnalyticsRedisStore store,ObjectProvider<SupportAnalyticsService> compiler,
             SupportBackgroundLeaseHeartbeat heartbeats,SupportPerformanceSampler performance) {
-        this.mapper=mapper;this.payments=payments;this.funds=funds;this.guard=guard;this.store=store;this.compiler=compiler;
+        this.mapper=mapper;this.source=new SupportSamplingSource(mapper,payments,funds);this.guard=guard;this.store=store;this.compiler=compiler;
         this.heartbeats=heartbeats;this.performance=performance;
         reads=new TransactionTemplate(transactions);reads.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         reads.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);reads.setReadOnly(true);
@@ -87,6 +84,10 @@ public class SupportAnalyticsFactSampler implements SmartInitializingSingleton {
         return failure instanceof BizException && reason!=null && LOG_REASONS.contains(reason)
                 ? reason : failure.getClass().getSimpleName();
     }
+    SupportAnalyticsFactSnapshot leaderboardFacts(Instant cutoff,Runnable batchRead) {
+        return source.read(cutoff,batchRead,false,null).raw();
+    }
+
     void refresh() {
         if(closing)return;
         String token=store.tryLock();if(token==null)return;
@@ -96,21 +97,16 @@ public class SupportAnalyticsFactSampler implements SmartInitializingSingleton {
             var sampled=Objects.requireNonNull(reads.execute(status->{
                 Instant asOf=Objects.requireNonNull(mapper.nowUtc()).toInstant(ZoneOffset.UTC);
                 sourceCutoff.set(asOf);
-                var ids=List.copyOf(mapper.productionCustomers());
-                var payment=ids.isEmpty()?new SupportPaymentFacts.Snapshot(List.of(),List.of(),List.of(),SupportAnalyticsQueryRequest.BUSINESS_ZONE.getId(),asOf):payments.readHistory(ids);
-                lease.renew();
-                var performanceCapture=performance==null?null:performance.prepare(asOf,ids,payment);
-                var cashScope=performanceCapture==null?null:performanceCapture.cashScope();
                 Runnable onBatch=()->{
                     // The read-only generation has not been published. Keep the previous complete
                     // generation and stop at the reader's existing wallet-history batch checkpoints.
                     if(closing)throw new SamplingStopped();
                     lease.renew();
                 };
-                var contributions=cashScope==null?funds.readNetContributions(ids,onBatch):funds.readNetContributions(ids,onBatch,cashScope);
-                var raw=new SupportAnalyticsFactSnapshot(asOf,ids,payment,contributions,mapper.attributions(),mapper.attributionProofs());
-                var nextPerformance = performanceCapture == null ? null : performance.freeze(performanceCapture, raw);
-                return new Sampled(compiler.getObject().compileForCache(raw),nextPerformance);
+                var batch=source.read(asOf,onBatch,true,performance);
+                var nextPerformance=batch.capture()==null?null:performance.freeze(batch.capture(),batch.raw());
+                var compiled=compiler.getObject().compileForCache(batch.raw(),batch.prior(),batch.changed());
+                return new Sampled(batch,compiled,nextPerformance);
             }));
             var next=sampled.legacy();
             lease.renew();
@@ -119,7 +115,11 @@ public class SupportAnalyticsFactSampler implements SmartInitializingSingleton {
             store.renew(token);
             boolean published=store.publish(token,json);
             LOG.info("Support analytics minute generation published={} subjects={} durationMs={} asOf={}",published,next.subjects().size(),(System.nanoTime()-startedAt)/1_000_000,next.asOf());
-            if(published && sampled.performance()!=null)performance.publish(sampled.performance());
+            if(published) {
+                source.published(sampled.batch(),next);
+                decoded.set(new Decoded(new SupportSnapshotRedis.Revision(token),null,next));
+                if(sampled.performance()!=null)performance.publish(sampled.performance());
+            }
         } catch(SamplingStopped stopped) {
             // The read transaction rolled back and the lease heartbeat closed; there is no partial generation.
         } catch(RuntimeException failure) {

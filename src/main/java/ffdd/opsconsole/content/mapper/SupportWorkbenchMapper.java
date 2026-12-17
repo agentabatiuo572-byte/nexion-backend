@@ -21,26 +21,31 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
           GROUP BY c.conversation_no ORDER BY MIN(m.created_at),MIN(m.id)
         </when><otherwise>ORDER BY m.id DESC</otherwise></choose> LIMIT 1
         """;
-    String PROJECTION = """
-        <bind name="severeOnly" value="_parameter.containsKey('filter') and filter == 'SEVERE_OVERDUE'"/>
-        WITH facts AS (
-          SELECT u.id customerId,CAST(u.id AS CHAR) customerNo,u.nickname,u.avatar_url customerAvatarKey,
-            a.id assignmentId,a.version assignmentVersion,a.agent_admin_id agentAdminId,a.starts_at assignmentStartsAt,
+    String DETAIL_FIELDS = """
+            u.avatar_url customerAvatarKey,a.version assignmentVersion,a.agent_admin_id agentAdminId,
             COALESCE(NULLIF(TRIM(ad.nickname),''),ad.username) agentName,ad.username agentAccount,
             av.avatar_asset_id advisorAvatarAssetId,av.avatar_version advisorAvatarVersion,
-            COALESCE(p.enabled,1) enabled,COALESCE(p.version,1) preferenceVersion,p.reason stoppedReason,
+            COALESCE(p.version,1) preferenceVersion,p.reason stoppedReason,
+            (SELECT c.id FROM nx_support_maintenance_cycle c WHERE c.assignment_id=a.id AND c.status='OPEN') openCycleId,
+            (SELECT c.conversation_no
+        """ + PENDING_FOR_USER + TARGET_CONVERSATION + ") pendingConversationNo,(SELECT "
+            + "<choose><when test='severeOnly'>MAX(m.id)</when><otherwise>m.id</otherwise></choose> "
+            + PENDING_FOR_USER + TARGET_CONVERSATION + ") pendingThroughMessageId,";
+    String PROJECTION = """
+        <bind name="severeOnly" value="_parameter.containsKey('filter') and filter == 'SEVERE_OVERDUE'"/>
+        <bind name="pageStateOnly" value="_parameter.containsKey('pageStateRequest') and pageStateRequest"/>
+        WITH facts AS (
+          SELECT u.id customerId,CAST(u.id AS CHAR) customerNo,u.nickname,
+            a.id assignmentId,a.starts_at assignmentStartsAt,COALESCE(p.enabled,1) enabled,
+        """ + "<if test='!pageStateOnly'>" + DETAIL_FIELDS + "</if>" + """
             (SELECT MAX(e.occurred_at) FROM nx_support_activity_event e
               WHERE e.customer_id=u.id AND e.occurred_at &lt;= #{evaluatedAt}) lastEffectiveAt,
             (SELECT MAX(e.executed_at) FROM nx_support_maintenance_execution e
               WHERE e.assignment_id=a.id) lastExecutionAt,
             (SELECT MAX(c.closed_at) FROM nx_support_maintenance_cycle c
               WHERE c.assignment_id=a.id AND c.status='SUCCEEDED') lastSucceededAt,
-            (SELECT c.id FROM nx_support_maintenance_cycle c WHERE c.assignment_id=a.id AND c.status='OPEN') openCycleId,
             (SELECT COUNT(*)
-        """ + PENDING_FOR_USER + ") pendingReplyCount,(SELECT c.conversation_no " + PENDING_FOR_USER
-            + TARGET_CONVERSATION + ") pendingConversationNo,(SELECT "
-            + "<choose><when test='severeOnly'>MAX(m.id)</when><otherwise>m.id</otherwise></choose> "
-            + PENDING_FOR_USER + TARGET_CONVERSATION + ") pendingThroughMessageId," + """
+        """ + PENDING_FOR_USER + ") pendingReplyCount," + """
             <if test='severeOnly'>
             (SELECT MIN(m.created_at)
         """ + PENDING_FOR_USER + """
@@ -54,7 +59,9 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
               AND a.ends_at IS NULL AND a.starts_at &lt;= UTC_TIMESTAMP(6)
           JOIN nx_user scope_customer ON scope_customer.id=u.id
           JOIN nx_admin ad ON ad.id=a.agent_admin_id
-          LEFT JOIN nx_admin_account_state av ON av.admin_id=a.agent_admin_id AND av.is_deleted=0
+          <if test="!pageStateOnly">
+            LEFT JOIN nx_admin_account_state av ON av.admin_id=a.agent_admin_id AND av.is_deleted=0
+          </if>
           LEFT JOIN nx_support_maintenance_preference p ON p.customer_id=u.id
           WHERE u.is_deleted=0
         """ + SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE + """
@@ -66,6 +73,7 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
               AND u.id IN <foreach collection='teamPageIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>
             </if>
           </if>
+          <if test="pageStateOnly">LIMIT 18446744073709551615</if>
         ), classified AS (
           SELECT facts.*,(pendingReplyCount&gt;0) waitingReply,
             CASE WHEN #{dormantCutoff} IS NOT NULL AND lastEffectiveAt &gt; #{dormantCutoff} THEN 'ACTIVE'
@@ -81,6 +89,7 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
           SELECT classified.*,
             (enabled=1 AND #{maintenanceDays} IS NOT NULL AND (lastExecutionAt IS NULL OR nextDueAt &lt;= #{evaluatedAt})) due
           FROM classified
+          <if test="pageStateOnly">LIMIT 18446744073709551615</if>
         )
         """;
     String FILTER = """
@@ -107,7 +116,7 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
         </choose>
         """;
 
-    @Select("<script>" + PROJECTION + """
+    String OVERVIEW = """
         SELECT COUNT(*) boundTotal,COALESCE(SUM(windowStatus='ACTIVE'),0) knownActiveCount,
           COALESCE(SUM(windowStatus='UNKNOWN'),0) unknownWindowCount,
           COALESCE(SUM(activityStatus='DORMANT'),0) dormantTotal,
@@ -116,8 +125,9 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
           COALESCE(SUM(firstContact=1 AND enabled=1),0) firstContactTotal,
           COALESCE(SUM(enabled=0),0) stoppedTotal,
           COALESCE(SUM(due=1 OR waitingReply=1 OR (firstContact=1 AND enabled=1)),0) todoTotal
-        FROM customers</script>
-        """)
+        FROM customers
+        """;
+    @Select("<script>" + PROJECTION + OVERVIEW + "</script>")
     Map<String,Object> overview(Map<String,Object> query);
 
     @Select("<script>" + PROJECTION + "SELECT COUNT(*) FROM customers " + FILTER + "</script>")
@@ -130,6 +140,39 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
 
     @Select("<script>" + PROJECTION + "SELECT customerId FROM customers " + FILTER + CUSTOMER_ORDER + "</script>")
     List<Long> matchingCustomerIds(Map<String,Object> query);
+
+    // LIMIT prevents MySQL from merging the common state back into each consumer.
+    // The left join keeps the unfiltered cards and filtered count even past the last page.
+    @Select("<script>" + PROJECTION + ", summary AS (" + OVERVIEW + """
+        ), matched AS (
+          SELECT customerId,assignmentId,assignmentStartsAt,enabled,lastEffectiveAt,lastExecutionAt,
+            lastSucceededAt,pendingReplyCount,firstContact,waitingReply,activityStatus,windowStatus,nextDueAt,due
+            <if test='severeOnly'>,severeSince</if>
+          FROM customers
+        """ + FILTER + " LIMIT 18446744073709551615), page_rows AS (SELECT * FROM matched " + CUSTOMER_ORDER + """
+          <if test='!customOrder'>LIMIT #{limit} OFFSET #{offset}</if>)
+        SELECT summary.*,(SELECT COUNT(*) FROM matched) filteredTotal,page_rows.*,
+          IF(firstContact=1 AND enabled=1,assignmentStartsAt,NULL) firstContactSinceAt,
+          IF(due=1,COALESCE(nextDueAt,assignmentStartsAt),NULL) maintenanceDueAt,
+          CAST(#{evaluatedAt} AS DATETIME(6)) evaluatedAt
+        FROM summary LEFT JOIN page_rows ON TRUE
+        """ + CUSTOMER_ORDER + "</script>")
+    List<Map<String,Object>> pageState(Map<String,Object> query);
+
+    @Select("""
+        <script>
+        <bind name="severeOnly" value="filter == 'SEVERE_OVERDUE'"/>
+        SELECT u.id customerId, CAST(u.id AS CHAR) customerNo,u.nickname,
+        """ + DETAIL_FIELDS + " CONVERT_TZ((SELECT MIN(m.created_at) " + PENDING_FOR_USER + """
+        ),@@session.time_zone,'+00:00') waitingReplySinceAt
+        FROM nx_support_agent_user_assignment a JOIN nx_user u ON u.id=a.user_id
+        JOIN nx_admin ad ON ad.id=a.agent_admin_id
+        LEFT JOIN nx_admin_account_state av ON av.admin_id=a.agent_admin_id AND av.is_deleted=0
+        LEFT JOIN nx_support_maintenance_preference p ON p.customer_id=u.id
+        WHERE a.id IN <foreach collection='assignmentIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>
+        </script>
+        """)
+    List<Map<String,Object>> pageDetails(Map<String,Object> query);
 
     @Select("<script>" + PROJECTION + ", page_rows AS (SELECT * FROM customers " + FILTER + CUSTOMER_ORDER + """
           LIMIT #{limit} OFFSET #{offset})

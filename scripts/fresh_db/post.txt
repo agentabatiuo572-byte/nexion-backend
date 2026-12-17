@@ -86,3 +86,7 @@ migrations/20261205_b235_withdrawal_settlement_event_attempt.sql
 
 # B322: install the catalog only. Historical grants are a one-time release operation.
 migrations/20261217_b322_01_streak_badges.sql
+migrations/20261218_b330_score_queue.sql
+migrations/20261218_b331_reporting.sql
+migrations/20261218_b334_nova_runtime.sql
+migrations/20261218_b336_time_indexes.sql

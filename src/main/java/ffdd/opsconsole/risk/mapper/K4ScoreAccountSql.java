@@ -21,7 +21,8 @@ public final class K4ScoreAccountSql {
                   LEFT JOIN (
                       nx_admin_risk_score_user s
                       JOIN nx_user u
-                        ON CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
+                        ON u.id=CAST(SUBSTRING(s.user_no,2) AS UNSIGNED)
+                       AND CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
                        AND u.is_deleted=0 AND COALESCE(u.sandbox,0)=0
                   ) ON s.is_deleted=0
                   LEFT JOIN nx_admin_risk_score_override o ON o.active_user_key=s.user_no

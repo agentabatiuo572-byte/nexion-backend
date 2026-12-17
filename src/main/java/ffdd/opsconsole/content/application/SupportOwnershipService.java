@@ -48,9 +48,10 @@ public class SupportOwnershipService {
     }
 
     /** Support customer reads narrow this domain only; other domains retain their existing RBAC. */
-    @Transactional
+    @Transactional(readOnly = true)
     public boolean currentSupportReader() {
-        return supportReader(actorId());
+        return TransactionSynchronizationManager.isCurrentTransactionReadOnly()
+                ? currentSupportReaderSnapshot() : supportReader(actorId());
     }
 
     @Transactional
@@ -68,11 +69,11 @@ public class SupportOwnershipService {
         return hasSupportWithoutSuperRole(mapper.rolesSnapshot(actor));
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public ReadScope currentCustomerOrderScope() {
         Long actor = actorId();
-        if (!supportReaderRoles(mapper.roles(actor))) return null;
-        ReadMode mode = groups.qualificationCurrent(actor, "SUPERVISOR") == null
+        if (!currentSupportReader()) return null;
+        ReadMode mode = qualification(actor, "SUPERVISOR") == null
                 ? ReadMode.PERSONAL : ReadMode.MANAGED;
         return new ReadScope(actor, mode, null, null);
     }
@@ -123,40 +124,55 @@ public class SupportOwnershipService {
     }
 
     /** Collection mode never grants access by itself; each SQL statement rechecks current facts. */
-    @Transactional
+    @Transactional(readOnly = true)
     public ReadScope queryScope(ReadMode mode, Long groupId, Long agentId) {
         Long actor=actorId();
         ReadScope scope;
         try { scope=new ReadScope(actor,mode,groupId,agentId); }
         catch (IllegalArgumentException ex) { throw new BizException(422,"SUPPORT_READ_SCOPE_INVALID"); }
         if(!allowsMode(actor,mode)) throw new BizException(403,"SUPPORT_SCOPE_FORBIDDEN");
-        if(groupId!=null && groups.readableGroup(scope,groupId)==null)
+        boolean snapshot = TransactionSynchronizationManager.isCurrentTransactionReadOnly();
+        if(groupId!=null && (snapshot ? groups.readableGroupSnapshot(scope,groupId) : groups.readableGroup(scope,groupId))==null)
             throw new BizException(404,"SUPPORT_GROUP_NOT_FOUND");
-        if(agentId!=null && groups.readableAgent(scope,agentId)!=1)
+        if(agentId!=null && (snapshot ? groups.readableAgentSnapshot(scope,agentId) : groups.readableAgent(scope,agentId))!=1)
             throw new BizException(404,"SUPPORT_AGENT_NOT_FOUND");
         // No owned groups is a valid empty MANAGED set, never a fallback to ALL or PERSONAL.
         return scope;
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public List<ReadMode> availableReadModes() {
         return availableReadModes(actorId());
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public List<ReadMode> availableReadModes(Long actor) {
         if(!validScopeId(actor)) throw new BizException(422,"SUPPORT_ACCOUNT_INVALID");
-        List<String> roles=mapper.roles(actor);
+        List<String> roles=readRoles(actor);
         if(roles.stream().noneMatch(role->"SUPPORT".equalsIgnoreCase(role) || superRole(role))) return List.of();
         return List.of(ReadMode.ALL,ReadMode.MANAGED,ReadMode.PERSONAL).stream()
-                .filter(mode->allowsMode(actor,mode)).toList();
+                .filter(mode -> mode == ReadMode.ALL
+                        ? roles.stream().anyMatch(SupportOwnershipService::superRole) : allowsMode(actor,mode)).toList();
+    }
+
+    // Joined write transactions retain the locking checks used before a mutation.
+    private List<String> readRoles(Long actor) {
+        return TransactionSynchronizationManager.isCurrentTransactionReadOnly()
+                ? mapper.rolesSnapshot(actor) : mapper.roles(actor);
+    }
+
+    private Qualification qualification(Long actor, String kind) {
+        return TransactionSynchronizationManager.isCurrentTransactionReadOnly()
+                ? groups.qualificationSnapshot(actor, kind) : groups.qualificationCurrent(actor, kind);
     }
 
     private boolean allowsMode(Long actor,ReadMode mode) {
         return switch(mode) {
-            case PERSONAL -> groups.qualificationCurrent(actor,"SERVICE")!=null && mapper.eligibleAgent(actor)==1;
-            case MANAGED -> groups.qualificationCurrent(actor,"SUPERVISOR")!=null;
-            case ALL -> mapper.roles(actor).stream().anyMatch(SupportOwnershipService::superRole);
+            case PERSONAL -> qualification(actor,"SERVICE") != null &&
+                    (TransactionSynchronizationManager.isCurrentTransactionReadOnly()
+                            ? mapper.eligibleAgentSnapshot(actor) : mapper.eligibleAgent(actor)) == 1;
+            case MANAGED -> qualification(actor,"SUPERVISOR") != null;
+            case ALL -> readRoles(actor).stream().anyMatch(SupportOwnershipService::superRole);
         };
     }
 
@@ -165,7 +181,7 @@ public class SupportOwnershipService {
         return personal ? queryScope(ReadMode.PERSONAL, groupId, agentId) : defaultQueryScope(groupId, agentId);
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public ReadScope defaultQueryScope(Long groupId, Long agentId) {
         return queryScope(defaultReadMode(actorId()),groupId,agentId);
     }
@@ -178,8 +194,8 @@ public class SupportOwnershipService {
     }
 
     private ReadMode defaultReadMode(Long actor) {
-        return mapper.roles(actor).stream().anyMatch(SupportOwnershipService::superRole) ? ReadMode.ALL
-                : groups.qualificationCurrent(actor,"SUPERVISOR") != null ? ReadMode.MANAGED : ReadMode.PERSONAL;
+        return readRoles(actor).stream().anyMatch(SupportOwnershipService::superRole) ? ReadMode.ALL
+                : qualification(actor,"SUPERVISOR") != null ? ReadMode.MANAGED : ReadMode.PERSONAL;
     }
 
     @Transactional

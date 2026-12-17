@@ -21,11 +21,6 @@ public class MybatisNovaSocialRuntimeRepository implements NovaSocialRuntimeRepo
     @Override
     public synchronized void ensureRuntimeTables() {
         if (!runtimeTablesEnsured.get()) {
-            mapper.createRuntimeSlotTable();
-            mapper.createBusinessEventReceiptTable();
-            if (mapper.fanoutCursorColumnCount() == 0) {
-                mapper.addFanoutCursorColumn();
-            }
             ensureNovaEventSchema("nova.push_sent", List.of(
                     property("notification_id", "id"),
                     property("channel", "enum"),

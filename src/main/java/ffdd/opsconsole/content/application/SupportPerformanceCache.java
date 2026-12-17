@@ -50,20 +50,6 @@ public class SupportPerformanceCache {
     private static final String CUTOFF_KEY = CURRENT + "cutoff";
     private static final String DAY_PREFIX = CURRENT + "day:";
     static final Duration LOCK_LEASE = Duration.ofMinutes(2);
-    private static final DefaultRedisScript<Long> PUBLISH = new DefaultRedisScript<>("""
-        if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-        local cutoff = redis.call('GET', KEYS[5])
-        if cutoff and tonumber(cutoff) >= tonumber(ARGV[3]) then return 0 end
-        redis.call('SET', KEYS[2], ARGV[2])
-        if ARGV[4] == '1' then redis.call('SET', KEYS[4], ARGV[2], 'EX', 259200) end
-        if ARGV[5] == '1' then redis.call('SET', KEYS[6], ARGV[2], 'EX', 259200) end
-        if ARGV[6] == '1' then redis.call('SET', KEYS[7], ARGV[2], 'EX', 259200) end
-        redis.call('SET', KEYS[5], ARGV[3])
-        local failure = redis.call('GET', KEYS[3])
-        if not failure or tonumber(failure) <= tonumber(ARGV[3]) then redis.call('DEL', KEYS[3]) end
-        redis.call('DEL', KEYS[1])
-        return 1
-        """, Long.class);
     private static final DefaultRedisScript<Long> RELEASE = new DefaultRedisScript<>("""
         if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
         return redis.call('DEL', KEYS[1])
@@ -236,13 +222,13 @@ public class SupportPerformanceCache {
         // Only one full load per process on a version change. Keep one prior day, not one per board.
         synchronized (memo) {
             boolean current = key.equals(SNAPSHOT_KEY);
-            var keys = current ? List.of(CUTOFF_KEY, key) : List.of(key);
-            String version = SupportSnapshotRedis.version(redis, keys);
+            String revisionKey = current ? CUTOFF_KEY : null;
+            String version = SupportSnapshotShards.version(redis, key, revisionKey);
             Decoded previous = memo.get();
             if (previous != null && previous.key().equals(key) && previous.revision().matches(version)) {
                 return previous.publication();
             }
-            String payload = redis.opsForValue().get(key);
+            String payload = SupportSnapshotShards.read(redis, key, revisionKey, SNAPSHOT_KEY);
             boolean fallback = payload == null;
             if (fallback) {
                 String suffix = key.substring(CURRENT.length());
@@ -254,7 +240,7 @@ public class SupportPerformanceCache {
             var publication = previous != null && payload.equals(previous.payload())
                     ? previous.publication() : json.readValue(payload, DaySnapshot.class);
             if (current && publication.snapshot().asOf().isAfter(Instant.now().plusSeconds(5))) throw invalid();
-            if (version == null || version.equals(SupportSnapshotRedis.version(redis, keys))) {
+            if (version == null || version.equals(SupportSnapshotShards.version(redis, key, revisionKey))) {
                 memo.set(new Decoded(key, new SupportSnapshotRedis.Revision(version),
                         version == null ? payload : null, publication, fallback));
             }
@@ -279,14 +265,14 @@ public class SupportPerformanceCache {
             var month = snapshot.months().isEmpty() ? null : snapshot.months().get(snapshot.months().size() - 1);
             var booked = snapshot.booked();
             boolean sameDay = month != null && calendar.dateAt(snapshot.publishedAt()).equals(sampleDay);
-            boolean published = Long.valueOf(1).equals(redis.execute(PUBLISH,
-                    List.of(LOCK_KEY, SNAPSHOT_KEY, FAILED_KEY, day + ":customers", CUTOFF_KEY,
-                            day + ":netContribution", day + ":firstPayment"), token, payload, cutoffMicros(snapshot.asOf()),
-                    sameDay ? "1" : "0", sameDay && booked != null
-                            && booked.amountCoverage(month.from(), month.to()) == SupportPerformance.Coverage.COMPLETE ? "1" : "0",
-                    sameDay && booked != null ? "1" : "0"));
-            if (published) decoded.set(new Decoded(SNAPSHOT_KEY, new SupportSnapshotRedis.Revision(null),
-                    payload, publication, false));
+            String revision = cutoffMicros(snapshot.asOf());
+            boolean published = SupportSnapshotShards.publish(redis, LOCK_KEY, SNAPSHOT_KEY, CUTOFF_KEY, token,
+                    revision, payload, sampleDay.toString(), FAILED_KEY, Map.of(
+                    day + ":customers", sameDay, day + ":netContribution", sameDay && booked != null
+                            && booked.amountCoverage(month.from(), month.to()) == SupportPerformance.Coverage.COMPLETE,
+                    day + ":firstPayment", sameDay && booked != null));
+            if (published) decoded.set(new Decoded(SNAPSHOT_KEY, new SupportSnapshotRedis.Revision(revision),
+                    null, publication, false));
             return published;
         } catch (java.io.IOException failure) {
             throw new IllegalArgumentException("SUPPORT_PERFORMANCE_GENERATION_INVALID", failure);

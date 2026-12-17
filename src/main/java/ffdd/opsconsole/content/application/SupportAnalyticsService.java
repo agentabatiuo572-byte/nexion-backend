@@ -472,6 +472,13 @@ public class SupportAnalyticsService {
                 ready?List.of():history==null?List.of(candidate==null?"HISTORY_UNVERIFIED":"COMPLETE_HISTORY_NOT_PROVEN"):history.reasons(),
                 ready?candidate==null?FirstState.NONE:FirstState.CONFIRMED:FirstState.UNKNOWN)));
         }
+        if (capture!=null && capture.internalSampling) {
+            // The cache stores per-customer views. No all-platform or viewer totals are published here.
+            enrich(query,scope,current,customers,snapshot,facts,ids,currentFailed,List.of(),List.of(),List.of(),
+                    validAttribution,attribution,false,capture);
+            return new Result(query,currentScope,customers,unavailableFinancial(),restricted(0,0,Status.UNAVAILABLE),
+                    List.of(),capture.sampledFacts.asOf(),List.copyOf(reasons));
+        }
         var selected=new ArrayList<Fact>();
         var selectedFirst=new ArrayList<Fact>();
         var confirmedSelectedFirst=new ArrayList<Fact>();
@@ -603,6 +610,7 @@ public class SupportAnalyticsService {
         if(capture!=null){capture.trees=Map.copyOf(trees);capture.teamSnapshot=teamSnapshot;capture.teamFacts=Map.copyOf(teamFacts);
             capture.stock=stock;capture.deviceFailed=deviceFailed;capture.activityWindow=activity.window();capture.activities=Map.copyOf(activity.customers());
             capture.accounts=List.copyOf(roster.accounts());capture.rosterStatus=roster.status();}
+        if (capture!=null && capture.internalSampling) return new Enrichment(base,null,null,List.of());
         if(scope.mode()==ReadMode.MANAGED && roster.status()==Status.AVAILABLE
                 && current.values().stream().anyMatch(r->roster.groups().stream().noneMatch(g->Objects.equals(g.id(),r.currentGroupId()))))
             throw invalid("SUPPORT_ANALYTICS_CURRENT_OWNER_INVALID");
@@ -670,12 +678,16 @@ public class SupportAnalyticsService {
 
     /** The sampler owns the RR transaction. This system-only source path never installs an Authentication. */
     SupportAnalyticsFactSnapshot compileForCache(SupportAnalyticsFactSnapshot raw) {
+        return compileForCache(raw,null,Set.copyOf(raw.subjects()));
+    }
+    SupportAnalyticsFactSnapshot compileForCache(SupportAnalyticsFactSnapshot raw,SupportAnalyticsCompiledFacts prior,
+                                                 Set<Long> changed) {
         // Type-only identity for pure projection: internalSampling routes every source read to FactMapper.
         // No Authentication is installed, and this identity is never serialized into a generation or HTTP version.
         var scope=new ReadScope(9_007_199_254_740_991L,ReadMode.ALL,null,null);
         var query=new Query(ReadMode.ALL,null,null,Basis.PERIOD_EVENT,LocalDateTime.of(1000,1,1,0,0),LocalDateTime.of(9999,1,1,0,0),SupportAnalyticsQueryRequest.BUSINESS_ZONE.getId(),null);
         var c=new QueryCapture();c.internalSampling=true;c.singleCustomer=true;c.sampledFacts=raw;
-        var result=withNet(evaluate(query,scope,c),c);
+        var result=evaluate(query,scope,c);
         if(raw.contributions().customers().stream().anyMatch(r->r.reasons().contains("READ_FAILED")))
             throw new ffdd.opsconsole.shared.exception.BizException(503,"SUPPORT_ANALYTICS_NET_READ_FAILED");
         if(c.currentFailed || c.eventFailed || c.attributionFailed || c.deviceFailed || c.activityWindow.status()==Status.FAILED
@@ -695,6 +707,11 @@ public class SupportAnalyticsService {
         var proofs=raw.proofs(originIds,scope,Set.of(),Set.of()).stream().collect(Collectors.groupingBy(AttributionProof::factId));
         var perRootNet=new TreeMap<Long,NetRead>();
         for(long id:raw.subjects()) {
+            var previous=prior==null?null:prior.verifiedNet().get(id);
+            if (previous!=null && !changed.contains(id) && !previous.structureGap()) {
+                perRootNet.put(id,previous);
+                continue;
+            }
             var proof=new QueryCapture();proof.financialIds=Set.of(id);
             proof.snapshot=raw.payments(); // NetRead.observe reads only the shared business zone from this snapshot.
             proof.facts=paymentsByCustomer.getOrDefault(id,Map.of());
@@ -706,11 +723,51 @@ public class SupportAnalyticsService {
             perRootNet.put(id,NetRead.observe(proof,raw.asOf()));
         }
         var currentFacts=c.facts.values().stream().collect(Collectors.groupingBy(Fact::customerId));
+        var held=c.stock.devices().stream().collect(Collectors.groupingBy(SupportDeviceReadFacade.DeviceEvidence::customerId));
+        var unknown=c.stock.unknownHoldingDevices().stream().collect(Collectors.groupingBy(SupportDeviceReadFacade.DeviceEvidence::customerId));
+        var priorHeld=prior==null?Map.of():prior.devices().devices().stream()
+                .collect(Collectors.groupingBy(SupportDeviceReadFacade.DeviceEvidence::customerId));
+        var priorUnknown=prior==null?Map.of():prior.devices().unknownHoldingDevices().stream()
+                .collect(Collectors.groupingBy(SupportDeviceReadFacade.DeviceEvidence::customerId));
+        var priorDevices=new HashMap<Long,DeviceSummary>();
+        if (prior!=null) prior.customers().get("HISTORY:*").forEach(row->priorDevices.put(row.customerId(),row.metrics().devices()));
+        var devicesById=new HashMap<Long,DeviceSummary>();
+        var recalculate=new HashSet<>(changed);
+        for (var customer:result.currentCustomers()) {
+            long id=customer.customerId();
+            var before=priorDevices.get(id);
+            if (before!=null && !changed.contains(id) && Objects.equals(held.get(id),priorHeld.get(id))
+                    && Objects.equals(unknown.get(id),priorUnknown.get(id))) {
+                devicesById.put(id,new DeviceSummary(before.held(),before.unknownHolding(),before.partitions(),
+                        c.stock.evaluatedDbAt(),before.status(),before.reasons()));
+            } else {
+                var stock=new SupportDeviceReadFacade.Snapshot(held.getOrDefault(id,List.of()),unknown.getOrDefault(id,List.of()),
+                        c.stock.evaluatedDbAt());
+                devicesById.put(id,deviceSummary(stock,Set.of(id),currentFacts.getOrDefault(id,List.of()),c.snapshot,false));
+            }
+            var tree=c.trees.get(id);
+            if (prior==null || !Objects.equals(tree,prior.invitations().get(id))
+                    || tree!=null && tree.descendantCustomerIds().stream().anyMatch(changed::contains)
+                    || perRootNet.get(id)!=prior.verifiedNet().get(id)) recalculate.add(id);
+        }
         var views=new TreeMap<String,List<Customer>>();
         for(String currency:List.of("*","USDT","UVT"))for(boolean asset:List.of(false,true)) {
             var q=new Query(ReadMode.ALL,null,null,asset?Basis.CURRENT_ASSET:Basis.CURRENT_CUSTOMER_HISTORY,null,null,SupportAnalyticsQueryRequest.BUSINESS_ZONE.getId(),currency.equals("*")?null:currency);
-            views.put((asset?"ASSET:":"HISTORY:")+currency,result.currentCustomers().stream().map(old->
-                compileCustomer(old,q,c,perRootNet.get(old.customerId()),currentFacts.getOrDefault(old.customerId(),List.of()))).toList());
+            String view=(asset?"ASSET:":"HISTORY:")+currency;
+            var previous=new HashMap<Long,CustomerMetrics>();
+            if (prior!=null) for (var row:prior.customers().get(view))
+                if (!recalculate.contains(row.customerId())) previous.put(row.customerId(),row.metrics());
+            views.put(view,result.currentCustomers().stream().map(old->{
+                long id=old.customerId();
+                var row=c.current.get(id);
+                var cached=previous.get(id);
+                var metrics=cached==null ? compileMetrics(old,q,c,perRootNet.get(id),currentFacts.getOrDefault(id,List.of()),devicesById.get(id))
+                        : new CustomerMetrics(cached.lifetimeBasis(),cached.lifetimeStatus(),cached.lifetime(),
+                                cached.invitations(),devicesById.get(id),c.activities.get(id));
+                return new Customer(id,old.category(),old.placement(),old.handoverRequired(),
+                        asset?new FirstSelection(null,Status.UNKNOWN,List.of("HISTORY_NOT_REQUESTED")):old.first(),
+                        new CurrentOwner(row.ownerAgentId(),row.currentGroupId()),metrics);
+            }).toList());
         }
         var roots=c.current.keySet();var rules=factMapper.queryRules();
         if(rules==null)throw new ffdd.opsconsole.shared.exception.BizException(503,"SUPPORT_ANALYTICS_RULES_NOT_READY");
@@ -734,16 +791,16 @@ public class SupportAnalyticsService {
             profiles,tags,wallet,rules,identities,tasks,pending);
         return new SupportAnalyticsFactSnapshot(raw.asOf(),raw.subjects(),raw.payments(),raw.contributions(),raw.attributions(),raw.proofs(),0L,compiled);
     }
-    private static Customer compileCustomer(Customer old,Query q,QueryCapture c,NetRead net,List<Fact> ownFacts) {
+    private static CustomerMetrics compileMetrics(Customer old,Query q,QueryCapture c,NetRead net,List<Fact> ownFacts,DeviceSummary stock) {
         boolean asset=q.basis()==Basis.CURRENT_ASSET;
         var money=lifetime(ownFacts,Set.of(old.customerId()),q.currency(),c.snapshot,false,asset);
         Status state=asset?Status.UNAVAILABLE:money.stream().anyMatch(x->x.deposits().status()==Status.FAILED||x.purchases().status()==Status.FAILED)?Status.FAILED:
             !money.isEmpty()&&money.stream().allMatch(x->x.deposits().status()==Status.AVAILABLE&&x.purchases().status()==Status.AVAILABLE)?Status.AVAILABLE:
             money.stream().anyMatch(x->Set.of(Status.AVAILABLE,Status.PARTIAL).contains(x.deposits().status())||Set.of(Status.AVAILABLE,Status.PARTIAL).contains(x.purchases().status()))?Status.PARTIAL:Status.UNKNOWN;
         if(!asset)money=withNet(money,Set.of(old.customerId()),q,net);
-        var metrics=new CustomerMetrics(Basis.CURRENT_CUSTOMER_HISTORY,state,money,
-            invitationSummary(c.trees.get(old.customerId()),q,c.teamFacts.values(),c.snapshot,c.teamSnapshot,c.financialIds),old.metrics().devices(),old.metrics().activity());
-        return new Customer(old.customerId(),old.category(),old.placement(),old.handoverRequired(),asset?new FirstSelection(null,Status.UNKNOWN,List.of("HISTORY_NOT_REQUESTED")):old.first(),old.owner(),metrics);
+        return new CustomerMetrics(Basis.CURRENT_CUSTOMER_HISTORY,state,money,
+            invitationSummary(c.trees.get(old.customerId()),q,c.teamFacts.values(),c.snapshot,c.teamSnapshot,c.financialIds),
+            stock,c.activities.get(old.customerId()));
     }
     private static Instant evaluatedAt(QueryCapture capture,Snapshot snapshot) {
         return capture!=null && capture.sampledFacts!=null?capture.sampledFacts.asOf():snapshot==null?Instant.now():snapshot.evaluatedAt();

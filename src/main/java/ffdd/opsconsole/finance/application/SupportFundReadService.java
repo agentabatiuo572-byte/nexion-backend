@@ -34,6 +34,8 @@ import java.time.ZoneId;
 import java.util.*;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** Complete component readback, inside the caller's physical read-only RR snapshot. */
 @ApplicationService
@@ -112,6 +114,22 @@ public class SupportFundReadService {
         this.commissions=commissions;this.direct=direct;this.commissionEvidence=commissionEvidence;this.directEvidence=directEvidence;
         this.computeV2=new ComputeV2FundEvidence(computeV2Mapper,new ObjectMapper().findAndRegisterModules());
     }
+    // A successful migration check is not permanent. Recheck inside each physical RR read,
+    // then share the result with its wallet batches until the transaction completes.
+    private record SchemaCheck(boolean ready) implements TransactionSynchronization { }
+    private boolean schemaReady() {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) return Boolean.TRUE.equals(mapper.schemaReady());
+        for (var sync : TransactionSynchronizationManager.getSynchronizations())
+            if (sync instanceof SchemaCheck check) return check.ready();
+        var check = new SchemaCheck(Boolean.TRUE.equals(mapper.schemaReady()));
+        TransactionSynchronizationManager.registerSynchronization(check);
+        return check.ready();
+    }
+    Directory samplingDirectory() {
+        snapshot();
+        if (!schemaReady()) throw new IllegalStateException("SUPPORT_FUND_SCHEMA_NOT_READY");
+        return new Directory(mapper.sourceRevisions(),mapper.relatedCustomers());
+    }
     public NetSnapshot read(Collection<Long> requested) {
         return read(requested,()->{});
     }
@@ -134,7 +152,7 @@ public class SupportFundReadService {
                     }
                 }
             }
-            if(!Boolean.TRUE.equals(mapper.schemaReady()))return unknown(roots,List.of(Gap.RAW_HISTORY));
+            if(!schemaReady())return unknown(roots,List.of(Gap.RAW_HISTORY));
             var scope=new TreeSet<Long>(roots);List<Long> opIds;Set<Long> opIdSet;List<Map<String,Object>> partyRows;
             do {
                 int previous=scope.size();opIds=mapper.operationIds(List.copyOf(scope));

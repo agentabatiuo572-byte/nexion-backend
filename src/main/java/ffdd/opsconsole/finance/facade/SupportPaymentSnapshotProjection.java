@@ -15,7 +15,9 @@ public final class SupportPaymentSnapshotProjection {
         var issues=all.issues().stream().filter(i->i.customerId()==null || ids.contains(i.customerId())).toList();
         var first=new ArrayList<>(all.firstHistory().stream().filter(h->ids.contains(h.customerId())).toList());
         var customerCoverage=new ArrayList<>(all.customerCoverage().stream().filter(c->ids.contains(c.customerId())).toList());
-        for(long id:ids)if(first.stream().noneMatch(h->h.customerId()==id)) {
+        var observed=new java.util.HashSet<Long>();
+        first.forEach(h->observed.add(h.customerId()));
+        for(long id:ids)if(!observed.contains(id)) {
             first.add(new FirstHistory(id,Status.UNKNOWN,List.of("SOURCE_SNAPSHOT_SUBJECT_NOT_OBSERVED")));
             for(Source source:Source.values())customerCoverage.add(new CustomerCoverage(id,source,Status.UNKNOWN,Status.UNKNOWN,Status.UNKNOWN,null,List.of("SOURCE_SNAPSHOT_SUBJECT_NOT_OBSERVED")));
         }

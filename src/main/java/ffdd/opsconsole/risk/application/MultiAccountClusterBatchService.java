@@ -54,6 +54,14 @@ public class MultiAccountClusterBatchService {
         for (RoutedProjection item : routed) {
             MultiAccountClusterProjection projection = item.projection();
             Optional<MultiAccountClusterState> old = item.currentState();
+            // A removed node can no longer be found by reading the updated cluster.
+            if (old.isPresent()) {
+                var currentUsers = projection.nodes().stream().map(RiskOpsRepository.MultiAccountNode::userNo)
+                        .collect(Collectors.toSet());
+                List<String> removed = old.get().affectedUserIds().stream()
+                        .filter(userNo -> !currentUsers.contains(userNo)).toList();
+                if (!removed.isEmpty()) repository.enqueueRemovedClusterMembers(removed);
+            }
             Optional<MultiAccountClusterState> current = repository.multiAccountClusterState(projection.clusterId());
             if (old.isEmpty() && item.terminalRoot().isPresent()
                     && current.filter(state -> "detected".equals(state.status())).isPresent()) {

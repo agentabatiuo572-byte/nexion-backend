@@ -463,19 +463,24 @@ public class MybatisRiskOpsRepository implements RiskOpsRepository {
 
     @Override
     public void refreshE3TradeinArbitrageProjection() {
-        var rows = mapper.e3TradeinArbitrageProjection();
-        mapper.retireE3TradeinArbitrageRows();
-        for (var row : rows) {
-            mapper.upsertE3TradeinArbitrageRows(row);
+        applyDetections(mapper.e3TradeinArbitrageProjection(), "K2-E3-U%");
+    }
+
+    // Compare just the detector-owned fields. Operator decisions and versions stay on the original rows.
+    private void applyDetections(List<RiskOpsMapper.RiskArbitrageRowRecord> detected, String... patterns) {
+        var existing = mapper.activeDetections(List.of(patterns)).stream()
+                .collect(Collectors.toMap(RiskOpsMapper.RiskArbitrageRowRecord::rowId, row -> row));
+        for (var row : detected) {
+            if (!row.equals(existing.remove(row.rowId()))) mapper.upsertArbitrageDetection(row);
         }
+        existing.keySet().forEach(mapper::retireInactiveDetection);
     }
 
     @Override
     public List<TrialCycleDetection> refreshTrialCycleArbitrageProjection(int minimumCycles, int windowDays) {
         int safeMinimum = Math.max(1, Math.min(minimumCycles, 100));
         int safeWindow = Math.max(1, Math.min(windowDays, 365));
-        mapper.retireH2TrialCycleRows();
-        mapper.upsertH2TrialCycleRows(safeMinimum, safeWindow);
+        applyDetections(mapper.h2TrialCycleProjection(safeMinimum, safeWindow), "K2-H2-U%", "K2-H2-C%");
         return mapper.trialCycleDetections(safeMinimum, safeWindow).stream()
                 .map(row -> new TrialCycleDetection(
                         row.rowId(), row.userId(), row.clusterId(), row.cycleCount()))
@@ -485,16 +490,14 @@ public class MybatisRiskOpsRepository implements RiskOpsRepository {
     @Override
     public void refreshWelcomeGiftArbitrageProjection(int minimumSettlements) {
         int safeMinimum = Math.max(1, Math.min(minimumSettlements, 100));
-        mapper.retireWelcomeGiftArbitrageRows();
-        mapper.upsertWelcomeGiftArbitrageRows(safeMinimum);
+        applyDetections(mapper.welcomeGiftProjection(safeMinimum), "K2-GIFT-C%");
     }
 
     @Override
     public void refreshLeaderboardArbitrageProjection(int velocityMultiplier, boolean inclusive) {
         int safeMultiplier = Math.max(2, Math.min(velocityMultiplier, 20));
         mapper.captureLeaderboardSnapshot();
-        mapper.retireLeaderboardArbitrageRows();
-        mapper.upsertLeaderboardArbitrageRows(safeMultiplier, inclusive);
+        applyDetections(mapper.leaderboardProjection(safeMultiplier, inclusive), "K2-LB-%");
     }
 
     @Override
@@ -906,6 +909,61 @@ public class MybatisRiskOpsRepository implements RiskOpsRepository {
     @Override
     public long countScoreUsersNeedingProjection(long modelVersion) {
         return mapper.countScoreUsersNeedingProjection(modelVersion);
+    }
+
+    private static final java.util.regex.Pattern SCORE_SUBJECT =
+            java.util.regex.Pattern.compile("(?i)U[0-9]{8,19}(?![0-9])");
+
+    @Override
+    public List<String> pendingScoreUsers(long modelVersion, int limit, boolean reconcile) {
+        var window = mapper.scoreWindow();
+        var since = window.windowStart().minusMinutes(2);
+        var facts = mapper.changedScoreFacts(since, window.windowEnd());
+        var changes = new java.util.LinkedHashSet<String>();
+        for (var fact : facts) {
+            if (fact.subjects() == null) continue;
+            var match = SCORE_SUBJECT.matcher(fact.subjects());
+            while (match.find()) changes.add(match.group().toUpperCase(Locale.ROOT));
+        }
+        for (int first = 0; first < facts.size(); first += limit) {
+            mapper.rememberScoreFacts(facts.subList(first, Math.min(first + limit, facts.size())));
+        }
+        if (!facts.isEmpty() || reconcile) mapper.discardOldScoreFacts(since);
+        mapper.advanceScoreWindow(window.windowEnd());
+        var changedUsers = List.copyOf(changes);
+        for (int first = 0; first < changedUsers.size(); first += limit) {
+            mapper.queueScores(changedUsers.subList(first, Math.min(first + limit, changedUsers.size())), 0);
+        }
+        // Keep the 24-hour freshness rule even on days without a fact change.
+        List<String> repair = reconcile
+                ? mapper.scoreUserNosNeedingProjection(modelVersion, Integer.MAX_VALUE)
+                : mapper.expiredScores(limit);
+        for (int first = 0; first < repair.size(); first += limit) {
+            mapper.queueScores(repair.subList(first, Math.min(first + limit, repair.size())), 1);
+        }
+        return mapper.pendingScores(limit);
+    }
+
+    @Override
+    public void enqueueRemovedClusterMembers(List<String> userNos) {
+        mapper.queueScores(userNos, 0);
+    }
+
+    @Override
+    public Optional<RiskScoreUserView> beginScoreProjection(String userNo) {
+        // The queue change rolls back together with the score and its outbox event.
+        if (mapper.consumePendingScore(userNo) == 0) return Optional.empty();
+        var current = findScoreUser(userNo);
+        if (current.isPresent()) return current;
+        if (mapper.lockActiveScoreOwner(userNo) == null) {
+            mapper.retireScoreUser(userNo);
+            mapper.deactivateScoreOverrides(userNo);
+            mapper.retireScoreContributions(userNo);
+            return Optional.empty();
+        }
+        mapper.ensureScoreUser(userNo);
+        return Optional.of(findScoreUser(userNo)
+                .orElseThrow(() -> new IllegalStateException("K4_SCORE_USER_MISSING_DURING_BACKFILL")));
     }
 
     @Override

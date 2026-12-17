@@ -959,11 +959,10 @@ public class OpsRiskService implements ffdd.opsconsole.platform.domain.AuditRepl
         return actual.compareTo(threshold) >= 0;
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
+    @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
     public ApiResult<Map<String, Object>> arbitrageOverview() {
         List<RiskArbitrageParamView> currentParams = riskRepository.arbitrageParams();
         int[] trialBoundary = trialCycleBoundary(currentParams);
-        refreshK2AuthoritativeProjection(currentParams, trialBoundary);
         List<RiskArbitrageRowView> rows = withK2StructuredFacts(riskRepository.arbitrageRows());
         Map<String, List<RiskArbitrageRowView>> byView = rows.stream()
                 .map(row -> {
@@ -1751,6 +1750,7 @@ public class OpsRiskService implements ffdd.opsconsole.platform.domain.AuditRepl
                             request.reason().trim(),
                             actor,
                             idempotencyKey.trim());
+                    riskMapper.queueModelChange(published.version());
                     auditRequired("K4_MODEL_PUBLISHED", "RISK_SCORE_MODEL", String.valueOf(published.version()), actor,
                             k4AuditDetail(before, published, request.reason(), idempotencyKey));
                     return scoringOverview();

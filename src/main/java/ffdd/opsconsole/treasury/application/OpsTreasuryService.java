@@ -9,6 +9,7 @@ import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
+import ffdd.opsconsole.shared.config.BusinessCalendar;
 import ffdd.opsconsole.shared.config.DateTimeFormatConfig;
 import ffdd.opsconsole.shared.config.StorageTime;
 import ffdd.opsconsole.shared.seed.OpsReadTimeSeedPolicy;
@@ -345,9 +346,13 @@ public class OpsTreasuryService {
     @SuppressWarnings("unchecked")
     @Transactional(rollbackFor = Exception.class)
     public ApiResult<Map<String, Object>> maturityForecast(String window) {
+        return maturityForecast(window, LocalDateTime.now(clock));
+    }
+
+    private ApiResult<Map<String, Object>> maturityForecast(String window, LocalDateTime now) {
         int days = d3WindowDays(window, Set.of(7, 30));
         boolean sevenDay = days == 7;
-        LocalDate start = ffdd.opsconsole.shared.config.BusinessCalendar.legacy().today(clock);
+        LocalDate start = BusinessCalendar.legacy().dateAtStorage(now);
         LocalDateTime startAt = ffdd.opsconsole.shared.config.BusinessCalendar.legacy().storageStart(start);
         LocalDateTime endAt = startAt.plusDays(days);
         Map<String, Object> config = forecastConfigSnapshot();
@@ -410,14 +415,18 @@ public class OpsTreasuryService {
                 "withdrawCooldownDays", d3WithdrawCooldownDays(),
                 "appliedReserveCategories", config.get("reserveCategories"),
                 "appliedLiabilityCategories", config.get("liabilityCategories"),
-                "asOf", LocalDateTime.now(clock)));
+                "asOf", now));
     }
 
     @SuppressWarnings("unchecked")
     @Transactional(rollbackFor = Exception.class)
     public ApiResult<Map<String, Object>> netExposure(String window) {
         int days = d3WindowDays(window, Set.of(7, 30, 90));
-        LocalDateTime now = LocalDateTime.now(clock);
+        return netExposure(days, reserveHistory(LocalDateTime.now(clock), days, false));
+    }
+
+    private ApiResult<Map<String, Object>> netExposure(int days, ReserveHistory flows) {
+        LocalDateTime now = flows.now();
         LocalDate today = ffdd.opsconsole.shared.config.BusinessCalendar.legacy().dateAtStorage(now);
         Map<String, Object> config = forecastConfigSnapshot();
         ConfiguredTreasurySnapshot configured = configuredTreasurySnapshot(config);
@@ -426,16 +435,10 @@ public class OpsTreasuryService {
         BigDecimal liabilityTotal = configured.liabilitiesUsdt();
         BigDecimal currentNet = reserveTotal.subtract(liabilityTotal);
         List<Map<String, Object>> series = new ArrayList<>();
-        BigDecimal flowAfterDay = BigDecimal.ZERO;
         for (int offset = 0; offset < days; offset++) {
             LocalDate day = today.minusDays(offset);
-            if (offset == 1) {
-                flowAfterDay = flowAfterDay.add(safe(ledgerRepository.sumNetUsdtFlowBetween(ffdd.opsconsole.shared.config.BusinessCalendar.legacy().storageStart(today), now)));
-            } else if (offset > 1) {
-                LocalDate laterDay = day.plusDays(1);
-                flowAfterDay = flowAfterDay.add(safe(ledgerRepository.sumNetUsdtFlowBetween(
-                        ffdd.opsconsole.shared.config.BusinessCalendar.legacy().storageStart(laterDay), ffdd.opsconsole.shared.config.BusinessCalendar.legacy().storageStart(laterDay.plusDays(1)))));
-            }
+            BigDecimal flowAfterDay = offset == 0 ? BigDecimal.ZERO
+                    : flows.since(BusinessCalendar.legacy().storageStart(day.plusDays(1)));
             // Reserve is an asset balance.  Rolling the current balance back
             // across net inflows may expose that the historical ledger is
             // incomplete, but it must never manufacture a negative asset.
@@ -457,7 +460,7 @@ public class OpsTreasuryService {
                 "farLiabilitiesIncluded", config.get("includeFarLiabilities"),
                 "historyMethod", "current reserve rolled backward by cumulative canonical ledger flow; active liability snapshot held constant",
                 "currentNetExposureUsdt", money(currentNet),
-                "asOf", LocalDateTime.now(clock));
+                "asOf", now);
         response.put("valuedCurrentNetExposureUsdt", valuationReliable ? money(currentNet) : null);
         return ApiResult.ok(response);
     }
@@ -793,16 +796,15 @@ public class OpsTreasuryService {
             Projection projection = valuationReliable
                     ? new Projection(pctScale(coverageRatio), reserve.beforeFloorUsd(), liabilitiesUsd)
                     : Projection.UNAVAILABLE;
-            return new DualLedgerSnapshot(section("snapshot", snapshot), healthyForAlert, projection);
+            return new DualLedgerSnapshot(section("snapshot", snapshot), healthyForAlert, projection, null, null);
         }
-        LocalDateTime current24hStart = now.minusHours(24);
-        LocalDateTime prev24hStart = now.minusHours(48);
+        ReserveHistory flows = reserveHistory(now, 7, true);
         BigDecimal runRiskPct = safetyThresholdDecimal(RUN_RISK_CONFIG_KEY, dualLedgerProperties.getRunRiskPct());
         String scope = configValue(SCOPE_CONFIG_KEY, "all active liabilities");
         BigDecimal queueBacklogUsd = safe(ledgerRepository.sumActiveWithdrawalQueueUsdt());
         BigDecimal roundedQueueBacklogUsd = money(queueBacklogUsd);
-        BigDecimal netFlow24hUsd = safe(ledgerRepository.sumNetUsdtFlowBetween(current24hStart, now));
-        BigDecimal prevNetFlow24hUsd = safe(ledgerRepository.sumNetUsdtFlowBetween(prev24hStart, current24hStart));
+        BigDecimal netFlow24hUsd = flows.since(now.minusDays(1));
+        BigDecimal prevNetFlow24hUsd = flows.since(now.minusDays(2)).subtract(netFlow24hUsd);
         BigDecimal avgRiskScore = safe(ledgerRepository.avgActiveWithdrawalQueueRiskScore()).setScale(0, RoundingMode.HALF_UP);
 
         Map<String, Object> response = section(
@@ -822,7 +824,7 @@ public class OpsTreasuryService {
                         "nx_config_item:wallet.dual-ledger.safety-thresholds",
                         "H1 growth rhythm facade"));
         response.put("h1Rhythm", bRhythmSummary());
-        List<Map<String, Object>> coveragePoints = coverageSeriesPoints(now, reserveUsd, liabilitiesUsd);
+        List<Map<String, Object>> coveragePoints = coverageSeriesPoints(flows, reserveUsd, liabilitiesUsd);
         snapshot.putAll(section(
                 "runRiskPct", pctScale(runRiskPct),
                 "netFlow24hUsd", money(netFlow24hUsd),
@@ -837,14 +839,16 @@ public class OpsTreasuryService {
         response.put("snapshot", snapshot);
         snapshot.put("thresholdVersion", thresholdVersion);
         response.put("accounts", accounts.stream().map(this::scaleAccount).toList());
-        response.put("maturity7d", maturity7d());
+        Map<String, Object> maturity = maturityForecast("7d", now).getData();
+        response.put("maturity7d", maturity7d(maturity));
         response.put("prev", section(
                 "reserveUsd", money(reserveUsd.subtract(netFlow24hUsd)),
                 "netFlow24hUsd", money(prevNetFlow24hUsd)));
-        return new DualLedgerSnapshot(response, healthyForAlert, Projection.UNAVAILABLE);
+        return new DualLedgerSnapshot(response, healthyForAlert, Projection.UNAVAILABLE, flows, maturity);
     }
 
-    private record DualLedgerSnapshot(Map<String, Object> data, boolean healthyForAlert, Projection projection) {}
+    private record DualLedgerSnapshot(Map<String, Object> data, boolean healthyForAlert, Projection projection,
+                                      ReserveHistory flows, Map<String, Object> maturity) {}
 
     private Map<String, Object> bRhythmSummary() {
         Map<String, Object> summary = new LinkedHashMap<>(GrowthRhythmSnapshot.from(configFacade, readTimeSeedPolicy).summary());
@@ -871,16 +875,19 @@ public class OpsTreasuryService {
             saveCoverageAlertAcknowledgement(false);
             acknowledged = false;
         }
-        return ApiResult.ok(bDomainDashboard(snapshot.data(), acknowledged, categorizedRiskFeed));
+        return ApiResult.ok(bDomainDashboard(snapshot, acknowledged, categorizedRiskFeed));
     }
 
     private Map<String, Object> bDomainDashboard(
-            Map<String, Object> dualLedger, boolean acknowledged, boolean categorizedRiskFeed) {
+            DualLedgerSnapshot snapshot, boolean acknowledged, boolean categorizedRiskFeed) {
+        var dualLedger = snapshot.data();
+        LocalDateTime now = snapshot.flows().now();
+        List<BigDecimal> daily = netFlowSeries(snapshot.flows());
         List<Map<String, Object>> warnings = new ArrayList<>();
         Map<String, Object> response = section(
                 "service", "nexion-backend",
                 "domain", "B",
-                "generatedAt", LocalDateTime.now(clock),
+                "generatedAt", now,
                 "sources", List.of(
                         "nx_user_wallet",
                         "nx_wallet_ledger",
@@ -895,10 +902,10 @@ public class OpsTreasuryService {
         response.put("alerts", section(
                 "coverageRedlineAcked", acknowledged,
                 "sources", List.of("nx_config_item:" + B_ALERT_COVERAGE_ACK_KEY)));
-        response.put("liquidity", liquidityDashboard(dualLedger, warnings));
-        response.put("funnel", funnelDashboard(warnings));
-        response.put("rhythm", rhythmDashboard(dualLedger, warnings));
-        response.put("riskRadar", riskRadarDashboard(dualLedger, warnings, categorizedRiskFeed));
+        response.put("liquidity", liquidityDashboard(snapshot));
+        response.put("funnel", funnelDashboard(now, daily));
+        response.put("rhythm", rhythmDashboard(dualLedger, daily));
+        response.put("riskRadar", riskRadarDashboard(dualLedger, warnings, categorizedRiskFeed, now));
         return response;
     }
 
@@ -931,9 +938,9 @@ public class OpsTreasuryService {
             String reason,
             String operator) {
         configFacade.activeValueForUpdate(B_ALERT_COVERAGE_ACK_KEY);
-        Map<String, Object> snapshot = dualLedgerSnapshot();
+        var snapshot = readDualLedgerSnapshot(null, true);
         @SuppressWarnings("unchecked")
-        Map<String, Object> values = (Map<String, Object>) snapshot.getOrDefault("snapshot", Map.of());
+        Map<String, Object> values = (Map<String, Object>) snapshot.data().getOrDefault("snapshot", Map.of());
         BigDecimal coverageRatio = decimal(values.get("coverageRatio"));
         BigDecimal healthyPct = decimal(values.get("healthyPct"));
         if (coverageRatio.compareTo(healthyPct) >= 0) {
@@ -1689,7 +1696,8 @@ public class OpsTreasuryService {
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Object> liquidityDashboard(Map<String, Object> dualLedger, List<Map<String, Object>> warnings) {
+    private Map<String, Object> liquidityDashboard(DualLedgerSnapshot read) {
+        var dualLedger = read.data();
         Map<String, Object> snapshot = (Map<String, Object>) dualLedger.getOrDefault("snapshot", Map.of());
         BigDecimal liabilitiesUsd = decimal(snapshot.get("liabilitiesUsd"));
         List<Map<String, Object>> accounts = ((List<Map<String, Object>>) dualLedger.getOrDefault("accounts", List.of()))
@@ -1701,7 +1709,7 @@ public class OpsTreasuryService {
                     return row;
                 })
                 .toList();
-        Map<String, Object> maturity = maturityForecast("7d").getData();
+        Map<String, Object> maturity = read.maturity();
         List<Map<String, Object>> runway = ((List<Map<String, Object>>) maturity.getOrDefault("daily", List.of()))
                 .stream()
                 .map(row -> {
@@ -1716,7 +1724,7 @@ public class OpsTreasuryService {
                             "source", "D3 /api/admin/treasury/maturity-forecast");
                 })
                 .toList();
-        Map<String, Object> exposure = netExposure("7d").getData();
+        Map<String, Object> exposure = netExposure(7, read.flows()).getData();
         List<Map<String, Object>> flow = ((List<Map<String, Object>>) exposure.getOrDefault("series", List.of()))
                 .stream()
                 .map(row -> section("label", String.valueOf(row.get("date")),
@@ -1740,13 +1748,11 @@ public class OpsTreasuryService {
         return response;
     }
 
-    private Map<String, Object> funnelDashboard(List<Map<String, Object>> warnings) {
-        LocalDateTime since = LocalDateTime.now(clock).minusDays(30);
+    private Map<String, Object> funnelDashboard(LocalDateTime now, List<BigDecimal> daily) {
+        LocalDateTime since = now.minusDays(30);
         List<Map<String, Object>> stages = funnelStagesFromOrders(since);
         List<Map<String, Object>> transitions = funnelTransitions(stages);
-        List<BigDecimal> cohort = netFlowSeries(8);
         List<Map<String, Object>> channels = funnelChannelsFromOrders(since);
-        List<BigDecimal> daily = dailyDepositSeries(8);
         BigDecimal dailyTarget = daily.isEmpty()
                 ? BigDecimal.ZERO
                 : daily.stream().reduce(BigDecimal.ZERO, BigDecimal::add)
@@ -1760,7 +1766,7 @@ public class OpsTreasuryService {
         return section(
                 "stages", stages,
                 "transitions", transitions,
-                "cohort", cohort,
+                "cohort", daily,
                 "channels", channels,
                 "daily", daily,
                 "dailyTarget", dailyTarget,
@@ -1774,9 +1780,8 @@ public class OpsTreasuryService {
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Object> rhythmDashboard(Map<String, Object> dualLedger, List<Map<String, Object>> warnings) {
+    private Map<String, Object> rhythmDashboard(Map<String, Object> dualLedger, List<BigDecimal> inflow) {
         List<Map<String, Object>> phaseNodes = rhythmPhaseNodesFromH1(dualLedger);
-        List<BigDecimal> inflow = netFlowSeries(8);
         List<Map<String, Object>> budget = liabilityBudgetFromDualLedger(dualLedger);
         List<BigDecimal> ratio = coverageRatioSeries(dualLedger);
         BigDecimal healthyRatio = decimal(((Map<String, Object>) dualLedger.getOrDefault("snapshot", Map.of())).get("healthyPct"));
@@ -1799,10 +1804,11 @@ public class OpsTreasuryService {
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> riskRadarDashboard(
-            Map<String, Object> dualLedger, List<Map<String, Object>> warnings, boolean categorizedRiskFeed) {
+            Map<String, Object> dualLedger, List<Map<String, Object>> warnings, boolean categorizedRiskFeed,
+            LocalDateTime now) {
         Map<String, Object> snapshot = (Map<String, Object>) dualLedger.getOrDefault("snapshot", Map.of());
         List<Map<String, Object>> feed = new ArrayList<>();
-        LocalDateTime since = LocalDateTime.now(clock).minusDays(7);
+        LocalDateTime since = now.minusDays(7);
         List<BigDecimal> pressure = ledgerRepository.riskPressureSeries(since);
         List<Map<String, Object>> rules = ledgerRepository.riskRuleBuckets(since);
         List<Map<String, Object>> decisionSeverity = ledgerRepository.riskSeverityBuckets(since);
@@ -1879,8 +1885,7 @@ public class OpsTreasuryService {
                     "count", k4StaleScoreUsers,
                     "href", "/risk/scoring"));
         }
-        LocalDateTime signalsEndAt = LocalDateTime.ofInstant(
-                clock.instant().truncatedTo(ChronoUnit.SECONDS).plusSeconds(1), StorageTime.ZONE);
+        LocalDateTime signalsEndAt = now.truncatedTo(ChronoUnit.SECONDS).plusSeconds(1);
         LocalDateTime signalsStartAt = signalsEndAt.minusDays(7);
         String startAt = riskSignalDateTime(signalsStartAt);
         String endAt = riskSignalDateTime(signalsEndAt);
@@ -2025,13 +2030,34 @@ public class OpsTreasuryService {
                 .toList();
     }
 
-    private List<BigDecimal> netFlowSeries(int points) {
-        LocalDateTime now = LocalDateTime.now(clock);
+    private record ReserveHistory(LocalDateTime now, Map<LocalDateTime, BigDecimal> totals) {
+        BigDecimal since(LocalDateTime point) {
+            return point.equals(now) ? BigDecimal.ZERO : totals.get(point);
+        }
+    }
+
+    private ReserveHistory reserveHistory(LocalDateTime now, int days, boolean dashboard) {
+        var calendar = BusinessCalendar.legacy();
+        LocalDate today = calendar.dateAtStorage(now);
+        var starts = new java.util.LinkedHashSet<LocalDateTime>();
+        for (int offset = 0; offset < days - 1; offset++) {
+            starts.add(calendar.storageStart(today.minusDays(offset)));
+        }
+        if (dashboard) {
+            // Rolling 24-hour windows and business-day starts are different cuts of the same ledger.
+            for (int i = 1; i <= 8; i++) starts.add(now.minusDays(i));
+            for (int i = 1; i <= 7; i++) starts.add(now.minusHours((long) i * B1_COVERAGE_SERIES_INTERVAL_HOURS));
+        }
+        return new ReserveHistory(now, ledgerRepository.reserveFlowsSince(List.copyOf(starts), now));
+    }
+
+    private List<BigDecimal> netFlowSeries(ReserveHistory flows) {
+        LocalDateTime now = flows.now();
         List<BigDecimal> flow = new ArrayList<>();
-        for (int i = points - 1; i >= 0; i--) {
+        for (int i = 7; i >= 0; i--) {
             LocalDateTime start = now.minusDays(i + 1L);
             LocalDateTime end = now.minusDays(i);
-            flow.add(wan(safe(ledgerRepository.sumNetUsdtFlowBetween(start, end))));
+            flow.add(wan(flows.since(start).subtract(flows.since(end))));
         }
         return flow;
     }
@@ -2150,10 +2176,6 @@ public class OpsTreasuryService {
                 section("nm", "兑换订单", "v", ledgerRepository.countExchanges(since, null), "c", "var(--cyan)", "source", "nx_exchange_order"),
                 section("nm", "提现订单", "v", ledgerRepository.countWithdrawals(since, null), "c", "var(--warning)", "source", "nx_withdrawal_order"),
                 section("nm", "账本流水", "v", ledgerRepository.countLedgers(since, null), "c", "var(--success)", "source", "nx_wallet_ledger"));
-    }
-
-    private List<BigDecimal> dailyDepositSeries(int points) {
-        return netFlowSeries(points);
     }
 
     @SuppressWarnings("unchecked")
@@ -2945,11 +2967,11 @@ public class OpsTreasuryService {
         }
     }
 
-    private List<Map<String, Object>> coverageSeriesPoints(LocalDateTime now, BigDecimal reserveUsd, BigDecimal liabilitiesUsd) {
+    private List<Map<String, Object>> coverageSeriesPoints(ReserveHistory flows, BigDecimal reserveUsd, BigDecimal liabilitiesUsd) {
         List<Map<String, Object>> series = new ArrayList<>();
         for (int i = 0; i < 8; i++) {
-            LocalDateTime point = now.minusHours((7L - i) * B1_COVERAGE_SERIES_INTERVAL_HOURS);
-            BigDecimal flowAfterPoint = safe(ledgerRepository.sumNetUsdtFlowBetween(point, now));
+            LocalDateTime point = flows.now().minusHours((7L - i) * B1_COVERAGE_SERIES_INTERVAL_HOURS);
+            BigDecimal flowAfterPoint = flows.since(point);
             BigDecimal historicalReserve = reserveUsd.subtract(flowAfterPoint).max(BigDecimal.ZERO);
             series.add(section("at", point, "coverageRatio", pctScale(pct(historicalReserve, liabilitiesUsd)),
                     "backcast", i < 7));
@@ -2957,9 +2979,9 @@ public class OpsTreasuryService {
         return series;
     }
 
-    private List<Map<String, Object>> maturity7d() {
+    private List<Map<String, Object>> maturity7d(Map<String, Object> maturity) {
         @SuppressWarnings("unchecked")
-        List<Map<String, Object>> daily = (List<Map<String, Object>>) maturityForecast("7d").getData().get("daily");
+        List<Map<String, Object>> daily = (List<Map<String, Object>>) maturity.get("daily");
         return daily.stream()
                 .map(row -> section(
                         "day", String.valueOf(row.get("date")),

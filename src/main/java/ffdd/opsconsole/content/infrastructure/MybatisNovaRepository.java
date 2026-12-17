@@ -22,22 +22,17 @@ public class MybatisNovaRepository implements NovaRepository {
     private final NovaMapper mapper;
 
     @Override
-    public void ensureTables() {
-        mapper.createChannelTable();
-        if (mapper.targetCtrColumnCount() == 0) {
-            mapper.addTargetCtrColumn();
-        }
+    public void initializeDefaults() {
         mapper.seedV3RuntimeChannels();
-        mapper.createTemplateTable();
-        if (mapper.templateContentColumnCount() == 0) {
-            mapper.addTemplateContentColumns();
-        }
         mapper.seedV3RuntimeTemplates();
-        mapper.quarantineIncompleteTemplates();
-        mapper.createSocialDistributionTable();
         mapper.seedSocialDistributionDefaults();
-        mapper.createSocialPoolTable();
-        mapper.createSocialEventTable();
+        ensureTables();
+    }
+
+    @Override
+    public void ensureTables() {
+        // Schema is migration-owned. Preserve the existing guard for incomplete live templates.
+        mapper.quarantineIncompleteTemplates();
     }
 
     @Override

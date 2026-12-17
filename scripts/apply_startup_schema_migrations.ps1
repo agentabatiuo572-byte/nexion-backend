@@ -680,6 +680,10 @@ $migrations = @(
   (Join-Path $root "scripts\migrations\20261214_support_customer_team_read.sql")
   (Join-Path $root "scripts\migrations\20261215_b283_cregis_dust_cid.sql")
   (Join-Path $root "scripts\migrations\20261216_b301_ledger_inbound_proof.sql")
+  (Join-Path $root "scripts\migrations\20261218_b330_score_queue.sql")
+  (Join-Path $root "scripts\migrations\20261218_b331_reporting.sql")
+  (Join-Path $root "scripts\migrations\20261218_b334_nova_runtime.sql")
+  (Join-Path $root "scripts\migrations\20261218_b336_time_indexes.sql")
 )
 
 # Retirement invariant: the normal dev/prod startup chain can apply canonical

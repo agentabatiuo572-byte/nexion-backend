@@ -22,6 +22,14 @@ public interface SupportAnalyticsFactMapper {
     List<Long> productionCustomers();
 
     @Select("""
+        SELECT u.id customerId,'attribution' channel,
+          CONCAT_WS(':',u.created_at,u.is_deleted,COUNT(e.fact_id),MAX(e.capture_db_utc)) revision
+        FROM nx_user u LEFT JOIN nx_support_payment_attribution e ON e.customer_id=u.id
+        WHERE u.sandbox=0 GROUP BY u.id,u.created_at,u.is_deleted ORDER BY u.id
+        """)
+    List<ffdd.opsconsole.finance.facade.SupportFundsReadFacade.SourceRevision> productionDirectory();
+
+    @Select("""
         SELECT e.fact_id factId,e.customer_id customerId,e.kind,e.source,e.ledger_id ledgerId,
           e.source_business_id sourceBusinessId,e.order_no orderNo,e.order_type orderType,e.original_fact_id originalFactId,
           e.currency,e.amount,e.succeeded_at succeededAt,e.source_business_zone sourceBusinessZone,

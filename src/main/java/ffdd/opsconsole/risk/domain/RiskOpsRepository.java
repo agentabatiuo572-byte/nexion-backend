@@ -227,6 +227,18 @@ public interface RiskOpsRepository {
         return 0;
     }
 
+    default List<String> pendingScoreUsers(long modelVersion, int limit, boolean reconcile) {
+        return scoreUserNosNeedingProjection(modelVersion, limit);
+    }
+
+    default Optional<RiskScoreUserView> beginScoreProjection(String userNo) {
+        return findScoreUser(userNo);
+    }
+
+    default void enqueueRemovedClusterMembers(List<String> userNos) {
+        if (!userNos.isEmpty()) throw new UnsupportedOperationException("K4_SCORE_QUEUE_REQUIRED");
+    }
+
     Map<String, Object> multiAccountOverview(Integer clusterPageNum, Integer clusterPageSize, String clusterLayer,
                                              Integer whitelistPageNum, Integer whitelistPageSize);
 

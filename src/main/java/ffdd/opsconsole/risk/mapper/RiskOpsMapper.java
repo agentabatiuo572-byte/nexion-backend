@@ -14,6 +14,7 @@ import ffdd.opsconsole.risk.infrastructure.RiskDecisionEntity;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -238,7 +239,8 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
               updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
               is_deleted TINYINT NOT NULL DEFAULT 0,
               UNIQUE KEY uk_admin_risk_arbitrage_row (row_id),
-              KEY idx_admin_risk_arbitrage_view (view_key,is_deleted)
+              KEY idx_admin_risk_arbitrage_view (view_key,is_deleted),
+              KEY idx_k4_arbitrage_updated (updated_at)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
             """)
     void createArbitrageRowTable();
@@ -413,7 +415,8 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
               created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
               updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
               is_deleted TINYINT NOT NULL DEFAULT 0,
-              UNIQUE KEY uk_admin_risk_score_user (user_no)
+              UNIQUE KEY uk_admin_risk_score_user (user_no),
+              KEY idx_k4_score_due (is_deleted,as_of)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
             """)
     void createScoreUserTable();
@@ -508,6 +511,7 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
               is_deleted TINYINT NOT NULL DEFAULT 0,
               UNIQUE KEY uk_admin_risk_cluster (cluster_id),
               KEY idx_admin_risk_cluster_status (status,is_deleted),
+              KEY idx_k4_cluster_updated (updated_at),
               KEY idx_admin_risk_cluster_layer (layer_key,is_deleted)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
             """)
@@ -1138,13 +1142,26 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
     int updateArbitrageParam(@Param("key") String key, @Param("expectedVersion") long expectedVersion,
                              @Param("value") String value);
 
-    @Update("""
-            UPDATE nx_admin_risk_arbitrage_row
-               SET is_deleted = 1, updated_at = NOW()
-             WHERE row_id LIKE 'K2-E3-U%'
-               AND is_deleted = 0
+    @Select("""
+            <script>
+            SELECT row_id AS rowId,view_key AS viewKey,cluster_id AS clusterId,
+                   cell1,cell2,cell3,cell4,cell5,cell6,level_value AS level,actions_csv AS actionsCsv,
+                   NULL AS disposition,NULL AS version,NULL AS clusterStatus,NULL AS clusterVersion
+              FROM nx_admin_risk_arbitrage_row
+             WHERE is_deleted=0 AND
+             <foreach collection="patterns" item="pattern" open="(" separator=" OR " close=")">
+                 row_id LIKE #{pattern}
+             </foreach>
+            </script>
             """)
-    int retireE3TradeinArbitrageRows();
+    List<RiskArbitrageRowRecord> activeDetections(@Param("patterns") List<String> patterns);
+
+    @Update("""
+            UPDATE nx_admin_risk_arbitrage_row SET is_deleted=1
+             WHERE row_id=#{rowId} AND is_deleted=0
+               AND (row_id NOT LIKE 'K2-LB-%' OR disposition IS NULL)
+            """)
+    int retireInactiveDetection(@Param("rowId") String rowId);
 
     // A plain MVCC read avoids INSERT...SELECT's source next-key locks under RR.
     @Select("""
@@ -1213,24 +1230,11 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
                 cell6 = VALUES(cell6),
                 level_value = VALUES(level_value),
                 actions_csv = VALUES(actions_csv),
-                is_deleted = 0,
-                updated_at = NOW()
+                is_deleted = 0
             """)
-    int upsertE3TradeinArbitrageRows(@Param("row") RiskArbitrageRowRecord row);
+    int upsertArbitrageDetection(@Param("row") RiskArbitrageRowRecord row);
 
-    @Update("""
-            UPDATE nx_admin_risk_arbitrage_row
-               SET is_deleted = 1, updated_at = NOW()
-             WHERE (row_id LIKE 'K2-H2-U%' OR row_id LIKE 'K2-H2-C%')
-               AND is_deleted = 0
-            """)
-    int retireH2TrialCycleRows();
-
-    @Insert("""
-            INSERT INTO nx_admin_risk_arbitrage_row (
-                row_id,view_key,cluster_id,cell1,cell2,cell3,cell4,cell5,cell6,
-                level_value,actions_csv,is_deleted
-            )
+    @Select("""
             WITH starts AS (
               SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(e.payload, '$.user_id')) AS UNSIGNED) AS user_id
                 FROM nx_event_outbox e
@@ -1270,38 +1274,25 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
             SELECT CASE
                      WHEN facts.cluster_id IS NULL THEN CONCAT('K2-H2-U', facts.representative_user_id)
                      ELSE CONCAT('K2-H2-C', LEFT(SHA2(facts.cluster_id, 256), 40))
-                   END,
-                   'trial',
-                   facts.cluster_id,
+                   END AS rowId,
+                   'trial' AS viewKey,
+                   facts.cluster_id AS clusterId,
                    COALESCE(facts.cluster_id, CONCAT('U', LPAD(facts.representative_user_id,
-                       GREATEST(8, CHAR_LENGTH(CAST(facts.representative_user_id AS CHAR))), '0'))),
-                   CONCAT(facts.cycle_count, ' 次 / ', #{windowDays}, ' 天'),
-                   CONCAT(COALESCE(JSON_LENGTH(cluster.nodes_json), 1), ' 个关联账户'),
-                   CONCAT('H2 服务器试用开始事件 ', facts.cycle_count, ' 次'),
-                   NULL,
-                   NULL,
-                   LEAST(5, GREATEST(2, facts.cycle_count)),
-                   IF(facts.cluster_id IS NULL, 'flag', 'flag,freeze'),
-                   0
+                       GREATEST(8, CHAR_LENGTH(CAST(facts.representative_user_id AS CHAR))), '0'))) AS cell1,
+                   CONCAT(facts.cycle_count, ' 次 / ', #{windowDays}, ' 天') AS cell2,
+                   CONCAT(COALESCE(JSON_LENGTH(cluster.nodes_json), 1), ' 个关联账户') AS cell3,
+                   CONCAT('H2 服务器试用开始事件 ', facts.cycle_count, ' 次') AS cell4,
+                   NULL AS cell5,
+                   NULL AS cell6,
+                   LEAST(5, GREATEST(2, facts.cycle_count)) AS level,
+                   IF(facts.cluster_id IS NULL, 'flag', 'flag,freeze') AS actionsCsv,
+                   NULL AS disposition,NULL AS version,NULL AS clusterStatus,NULL AS clusterVersion
               FROM facts
               LEFT JOIN nx_admin_risk_multi_account_cluster cluster
                 ON cluster.cluster_id = facts.cluster_id AND cluster.is_deleted = 0
-            ON DUPLICATE KEY UPDATE
-                view_key = VALUES(view_key),
-                cluster_id = VALUES(cluster_id),
-                cell1 = VALUES(cell1),
-                cell2 = VALUES(cell2),
-                cell3 = VALUES(cell3),
-                cell4 = VALUES(cell4),
-                cell5 = VALUES(cell5),
-                cell6 = VALUES(cell6),
-                level_value = VALUES(level_value),
-                actions_csv = VALUES(actions_csv),
-                is_deleted = 0,
-                updated_at = NOW()
             """)
-    int upsertH2TrialCycleRows(@Param("minimumCycles") int minimumCycles,
-                               @Param("windowDays") int windowDays);
+    List<RiskArbitrageRowRecord> h2TrialCycleProjection(@Param("minimumCycles") int minimumCycles,
+                                                           @Param("windowDays") int windowDays);
 
     @Select("""
             SELECT r.row_id AS rowId,
@@ -1333,37 +1324,24 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
             @Param("minimumCycles") int minimumCycles,
             @Param("windowDays") int windowDays);
 
-    @Update("""
-            UPDATE nx_admin_risk_arbitrage_row
-               SET is_deleted = 1, updated_at = NOW()
-             WHERE row_id LIKE 'K2-GIFT-C%'
-               AND disposition IS NULL
-               AND is_deleted = 0
-            """)
-    int retireWelcomeGiftArbitrageRows();
-
-    @Insert("""
-            INSERT INTO nx_admin_risk_arbitrage_row (
-                row_id,view_key,cluster_id,cell1,cell2,cell3,cell4,cell5,cell6,
-                level_value,actions_csv,is_deleted
-            )
-            SELECT CONCAT('K2-GIFT-C', LEFT(SHA2(cluster.cluster_id, 256), 40)),
-                   'gift',
-                   cluster.cluster_id,
-                   cluster.cluster_id,
-                   CONCAT(COUNT(DISTINCT settlement.invited_user_id), ' 个关联账户'),
-                   CONCAT(COUNT(DISTINCT settlement.id), ' 已发 / 0 已拦'),
+    @Select("""
+            SELECT CONCAT('K2-GIFT-C', LEFT(SHA2(cluster.cluster_id, 256), 40)) AS rowId,
+                   'gift' AS viewKey,
+                   cluster.cluster_id AS clusterId,
+                   cluster.cluster_id AS cell1,
+                   CONCAT(COUNT(DISTINCT settlement.invited_user_id), ' 个关联账户') AS cell2,
+                   CONCAT(COUNT(DISTINCT settlement.id), ' 已发 / 0 已拦') AS cell3,
                    CONCAT(ROUND(SUM(settlement.newcomer_usdt), 2), ' USDT + ',
-                          ROUND(SUM(settlement.newcomer_nex), 2), ' UVT'),
-                   CONCAT('K1 实体簇内新人礼已结算 ', COUNT(DISTINCT settlement.id), ' 笔'),
-                   NULL,
+                          ROUND(SUM(settlement.newcomer_nex), 2), ' UVT') AS cell4,
+                   CONCAT('K1 实体簇内新人礼已结算 ', COUNT(DISTINCT settlement.id), ' 笔') AS cell5,
+                   NULL AS cell6,
                    CASE
                      WHEN COUNT(DISTINCT settlement.id) >= 4 THEN 5
                      WHEN COUNT(DISTINCT settlement.id) >= 3 THEN 4
                      ELSE 3
-                   END,
-                   'blockgift,freeze',
-                   0
+                   END AS level,
+                   'blockgift,freeze' AS actionsCsv,
+                   NULL AS disposition,NULL AS version,NULL AS clusterStatus,NULL AS clusterVersion
               FROM nx_admin_risk_multi_account_cluster cluster
               JOIN nx_referral_reward_settlement settlement
                 ON settlement.is_deleted = 0
@@ -1380,21 +1358,8 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
                AND cluster.nodes_json IS NOT NULL
              GROUP BY cluster.cluster_id
             HAVING COUNT(DISTINCT settlement.id) >= #{minimumSettlements}
-            ON DUPLICATE KEY UPDATE
-                view_key = VALUES(view_key),
-                cluster_id = VALUES(cluster_id),
-                cell1 = VALUES(cell1),
-                cell2 = VALUES(cell2),
-                cell3 = VALUES(cell3),
-                cell4 = VALUES(cell4),
-                cell5 = VALUES(cell5),
-                cell6 = VALUES(cell6),
-                level_value = VALUES(level_value),
-                actions_csv = VALUES(actions_csv),
-                is_deleted = 0,
-                updated_at = NOW()
             """)
-    int upsertWelcomeGiftArbitrageRows(@Param("minimumSettlements") int minimumSettlements);
+    List<RiskArbitrageRowRecord> welcomeGiftProjection(@Param("minimumSettlements") int minimumSettlements);
 
     @Insert("""
             INSERT INTO nx_risk_k2_leaderboard_snapshot (
@@ -1425,25 +1390,11 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
             ON DUPLICATE KEY UPDATE
                 cumulative_usdt = VALUES(cumulative_usdt),
                 direct_count = VALUES(direct_count),
-                is_deleted = 0,
-                updated_at = NOW()
+                is_deleted = 0
             """)
     int captureLeaderboardSnapshot();
 
-    @Update("""
-            UPDATE nx_admin_risk_arbitrage_row
-               SET is_deleted = 1, updated_at = NOW()
-             WHERE row_id LIKE 'K2-LB-%'
-               AND disposition IS NULL
-               AND is_deleted = 0
-            """)
-    int retireLeaderboardArbitrageRows();
-
-    @Insert("""
-            INSERT INTO nx_admin_risk_arbitrage_row (
-                row_id,view_key,cluster_id,cell1,cell2,cell3,cell4,cell5,cell6,
-                level_value,actions_csv,is_deleted
-            )
+    @Select("""
             WITH ranked AS (
               SELECT snapshot.*,
                      ROW_NUMBER() OVER (
@@ -1520,37 +1471,23 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
                        AND pairs.delta_usdt > baseline.median_delta * #{velocityMultiplier})
                  )
             )
-            SELECT CONCAT('K2-LB-', candidates.period_key, '-U', candidates.user_id),
-                   'board',
-                   candidates.cluster_id,
+            SELECT CONCAT('K2-LB-', candidates.period_key, '-U', candidates.user_id) AS rowId,
+                   'board' AS viewKey,
+                   candidates.cluster_id AS clusterId,
                    CONCAT('U', LPAD(candidates.user_id,
-                       GREATEST(8, CHAR_LENGTH(CAST(candidates.user_id AS CHAR))), '0')),
-                   CONCAT(ROUND(candidates.current_usdt, 2), ' USDT'),
-                   CONCAT(ROUND(candidates.delta_usdt / candidates.median_delta, 2), 'x 基线'),
-                   CONCAT(GREATEST(candidates.current_directs - candidates.previous_directs, 0), ' 新增直接邀请'),
-                   COALESCE(candidates.cluster_id, '未关联 K1 簇'),
-                   NULL,
-                   IF(candidates.delta_usdt > candidates.median_delta * 10, 4, 3),
-                   IF(candidates.cluster_id IS NULL, 'boardflag', 'boardflag,freeze'),
-                   0
+                       GREATEST(8, CHAR_LENGTH(CAST(candidates.user_id AS CHAR))), '0')) AS cell1,
+                   CONCAT(ROUND(candidates.current_usdt, 2), ' USDT') AS cell2,
+                   CONCAT(ROUND(candidates.delta_usdt / candidates.median_delta, 2), 'x 基线') AS cell3,
+                   CONCAT(GREATEST(candidates.current_directs - candidates.previous_directs, 0), ' 新增直接邀请') AS cell4,
+                   COALESCE(candidates.cluster_id, '未关联 K1 簇') AS cell5,
+                   NULL AS cell6,
+                   IF(candidates.delta_usdt > candidates.median_delta * 10, 4, 3) AS level,
+                   IF(candidates.cluster_id IS NULL, 'boardflag', 'boardflag,freeze') AS actionsCsv,
+                   NULL AS disposition,NULL AS version,NULL AS clusterStatus,NULL AS clusterVersion
               FROM candidates
-            ON DUPLICATE KEY UPDATE
-                view_key = VALUES(view_key),
-                cluster_id = VALUES(cluster_id),
-                cell1 = VALUES(cell1),
-                cell2 = VALUES(cell2),
-                cell3 = VALUES(cell3),
-                cell4 = VALUES(cell4),
-                cell5 = VALUES(cell5),
-                cell6 = VALUES(cell6),
-                level_value = VALUES(level_value),
-                actions_csv = VALUES(actions_csv),
-                is_deleted = 0,
-                updated_at = NOW()
             """)
-    int upsertLeaderboardArbitrageRows(
-            @Param("velocityMultiplier") int velocityMultiplier,
-            @Param("inclusive") boolean inclusive);
+    List<RiskArbitrageRowRecord> leaderboardProjection(
+            @Param("velocityMultiplier") int velocityMultiplier, @Param("inclusive") boolean inclusive);
 
     @Select("""
             SELECT DISTINCT u.id
@@ -1966,7 +1903,8 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
                                       ORDER BY o.id DESC LIMIT 1),s.model_score) AS effective_score
                       FROM nx_admin_risk_score_user s
                       JOIN nx_user u
-                        ON CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
+                        ON u.id=CAST(SUBSTRING(s.user_no,2) AS UNSIGNED)
+                       AND CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
                        AND u.is_deleted=0 AND COALESCE(u.sandbox,0)=0
                      WHERE s.is_deleted=0
               ) scores
@@ -2076,11 +2014,119 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
             """)
     int ensureAllActiveUsersHaveScoreRows();
 
+    record ScoreWindow(LocalDateTime windowStart, LocalDateTime windowEnd) {}
+    record ScoreFact(String factType, Long sourceId, String subjects, LocalDateTime changedAt, String fingerprint) {}
+
+    @Select("SELECT observed_until AS windowStart, NOW() AS windowEnd FROM nx_admin_risk_score_cursor WHERE id=1 FOR UPDATE")
+    ScoreWindow scoreWindow();
+
+    // Source clocks have second precision. Distinguish late commits by row and relevant content.
+    @Select("""
+            WITH facts AS (
+                SELECT 'U' AS fact_type,id AS source_id,
+                       CONVERT(CONCAT('U',LPAD(id,GREATEST(8,CHAR_LENGTH(id)),'0')) USING utf8mb4)
+                         COLLATE utf8mb4_0900_ai_ci AS subjects,updated_at AS changed_at,
+                       SHA2(JSON_ARRAY(created_at,is_deleted,sandbox),256) AS fingerprint
+                  FROM nx_user WHERE updated_at >= #{since} AND updated_at < #{until}
+                UNION ALL
+                SELECT 'W',id,CONCAT('U',LPAD(user_id,GREATEST(8,CHAR_LENGTH(user_id)),'0')),updated_at,
+                       SHA2(JSON_ARRAY(user_id,asset,amount,created_at,is_deleted),256)
+                  FROM nx_withdrawal_order WHERE updated_at >= #{since} AND updated_at < #{until}
+                UNION ALL
+                SELECT 'S',id,CONCAT('U',LPAD(user_id,GREATEST(8,CHAR_LENGTH(user_id)),'0')),updated_at,
+                       SHA2(JSON_ARRAY(user_id,signal_type,created_at,is_deleted),256)
+                  FROM nx_risk_signal WHERE updated_at >= #{since} AND updated_at < #{until}
+                UNION ALL
+                SELECT 'M',id,nodes_json,updated_at,SHA2(JSON_ARRAY(nodes_json,account_count,status,is_deleted),256)
+                  FROM nx_admin_risk_multi_account_cluster
+                 WHERE updated_at >= #{since} AND updated_at < #{until} AND JSON_VALID(nodes_json)=1
+                UNION ALL
+                SELECT 'A',id,CONCAT_WS('|',cell1,cell2,cell3,cell4,cell5,cell6),updated_at,
+                       SHA2(JSON_ARRAY(cell1,cell2,cell3,cell4,cell5,cell6,disposition,is_deleted),256)
+                  FROM nx_admin_risk_arbitrage_row WHERE updated_at >= #{since} AND updated_at < #{until}
+            )
+            SELECT f.fact_type AS factType,f.source_id AS sourceId,f.subjects,f.changed_at AS changedAt,f.fingerprint
+              FROM facts f
+              LEFT JOIN nx_admin_risk_score_observed o ON o.fact_type=f.fact_type AND o.source_id=f.source_id
+             WHERE o.source_id IS NULL OR o.changed_at<>f.changed_at OR o.fingerprint<>f.fingerprint
+            """)
+    List<ScoreFact> changedScoreFacts(@Param("since") LocalDateTime since, @Param("until") LocalDateTime until);
+
+    @Insert("""
+            <script>
+            INSERT INTO nx_admin_risk_score_observed(fact_type,source_id,changed_at,fingerprint) VALUES
+            <foreach collection="facts" item="f" separator=",">
+                (#{f.factType},#{f.sourceId},#{f.changedAt},#{f.fingerprint})
+            </foreach>
+            ON DUPLICATE KEY UPDATE changed_at=VALUES(changed_at),fingerprint=VALUES(fingerprint)
+            </script>
+            """)
+    int rememberScoreFacts(@Param("facts") List<ScoreFact> facts);
+
+    @Delete("DELETE FROM nx_admin_risk_score_observed WHERE changed_at < #{since} ORDER BY changed_at LIMIT 1000")
+    int discardOldScoreFacts(@Param("since") LocalDateTime since);
+
+    @Update("UPDATE nx_admin_risk_score_cursor SET observed_until=#{until} WHERE id=1")
+    int advanceScoreWindow(@Param("until") LocalDateTime until);
+
+    @Insert("""
+            <script>
+            INSERT INTO nx_admin_risk_score_queue (user_no,priority) VALUES
+            <foreach collection="users" item="userNo" separator=",">(#{userNo},#{priority})</foreach>
+            ON DUPLICATE KEY UPDATE queued_at=IF(priority &gt; VALUES(priority),NOW(6),queued_at),
+                                    priority=LEAST(priority,VALUES(priority))
+            </script>
+            """)
+    int queueScores(@Param("users") List<String> users, @Param("priority") int priority);
+
+    @Insert("""
+            INSERT INTO nx_admin_risk_score_queue(user_no,priority)
+            SELECT s.user_no,1 FROM nx_admin_risk_score_user s
+             WHERE s.is_deleted=0 AND s.model_version<>CONCAT('k4-v',#{version})
+            ON DUPLICATE KEY UPDATE priority=LEAST(priority,1)
+            """)
+    int queueModelChange(@Param("version") long version);
+
+    @Select("""
+            SELECT user_no FROM nx_admin_risk_score_user
+             WHERE is_deleted=0 AND as_of < NOW() - INTERVAL 1 DAY
+             ORDER BY as_of,id LIMIT #{limit}
+            """)
+    List<String> expiredScores(@Param("limit") int limit);
+
+    @Select("""
+            SELECT user_no FROM nx_admin_risk_score_queue
+             ORDER BY priority,queued_at,user_no LIMIT #{limit}
+            """)
+    List<String> pendingScores(@Param("limit") int limit);
+
+    @Delete("DELETE FROM nx_admin_risk_score_queue WHERE user_no=#{userNo}")
+    int consumePendingScore(@Param("userNo") String userNo);
+
+    @Select("""
+            SELECT id FROM nx_user WHERE id=CAST(SUBSTRING(#{userNo},2) AS UNSIGNED)
+              AND CONCAT('U',LPAD(id,GREATEST(8,CHAR_LENGTH(id)),'0'))=#{userNo}
+              AND is_deleted=0 AND COALESCE(sandbox,0)=0 FOR UPDATE
+            """)
+    Long lockActiveScoreOwner(@Param("userNo") String userNo);
+
+    @Insert("""
+            INSERT INTO nx_admin_risk_score_user
+              (user_no,model_score,model_version,row_version,as_of,updated_text,is_deleted)
+            VALUES (#{userNo},0,'pending',0,NOW(),'待首次评分',0)
+            ON DUPLICATE KEY UPDATE is_deleted=0
+            """)
+    int ensureScoreUser(@Param("userNo") String userNo);
+
+    @Update("UPDATE nx_admin_risk_score_user SET is_deleted=1 WHERE user_no=#{userNo} AND is_deleted=0")
+    int retireScoreUser(@Param("userNo") String userNo);
+
     @Select("""
             SELECT COUNT(*)
               FROM nx_admin_risk_score_user s
               JOIN nx_user u
-                ON CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
+                ON u.id=CAST(SUBSTRING(s.user_no,2) AS UNSIGNED)
+               AND CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
                AND u.is_deleted=0 AND COALESCE(u.sandbox,0)=0
              WHERE s.is_deleted=0
             """)
@@ -2106,7 +2152,8 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
                      ORDER BY h.id DESC LIMIT 1) AS capturedContributionsJson
               FROM nx_admin_risk_score_user s
               JOIN nx_user u
-                ON CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
+                ON u.id=CAST(SUBSTRING(s.user_no,2) AS UNSIGNED)
+               AND CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
                AND u.is_deleted=0 AND COALESCE(u.sandbox,0)=0
              WHERE s.user_no = #{userNo} AND s.is_deleted = 0
              LIMIT 1
@@ -2117,7 +2164,8 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
             SELECT u.id
               FROM nx_admin_risk_score_user s
               JOIN nx_user u
-                ON CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
+                ON u.id=CAST(SUBSTRING(s.user_no,2) AS UNSIGNED)
+               AND CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
                AND u.is_deleted=0 AND COALESCE(u.sandbox,0)=0
              WHERE s.user_no = #{userNo} AND s.is_deleted = 0
             """)
@@ -2151,7 +2199,8 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
                AND m.is_deleted = 0
                 AND s.model_version = CONCAT('k4-v', m.model_version)
               JOIN nx_user u
-                ON CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
+                ON u.id=CAST(SUBSTRING(s.user_no,2) AS UNSIGNED)
+               AND CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
                AND u.is_deleted=0 AND COALESCE(u.sandbox,0)=0
              WHERE s.user_no = #{userNo}
                AND s.is_deleted = 0
@@ -2164,7 +2213,8 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
             SELECT s.user_no
               FROM nx_admin_risk_score_user s
               JOIN nx_user u
-                ON CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
+                ON u.id=CAST(SUBSTRING(s.user_no,2) AS UNSIGNED)
+               AND CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
                AND u.is_deleted=0 AND COALESCE(u.sandbox,0)=0
              WHERE s.is_deleted=0
              ORDER BY s.user_no
@@ -2175,7 +2225,8 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
             SELECT s.user_no
               FROM nx_admin_risk_score_user s
               JOIN nx_user u
-                ON CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
+                ON u.id=CAST(SUBSTRING(s.user_no,2) AS UNSIGNED)
+               AND CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
                AND u.is_deleted=0 AND COALESCE(u.sandbox,0)=0
               LEFT JOIN (
                     SELECT user_no,COUNT(*) AS contribution_count,
@@ -2219,7 +2270,8 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
             SELECT COUNT(*)
               FROM nx_admin_risk_score_user s
               JOIN nx_user u
-                ON CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
+                ON u.id=CAST(SUBSTRING(s.user_no,2) AS UNSIGNED)
+               AND CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=s.user_no
                AND u.is_deleted=0 AND COALESCE(u.sandbox,0)=0
               LEFT JOIN (
                     SELECT user_no,COUNT(*) AS contribution_count,
@@ -2268,7 +2320,8 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
                        MAX(CASE WHEN w.created_at >= NOW()-INTERVAL 24 HOUR THEN w.amount ELSE NULL END) AS max24h
                   FROM nx_withdrawal_order w
                   JOIN nx_user evidence_user ON evidence_user.id = w.user_id
-                 WHERE CONCAT('U',LPAD(evidence_user.id,GREATEST(8,CHAR_LENGTH(CAST(evidence_user.id AS CHAR))),'0')) = #{userNo}
+                 WHERE evidence_user.id=CAST(SUBSTRING(#{userNo},2) AS UNSIGNED)
+                   AND CONCAT('U',LPAD(evidence_user.id,GREATEST(8,CHAR_LENGTH(CAST(evidence_user.id AS CHAR))),'0')) = #{userNo}
                    AND w.is_deleted=0 AND w.created_at >= NOW()-INTERVAL 37 DAY
                  GROUP BY w.user_id, w.asset
             ), withdrawal_capture AS (
@@ -2342,7 +2395,8 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
                                'toExclusive', DATE_FORMAT(NOW()-INTERVAL 7 DAY, '%Y-%m-%dT%H:%i:%s'))),
                        'assets', COALESCE((SELECT assets FROM withdrawal_capture WHERE user_id=u.id), JSON_ARRAY())) AS withdrawalEvidenceJson
               FROM nx_user u
-             WHERE CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=#{userNo}
+             WHERE u.id=CAST(SUBSTRING(#{userNo},2) AS UNSIGNED)
+               AND CONCAT('U',LPAD(u.id,GREATEST(8,CHAR_LENGTH(CAST(u.id AS CHAR))),'0'))=#{userNo}
                AND u.is_deleted=0 AND COALESCE(u.sandbox,0)=0
              LIMIT 1
             """)
@@ -2362,7 +2416,8 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
                    u.referral_code AS referralCode
               FROM nx_admin_risk_score_user s
                JOIN nx_user u
-                 ON CONCAT('U', LPAD(u.id, GREATEST(8, CHAR_LENGTH(CAST(u.id AS CHAR))), '0')) = s.user_no
+                 ON u.id=CAST(SUBSTRING(s.user_no,2) AS UNSIGNED)
+                AND CONCAT('U', LPAD(u.id, GREATEST(8, CHAR_LENGTH(CAST(u.id AS CHAR))), '0')) = s.user_no
                 AND u.is_deleted = 0 AND COALESCE(u.sandbox,0)=0
              WHERE s.is_deleted = 0
                AND (
@@ -2764,7 +2819,7 @@ public interface RiskOpsMapper extends BaseMapper<RiskDecisionEntity> {
               span_text=VALUES(span_text),note_text=VALUES(note_text),gifts_json=VALUES(gifts_json),
               nodes_json=VALUES(nodes_json),edges_json=VALUES(edges_json),
               projection_fingerprint=VALUES(projection_fingerprint),threshold_hit=VALUES(threshold_hit),
-              is_deleted=0,updated_at=NOW()
+              is_deleted=0
             """)
     int upsertMultiAccountClusterProjection(
             @Param("id") String id,@Param("key") String key,@Param("layer") String layer,

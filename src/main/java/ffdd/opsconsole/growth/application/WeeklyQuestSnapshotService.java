@@ -232,17 +232,33 @@ public class WeeklyQuestSnapshotService {
 
     @Transactional(rollbackFor=Exception.class)
     public Header current(Long userId) {
+        return assign(userId,null);
+    }
+
+    /** Only the source consumer calls this, after verifying the completed exchange against its order. */
+    @Transactional(rollbackFor=Exception.class)
+    public Header exchangePeriod(Long userId,LocalDateTime completedAt) {
+        if (completedAt==null || completedAt.isAfter(now())) throw new BizException(409,"WEEKLY_EXCHANGE_TIME_INVALID");
+        return assign(userId,completedAt);
+    }
+
+    private Header assign(Long userId,LocalDateTime completedAt) {
         var account=lockUser(userId);
         mutex(); // The empty account-range gap must never be held while waiting for H3_CONFIG.
-        Assignment previous=mapper.latestAssignment(userId);
+        Assignment previous=completedAt==null?mapper.latestAssignment(userId):mapper.assignmentAtOrBefore(userId,completedAt);
         Header last=previous==null?null:mapper.findPublished(previous.instanceKey());
-        if (contains(last,clock.instant())) return last;
+        Instant current=completedAt==null?clock.instant():AccountWeeklyPeriod.instant(completedAt);
+        if (contains(last,current)) return last;
         if (previous!=null && last==null) throw new BizException(409,"WEEKLY_PERIOD_HEADER_MISSING");
-        Instant current=clock.instant();
         var policy=regionPolicy.readLocked();
         var selected=regionPolicy.resolve(policy,account.countryCode());
         Header header;
-        if (!activated(policy,current)) {
+        if (completedAt!=null && !activated(policy,current)) {
+            var periods=mapper.openLegacy(completedAt);
+            if (periods.size()>1) throw new BizException(409,"WEEKLY_LEGACY_WINDOW_OVERLAP");
+            // A closed legacy week must already have an immutable definition.
+            header=periods.isEmpty()?initialize(weekKey(completedAt),true):periods.get(0);
+        } else if (!activated(policy,current)) {
             header=initialize(null,true);
         } else {
             Header legacy=mapper.findPublished(policy.lastLegacyInstanceKey());
@@ -256,9 +272,14 @@ public class WeeklyQuestSnapshotService {
                     || (last!=null && (window.from().isBefore(AccountWeeklyPeriod.instant(last.eligibleUntil()))
                     || !window.localWeekStart().isAfter(monday(last)))))
                 throw new BizException(409,"WEEKLY_PERIOD_SEQUENCE_CONFLICT");
+            // A closed regional week needs the account assignment in force then. Today's calling-code
+            // mapping and task availability cannot prove historical eligibility.
+            if (completedAt!=null && !window.contains(clock.instant()))
+                throw new BizException(409,"WEEKLY_EXCHANGE_PERIOD_MISSING");
             header=publishRegional(window,true);
         }
-        if (header==null || !contains(header,clock.instant())) throw new BizException(409,"WEEKLY_PERIOD_CHANGED_RETRY");
+        if (header==null || !contains(header,completedAt==null?clock.instant():current))
+            throw new BizException(409,completedAt==null?"WEEKLY_PERIOD_CHANGED_RETRY":"WEEKLY_EXCHANGE_PERIOD_MISSING");
         if (previous!=null && (!monday(header).isAfter(previous.localWeekStart())
                 || header.eligibleFrom().isBefore(last.eligibleUntil())))
             throw new BizException(409,"WEEKLY_PERIOD_SEQUENCE_CONFLICT");
@@ -278,7 +299,7 @@ public class WeeklyQuestSnapshotService {
         return contains(frozen,clock.instant()) && (occurredAtStorage==null
                 || (!occurredAtStorage.isAfter(now()) && contains(frozen,AccountWeeklyPeriod.instant(occurredAtStorage))));
     }
-    private Header eventHeader(Long userId,LocalDateTime eventTs,String expectedKey) {
+    private Header eventHeader(Long userId,LocalDateTime eventTs,String expectedKey,boolean exchange) {
         if (eventTs==null || eventTs.isAfter(now())) return null;
         Header header;
         if (expectedKey==null) header=current(userId);
@@ -286,6 +307,10 @@ public class WeeklyQuestSnapshotService {
             lockUser(userId);
             if (expectedKey.matches("WEEK:[0-9]{4}-W[0-9]{2}")) mutex();
             header=mapper.findPublished(expectedKey);
+            if (exchange) {
+                return contains(header,AccountWeeklyPeriod.instant(eventTs)) && mapper.assigned(userId,expectedKey)==1
+                        ?header:null;
+            }
             // Existing authoritative legacy facts predate per-account assignment. Adopt only their still-open old header.
             if (header!=null && header.calendarVersion()==null && expectedKey.matches("WEEK:[0-9]{4}-W[0-9]{2}")
                     && contains(header,clock.instant()) && mapper.assigned(userId,expectedKey)==0) {
@@ -309,22 +334,28 @@ public class WeeklyQuestSnapshotService {
                 if (!openLegacyBinding) return List.of();
             }
         }
-        Header header=eventHeader(userId,eventTs,expectedKey);
+        boolean exchange=expectedKey!=null && H3WeeklyExchangeReferralEventConsumer.EXCHANGE_EVENT.equals(eventType);
+        Header header=eventHeader(userId,eventTs,expectedKey,exchange);
         if (header==null) return List.of();
         var result=mapper.bindings(header.instanceKey(),eventType);
-        return contains(header,clock.instant())?result:List.of();
+        return exchange || contains(header,clock.instant())?result:List.of();
     }
     @Transactional(rollbackFor=Exception.class)
     public boolean publishedFor(Long userId,LocalDateTime eventTs,String expectedKey) {
-        return eventHeader(userId,eventTs,expectedKey)!=null;
+        return eventHeader(userId,eventTs,expectedKey,false)!=null;
+    }
+    @Transactional(rollbackFor=Exception.class)
+    public boolean publishedForExchange(Long userId,LocalDateTime eventTs,String expectedKey) {
+        return expectedKey!=null && eventHeader(userId,eventTs,expectedKey,true)!=null;
     }
     @Transactional(rollbackFor=Exception.class)
     public MissionDefinition mission(Long userId,String code,LocalDateTime occurredAt,String expectedKey) {
         LocalDateTime event=occurredAt==null?now():occurredAt;
-        Header header=eventHeader(userId,event,expectedKey);
+        boolean exchange=expectedKey!=null && occurredAt!=null && "weekly_t2_nex_swap".equals(code);
+        Header header=eventHeader(userId,event,expectedKey,exchange);
         if (header==null) return null;
         var result=mapper.mission(header.instanceKey(),code,event);
-        return contains(header,clock.instant())?result:null;
+        return exchange || contains(header,clock.instant())?result:null;
     }
     @Transactional(rollbackFor=Exception.class)
     public void beforeRegionPolicyChange(Set<String> nextZones) {

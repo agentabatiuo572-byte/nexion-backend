@@ -66,6 +66,15 @@ public interface TreasuryLedgerRepository extends TreasuryCoverageSource {
 
     BigDecimal sumNetUsdtFlowBetween(LocalDateTime startAt, LocalDateTime endAt);
 
+    /** Each key is inclusive. The value covers that point up to the shared exclusive end. */
+    default Map<LocalDateTime, BigDecimal> reserveFlowsSince(List<LocalDateTime> starts, LocalDateTime end) {
+        var totals = new java.util.HashMap<LocalDateTime, BigDecimal>();
+        for (LocalDateTime start : starts) {
+            totals.put(start, sumNetUsdtFlowBetween(start, end));
+        }
+        return totals;
+    }
+
     default List<Map<String, Object>> liquidityFlowWindows(LocalDateTime startAt, LocalDateTime endAt) {
         return List.of();
     }

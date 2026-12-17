@@ -602,6 +602,14 @@ public interface EventOutboxMapper extends BaseMapper<EventOutboxEntity> {
                    @Param("failedStatus") String failedStatus, @Param("pendingStatus") String pendingStatus,
                    @Param("ownerId") long ownerId);
 
+    @Select("""
+            SELECT event_id AS eventId, event_type AS eventType, retry_count AS retryCount
+              FROM nx_event_outbox WHERE id=#{id} AND status='DEAD' AND is_deleted=0
+            """)
+    DeadEvent newlyDead(@Param("id") long id);
+
+    record DeadEvent(String eventId, String eventType, int retryCount) { }
+
     /**
      * The redrive boundary intentionally selects only the five governed H3
      * threshold facts. It never exposes payload/source data to the admin API.

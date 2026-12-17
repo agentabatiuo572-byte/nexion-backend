@@ -212,22 +212,23 @@ public class MybatisBiReportRepository implements BiReportRepository {
     @Override
     public Map<String, Object> kpiDashboard(
             String window, String cohort, String phase, String locale, String ref) {
-        return L1KpiAnalytics.calculate(mapper.selectL1EventFacts(), window, cohort, phase, locale, ref,
+        var range = L1KpiAnalytics.readWindow(window);
+        var rows = mapper.selectL1WindowFacts(range.registrationFrom(), range.activityFrom(), range.previousFrom(),
+                registrationEdge(range.from()), range.to().truncatedTo(ChronoUnit.MICROS));
+        return L1KpiAnalytics.calculateWindow(rows, range, cohort, phase, locale, ref,
                 a4RuntimePolicyService.day0Seconds(), firstFullDauDay());
     }
 
     @Override
     public Map<String, Object> kpiDrilldown(
             int kpiId, String window, String cohort, String phase, String locale, String ref) {
-        return L1KpiAnalytics.drilldown(mapper.selectL1EventFacts(), kpiId, window, cohort, phase, locale, ref,
-                a4RuntimePolicyService.day0Seconds(), firstFullDauDay());
+        return L1KpiAnalytics.drilldown(kpiDashboard(window, cohort, phase, locale, ref), kpiId);
     }
 
     @Override
     public Map<String, Object> kpiTrend(
             int kpiId, String window, String cohort, String phase, String locale, String ref) {
-        return L1KpiAnalytics.trend(mapper.selectL1EventFacts(), kpiId, window, cohort, phase, locale, ref,
-                a4RuntimePolicyService.day0Seconds(), firstFullDauDay());
+        return L1KpiAnalytics.trend(kpiDashboard(window, cohort, phase, locale, ref), kpiId);
     }
 
     @Override

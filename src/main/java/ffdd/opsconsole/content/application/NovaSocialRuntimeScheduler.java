@@ -21,13 +21,12 @@ public class NovaSocialRuntimeScheduler implements ApplicationRunner {
     private final NovaRepository novaRepository;
 
     /**
-     * Nova tables, columns and baseline rows are prepared once here, the same way the other bootstrap
-     * initializers of this package work. Reads must not create schema or write defaults.
+     * Migrations own the schema. Only the primary bootstraps the default rows.
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void run(ApplicationArguments args) {
-        novaRepository.ensureTables();
+        novaRepository.initializeDefaults();
     }
 
     @Scheduled(

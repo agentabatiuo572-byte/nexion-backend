@@ -169,8 +169,8 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
 
     @Select("""
             SELECT COUNT(DISTINCT COALESCE(
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.user_id')), ''),
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.anon_id')), ''),
+                     NULLIF(bi_user_id, ''),
+                     NULLIF(bi_anon_id, ''),
                      event_id))
               FROM nx_event_outbox
              WHERE is_deleted=0 AND analytics_event=1 AND schema_registered=1
@@ -188,32 +188,21 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
     String L1_FACT_FIELDS = """
                    event_id AS eventId,
                    event_name AS eventName,
-                   COALESCE(event_ts, created_at) AS eventTs,
+                   bi_at AS eventTs,
                    COALESCE(
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.user_id')), ''),
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.userId')), ''),
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.anon_id')), ''),
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.anonId')), '')
+                     NULLIF(bi_user_id, ''),
+                     NULLIF(bi_user_camel, ''),
+                     NULLIF(bi_anon_id, ''),
+                     NULLIF(bi_anon_camel, '')
                    ) AS actorId,
-                   COALESCE(
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.source_user_id')), ''),
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.sourceUserId')), '')
-                   ) AS sourceActorId,
-                   COALESCE(
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.kind')), ''),
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.commission_type')), ''),
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.tier')), '')
-                   ) AS commissionKind,
-                   COALESCE(NULLIF(cohort, ''), JSON_UNQUOTE(JSON_EXTRACT(payload, '$.cohort'))) AS cohort,
-                   COALESCE(NULLIF(phase, ''), JSON_UNQUOTE(JSON_EXTRACT(payload, '$.phase'))) AS phase,
-                   COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.locale')), 'und') AS locale,
-                   COALESCE(
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.ref')), ''),
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.source')), ''),
-                     'direct'
-                   ) AS refCode,
-                   JSON_UNQUOTE(JSON_EXTRACT(payload, '$.latency_sec')) AS latencySec,
-                   COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.quantity')), '1') AS quantity
+                   bi_source_actor AS sourceActorId,
+                   bi_kind AS commissionKind,
+                   bi_cohort AS cohort,
+                   bi_phase AS phase,
+                   bi_locale AS locale,
+                   bi_ref_code AS refCode,
+                   bi_latency AS latencySec,
+                   bi_quantity AS quantity
             """;
 
     String L1_FACT_FILTER = """
@@ -233,12 +222,48 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
                )
             """;
 
-    // The 13-month scan is selective by event name. Leave registration windows to the optimizer.
+    // Full history remains available to callers without a dashboard window.
     @Select("SELECT /*+ INDEX(nx_event_outbox idx_event_outbox_a4_name) */ " + L1_FACT_FIELDS + L1_FACT_FILTER + """
-               AND COALESCE(event_ts, created_at) >= DATE_SUB(NOW(), INTERVAL 13 MONTH)
-             ORDER BY COALESCE(event_ts, created_at) ASC, id ASC
+               AND bi_at >= DATE_SUB(NOW(), INTERVAL 13 MONTH)
+             ORDER BY bi_at ASC, id ASC
             """)
     List<Map<String, Object>> selectL1EventFacts();
+
+    // Non-network device payouts never enter the conversion numerator. For phase changes the earliest
+    // matching point per day and dimension is sufficient, even when the window starts in mid-day.
+    // Other facts retain their exact order, including follow-up actions across dimension changes.
+    @Select("""
+            WITH phase_groups AS (
+                SELECT DISTINCT bi_phase_day,bi_phase_dimensions
+                  FROM nx_event_outbox
+                 WHERE bi_phase_day BETWEEN DATE(#{currentFrom}) AND DATE(#{end})
+            ), selected AS (
+                SELECT id AS factOrder,
+            """ + L1_FACT_FIELDS + """
+                  FROM nx_event_outbox
+                 WHERE bi_metric IN ('auth.register_completed','device.first_yield_received','app.dau',
+                         'store.viewed','checkout.completed','device.purchase_completed','referral.invite_sent',
+                         'referral.bound','commission.paid','genesis.purchased')
+                   AND bi_at >= GREATEST(#{registrationFrom}, DATE_SUB(NOW(), INTERVAL 13 MONTH))
+                   AND bi_at <= #{end}
+                   AND (bi_metric='auth.register_completed' OR bi_at>=#{previousFrom}
+                        OR (bi_metric='app.dau' AND bi_at>=#{activityFrom}))
+                UNION ALL
+                SELECT id AS factOrder,
+            """ + L1_FACT_FIELDS + """
+                  FROM phase_groups g
+                  JOIN nx_event_outbox e ON e.id=(
+                      SELECT p.id FROM nx_event_outbox p
+                       WHERE p.bi_phase_day=g.bi_phase_day AND p.bi_phase_dimensions=g.bi_phase_dimensions
+                         AND p.bi_at >= GREATEST(#{currentFrom}, DATE_SUB(NOW(), INTERVAL 13 MONTH))
+                         AND p.bi_at <= #{end}
+                       ORDER BY p.bi_at,p.id LIMIT 1)
+            )
+            SELECT * FROM selected ORDER BY eventTs,factOrder
+            """)
+    List<Map<String,Object>> selectL1WindowFacts(@Param("registrationFrom") LocalDateTime registrationFrom,
+            @Param("activityFrom") LocalDateTime activityFrom,@Param("previousFrom") LocalDateTime previousFrom,
+            @Param("currentFrom") LocalDateTime currentFrom,@Param("end") LocalDateTime end);
 
     @Select("""
             SELECT MIN(event_ts) FROM nx_event_outbox
@@ -264,14 +289,12 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
             SELECT
             """ + L1_FACT_FIELDS + """
                    , id AS factOrder,
-                   COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.user_id')), ''),
-                            NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.userId')), '')) AS registeredActorId
+                   COALESCE(NULLIF(bi_user_id, ''),
+                            NULLIF(bi_user_camel, '')) AS registeredActorId
             """ + L1_FACT_FILTER + """
-               AND event_name <> 'genesis.purchased'
-               AND (
-                 event_ts BETWEEN #{registrationFrom} AND #{observationEnd}
-                 OR (event_ts IS NULL AND created_at BETWEEN #{registrationFrom} AND #{observationEnd})
-               )
+               AND bi_metric IN ('auth.register_completed','device.first_yield_received','app.dau','store.viewed',
+                   'checkout.completed','device.purchase_completed','referral.invite_sent','referral.bound','commission.paid')
+               AND bi_at BETWEEN #{registrationFrom} AND #{observationEnd}
             )
             SELECT f.* FROM facts f
               LEFT JOIN members actor ON actor.id =
@@ -289,23 +312,23 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
     String EVENT_PHASE_WITH_REGISTRATION_SNAPSHOT = """
             CASE
               WHEN event_name='auth.register_completed'
-                   AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.registration_phase')) REGEXP '^P[1-6]$'
-              THEN JSON_UNQUOTE(JSON_EXTRACT(payload, '$.registration_phase'))
-              ELSE COALESCE(NULLIF(phase, ''), JSON_UNQUOTE(JSON_EXTRACT(payload, '$.phase')))
+                   AND bi_registration_phase REGEXP '^P[1-6]$'
+              THEN bi_registration_phase
+              ELSE bi_phase
             END
             """;
 
     @Select("""
             SELECT event_name AS eventName,
                    event_ts AS eventTs,
-                   JSON_UNQUOTE(JSON_EXTRACT(payload, '$.user_id')) AS actorId,
+                   bi_user_id AS actorId,
                    aggregate_type AS trialAggregateType,
                    aggregate_id AS trialId,
-                   COALESCE(NULLIF(cohort, ''), JSON_UNQUOTE(JSON_EXTRACT(payload, '$.cohort'))) AS cohort,
+                   bi_cohort AS cohort,
                    """ + EVENT_PHASE_WITH_REGISTRATION_SNAPSHOT + """
                    AS phase,
-                   COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.locale')), 'und') AS locale,
-                   COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.ref')), 'direct') AS refCode
+                   bi_locale AS locale,
+                   COALESCE(bi_ref, 'direct') AS refCode
               FROM nx_event_outbox
              WHERE is_deleted = 0
                AND analytics_event = 1
@@ -324,19 +347,15 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
 
     @Select("""
             SELECT event_name AS eventName,
-                   COALESCE(event_ts, created_at) AS eventTs,
+                   bi_at AS eventTs,
                    COALESCE(
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.user_id')), ''),
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.anon_id')), '')
+                     NULLIF(bi_user_id, ''),
+                     NULLIF(bi_anon_id, '')
                    ) AS actorId,
-                   COALESCE(NULLIF(cohort, ''), JSON_UNQUOTE(JSON_EXTRACT(payload, '$.cohort'))) AS cohort,
-                   COALESCE(NULLIF(phase, ''), JSON_UNQUOTE(JSON_EXTRACT(payload, '$.phase'))) AS phase,
-                   COALESCE(
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.ref')), ''),
-                     NULLIF(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.source')), ''),
-                     'direct'
-                   ) AS refCode,
-                   JSON_UNQUOTE(JSON_EXTRACT(payload, '$.latency_sec')) AS latencySec
+                   bi_cohort AS cohort,
+                   bi_phase AS phase,
+                   bi_ref_code AS refCode,
+                   bi_latency AS latencySec
               FROM nx_event_outbox
              WHERE is_deleted = 0
                AND analytics_event = 1
@@ -347,9 +366,9 @@ public interface BiReportMapper extends BaseMapper<BiReportEntity> {
                  'app.dau', 'store.viewed'
                )
                AND (is_server_authoritative = 1 OR event_name = 'store.viewed')
-               AND COALESCE(event_ts, created_at) >= DATE_SUB(""" + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.DAY_START + """
+               AND bi_at >= DATE_SUB(""" + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.DAY_START + """
                , INTERVAL 13 MONTH)
-             ORDER BY COALESCE(event_ts, created_at) ASC, id ASC
+             ORDER BY bi_at ASC, id ASC
             """)
     List<Map<String, Object>> selectB3EventFacts();
 

@@ -17,6 +17,12 @@ public interface SupportFundsReadFacade extends DomainFacade {
     NetSnapshot readNetContributions(Collection<Long> customerIds, Runnable batchRead);
     NetSnapshot readNetContributions(Collection<Long> customerIds, Runnable batchRead, PerformanceCapture performance);
 
+    /** Only the background reader uses this directory. Peer IDs never enter a published scope. */
+    record SourceRevision(long customerId,String channel,String revision) { }
+    record Peer(long customerId,long relatedId) { }
+    record Directory(List<SourceRevision> revisions,List<Peer> peers) { }
+    Directory samplingDirectory();
+
     /** Optional observation of a single interval from the same verified read. */
     record PerformanceCapture(Instant from,Instant to,Consumer<ConfirmedWithdrawal> withdrawals,
             Consumer<ConfirmedDepositCorrection> depositCorrections,Consumer<WithdrawalReference> withdrawalReferences,

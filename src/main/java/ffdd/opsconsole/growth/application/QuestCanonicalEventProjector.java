@@ -138,7 +138,9 @@ public class QuestCanonicalEventProjector {
         if (effectiveBindings.isEmpty() && snapshotBindings.isEmpty()) {
             if (weeklySnapshots != null && WEEKLY_EVENT_QUESTS.containsKey(message.getEventType())
                     && positiveLong(payload.get("user_id"))!=null
-                    && weeklySnapshots.publishedFor(positiveLong(payload.get("user_id")),message.getEventTs(),expectedWeek)) {
+                    && (H3WeeklyExchangeReferralEventConsumer.EXCHANGE_EVENT.equals(message.getEventType()) && expectedWeek!=null
+                        ? weeklySnapshots.publishedForExchange(positiveLong(payload.get("user_id")),message.getEventTs(),expectedWeek)
+                        : weeklySnapshots.publishedFor(positiveLong(payload.get("user_id")),message.getEventTs(),expectedWeek))) {
                 deliveryService.markSkipped(QuestCanonicalEventConsumer.CONSUMER_GROUP, deliveryEventId,
                         "H3_WEEKLY_BINDING_NOT_PUBLISHED");
                 return;

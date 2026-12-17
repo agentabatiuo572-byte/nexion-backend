@@ -45,6 +45,8 @@ public class CregisDepositService {
     private final java.util.concurrent.atomic.AtomicBoolean poolPrecheckRunning = new java.util.concurrent.atomic.AtomicBoolean();
     private long erc20BackfillAfterId;
     private final Map<CregisNetwork,Long> creditAuditAfterId = new java.util.concurrent.ConcurrentHashMap<>();
+    private record IdlePool(long projectId, CregisAddressPoolPolicy policy, Instant checkAfter) {}
+    private final Map<CregisNetwork,IdlePool> idlePools = new java.util.concurrent.ConcurrentHashMap<>();
     // The single pool precheck worker owns both cursors. Ethereum cooldown must not stall BSC.
     private static final class PoolPrecheck {
         long afterId;
@@ -265,6 +267,7 @@ public class CregisDepositService {
         });
         if (committed == null) return null;
         if (committed.newBinding()) {
+            idlePools.remove(poolPolicyNetwork(network));
             log.info("Cregis deposit address binding committed traceId={} network={} siblingBound={}",
                     ffdd.opsconsole.shared.audit.AuditTraceContext.currentTraceId(),network,siblingProof != null);
         }
@@ -794,8 +797,16 @@ public class CregisDepositService {
             }
             var policy=CregisAddressPoolPolicy.from(raw);
             if(automatic && !policy.enabled()) return 0;
+            // Only defer an idle automatic poll. Allocation, manual requests and dispatch always read live stock.
+            var idle = idlePools.get(policyNetwork);
+            if (automatic && !on(raw,"refillActive") && idle != null && idle.projectId()==config.getProjectId()
+                    && policy.equals(idle.policy()) && Instant.now().isBefore(idle.checkAfter())) return 0;
+            idlePools.remove(policyNetwork);
             int available=db.availableAddressCount(config.getProjectId(),network.chainId());
             boolean active=on(raw,"refillActive") || available<policy.lowWatermark();
+            if (automatic && !active) {
+                idlePools.put(policyNetwork,new IdlePool(config.getProjectId(),policy,Instant.now().plusSeconds(30)));
+            }
             if(available>=policy.target()) {db.setPoolRefillActive(policyNetwork,false);return 0;}
             if(automatic && !active) return 0;
             int count=Math.min(automatic?policy.batchSize():1,Math.max(0,policy.target()-available-db.outstandingAddressCount(config.getProjectId(),network.chainId())));
