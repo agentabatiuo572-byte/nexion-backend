@@ -346,13 +346,17 @@ public class OpsUserController {
     @CustomerPhoneView(value = "profile:id", profileOnly = true)
     public ApiResult<Map<String, Object>> teamProfile(@PathVariable String userKey,
             @RequestParam(defaultValue = "false") boolean includeTeamGrowth,
+            @RequestParam(required = false) String ledgerView, @RequestParam(required = false) Long throughId,
+            @RequestParam(required = false) Integer pageNum, @RequestParam(required = false) Integer pageSize,
             @RequestAttribute(name = C1ProfileTiming.ATTRIBUTE, required = false) C1ProfileTiming.Marks timing,
             @RequestParam(required = false) String expectedTeamVersion, HttpServletResponse response) {
         if (timing != null) timing.entered = System.nanoTime();
         response.setHeader("Cache-Control", "no-store");
         var listing = TeamListing.open(teamStatistics, teamMembers.canReadTeam(), null, null, expectedTeamVersion,
                 includeTeamGrowth, null, null);
-        var result = profileResult(userKey, user360Service.teamDetail(userKey, listing));
+        var ledger = ledgerView == null ? null : new OpsUser360Service.LedgerRequest(ledgerView, throughId, pageNum, pageSize);
+        var result = user360Service.teamDetail(userKey, listing, ledger);
+        if (ledger == null || !ledger.page()) result = profileResult(userKey, result);
         if (timing != null) timing.returned = System.nanoTime();
         return result;
     }
