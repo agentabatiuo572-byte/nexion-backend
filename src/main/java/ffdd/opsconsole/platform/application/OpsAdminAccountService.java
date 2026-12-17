@@ -136,7 +136,7 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
     private AdminAccountOverviewMapper overviewMapper;
 
     public ApiResult<AdminAccountOverview> overview() {
-        var lockSettings = seedSecurityBaselines();
+        var baselines = overviewSecurityBaselines();
         var roles = roleDefinitions();
         var roleKeys = roles.stream().map(AdminAccountOverview.RoleDefinition::key).toList();
         List<AdminAccountOverview.OperatorRecord> operators = overviewOperators(roleKeys);
@@ -155,7 +155,7 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
                 roles,
                 operators,
                 rbacActions(roleKeys),
-                securityBaselines(lockSettings)));
+                baselines));
     }
 
     @Transactional
@@ -859,13 +859,15 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
      * lock 行只 seed 一个占位壳,真实值由 {@link #securityBaseline(AdminSecurityBaselineEntity)}
      * 从 auth.risk.* 实时派生 —— 见 {@link #LOCK_BASELINE_KEY} 的说明。</p>
      */
-    private Map<String, String> seedSecurityBaselines() {
+    private void seedSecurityBaselines() {
+        seedSessionBaseline();
+        seedDerivedLockBaseline(lockSettings());
+    }
+
+    private void seedSessionBaseline() {
         seedBaselineIfAbsent("session", "会话基线",
                 AdminSessionPolicy.BASELINE_DESCRIPTION,
                 AdminSessionPolicy.BASELINE_VALUE, 1, 10);
-        var lockSettings = lockSettings();
-        seedDerivedLockBaseline(lockSettings);
-        return lockSettings;
     }
 
     /**
@@ -1258,16 +1260,25 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
         return GRANT_OPTIONS.contains(normalized) ? normalized : fallback;
     }
 
-    private List<AdminAccountOverview.SecurityBaseline> securityBaselines(Map<String, String> lockSettings) {
-        List<AdminSecurityBaselineEntity> rows = securityBaselineMapper.selectList(
+    private List<AdminSecurityBaselineEntity> activeSecurityBaselines() {
+        return securityBaselineMapper.selectList(
                 new LambdaQueryWrapper<AdminSecurityBaselineEntity>()
                         .eq(AdminSecurityBaselineEntity::getStatus, 1)
                         .eq(AdminSecurityBaselineEntity::getIsDeleted, 0)
                         .orderByAsc(AdminSecurityBaselineEntity::getSortOrder)
                         .orderByAsc(AdminSecurityBaselineEntity::getId));
-        if (rows == null) {
-            return List.of();
-        }
+    }
+
+    private List<AdminAccountOverview.SecurityBaseline> overviewSecurityBaselines() {
+        var rows = activeSecurityBaselines();
+        boolean sessionPresent = rows.stream().anyMatch(row -> "session".equals(row.getBaselineKey()));
+        if (!sessionPresent) seedSessionBaseline();
+        var lockSettings = lockSettings();
+        boolean lockCurrent = rows.stream().anyMatch(row -> LOCK_BASELINE_KEY.equals(row.getBaselineKey())
+                && lockBaselineValue(lockSettings).equals(row.getBaselineValue())
+                && lockBaselineDescription(lockSettings).equals(row.getDescription()));
+        if (!lockCurrent) seedDerivedLockBaseline(lockSettings);
+        if (!sessionPresent || !lockCurrent) rows = activeSecurityBaselines();
         return rows.stream()
                 .filter(row -> row != null && StringUtils.hasText(row.getBaselineKey()))
                 .map(row -> securityBaseline(row, lockSettings))
