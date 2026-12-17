@@ -10,6 +10,8 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 public @interface CustomerPhoneView {
     String[] value();
+    /** For the C1 detail map, only profile needs a mutable JSON tree. */
+    boolean profileOnly() default false;
     boolean identity() default false;
     boolean maskOnly() default false;
     Search search() default Search.NONE;

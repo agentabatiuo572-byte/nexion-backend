@@ -11,6 +11,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -67,9 +68,19 @@ public class CustomerPhoneWeb implements WebMvcConfigurer, HandlerInterceptor, R
             Class<? extends HttpMessageConverter<?>> converter, ServerHttpRequest request, ServerHttpResponse response) {
         if (body == null || body.getCode() != 0 || body.getData() == null) return body;
         var view = type.getMethodAnnotation(CustomerPhoneView.class);
-        JsonNode data = treeJson.valueToTree(body.getData());
+        JsonNode data;
+        Map<Object, Object> detail = null;
+        String[] projections = view.value();
+        // Keep the original projection for any other shape or additional phone targets.
+        if (view.profileOnly() && projections.length == 1 && "profile:id".equals(projections[0])
+                && body.getData() instanceof Map<?, ?> fields && fields.get("profile") != null) {
+            detail = new LinkedHashMap<>(fields);
+            data = treeJson.valueToTree(Map.of("profile", fields.get("profile")));
+        } else {
+            data = treeJson.valueToTree(body.getData());
+        }
         List<Target> rows = new ArrayList<>();
-        for (String projection : view.value()) {
+        for (String projection : projections) {
             String[] parts = projection.split(":", 2);
             String[] path = parts[0].isEmpty() ? new String[0] : parts[0].split("\\.");
             collect(data, path, 0, parts[1], rows);
@@ -82,7 +93,8 @@ public class CustomerPhoneWeb implements WebMvcConfigurer, HandlerInterceptor, R
         boolean full = !view.maskOnly() && CustomerPhoneFilter.canReadFull();
         for (var row : rows) enrich(row, customers.get(row.id()), full, view.identity());
         response.getHeaders().set(HttpHeaders.CACHE_CONTROL, "no-store");
-        return new ApiResult<>(body.getCode(), body.getMessage(), data);
+        if (detail != null) detail.put("profile", data.get("profile"));
+        return new ApiResult<>(body.getCode(), body.getMessage(), detail == null ? data : detail);
     }
 
     private static void collect(JsonNode node, String[] path, int index, String idField, List<Target> rows) {
