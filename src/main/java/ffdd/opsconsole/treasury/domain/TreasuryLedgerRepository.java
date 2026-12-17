@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-public interface TreasuryLedgerRepository {
+public interface TreasuryLedgerRepository extends TreasuryCoverageSource {
     long countDeposits(LocalDateTime since, String status);
 
     long countWithdrawals(LocalDateTime since, String status);
@@ -58,6 +58,11 @@ public interface TreasuryLedgerRepository {
     CommissionCoverageAmounts commissionCoverageAmounts();
 
     record CommissionCoverageAmounts(BigDecimal withdrawableUsdt, BigDecimal coolingUsdt) { }
+
+    /** Implementations without a combined overview read keep the normal ledger lookups. */
+    default TreasuryCoverageSource overviewCoverage(String redlineKey, String healthyKey) {
+        return this;
+    }
 
     BigDecimal sumNetUsdtFlowBetween(LocalDateTime startAt, LocalDateTime endAt);
 

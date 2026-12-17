@@ -5,6 +5,7 @@ import ffdd.opsconsole.content.mapper.SupportBindingMapper;
 import ffdd.opsconsole.treasury.domain.TreasuryLedgerRepository.D4Account;
 import ffdd.opsconsole.risk.mapper.K4ScoreAccountSql;
 import ffdd.opsconsole.shared.canonical.mapper.GenesisEmissionSql;
+import ffdd.opsconsole.treasury.domain.TreasuryCoverageSource;
 import ffdd.opsconsole.treasury.domain.TreasuryLedgerBillView;
 import ffdd.opsconsole.treasury.domain.TreasuryLedgerRepository.CommissionCoverageAmounts;
 import ffdd.opsconsole.treasury.domain.TreasuryLedgerRepository.LedgerBalance;
@@ -114,35 +115,27 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
     @Select("SELECT COALESCE(SUM(nex_available), 0) FROM nx_user_wallet WHERE is_deleted = 0")
     BigDecimal sumNexAvailable();
 
-    @Select("""
-            SELECT COALESCE(SUM(amount_usdt), 0)
-              FROM nx_staking_position
-             WHERE is_deleted = 0 AND status IN ('ACTIVE', 'LOCKED')
-            """)
+    String STAKING_PRINCIPAL_USDT = "COALESCE(SUM(amount_usdt), 0)";
+    String STAKING_INTEREST_USDT = "COALESCE(SUM(estimated_interest_usdt), 0)";
+    String ACTIVE_STAKING_POSITIONS = " FROM nx_staking_position WHERE is_deleted = 0 AND status IN ('ACTIVE', 'LOCKED')";
+
+    @Select("SELECT " + STAKING_PRINCIPAL_USDT + ACTIVE_STAKING_POSITIONS)
     BigDecimal sumActiveStakingPrincipalUsdt();
 
-    @Select("""
-            SELECT COALESCE(SUM(estimated_interest_usdt), 0)
-              FROM nx_staking_position
-             WHERE is_deleted = 0 AND status IN ('ACTIVE', 'LOCKED')
-            """)
+    @Select("SELECT " + STAKING_INTEREST_USDT + ACTIVE_STAKING_POSITIONS)
     BigDecimal sumActiveStakingInterestUsdt();
 
-    @Select("""
-            SELECT COALESCE(SUM(amount_nex), 0)
-              FROM nx_nex_lock_order
-             WHERE is_deleted = 0 AND status IN ('ACTIVE', 'LOCKED')
-            """)
+    String ACTIVE_NEX_LOCKED = "COALESCE(SUM(amount_nex), 0)";
+    String ACTIVE_NEX_REWARD = "COALESCE(SUM(estimated_reward_nex), 0)";
+    String ACTIVE_NEX_LOCK_ORDERS = " FROM nx_nex_lock_order WHERE is_deleted = 0 AND status IN ('ACTIVE', 'LOCKED')";
+
+    @Select("SELECT " + ACTIVE_NEX_LOCKED + ACTIVE_NEX_LOCK_ORDERS)
     BigDecimal sumActiveNexLocked();
 
-    @Select("""
-            SELECT COALESCE(SUM(estimated_reward_nex), 0)
-              FROM nx_nex_lock_order
-             WHERE is_deleted = 0 AND status IN ('ACTIVE', 'LOCKED')
-            """)
+    @Select("SELECT " + ACTIVE_NEX_REWARD + ACTIVE_NEX_LOCK_ORDERS)
     BigDecimal sumActiveNexReward();
 
-    @Select("""
+    String ACTIVE_WITHDRAWAL_QUEUE_USDT = """
             SELECT COALESCE(SUM(amount), 0)
               FROM nx_withdrawal_order
              WHERE is_deleted = 0
@@ -152,7 +145,9 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
                     'FROZEN', 'REVIEW_REJECTED', 'ADDRESS_INVALID', 'TX_FAILED', 'TX_ORPHANED',
                     'PENDING', 'REVIEWING', 'DELAYED', 'PENDING_CHAIN', 'CHAIN_SUBMITTED', 'DEAD'
                )
-            """)
+            """;
+
+    @Select(ACTIVE_WITHDRAWAL_QUEUE_USDT)
     BigDecimal sumActiveWithdrawalQueueUsdt();
 
     @Select("""
@@ -529,12 +524,14 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
     @Select(K4ScoreAccountSql.SNAPSHOT)
     Map<String, Object> currentK4RiskScoreSnapshot();
 
-    @Select("""
+    String CURRENT_RESERVE_USD = """
             SELECT COALESCE(SUM(CASE WHEN direction = 'IN' THEN amount_usd ELSE -amount_usd END), 0)
               FROM nx_treasury_reserve_ledger
              WHERE is_deleted = 0
                AND status = 'CONFIRMED'
-            """)
+            """;
+
+    @Select(CURRENT_RESERVE_USD)
     BigDecimal currentReserveUsd();
 
     @Select("SELECT amount FROM nx_withdrawal_order WHERE withdrawal_no=#{order} AND chain='BANK-VND' AND is_deleted=0 FOR UPDATE")
@@ -625,30 +622,36 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
     @Select(GenesisEmissionSql.CURRENT_TOTAL)
     BigDecimal genesisDailyLiabilityUsd();
 
-    @Select("""
+    String LEGACY_LOCK_OTHER_LIABILITY_USD = """
             SELECT COALESCE(SUM(principal_usdt + accrued_interest_usdt), 0)
               FROM nx_treasury_legacy_lock_liability
              WHERE is_deleted = 0
                AND status IN ('ACTIVE', 'LOCKED')
-            """)
+            """;
+
+    @Select(LEGACY_LOCK_OTHER_LIABILITY_USD)
     BigDecimal legacyLockOtherLiabilityUsd();
 
-    @Select("""
+    String PENDING_UNVERIFIED_DEPOSIT_USDT = """
             SELECT COALESCE(SUM(received_vnd / NULLIF(locked_fx_rate_vnd_per_usdt, 0)), 0)
              FROM nx_vietqr_reconciliation
              WHERE is_deleted = 0
                AND status = 'OPEN'
                AND received_vnd > 0
-            """)
+            """;
+
+    @Select(PENDING_UNVERIFIED_DEPOSIT_USDT)
     BigDecimal pendingUnverifiedDepositUsdt();
 
-    @Select("""
+    String VIET_QR_HELD_RESERVE_USDT = """
             SELECT COALESCE(SUM(received_vnd / NULLIF(locked_fx_rate_vnd_per_usdt, 0)), 0)
               FROM nx_vietqr_reconciliation
              WHERE is_deleted = 0
                AND received_vnd > 0
                AND status IN ('OPEN', 'CREDITED', 'RETURN_PENDING')
-            """)
+            """;
+
+    @Select(VIET_QR_HELD_RESERVE_USDT)
     BigDecimal vietQrHeldReserveUsdt();
 
     @Select("""
@@ -658,7 +661,7 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
             """)
     long countReserveVoucher(@Param("voucherNo") String voucherNo);
 
-    @Select("""
+    String LATEST_NEX_USDT_PRICE = """
             SELECT price_usdt
               FROM nx_price_index
              WHERE is_deleted = 0
@@ -666,8 +669,35 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
                AND metric_code IN ('UVT', 'UVT_USDT')
              ORDER BY sampled_at DESC, id DESC
              LIMIT 1
-            """)
+            """;
+
+    @Select(LATEST_NEX_USDT_PRICE)
     BigDecimal latestNexUsdtPrice();
+
+    // Keep B1 amounts, the latest price and both active settings on the same database snapshot.
+    @Select("SELECT (" + CURRENT_RESERVE_USD + ") AS currentReserveUsd,"
+            + " (" + VIET_QR_HELD_RESERVE_USDT + ") AS vietQrHeldReserveUsdt,"
+            + " staking.principal AS sumActiveStakingPrincipalUsdt,"
+            + " (" + LATEST_NEX_USDT_PRICE + ") AS nexUsdtPrice,"
+            + " uvt.lockedUnits AS sumActiveNexLocked,"
+            + " uvt.rewardUnits AS sumActiveNexReward,"
+            + " (" + SUM_USDT_AVAILABLE + ") AS withdrawableUsdt,"
+            + " (" + SUM_PENDING_COMMISSION_USDT + ") AS coolingUsdt,"
+            + " staking.interestUsdt AS sumActiveStakingInterestUsdt,"
+            + " (" + GenesisEmissionSql.CURRENT_TOTAL + ") AS genesisDailyLiabilityUsd,"
+            + " (" + ACTIVE_WITHDRAWAL_QUEUE_USDT + ") AS sumActiveWithdrawalQueueUsdt,"
+            + " (" + LEGACY_LOCK_OTHER_LIABILITY_USD + ") AS legacyLockOtherLiabilityUsd,"
+            + " (" + PENDING_UNVERIFIED_DEPOSIT_USDT + ") AS pendingUnverifiedDepositUsdt,"
+            + " (SELECT config_value FROM nx_config_item WHERE config_key = #{redlineKey}"
+            + " AND status = 1 AND is_deleted = 0 LIMIT 1) AS redlinePct,"
+            + " (SELECT config_value FROM nx_config_item WHERE config_key = #{healthyKey}"
+            + " AND status = 1 AND is_deleted = 0 LIMIT 1) AS healthyPct"
+            + " FROM (SELECT " + STAKING_PRINCIPAL_USDT + " AS principal, "
+            + STAKING_INTEREST_USDT + " AS interestUsdt" + ACTIVE_STAKING_POSITIONS + ") staking"
+            + " CROSS JOIN (SELECT " + ACTIVE_NEX_LOCKED + " AS lockedUnits, "
+            + ACTIVE_NEX_REWARD + " AS rewardUnits" + ACTIVE_NEX_LOCK_ORDERS + ") uvt")
+    TreasuryCoverageSource.Overview overviewCoverage(
+            @Param("redlineKey") String redlineKey, @Param("healthyKey") String healthyKey);
 
     @Insert("""
             INSERT INTO nx_treasury_reserve_ledger (

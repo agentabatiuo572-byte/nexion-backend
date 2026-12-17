@@ -14,6 +14,15 @@ public interface I18nLearningRepository {
 
     record MessageCatalog(Map<String, I18nMessagePairView> current, Map<String, I18nMessagePairView> published) {}
 
+    record OverviewRows(List<I18nNamespaceView> namespaces, List<I18nIntegrityIssueView> issues,
+                        List<I18nHardcodedFindingView> findings, List<LearningCourseView> courses,
+                        BigDecimal weeklyReward, TutorialRewardRange rewardRange, LocalDateTime latestScanAt) {}
+
+    /** Empty only for adapters without a batched read. An empty catalog still has a summary. */
+    default Optional<OverviewRows> overviewRows(MessageCatalog catalog) {
+        return Optional.empty();
+    }
+
     default MessageCatalog messageCatalog() {
         Map<String, I18nMessagePairView> current = new java.util.LinkedHashMap<>();
         Map<String, I18nMessagePairView> published = new java.util.LinkedHashMap<>();

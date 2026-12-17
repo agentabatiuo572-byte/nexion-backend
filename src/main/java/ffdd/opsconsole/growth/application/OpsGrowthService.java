@@ -75,6 +75,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.springframework.util.StringUtils;
 import org.springframework.context.ApplicationEventPublisher;
@@ -339,6 +340,10 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
     }
 
     public ApiResult<Map<String, Object>> phases() {
+        return phases(coverageFacade::overviewSnapshot);
+    }
+
+    private ApiResult<Map<String, Object>> phases(Supplier<TreasuryCoverageSnapshot> coverageRead) {
         ensurePhaseSeedData();
         ensureWithdrawGateSeedData();
         List<String> keys = new ArrayList<>(RHYTHM_READ_KEYS);
@@ -369,7 +374,7 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
         response.put("controls", phaseControls(values));
         response.put("overrides", phaseOverrides());
         response.put("attribution", phaseAttribution());
-        response.put("coverage", coverage());
+        response.put("coverage", coverage(coverageRead.get()));
         response.put("withdrawNexGate", withdrawGate(values).getData());
         response.put("retiredDials", List.copyOf(RETIRED_KEYS));
         response.put("sunsetExclusions", sunsetExclusions(values));
@@ -492,7 +497,7 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
                 "newValue", newValue,
                 "reason", request.reason().trim(),
                 "idempotencyKey", idempotencyKey.trim()));
-        return phases();
+        return phases(coverageFacade::snapshot);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -547,7 +552,7 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
                 "currentMonth", currentMonth,
                 "reason", request.reason().trim(),
                 "idempotencyKey", idempotencyKey.trim()));
-        return phases();
+        return phases(coverageFacade::snapshot);
     }
 
     private BigDecimal lockedPhaseDialValue(String configKey, String dialKey, BigDecimal fallback) {
@@ -614,7 +619,7 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
                 "value", value,
                 "reason", request.reason().trim(),
                 "idempotencyKey", idempotencyKey.trim()));
-        return phases();
+        return phases(coverageFacade::snapshot);
     }
 
     public ApiResult<Map<String, Object>> updatePhaseOverride(
@@ -645,7 +650,7 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
                 "disabled", disabled,
                 "reason", request.reason().trim(),
                 "idempotencyKey", idempotencyKey.trim()));
-        return phases();
+        return phases(coverageFacade::snapshot);
     }
 
     public ApiResult<Map<String, Object>> trials() {
@@ -5842,7 +5847,10 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
     }
 
     private Map<String, Object> coverage() {
-        TreasuryCoverageSnapshot snapshot = coverageFacade.snapshot();
+        return coverage(coverageFacade.snapshot());
+    }
+
+    private Map<String, Object> coverage(TreasuryCoverageSnapshot snapshot) {
         Map<String, Object> coverage = new LinkedHashMap<>();
         boolean reliable = snapshot != null && snapshot.reliable()
                 && snapshot.coverageRatio() != null && snapshot.redlinePct() != null

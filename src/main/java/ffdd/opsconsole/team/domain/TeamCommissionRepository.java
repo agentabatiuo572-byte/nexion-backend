@@ -2,6 +2,7 @@ package ffdd.opsconsole.team.domain;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -12,6 +13,18 @@ public interface TeamCommissionRepository {
 
     List<Map<String, Object>> vRankRows();
 
+    record RankOverview(List<Map<String, Object>> ranks, Map<String, List<Map<String, Object>>> rewards) { }
+
+    default RankOverview rankOverview() {
+        var ranks = vRankRows();
+        Map<String, List<Map<String, Object>>> rewards = new LinkedHashMap<>();
+        for (var row : ranks) {
+            String rank = String.valueOf(row.get("v"));
+            rewards.put(rank, vRankRewards(rank));
+        }
+        return new RankOverview(ranks, rewards);
+    }
+
     Map<String, Object> lockVRankPolicy(String rank);
 
     boolean updateVRankThreshold(String rank, String field, Object value);
@@ -19,6 +32,12 @@ public interface TeamCommissionRepository {
     List<Map<String, Object>> f2Metrics();
 
     List<Map<String, Object>> f2PayoutStatistics();
+
+    record RateOverview(List<Map<String, Object>> metrics, List<Map<String, Object>> payouts) { }
+
+    default RateOverview rateOverview() {
+        return new RateOverview(f2Metrics(), f2PayoutStatistics());
+    }
 
     List<Map<String, Object>> unilevelRates();
 
@@ -54,6 +73,16 @@ public interface TeamCommissionRepository {
 
     Map<String, Object> leadershipPoolSummary();
 
+    default Map<String, Object> rankLeadershipTotals() { return leadershipPoolSummary(); }
+
+    record PoolOverview(Map<String, Object> summary, List<Map<String, Object>> ranks) { }
+
+    default PoolOverview poolOverview(List<Map<String, Object>> loadedRanks) {
+        var summary = new LinkedHashMap<>(leadershipPoolSummary());
+        summary.putAll(leaderboardSummary());
+        return new PoolOverview(summary, loadedRanks == null ? vRankRows() : loadedRanks);
+    }
+
     List<Map<String, Object>> leadershipRanks();
 
     List<Map<String, Object>> leadershipVoterRanks(int minRank);
@@ -61,6 +90,12 @@ public interface TeamCommissionRepository {
     List<Map<String, Object>> quotaRows();
 
     default List<Map<String, Object>> quotaUsages(int limit) { return List.of(); }
+
+    record QuotaOverview(List<Map<String, Object>> tiers, List<Map<String, Object>> usages) { }
+
+    default QuotaOverview quotaOverview(int limit) {
+        return new QuotaOverview(quotaRows(), quotaUsages(limit));
+    }
 
     default boolean updateHardwareQuotaTierCas(String quotaCode, int expectedMonthlyQuota, int monthlyQuota) {
         return false;
@@ -73,6 +108,13 @@ public interface TeamCommissionRepository {
     Map<String, Object> ambassadorSummary();
 
     default List<Map<String, Object>> ambassadorApplications(int limit) { return List.of(); }
+
+    record AmbassadorOverview(Map<String, Object> summary, List<Map<String, Object>> bands,
+                              List<Map<String, Object>> applications) { }
+
+    default AmbassadorOverview ambassadorOverview(int limit) {
+        return new AmbassadorOverview(ambassadorSummary(), ambassadorBands(), ambassadorApplications(limit));
+    }
 
     default Map<String, Object> ambassadorPolicy() { return Map.of(); }
 

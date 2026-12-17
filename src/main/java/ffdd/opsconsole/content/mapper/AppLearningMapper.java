@@ -9,6 +9,7 @@ import ffdd.opsconsole.content.domain.LearningQuizReceipt;
 import ffdd.opsconsole.content.domain.LearningSandboxObservationWindow;
 import ffdd.opsconsole.content.domain.LearningSandboxCourseRow;
 import ffdd.opsconsole.content.infrastructure.HelpArticleEntity;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import org.apache.ibatis.annotations.Insert;
@@ -469,13 +470,30 @@ public interface AppLearningMapper extends BaseMapper<HelpArticleEntity> {
             """)
     BigDecimal sumGrantedReward(@Param("userId") Long userId);
 
-    @Select("""
+    String WEEKLY_GRANTED_REWARD_SQL = """
             SELECT COALESCE(SUM(r.amount_nex), 0)
               FROM nx_learning_reward_ledger r
               JOIN nx_user u ON u.id = r.user_id AND u.is_deleted = 0 AND u.sandbox = 0
               JOIN nx_user_wallet w ON w.user_id = r.user_id AND w.is_deleted = 0 AND w.sandbox = 0
              WHERE r.status = 'GRANTED' AND r.is_deleted = 0
                AND r.created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
-            """)
+            """;
+
+    @Select(WEEKLY_GRANTED_REWARD_SQL)
     BigDecimal sumGrantedRewardThisWeek();
+
+    record OverviewSummary(BigDecimal weeklyReward, String rewardRangeConfig, LocalDateTime latestScanAt) {}
+
+    // Preserve the audit list's substring match and id ordering, even when timestamps tie.
+    @Select("SELECT (" + WEEKLY_GRANTED_REWARD_SQL + """
+                   ) AS weeklyReward,
+                   (SELECT config_value FROM nx_config_item
+                     WHERE config_key = #{rewardRangeKey} AND status = 1 AND is_deleted = 0
+                     LIMIT 1) AS rewardRangeConfig,
+                   (SELECT created_at FROM nx_audit_log
+                     WHERE is_deleted = 0 AND action LIKE '%I6_I18N_INTEGRITY_RESCANNED%'
+                       AND resource_type = 'I18N_SCAN'
+                     ORDER BY id DESC LIMIT 1) AS latestScanAt
+            """)
+    OverviewSummary overviewSummary(@Param("rewardRangeKey") String rewardRangeKey);
 }
