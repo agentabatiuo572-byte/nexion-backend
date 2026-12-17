@@ -84,7 +84,8 @@ public interface SupportAgentMapper extends BaseMapper<SupportAgentProfileEntity
                    COALESCE(TRIM(scope_agent.email), '') AS email,
                    st.avatar_asset_id AS avatarAssetId,
                    COALESCE(st.avatar_version, 0) AS avatarVersion,
-                   IF(scope_agent.status=1,'enabled','disabled') AS status
+                   IF(scope_agent.status=1,'enabled','disabled') AS status,
+                   scope_agent.username AS agentAccount
             """ + SUPPORT_OPERATOR_FROM + """
               LEFT JOIN nx_admin_account_state st ON st.admin_id = scope_agent.id AND st.is_deleted = 0
             """ + SUPPORT_OPERATOR_WHERE + """

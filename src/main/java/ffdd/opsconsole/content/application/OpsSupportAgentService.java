@@ -647,7 +647,7 @@ public class OpsSupportAgentService {
                 profile.version(),
                 profile.updatedAt(),operator.avatarAssetId(),operator.avatarVersion(),
                 assignmentEligible && "enabled".equals(status) && Boolean.TRUE.equals(profile.enabled()),
-                profile.imTool(), profile.imLink(), imEditable);
+                profile.imTool(), profile.imLink(), imEditable, operator.agentAccount());
     }
 
     private List<Map<String, Object>> transferTargets(List<SupportAgentProfileView> agents) {

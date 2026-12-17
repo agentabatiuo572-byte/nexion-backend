@@ -22,6 +22,13 @@ public class SupportPerformanceQueriesController {
     private final SupportWorkbenchService workbench;
     private final org.springframework.beans.factory.ObjectProvider<ffdd.opsconsole.content.application.RobotSupportService> robotSupport;
 
+    @GetMapping("/capabilities")
+    @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
+    public ApiResult<Map<String, String>> capabilities() {
+        guard.requireOpsWriteAllowed();
+        return ApiResult.ok(Map.of("B313", "supported", "B315", "supported"));
+    }
+
     @GetMapping(value = "/analytics", params = "metricVersion")
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
     public ApiResult<Map<String, Object>> analytics(@RequestParam MultiValueMap<String, String> parameters) {

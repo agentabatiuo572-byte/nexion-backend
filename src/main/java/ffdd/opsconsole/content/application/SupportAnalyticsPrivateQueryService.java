@@ -133,12 +133,24 @@ public class SupportAnalyticsPrivateQueryService {
         // The inviter batch read only covers the rows that are actually returned; filtering,
         // ordering and paging stay ahead of it and an empty page issues no query.
         var pageRows=pageInviters(rows.subList(start,end),q.view(),customers,sources);
+        var summary = scopeSummary(evaluation.result(), sources);
+        if (List.of("true").equals(raw.get("includePlatformCoverage")) && scope.mode() == ReadMode.ALL
+                && q.groupId() == null && q.agentId() == null) {
+            var currentScope = evaluation.result().currentScope();
+            if (currentScope.status() != SupportAnalyticsStats.Status.AVAILABLE) throw unavailable();
+            var counts = new EnumMap<Placement, Long>(Placement.class);
+            for (var part : currentScope.placements()) counts.put(part.placement(), part.customers());
+            // UNKNOWN includes unprovable placement for both bound and waiting customers.
+            summary.put("platformCoverage", map("boundWithGroup", counts.get(Placement.GROUPED),
+                    "boundWithoutGroup", counts.get(Placement.UNGROUPED), "groupPool", counts.get(Placement.GROUP_QUEUE),
+                    "globalUnrouted", counts.get(Placement.GLOBAL_QUEUE), "abnormal", counts.get(Placement.UNKNOWN)));
+        }
         var payload=map("view",q.view().name(),"basis",q.basis().name(),"businessZone",SupportAnalyticsQueryRequest.BUSINESS_ZONE.getId(),
             "pageNum",q.pageNum(),"pageSize",q.pageSize(),"total",version.status()==SupportAnalyticsQueryVersion.Status.READY?(long)rows.size():null,"observedTotal",(long)rows.size(),"records",pageRows.stream().map(row->pageBody(row,teams)).toList(),
             "versionState",version.status().name(),"queryVersion",version.value(),"canContinue",version.status()==SupportAnalyticsQueryVersion.Status.READY && end<rows.size(),
             "recordsStatus",q.view()==View.AGENTS?evaluation.result().personnel().status().name():version.status().name(),
             "selectedCustomerCount",(long)selected.size(),"selectedCurrent",current(stats.selectedCurrent(evaluation,selected)),
-            "scopeSummary",scopeSummary(evaluation.result(),sources),"funds",selectedFunds(sources,selected));
+            "scopeSummary",summary,"funds",selectedFunds(sources,selected));
         // asOf is display-only; no request clock enters the version.
         payload.put("asOf",evaluation.result().asOf().toString());
         if(teams!=null)teams.metadata(payload);
