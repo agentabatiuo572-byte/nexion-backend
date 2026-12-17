@@ -6,7 +6,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.shared.audit.AuditTraceContext;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.ConnectException;
@@ -50,11 +49,15 @@ public final class BscDepositProof {
     private static final long ERC20_PRECHECK_INTERVAL = Duration.ofMillis(250).toNanos();
     private static final int ERC20_MAX_COOLDOWN_SECONDS = 300;
     private static final int ERC20_LOG_BLOCKS = 1_000;
+    private static final int BEP20_MAX_LOG_REQUESTS = 7;
     private static final long RPC_TIMEOUT_NANOS = Duration.ofSeconds(8).toNanos();
     private static final long ERC20_HISTORY_MIN_REMAINING = Duration.ofMillis(550).toNanos();
     private static final int MAX_RPC_RESPONSE_BYTES = 1_048_576;
     private final ThreadLocal<Long> erc20PrecheckNext = new ThreadLocal<>();
     private final AtomicInteger erc20PriorityReads = new AtomicInteger();
+    private final AtomicInteger bep20DepositReads = new AtomicInteger();
+    private record Bep20Range(int blocks, long until) { }
+    private volatile Bep20Range bep20Range;
     private volatile long erc20HistoryResume = System.nanoTime();
     private int erc20BackoffSeconds;
     private final Map<HistoryKey, HistoryProgress> historyProgress = java.util.Collections.synchronizedMap(
@@ -223,33 +226,49 @@ public final class BscDepositProof {
         return new ReorgProof(absent,null,latest.number(),secondHash);
     }
 
+    // Remember explicit range rejections across pages and rounds. Reserve room for retries
+    // and the existing 100-block overlap, then try the configured size again after five minutes.
+    private int bep20LogSpan() {
+        Bep20Range limit = bep20Range;
+        return limit != null && limit.until() - System.nanoTime() > 0
+                ? limit.blocks() : properties.getChainScanBlocks();
+    }
+
+    public int bep20ScanWindow() {
+        return (int) Math.min(properties.getChainScanBlocks(), 4L * bep20LogSpan());
+    }
+
     /** Return the entire requested batch or fail before the caller advances its cursor. */
     public List<Observation> scan(CregisNetwork network,long from, long to, List<String> addresses) {
         if(network==CregisNetwork.TRC20)return tron.scan(from,to,addresses);
         if (from < 0 || to < from || to - from >= properties.getChainScanBlocks() || addresses == null
                 || addresses.isEmpty() || addresses.size() > 60) throw invalid();
-        validateNetwork(network);
-        if (network != CregisNetwork.ERC20) return scanEvm(network,from,to,addresses,0,false);
-
-        // All subranges share the original budget of two eight-second attempts.
-        long deadline = System.nanoTime() + 2 * RPC_TIMEOUT_NANOS;
-        int span = ERC20_LOG_BLOCKS;
+        // BEP20 starts with the requested range. Validation and all retries share its 16s budget.
+        boolean bep20 = network == CregisNetwork.BEP20;
+        long deadline = bep20 ? System.nanoTime() + 2 * RPC_TIMEOUT_NANOS : 0;
+        validateNetwork(network,deadline);
+        if (!bep20) deadline = System.nanoTime() + 2 * RPC_TIMEOUT_NANOS;
+        int span = bep20 ? bep20LogSpan() : ERC20_LOG_BLOCKS;
+        var batchRequests = bep20 ? new AtomicInteger() : null;
         List<Observation> found = new ArrayList<>();
         while (true) {
             long end = from + Math.min(to - from, span - 1L);
             try {
-                found.addAll(scanEvm(network,from,end,addresses,deadline,false));
-                if (end == to) return found;
+                found.addAll(scanEvm(network,from,end,addresses,deadline,false,batchRequests));
+                if (end == to) return bep20 ? List.copyOf(found) : found;
                 from = end + 1;
             } catch (LogRangeRejected rejected) {
                 if (from == end) throw new IllegalStateException("CREGIS_BSC_PROOF_UNAVAILABLE",rejected);
                 span = (int) ((end - from + 1) / 2);
+                // Don't let a single dense block exhaust the next 400-block live order's budget.
+                if (bep20) bep20Range = new Bep20Range(Math.max(100,span), System.nanoTime() + TimeUnit.MINUTES.toNanos(5));
             }
         }
     }
 
     private record HistoryKey(CregisNetwork network, String address, long createdSecond, Long creationBlock) { }
     private record HistoryProgress(Head anchor, long next, long searchEnd, long lookback, int span) { }
+    private record BlockQuery(long from, long to, int addressCount, boolean latest, AtomicInteger batchRequests) { }
     private static final class LogRangeRejected extends IllegalStateException { }
 
     // A newer head alone does not mean the history check made progress.
@@ -267,6 +286,15 @@ public final class BscDepositProof {
 
     private boolean erc20HistoryShouldYield() {
         return erc20PriorityReads.get() > 0 || erc20PrecheckNext.get() != null && erc20HistoryCoolingDown();
+    }
+
+    public boolean bep20BackgroundShouldYield() {
+        return bep20DepositReads.get() > 0;
+    }
+
+    private boolean historyShouldYield(CregisNetwork network) {
+        return network == CregisNetwork.BEP20 ? bep20BackgroundShouldYield()
+                : network == CregisNetwork.ERC20 && erc20HistoryShouldYield();
     }
 
     private synchronized void coolDownErc20History(HttpHeaders headers) {
@@ -327,7 +355,7 @@ public final class BscDepositProof {
         if (creationBlock != null && creationBlock > head.number())
             throw new IllegalStateException("CREGIS_ALLOCATION_HEAD_CHANGED");
         boolean ethereum = network == CregisNetwork.ERC20;
-        if (ethereum && background && erc20HistoryShouldYield())
+        if (background && historyShouldYield(network))
             throw new IllegalStateException("CREGIS_ADDRESS_HISTORY_PENDING");
         int requestLimit = ethereum && erc20PrecheckNext.get() != null
                 ? ERC20_PRECHECK_REQUESTS : HISTORY_REQUESTS_PER_ATTEMPT;
@@ -364,7 +392,7 @@ public final class BscDepositProof {
         List<String> recipients = List.of(address);
         try {
             for (int requests=0; requests<requestLimit && System.nanoTime()<latestStart; requests++) {
-                if (ethereum && background && erc20HistoryShouldYield())
+                if (background && historyShouldYield(network))
                     throw new IllegalStateException("CREGIS_ADDRESS_HISTORY_PENDING");
                 if (lookback > 0) {
                     // Bracket creation from recent blocks before asking the node for older data.
@@ -385,7 +413,7 @@ public final class BscDepositProof {
                 } else if (next <= head.number()) {
                     long end = Math.min(next + span - 1,head.number());
                     try {
-                        if (!scanEvm(network,next,end,recipients,scanDeadline,true).isEmpty()) {
+                        if (!scanEvm(network,next,end,recipients,scanDeadline,true,null).isEmpty()) {
                             if (useArchive) verifyHistoryAnchor(network,head,deadline);
                             historyProgress.remove(key);
                             return false;
@@ -429,7 +457,8 @@ public final class BscDepositProof {
         return block;
     }
 
-    private List<Observation> scanEvm(CregisNetwork network,long from,long to,List<String> addresses,long deadline,boolean historyOnly) {
+    private List<Observation> scanEvm(CregisNetwork network,long from,long to,List<String> addresses,long deadline,
+                                      boolean historyOnly,AtomicInteger batchRequests) {
         StringBuilder recipients = new StringBuilder();
         for (String address : addresses) {
             if (address == null || !address.matches("(?i)0x[0-9a-f]{40}")) throw invalid();
@@ -440,8 +469,9 @@ public final class BscDepositProof {
         String params = "[{\"fromBlock\":\"" + hex(from) + "\",\"toBlock\":\"" + hex(to)
                 + "\",\"address\":\"" + network.tokenId()
                 + "\",\"topics\":[\"" + TRANSFER_TOPIC + "\",null,[" + recipients + "]]}]";
-        JsonNode logs = historyOnly ? callHistory(network,"eth_getLogs",params,deadline)
-                : call(network,properties.rpcUrl(network),"primary","eth_getLogs",params,deadline,2);
+        var query = new BlockQuery(from,to,addresses.size(),false,batchRequests);
+        JsonNode logs = historyOnly ? callHistory(network,"eth_getLogs",params,deadline,query)
+                : call(network,properties.rpcUrl(network),"primary","eth_getLogs",params,deadline,2,query);
         if (!logs.isArray()) throw invalid();
         List<Observation> found = new ArrayList<>();
         for (JsonNode log : logs) {
@@ -490,8 +520,12 @@ public final class BscDepositProof {
         long expected = hexLong(network.rpcChainId(), "配置的网络编号");
         if (chainId != expected) throw invalid("网络编号不一致。系统配置为 " + expected + "，节点返回 " + chainId + "。");
         long height = hexLong(call(network,"eth_blockNumber", "[]", deadline).asText(), "链上最新区块高度");
-        JsonNode block = call(network,"eth_getBlockByNumber", "[\"" + hex(height) + "\",false]", deadline);
+        JsonNode block = call(network,properties.rpcUrl(network),"primary","eth_getBlockByNumber",
+                "[\"" + hex(height) + "\",false]",deadline,network == CregisNetwork.BEP20 || deadline == 0 ? 2 : 1,
+                new BlockQuery(height,height,0,true,null));
         if (!block.isObject()) throw invalid("链上节点未返回高度为 " + height + " 的最新区块。");
+        if (network == CregisNetwork.BEP20 && hexLong(block.path("number").asText(),"最新区块高度") != height)
+            throw invalid("节点返回的最新区块与请求高度不一致。");
         return new Head(height, hash(block.path("hash").asText(), "最新区块哈希"));
     }
 
@@ -514,7 +548,7 @@ public final class BscDepositProof {
     public boolean zeroUsdtBalance(CregisNetwork network,String address) {
         if(network==CregisNetwork.TRC20)return tron.zeroUsdtBalance(address);
         if (address == null || !address.matches("(?i)0x[0-9a-f]{40}")) throw invalid();
-        validateNetwork(network);
+        validateNetwork(network,0);
         String data = "0x70a08231" + "0".repeat(24) + address.substring(2).toLowerCase(Locale.ROOT);
         JsonNode result = call(network,"eth_call", "[{\"to\":\"" + network.tokenId()
                 + "\",\"data\":\"" + data + "\"},\"latest\"]");
@@ -545,14 +579,23 @@ public final class BscDepositProof {
 
     public Optional<Proof> verify(CregisNetwork network,String txid, String address, BigDecimal amount, long callbackHeight) {
         if(network==CregisNetwork.TRC20)return tron.verify(txid,address,amount,callbackHeight);
+        if (network == CregisNetwork.BEP20) return verifyBep20Deposit(txid,address,amount,callbackHeight,"");
         return verifyTransfer(network,txid, address, amount, callbackHeight, true, "");
     }
 
     public Optional<Proof> verifyLowAmountDeposit(CregisNetwork network, String txid, String address,
                                                   BigDecimal amount, long callbackHeight) {
         if (network != CregisNetwork.BEP20) return verify(network, txid, address, amount, callbackHeight);
-        return verifyTransfer(network, txid, address, amount, callbackHeight, true,
-                properties.getBscReviewReceiptRpcUrl());
+        return verifyBep20Deposit(txid,address,amount,callbackHeight,properties.getBscReviewReceiptRpcUrl());
+    }
+
+    private Optional<Proof> verifyBep20Deposit(String txid,String address,BigDecimal amount,long height,String fallbackUrl) {
+        bep20DepositReads.incrementAndGet();
+        try {
+            return verifyTransfer(CregisNetwork.BEP20,txid,address,amount,height,true,fallbackUrl);
+        } finally {
+            bep20DepositReads.decrementAndGet();
+        }
     }
 
     /** A payout height comes from the real receipt; pending canonical confirmations remain observable. */
@@ -670,19 +713,24 @@ public final class BscDepositProof {
     }
 
     private JsonNode callHistory(CregisNetwork network,String method,String params,long deadline) {
+        return callHistory(network,method,params,deadline,null);
+    }
+
+    private JsonNode callHistory(CregisNetwork network,String method,String params,long deadline,BlockQuery query) {
         // Anchor checks and a block lookup after eth_getLogs can also occur outside the loop's time check.
         if (network == CregisNetwork.ERC20 && deadline - System.nanoTime() < ERC20_HISTORY_MIN_REMAINING)
             throw new IllegalStateException("CREGIS_ADDRESS_HISTORY_PENDING");
         String configured = properties.historyRpcUrl(network);
         String node = Objects.equals(configured,properties.rpcUrl(network)) ? "primary" : "history";
-        return call(network,configured,node,method,params,deadline);
+        return call(network,configured,node,method,params,deadline,1,query);
     }
 
     private JsonNode call(CregisNetwork network,String configured,String node,String method,String params,long deadline) {
-        return call(network,configured,node,method,params,deadline,deadline == 0 ? 2 : 1);
+        return call(network,configured,node,method,params,deadline,deadline == 0 ? 2 : 1,null);
     }
 
-    private JsonNode call(CregisNetwork network,String configured,String node,String method,String params,long deadline,int attempts) {
+    private JsonNode call(CregisNetwork network,String configured,String node,String method,String params,long deadline,
+                          int attempts,BlockQuery query) {
         if (configured == null || configured.isBlank()) throw invalid("未配置链上核验节点。");
         URI uri;
         try { uri = URI.create(configured); }
@@ -703,10 +751,18 @@ public final class BscDepositProof {
         String lastStage = "UNKNOWN";
         int lastStatus = 0;
         int attemptsMade = 0;
+        boolean bep20 = network == CregisNetwork.BEP20;
+        if (bep20 && deadline == 0) deadline = started + 2 * RPC_TIMEOUT_NANOS;
+        AtomicInteger batchRequests = query == null ? null : query.batchRequests();
+        Integer rpcCode = null;
         boolean precheck = network == CregisNetwork.ERC20 && erc20PrecheckNext.get() != null;
         boolean priority = network == CregisNetwork.ERC20 && !precheck;
         for (int attempt = 0; attempt < attempts; attempt++) {
             if (precheck) awaitErc20Precheck(deadline);
+            if (batchRequests != null && batchRequests.get() >= BEP20_MAX_LOG_REQUESTS) {
+                lastStage = "LOG_REQUEST_LIMIT";
+                break;
+            }
             long attemptStarted = System.nanoTime();
             long remaining = deadline == 0 ? RPC_TIMEOUT_NANOS : deadline - attemptStarted;
             if (remaining <= 0) {
@@ -716,61 +772,73 @@ public final class BscDepositProof {
             }
             long timeout = attempts == 1 ? remaining : Math.min(remaining, RPC_TIMEOUT_NANOS);
             HttpRequest request = requestBuilder.timeout(Duration.ofNanos(timeout)).build();
+            if (batchRequests != null) batchRequests.incrementAndGet();
             attemptsMade++;
             AtomicInteger httpStatus = new AtomicInteger();
             boolean bodyRead = false;
             boolean rpcError = false;
+            String category = null;
+            rpcCode = null;
+            boolean retryAfter = false;
             if (priority) erc20PriorityReads.incrementAndGet();
             try {
-                byte[] bytes;
-                HttpHeaders headers;
-                if (deadline == 0 && network != CregisNetwork.ERC20) {
-                    HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-                    httpStatus.set(response.statusCode());
-                    headers = response.headers();
-                    try (InputStream stream = response.body()) {
-                        if (response.statusCode() != 200) throw invalid();
-                        bytes = stream.readNBytes(MAX_RPC_RESPONSE_BYTES + 1);
-                    }
-                } else {
-                    long responseDeadline = attemptStarted + timeout;
-                    HttpResponse<byte[]> response = http.send(request, info -> {
-                        httpStatus.set(info.statusCode());
-                        if (network == CregisNetwork.ERC20 && info.statusCode() == 429)
-                            coolDownErc20History(info.headers());
-                        return new HttpCregisGateway.BoundedBodySubscriber(
-                                MAX_RPC_RESPONSE_BYTES, (int) Math.max(1, Duration.ofNanos(responseDeadline - System.nanoTime()).toMillis()));
-                    });
-                    httpStatus.set(response.statusCode());
-                    if (deadline != 0 && response.statusCode() == 413 && "eth_getLogs".equals(method)) throw new LogRangeRejected();
-                    headers = response.headers();
-                    bytes = response.body();
-                }
+                // Bound the body read too. HttpRequest.timeout alone ends when a response stream is handed out.
+                long responseDeadline = attemptStarted + timeout;
+                HttpResponse<byte[]> response = http.send(request, info -> {
+                    httpStatus.set(info.statusCode());
+                    if (network == CregisNetwork.ERC20 && info.statusCode() == 429)
+                        coolDownErc20History(info.headers());
+                    return new HttpCregisGateway.BoundedBodySubscriber(
+                            MAX_RPC_RESPONSE_BYTES, (int) Math.max(1, Duration.ofNanos(responseDeadline - System.nanoTime()).toMillis()));
+                });
+                int status = response.statusCode();
+                httpStatus.set(status);
+                HttpHeaders headers = response.headers();
+                byte[] bytes = response.body();
                 bodyRead = true;
-                int status = httpStatus.get();
+                boolean getLogs = "eth_getLogs".equals(method);
+                // Preserve history and ERC20 handling. HTTP 413 alone says nothing about a BEP20 scan's block span.
+                if (status == 413 && getLogs && batchRequests == null) throw new LogRangeRejected();
+                if (bep20 && (status == 429 || status == 503)) retryAfter = headers.firstValue("Retry-After").isPresent();
                 if (network == CregisNetwork.ERC20 && status == 429) throw invalid();
                 if (network == CregisNetwork.ERC20 && bytes.length <= MAX_RPC_RESPONSE_BYTES) {
                     bytes = decodeRpcBody(bytes, headers);
                 }
                 if (bytes.length > MAX_RPC_RESPONSE_BYTES) {
-                    if (deadline != 0 && status == 200 && "eth_getLogs".equals(method)) throw new LogRangeRejected();
+                    if (status == 200 && getLogs) throw new LogRangeRejected();
                     throw invalid();
                 }
                 JsonNode root = json.readTree(new String(bytes, StandardCharsets.UTF_8));
                 rpcError = root != null && root.hasNonNull("error");
-                if (deadline != 0 && "eth_getLogs".equals(method) && rpcError
-                        && (network != CregisNetwork.ERC20 || status == 200 && root.path("id").asInt(-1) == 1)) {
+                if (rpcError) {
                     JsonNode error = root.path("error");
-                    if (logRangeRejected(error.path("message").asText())
-                            || network == CregisNetwork.ERC20 && logRangeRejected(error.path("data").asText()))
+                    boolean matchingResponse = status == 200 && root.path("id").asInt(-1) == 1;
+                    if (bep20) {
+                        JsonNode code = error.path("code");
+                        if (code.isIntegralNumber() && code.canConvertToInt()) rpcCode = code.intValue();
+                        if (matchingResponse && !root.hasNonNull("result")) {
+                            category = bep20RpcCategory(error);
+                            if (getLogs && "LOG_RANGE_LIMIT".equals(category)) throw new LogRangeRejected();
+                        }
+                    } else if (matchingResponse && getLogs && (logRangeRejected(error.path("message").asText())
+                            || logRangeRejected(error.path("data").asText()))) {
                         throw new LogRangeRejected();
+                    }
                 }
                 if (status != 200 || root == null || rpcError || root.path("id").asInt(-1) != 1
                         || !root.has("result")) throw invalid();
+                // A missing block provides no evidence of a mismatch. Malformed or conflicting blocks
+                // still go through the caller's height, hash and receipt checks.
+                if (bep20 && "eth_getBlockByNumber".equals(method) && root.get("result").isNull()) {
+                    category = query != null && query.latest() ? "HEAD_EMPTY" : "BLOCK_EMPTY";
+                    throw new IllegalStateException("CREGIS_BSC_PROOF_UNAVAILABLE");
+                }
                 log.debug("Cregis RPC read completed traceId={} network={} node={} method={} attempt={} elapsedMs={}",
                         traceId,network,node,method,attemptsMade,elapsedMs(attemptStarted));
                 return root.get("result");
             } catch (LogRangeRejected rejected) {
+                if (bep20) log.info("Cregis BEP20 log range rejected method={} stage={} rpcCode={} httpStatus={} query={}",
+                        method,category == null ? "SIZE_LIMIT" : category,rpcCode,httpStatus.get(),query);
                 log.debug("Cregis RPC log range rejected traceId={} network={} node={} method={} httpStatus={} elapsedMs={}",
                         traceId,network,node,method,httpStatus.get(),elapsedMs(attemptStarted));
                 throw rejected;
@@ -778,6 +846,8 @@ public final class BscDepositProof {
                 lastCause = unavailable.getClass().getSimpleName();
                 lastStatus = httpStatus.get();
                 lastStage = lastStatus == 200 && rpcError ? "RPC_ERROR" : failureStage(unavailable,lastStatus,bodyRead);
+                if (category != null) lastStage = category;
+                if (bep20 && lastStatus == 429) lastStage = "RATE_LIMIT";
                 log.debug("Cregis RPC attempt failed traceId={} network={} node={} method={} attempt={} stage={} cause={} httpStatus={} elapsedMs={}",
                         traceId,network,node,method,attemptsMade,lastStage,lastCause,lastStatus,elapsedMs(attemptStarted));
                 if (unavailable instanceof InterruptedException) {
@@ -785,13 +855,42 @@ public final class BscDepositProof {
                     break;
                 }
                 if (network == CregisNetwork.ERC20 && lastStatus == 429) break;
+                if (bep20 && attemptsMade < attempts) {
+                    if (batchRequests != null && batchRequests.get() >= BEP20_MAX_LOG_REQUESTS) break;
+                    long delayMs = "RATE_LIMIT".equals(lastStage) ? 1000 : 250;
+                    if (retryAfter || deadline - System.nanoTime() <= TimeUnit.MILLISECONDS.toNanos(delayMs)) break;
+                    log.info("Cregis BEP20 RPC retry method={} stage={} rpcCode={} httpStatus={} query={} delayMs={}",
+                            method,lastStage,rpcCode,lastStatus,query,delayMs);
+                    try {
+                        Thread.sleep(delayMs);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        lastStage = "INTERRUPTED";
+                        break;
+                    }
+                }
             } finally {
                 if (priority) erc20PriorityReads.decrementAndGet();
             }
         }
-        log.warn("BSC RPC read unavailable method={} cause={} traceId={} network={} node={} stage={} httpStatus={} attempts={} elapsedMs={}",
-                method,lastCause,traceId,network,node,lastStage,lastStatus,attemptsMade,elapsedMs(started));
+        log.warn("BSC RPC read unavailable method={} cause={} traceId={} network={} node={} stage={} httpStatus={} attempts={} elapsedMs={}{}",
+                method,lastCause,traceId,network,node,lastStage,lastStatus,attemptsMade,elapsedMs(started),
+                bep20 ? " rpcCode=" + rpcCode + " query=" + query : "");
         throw new IllegalStateException("CREGIS_BSC_PROOF_UNAVAILABLE");
+    }
+
+    // Return only fixed categories. Node text can contain the original request or provider credentials.
+    private static String bep20RpcCategory(JsonNode error) {
+        String text = (error.path("message").asText() + " " + error.path("data").asText()).toLowerCase(Locale.ROOT);
+        if (text.contains("rate limit") || text.contains("too many requests") || text.contains("quota")
+                || text.contains("requests per second") || text.contains("request limit")
+                || error.path("code").asInt() == 429) return "RATE_LIMIT";
+        if (text.contains("timeout") || text.contains("timed out")) return "RPC_TIMEOUT";
+        if (text.contains("missing trie node") || text.contains("pruned") || text.contains("historical state"))
+            return "HISTORY_UNAVAILABLE";
+        if (logRangeRejected(text) || text.contains("block range") && text.contains("exceed")
+                || text.contains("too many results")) return "LOG_RANGE_LIMIT";
+        return "RPC_ERROR";
     }
 
     private static boolean logRangeRejected(String text) {
@@ -857,9 +956,11 @@ public final class BscDepositProof {
         return new DepositProofMismatch("CREGIS_BSC_PROOF_INVALID", detail);
     }
 
-    private void validateNetwork(CregisNetwork network) {
-        if (hexLong(call(network,"eth_chainId","[]").asText()) != hexLong(network.rpcChainId())
-                || !hexBigInteger(call(network,"eth_call","[{\"to\":\""+network.tokenId()+"\",\"data\":\"0x313ce567\"},\"latest\"]").asText())
+    private void validateNetwork(CregisNetwork network,long deadline) {
+        String url = properties.rpcUrl(network);
+        if (hexLong(call(network,url,"primary","eth_chainId","[]",deadline,2,null).asText()) != hexLong(network.rpcChainId())
+                || !hexBigInteger(call(network,url,"primary","eth_call","[{\"to\":\""+network.tokenId()
+                        +"\",\"data\":\"0x313ce567\"},\"latest\"]",deadline,2,null).asText())
                     .equals(BigInteger.valueOf(network.decimals()))) throw invalid();
     }
     public TransferProof verifyExact(String txid,int index,String address,BigDecimal amount,Long block) { return verifyExact(CregisNetwork.BEP20,txid,index,address,amount,block); }

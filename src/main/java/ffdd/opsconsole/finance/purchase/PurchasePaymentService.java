@@ -1265,11 +1265,15 @@ public class PurchasePaymentService {
         return view(row,false);
     }
     private void refresh(Map<String,Object> row){
+        refresh(row, false);
+    }
+    private void refresh(Map<String,Object> row, boolean bep20History){
         if(row.get("receipt_json")!=null||row.get("refund_receipt_json")!=null){
             try {
                 if(cregis(row.get("payment_method"))){
                     if(row.get("receipt_json")!=null)auditCanonical(row);
-                    observeBsc(row);
+                    if (bep20History && chain.bep20BackgroundShouldYield()) return;
+                    observeBsc(row, bep20History);
                 }else if(row.get("refund_receipt_json")==null && !allPayOrder(row))observeHd(row);
             } catch (RuntimeException unavailable) {
                 log.warn("Purchase payment recheck deferred for {}", row.get("intent_no"), unavailable);
@@ -1287,7 +1291,8 @@ public class PurchasePaymentService {
                 }
                 else if ("HDPAY_BANK".equals(row.get("payment_method"))) observed = observeHd(row);
                 else {
-                    observeBsc(row);
+                    if (bep20History && chain.bep20BackgroundShouldYield()) return;
+                    observeBsc(row, bep20History);
                     observed = true;
                     if (trialErc20(row) && ("AWAITING_PAYMENT".equals(row.get("status")) || expiredTrialScanPending(row))
                             && !now().isBefore(graceEnd(row.get("payment_method"), deadline(row)))) {
@@ -1492,11 +1497,14 @@ public class PurchasePaymentService {
             return true;
         });
     }
-    private void observeBsc(Map<String,Object> row){
+    private void observeBsc(Map<String,Object> row, boolean bep20History){
         var network=network(row.get("payment_method"));
         String address=text(row.get("address"));if(address.isBlank()||cr.getMode()!=CregisProperties.Mode.PROVIDER||number(row.get("provider_project"))!=cr.getProjectId())return;
         long from=number(row.get("scan_block")),head=chain.finalizedHeight(network,Math.max(15,cr.confirmations(network)));
-        if(head<from)return;long to=Math.min(head,from+Math.min(399,cr.getChainScanBlocks()-1));
+        if(head<from)return;
+        // One contiguous range per order. Only finished BEP20 purchases use the larger background window.
+        int blocks = bep20History ? Math.min(chain.bep20ScanWindow(), 2_000) : Math.min(cr.getChainScanBlocks(), 400);
+        long to = Math.min(head, from + blocks - 1);
         for(var incoming:chain.scan(network,from,to,List.of(address))){
             if (!network.addressEquals(address, incoming.address())) {
                 deposits.blockAddressIntegrity(cr.getProjectId(), "CREGIS_DIRECT_SCAN_MISMATCH", network + "/" + address);
@@ -1769,14 +1777,29 @@ public class PurchasePaymentService {
                         AND o.user_id=p.user_id AND o.is_deleted=0 AND o.payment_status='PENDING' AND o.order_status='PENDING_PAYMENT')
                 )
                 """;
-        observeBatch(db.rows("SELECT p.* FROM nx_purchase_payment_intent p WHERE "+live+" ORDER BY COALESCE(p.observed_at,p.created_at),p.intent_no LIMIT 50"));
+        observeBatch(db.rows("SELECT p.* FROM nx_purchase_payment_intent p WHERE "+live+" ORDER BY COALESCE(p.observed_at,p.created_at),p.intent_no LIMIT 50"), false);
         // Only finished commerce results use the separate historical financial-reconciliation quota.
-        observeBatch(db.rows("SELECT p.* FROM nx_purchase_payment_intent p WHERE NOT ("+live+") ORDER BY COALESCE(p.observed_at,p.created_at),p.intent_no LIMIT 10"));
+        // Filter before LIMIT so busy BEP20 addresses cannot occupy the other networks' entire batch.
+        String yieldBep20 = chain.bep20BackgroundShouldYield()
+                ? " AND NOT (p.payment_method='CREGIS_USDT_BSC' AND (p.receipt_json IS NOT NULL OR p.refund_receipt_json IS NOT NULL OR p.status='EXPIRED'))"
+                : "";
+        observeBatch(db.rows("SELECT p.* FROM nx_purchase_payment_intent p WHERE NOT ("+live+")"+yieldBep20
+                +" ORDER BY COALESCE(p.observed_at,p.created_at),p.intent_no LIMIT 10"), true);
     }
-    private void observeBatch(List<Map<String,Object>> rows){
+    private void observeBatch(List<Map<String,Object>> rows, boolean historical){
         for(var row:rows){
-            try{refresh(row);}catch(RuntimeException unavailable){/* One unavailable rail cannot stop others. */}
-            finally{db.write("UPDATE nx_purchase_payment_intent SET observed_at=NOW(6) WHERE intent_no=?",row.get("intent_no"));}
+            boolean bep20History = historical && "CREGIS_USDT_BSC".equals(row.get("payment_method"))
+                    && (row.get("receipt_json") != null || row.get("refund_receipt_json") != null
+                        || "EXPIRED".equals(row.get("status")));
+            // Yield before refresh so an unattempted check changes neither the order nor its queue position.
+            if (bep20History && chain.bep20BackgroundShouldYield()) continue;
+            try {
+                refresh(row, bep20History);
+            } catch (RuntimeException unavailable) {
+                log.warn("Purchase payment observation deferred type={}", unavailable.getClass().getSimpleName());
+            } finally {
+                db.write("UPDATE nx_purchase_payment_intent SET observed_at=NOW(6) WHERE intent_no=?",row.get("intent_no"));
+            }
         }
     }
     @Transactional(readOnly = true)

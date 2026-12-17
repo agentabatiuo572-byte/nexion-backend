@@ -56,6 +56,7 @@ public class CregisDepositService {
     private Instant nextErc20Precheck = Instant.MIN;
     private int erc20PrecheckDeferrals;
     private volatile boolean erc20ScanBehind;
+    private volatile boolean bep20ScanBehind;
     private volatile boolean closing;
     @org.springframework.context.event.EventListener(org.springframework.context.event.ContextClosedEvent.class)
     public void stopPoolMaintenance() {closing=true;}
@@ -670,7 +671,8 @@ public class CregisDepositService {
         var gate = db.provisionGate();
         if (closing || gate == null || !"IDLE".equals(gate.get("state")) || !on(gate,"assignEnabled")
                 || !on(gate,"creditEnabled") || !canUseNetwork(CregisNetwork.BEP20) || !canUseNetwork(CregisNetwork.ERC20)) return;
-        precheckSharedPoolAddress(projectId,CregisNetwork.BEP20,bep20Precheck);
+        if (!bep20ScanBehind && !chain.bep20BackgroundShouldYield())
+            precheckSharedPoolAddress(projectId,CregisNetwork.BEP20,bep20Precheck);
         if (closing || erc20ScanBehind || Instant.now().isBefore(nextErc20Precheck)
                 || chain.erc20HistoryCoolingDown()) return;
         nextErc20Precheck = Instant.now().plusSeconds(60);
@@ -1293,15 +1295,18 @@ public class CregisDepositService {
             if(!config.networkConfigured(network) && !db.hasNetworkActivity(network,config.getProjectId())) continue;
             try { long finalized=chain.finalizedHeight(network,config.getDepositConfirmations());
                 scanTrackedAddresses(network,finalized);
-                if (network == CregisNetwork.ERC20) {
+                if (network == CregisNetwork.ERC20 || network == CregisNetwork.BEP20) {
                     Long next = db.cursor(network);
                     boolean behind = next == null || next <= finalized;
-                    if (behind) log.warn("Cregis ERC20 scan lag nextBlock={} finalized={}",next,finalized);
-                    else if (erc20ScanBehind) log.info("Cregis ERC20 scan recovered nextBlock={} finalized={}",next,finalized);
-                    erc20ScanBehind = behind;
+                    boolean wasBehind = network == CregisNetwork.BEP20 ? bep20ScanBehind : erc20ScanBehind;
+                    if (behind) log.warn("Cregis {} scan lag nextBlock={} finalized={}",network,next,finalized);
+                    else if (wasBehind) log.info("Cregis {} scan recovered nextBlock={} finalized={}",network,next,finalized);
+                    if (network == CregisNetwork.BEP20) bep20ScanBehind = behind;
+                    else erc20ScanBehind = behind;
                 }
             } catch(RuntimeException failure) {
                 if (network == CregisNetwork.ERC20) erc20ScanBehind = true;
+                if (network == CregisNetwork.BEP20) bep20ScanBehind = true;
                 scanFailure=failure;
                 log.warn("Cregis {} scan deferred: {}",network,safeReason(failure));
             }
@@ -1330,6 +1335,13 @@ public class CregisDepositService {
                         (String) event.get("address"), (BigDecimal) event.get("grossAmount"),
                         ((Number) event.get("blockNumber")).longValue()).orElse(null);
                 if(network==CregisNetwork.TRC20 && proof==null)continue;
+                // An empty receipt or a lagging head cannot overturn a verified transfer in the same block.
+                // Keep the checkpoint pending. A different canonical hash still triggers the original hold.
+                if (network == CregisNetwork.BEP20 && proof == null
+                        && chain.blockHash(network, number(event, "blockNumber")).equalsIgnoreCase((String) event.get("blockHash"))) {
+                    log.warn("Cregis BEP20 canonical check deferred block={} reason=PROOF_PENDING",event.get("blockNumber"));
+                    continue;
+                }
                 if (proof == null || proof.logIndex() != ((Number) event.get("logIndex")).intValue()
                         || !proof.blockHash().equalsIgnoreCase((String) event.get("blockHash"))) {
                     creditedIncident(network,event, "REORG_INVESTIGATING");
@@ -1418,6 +1430,23 @@ public class CregisDepositService {
     }
 
     void scanTrackedAddresses(CregisNetwork network,long finalized) {
+        if (network != CregisNetwork.BEP20) {
+            scanAddressPages(network,finalized);
+            return;
+        }
+        // Allocation, scheduled scan and reconciliation can request the same range concurrently.
+        // Reuse only work completed while waiting. Independent passes still recheck 100 blocks.
+        Long before = db.cursor(network);
+        synchronized (allocationScanLocks.get(network)) {
+            if (before == null || before <= finalized) {
+                Long next = db.cursor(network);
+                if (next != null && next > finalized) return;
+            }
+            scanAddressPages(network,finalized);
+        }
+    }
+
+    private void scanAddressPages(CregisNetwork network,long finalized) {
         Map<String,Object> bounds = db.allocationBounds(config.getProjectId(), network.chainId());
         if (bounds == null || bounds.get("maxId") == null) {
             // An empty topup scan set is complete even when all proven pool addresses now belong to direct purchases.
@@ -1434,7 +1463,8 @@ public class CregisDepositService {
         db.ensureCursor(network,first);
         long cursor = db.cursor(network);
         long from = Math.max(first, cursor - 100);
-        long to = Math.min(cursor + (long) config.getChainScanBlocks() - 101, finalized);
+        int window = network == CregisNetwork.BEP20 ? chain.bep20ScanWindow() : config.getChainScanBlocks();
+        long to = Math.min(cursor + (long) window - 101, finalized);
         if (to >= from) {
             long afterId = 0;
             while (afterId < maxId) {
@@ -1558,7 +1588,8 @@ public class CregisDepositService {
         long checkpoint = ((Number) candidate.get("verificationBlock")).longValue();
         if (finalized < creation) return;
         long from = Math.max(creation, checkpoint - 100);
-        long to = Math.min(checkpoint + (long) config.getChainScanBlocks() - 101, finalized);
+        int window = network == CregisNetwork.BEP20 ? chain.bep20ScanWindow() : config.getChainScanBlocks();
+        long to = Math.min(checkpoint + (long) window - 101, finalized);
         String address = (String) candidate.get("address");
         if (to >= from) {
             for (var observation : chain.scan(network,from, to, List.of(address))) {
