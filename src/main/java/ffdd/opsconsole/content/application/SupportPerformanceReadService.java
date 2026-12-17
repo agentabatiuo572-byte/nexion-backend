@@ -655,7 +655,7 @@ public class SupportPerformanceReadService {
         var firstByAgent = firstPayments.stream().filter(first -> first.confirmed()
                 && SupportPerformance.CURRENCY.equals(first.currency()) && window.contains(first.at())
                 && leaderboardActivityScope(first.attribution(), groups))
-                .collect(Collectors.groupingBy(first -> first.attribution().agentId(), Collectors.counting()));
+                .collect(Collectors.groupingBy(first -> first.attribution().agentId()));
         Set<Long> attributed = windowEvents.entrySet().stream()
                 .filter(entry -> entry.getValue().stream().anyMatch(event -> event.kind() == Kind.CORRECTION))
                 .map(Map.Entry::getKey).collect(Collectors.toSet());
@@ -769,7 +769,8 @@ public class SupportPerformanceReadService {
                 default -> "DISABLED";
             };
             var name = account.nickname() == null || account.nickname().isBlank() ? Long.toString(id) : account.nickname();
-            long first = firstByAgent.getOrDefault(id, 0L);
+            var firsts = firstByAgent.getOrDefault(id, List.of());
+            long first = firsts.size();
             long customers = boundByAgent.getOrDefault(id, new TreeSet<>()).size();
             boolean currentCountsComplete = knownCurrentBounds;
             BigDecimal metric = query.board() == Board.firstPayment
@@ -798,6 +799,12 @@ public class SupportPerformanceReadService {
                     "performance", performance,
                     "movement", movementUnavailable(query.range() != null && !window.currentMonth() ? "HISTORICAL_RANGE"
                             : !candidatesComplete ? "CANDIDATES_INCOMPLETE" : "METRIC_INCOMPLETE"));
+            if (withActivity && query.includeFirstPaymentBreakdown()) {
+                // The first-payment sampler admits only deposits and device purchases, even without a channel.
+                long deposits = firsts.stream().filter(f -> "DEPOSIT".equals(f.kind())).count();
+                row.put("firstPaymentBreakdown", fields("depositCount", firstComplete ? deposits : null,
+                        "purchaseCount", firstComplete ? first - deposits : null));
+            }
             if (agentAccountEnabled && account.username() != null) row.put("agentAccount", account.username());
             return new Ranked(id, name, metric, row, avatar);
         }).sorted(Comparator.comparing(Ranked::amount, Comparator.nullsLast(Comparator.reverseOrder()))

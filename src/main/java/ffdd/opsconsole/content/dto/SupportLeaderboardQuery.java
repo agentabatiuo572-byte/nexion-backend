@@ -13,7 +13,8 @@ import java.util.*;
 /** Raw public resource parameters; a legal query is not a grant of access. */
 public record SupportLeaderboardQuery(String board, String month, String currency, String scope, String groupId,
                                      String keyword, String pageNum,
-                                     String pageSize, String expectedVersion, DateRange range, boolean rangeContract) {
+                                     String pageSize, String expectedVersion, DateRange range, boolean rangeContract,
+                                     boolean includeFirstPaymentBreakdown) {
     public static final Set<String> PARAMETERS = Set.of("board","month","currency","scope","groupId","keyword",
         "pageNum","pageSize","expectedVersion");
     public static final String CONTRACT_PARAMETER = "leaderboardContract";
@@ -28,9 +29,11 @@ public record SupportLeaderboardQuery(String board, String month, String currenc
         Objects.requireNonNull(parameters);
         for (var e : parameters.entrySet()) {
             if (!(PARAMETERS.contains(e.getKey()) || performance
-                    && Set.of(CONTRACT_PARAMETER, "from", "to").contains(e.getKey())) || e.getValue() == null
+                    && Set.of(CONTRACT_PARAMETER, "from", "to", "includeFirstPaymentBreakdown").contains(e.getKey())) || e.getValue() == null
                     || e.getValue().size() != 1 || e.getValue().get(0) == null) throw invalid();
         }
+        String breakdown = raw(parameters, "includeFirstPaymentBreakdown");
+        if (breakdown != null && !"true".equals(breakdown) && !"false".equals(breakdown)) throw invalid();
         String contract = raw(parameters, CONTRACT_PARAMETER);
         if (contract != null && !RANGE_CONTRACT.equals(contract))
             throw new BizException(422, "SUPPORT_LEADERBOARD_CONTRACT_UNSUPPORTED");
@@ -46,7 +49,8 @@ public record SupportLeaderboardQuery(String board, String month, String currenc
         }
         return new SupportLeaderboardQuery(raw(parameters,"board"),raw(parameters,"month"),raw(parameters,"currency"),
             raw(parameters,"scope"),raw(parameters,"groupId"),raw(parameters,"keyword"),
-            raw(parameters,"pageNum"),raw(parameters,"pageSize"),raw(parameters,"expectedVersion"),range,contract != null);
+            raw(parameters,"pageNum"),raw(parameters,"pageSize"),raw(parameters,"expectedVersion"),range,contract != null,
+                Boolean.parseBoolean(breakdown));
     }
     /** Policy and now are server supplied. Covered months are verified source availability, not a client assertion. */
     public Normalized normalize(Instant now, Set<YearMonth> serverCoveredMonths, Set<String> serverCurrencies,
@@ -95,11 +99,11 @@ public record SupportLeaderboardQuery(String board, String month, String currenc
         if (expectedVersion != null && !SupportLeaderboard.validVersion(expectedVersion)) throw invalid();
         if (page > 1 && expectedVersion == null) throw new BizException(422,"SUPPORT_LEADERBOARD_VERSION_REQUIRED");
         return new Normalized(b,selected,b == Board.customers ? current : selected,unit,s,g,
-            keyword == null || keyword.isBlank() ? null : keyword.strip(),page,(int)size,expectedVersion,range,rangeContract);
+            keyword == null || keyword.isBlank() ? null : keyword.strip(),page,(int)size,expectedVersion,range,rangeContract,includeFirstPaymentBreakdown);
     }
     public record Normalized(Board board, YearMonth rankMonth, YearMonth referenceMonth, String currency,
                              Scope scope, Long groupId, String keyword, long pageNum, int pageSize, String expectedVersion,
-                             DateRange range, boolean rangeContract) { }
+                             DateRange range, boolean rangeContract, boolean includeFirstPaymentBreakdown) { }
     public record DateRange(LocalDate from, LocalDate to) { }
 
     private static LocalDate date(String value) {
