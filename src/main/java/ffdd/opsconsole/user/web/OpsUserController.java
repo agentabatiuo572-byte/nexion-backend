@@ -343,14 +343,18 @@ public class OpsUserController {
 
     @GetMapping("/profiles/{userKey}/360/team-stats")
     @PreAuthorize("hasAuthority('user_c1hub_read')")
-    @CustomerPhoneView("profile:id")
+    @CustomerPhoneView(value = "profile:id", profileOnly = true)
     public ApiResult<Map<String, Object>> teamProfile(@PathVariable String userKey,
             @RequestParam(defaultValue = "false") boolean includeTeamGrowth,
+            @RequestAttribute(name = C1ProfileTiming.ATTRIBUTE, required = false) C1ProfileTiming.Marks timing,
             @RequestParam(required = false) String expectedTeamVersion, HttpServletResponse response) {
+        if (timing != null) timing.entered = System.nanoTime();
         response.setHeader("Cache-Control", "no-store");
         var listing = TeamListing.open(teamStatistics, teamMembers.canReadTeam(), null, null, expectedTeamVersion,
                 includeTeamGrowth, null, null);
-        return profileResult(userKey, user360Service.teamDetail(userKey, listing));
+        var result = profileResult(userKey, user360Service.teamDetail(userKey, listing));
+        if (timing != null) timing.returned = System.nanoTime();
+        return result;
     }
 
     @GetMapping("/profiles/{userKey}/360")
