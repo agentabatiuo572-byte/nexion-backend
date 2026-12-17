@@ -41,7 +41,9 @@ public interface SupportListFundsMapper {
           OR EXISTS (SELECT 1 FROM nx_vietqr_reconciliation r JOIN accounts a ON a.customerId=r.user_id
                      WHERE r.is_deleted=0 AND r.status='CREDITED')
           OR EXISTS (SELECT 1 FROM nx_vietqr_intent i JOIN accounts a ON a.customerId=i.user_id
-                     WHERE i.settlement_target_type='WALLET_TOPUP')
+                     LEFT JOIN nx_hdpay_payin_order h ON h.merchant_order_id=i.intent_no
+                     WHERE i.settlement_target_type='WALLET_TOPUP'
+                       AND (i.status='CREDITED' OR h.settlement_status='CREDITED' OR h.settled_at IS NOT NULL))
           OR EXISTS (SELECT 1 FROM nx_audit_log e JOIN accounts a ON a.customerId=e.user_id
                      JOIN nx_hdpay_payin_order h ON h.merchant_order_id=e.resource_id
                      WHERE e.action IN ('D1_HDPAY_TOPUP_SETTLED','D1_HDPAY_MANUAL_CREDITED'))
