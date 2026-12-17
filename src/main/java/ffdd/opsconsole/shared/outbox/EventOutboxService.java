@@ -22,10 +22,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class EventOutboxService {
     private static final ZoneId BUSINESS_ZONE = StorageTime.ZONE;
     private static final int MAX_LIMIT = 200;
@@ -321,7 +323,16 @@ public class EventOutboxService {
 
     boolean markFailed(long id, String errorMessage, long ownerId) {
         String clippedError = clip(errorMessage);
-        return mapper.markFailed(id, clippedError, properties.maxRetries(), STATUS_DEAD, STATUS_FAILED, STATUS_PENDING, ownerId) > 0;
+        if (mapper.markFailed(id, clippedError, properties.maxRetries(), STATUS_DEAD, STATUS_FAILED, STATUS_PENDING, ownerId) == 0) {
+            return false;
+        }
+        // Only the dispatcher that changed PENDING/FAILED can alert. Do not log payloads or exception text.
+        var dead = mapper.newlyDead(id);
+        if (dead != null) {
+            log.error("OUTBOX_EVENT_DEAD id={} eventId={} eventType={} retryCount={}",
+                    id, dead.eventId(), dead.eventType(), dead.retryCount());
+        }
+        return true;
     }
 
     /**

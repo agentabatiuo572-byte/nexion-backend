@@ -215,6 +215,26 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
             """)
     BigDecimal sumNetUsdtFlowBetween(@Param("startAt") LocalDateTime startAt, @Param("endAt") LocalDateTime endAt);
 
+    // Starts are newest first. Each ledger entry belongs to exactly one disjoint interval.
+    @Select("""
+            <script>
+            SELECT CASE
+              <foreach collection="starts" item="start" index="position">
+                WHEN created_at >= #{start} THEN #{position}
+              </foreach>
+              END AS bucket,
+              SUM(CASE WHEN direction='IN' THEN amount_usd ELSE -amount_usd END) AS net
+              FROM nx_treasury_reserve_ledger
+             WHERE is_deleted=0 AND status='CONFIRMED'
+               AND created_at >= #{first} AND created_at &lt; #{end}
+             GROUP BY 1
+            </script>
+            """)
+    List<ReserveInterval> reserveIntervals(@Param("starts") List<LocalDateTime> starts,
+            @Param("first") LocalDateTime first, @Param("end") LocalDateTime end);
+
+    record ReserveInterval(int bucket, BigDecimal net) { }
+
     @Select("""
             <script>
             WITH RECURSIVE days AS (
@@ -251,7 +271,7 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
 
     // For simultaneous changes only the highest id has a non-empty interval, as in the point lookup.
     String LEDGER_CALENDAR = """
-            , ledger_calendar AS (
+            ledger_calendar AS (
               SELECT effective_storage_at AS starts_at,
                      LEAD(effective_storage_at) OVER (ORDER BY effective_storage_at,id) AS ends_at,
                      offset_minutes -
@@ -267,36 +287,107 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
                AND (c.ends_at IS NULL OR c.ends_at > created_at)
             """;
 
-    @Select("""
+    // Midnight in storage time can fall inside a business day. Keep both dates so partial
+    // first days and changes of business offset are never rounded to a whole storage day.
+    String WALLET_DAY_SELECT = """
+            SELECT DATE(created_at) AS storageDay,
+                   DATE(DATE_ADD(created_at, INTERVAL COALESCE(c.delta_minutes,0) MINUTE)) AS businessDay,
+                   SUM(CASE WHEN direction='IN' AND (UPPER(biz_type) LIKE '%TOPUP%'
+                         OR UPPER(biz_type) LIKE '%DEPOSIT%' OR UPPER(biz_type) LIKE '%RECHARGE%')
+                         THEN amount ELSE 0 END) AS deposits,
+                   SUM(CASE WHEN direction='IN' THEN amount ELSE 0 END) AS grossInflow,
+                   SUM(CASE WHEN direction='OUT' AND (UPPER(biz_type) LIKE '%WITHDRAW%'
+                         OR UPPER(biz_type) LIKE '%PAYOUT%' OR UPPER(biz_type) LIKE '%COMMISSION%')
+                         THEN amount ELSE 0 END) AS payouts
+              FROM nx_wallet_ledger
+            """ + LEDGER_CALENDAR_JOIN + """
+             WHERE asset='USDT' AND status='SUCCESS' AND is_deleted=0
+            """;
+
+    // Old ledger entries can change status. Until the next refresh, read from the earliest
+    // changed storage day forward. Changes to the calendar invalidate the whole snapshot.
+    String VALID_WALLET_DAYS = """
+            SELECT CASE WHEN s.refreshed_at IS NULL OR EXISTS (
+                    SELECT 1 FROM nx_business_calendar WHERE track IN ('LEGACY','GLOBAL')
+                       AND updated_at>=s.refreshed_at)
+                   THEN NULL
+                   ELSE COALESCE((SELECT DATE(MIN(w.created_at)) FROM nx_wallet_ledger w
+                              WHERE w.updated_at>=s.refreshed_at AND w.created_at<s.covered_until),
+                                 s.covered_until) END AS validUntil
+              FROM nx_wallet_flow_state s WHERE s.id=1
+            """;
+
+    String WALLET_DAYS = ", " + LEDGER_CALENDAR + """
+            , valid AS (
+            """ + VALID_WALLET_DAYS + """
+            ), bounds AS (
+                SELECT IF(TIME(#{startAt})='00:00:00',DATE(#{startAt}),DATE_ADD(DATE(#{startAt}),INTERVAL 1 DAY)) AS firstFull,
+                       COALESCE((SELECT validUntil FROM valid),DATE(#{startAt})) AS liveFrom
+            ), daily AS (
+                SELECT storage_day AS storageDay,business_day AS businessDay,deposits,gross_inflow AS grossInflow,payouts
+                  FROM nx_wallet_flow_daily
+                 WHERE storage_day >= (SELECT firstFull FROM bounds) AND storage_day < (SELECT liveFrom FROM bounds)
+                   AND storage_day < DATE(#{endAt})
+                UNION ALL
+            """ + WALLET_DAY_SELECT + """
+                   AND created_at >= #{startAt}
+                   AND created_at < (SELECT LEAST(firstFull,liveFrom) FROM bounds)
+                 GROUP BY 1,2
+                UNION ALL
+            """ + WALLET_DAY_SELECT + """
+                   AND created_at >= GREATEST(#{startAt},(SELECT liveFrom FROM bounds))
+                   AND created_at < #{endAt}
+                 GROUP BY 1,2
+            )
+            """;
+
+    @Select("SELECT NOW() FROM nx_wallet_flow_state WHERE id=1 FOR UPDATE")
+    LocalDateTime lockWalletFlowState();
+
+    @Select(VALID_WALLET_DAYS)
+    java.time.LocalDate validWalletDaysUntil();
+
+    @Select("WITH " + LEDGER_CALENDAR + WALLET_DAY_SELECT + """
+               AND (#{from} IS NULL OR created_at >= #{from}) AND created_at < #{until}
+             GROUP BY 1,2
+            """)
+    List<WalletDay> readWalletDays(@Param("from") java.time.LocalDate from,@Param("until") java.time.LocalDate until);
+
+    record WalletDay(java.time.LocalDate storageDay,java.time.LocalDate businessDay,BigDecimal deposits,
+                     BigDecimal grossInflow,BigDecimal payouts) { }
+
+    @org.apache.ibatis.annotations.Delete("DELETE FROM nx_wallet_flow_daily WHERE #{from} IS NULL OR storage_day>=#{from}")
+    int clearWalletDays(@Param("from") java.time.LocalDate from);
+
+    @Insert("""
             <script>
+            INSERT INTO nx_wallet_flow_daily(storage_day,business_day,deposits,gross_inflow,payouts) VALUES
+            <foreach collection="rows" item="r" separator=",">
+                (#{r.storageDay},#{r.businessDay},#{r.deposits},#{r.grossInflow},#{r.payouts})
+            </foreach>
+            </script>
+            """)
+    int writeWalletDays(@Param("rows") List<WalletDay> rows);
+
+    @org.apache.ibatis.annotations.Update("""
+            UPDATE nx_wallet_flow_state SET covered_until=#{until},refreshed_at=#{asOf} WHERE id=1
+            """)
+    int publishWalletDays(@Param("until") java.time.LocalDate until,@Param("asOf") LocalDateTime asOf);
+
+    @Select("""
             WITH RECURSIVE months AS (
               SELECT 0 AS seq, DATE(""" + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.BUSINESS_TIME_HEAD + "#{startAt}" + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.BUSINESS_TIME_MID + "#{startAt}" + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.BUSINESS_TIME_TAIL + """
 ) AS monthStart
               UNION ALL
               SELECT seq + 1, DATE_ADD(monthStart, INTERVAL 1 MONTH)
                 FROM months
-               WHERE seq &lt; 7
+               WHERE seq < 7
             )
-            """ + LEDGER_CALENDAR + """
+            """ + WALLET_DAYS + """
             , buckets AS (
-              SELECT DATE_FORMAT(DATE_ADD(created_at, INTERVAL COALESCE(c.delta_minutes,0) MINUTE), '%Y-%m-01') AS monthStart,
-                     SUM(CASE WHEN direction='IN' THEN amount ELSE 0 END) AS newInflowUsdt,
-                     SUM(CASE WHEN direction='OUT' THEN amount ELSE 0 END) AS outflowUsdt
-                FROM nx_wallet_ledger
-            """ + LEDGER_CALENDAR_JOIN + """
-               WHERE is_deleted=0
-                 AND asset='USDT'
-                 AND status='SUCCESS'
-                 AND created_at &gt;= #{startAt}
-                 AND created_at &lt; #{endAt}
-                 AND ((direction='IN' AND (
-                         UPPER(biz_type) LIKE '%TOPUP%'
-                         OR UPPER(biz_type) LIKE '%DEPOSIT%'
-                         OR UPPER(biz_type) LIKE '%RECHARGE%'))
-                   OR (direction='OUT' AND (
-                         UPPER(biz_type) LIKE '%WITHDRAW%'
-                         OR UPPER(biz_type) LIKE '%PAYOUT%'
-                         OR UPPER(biz_type) LIKE '%COMMISSION%')))
+              SELECT DATE_FORMAT(businessDay,'%Y-%m-01') AS monthStart,
+                     SUM(deposits) AS newInflowUsdt, SUM(payouts) AS outflowUsdt
+                FROM daily
                GROUP BY 1
             )
             SELECT DATE_FORMAT(months.monthStart, '%Y-%m') AS label,
@@ -306,7 +397,6 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
               LEFT JOIN buckets
                 ON buckets.monthStart=DATE_FORMAT(months.monthStart, '%Y-%m-01')
              ORDER BY months.monthStart ASC
-            </script>
             """)
     List<Map<String, Object>> monthlyGrowthFlowWindows(
             @Param("startAt") LocalDateTime startAt,
@@ -414,29 +504,17 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
 
     @Select("""
             WITH RECURSIVE windows AS (
-              SELECT 0 AS seq, DATE_SUB(""" + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.TODAY + """
-, INTERVAL 7 DAY) AS windowDay
+              SELECT 0 AS seq, CAST(#{firstDay} AS DATE) AS windowDay
               UNION ALL
               SELECT seq + 1, DATE_ADD(windowDay, INTERVAL 1 DAY)
                 FROM windows
                WHERE seq < 7
             )
-            """ + LEDGER_CALENDAR + """
+            """ + WALLET_DAYS + """
             , flow AS (
-              SELECT DATE(DATE_ADD(created_at, INTERVAL COALESCE(c.delta_minutes,0) MINUTE)) AS windowDay,
-                     COALESCE(SUM(CASE
-                       WHEN direction='OUT' AND (
-                         UPPER(biz_type) LIKE '%WITHDRAW%'
-                         OR UPPER(biz_type) LIKE '%PAYOUT%'
-                         OR UPPER(biz_type) LIKE '%COMMISSION%'
-                       ) THEN amount ELSE 0 END), 0) AS payoutCommission,
-                     COALESCE(SUM(CASE WHEN direction='IN' THEN amount ELSE 0 END), 0) AS grossInflow
-                FROM nx_wallet_ledger
-            """ + LEDGER_CALENDAR_JOIN + """
-               WHERE is_deleted=0 AND asset='USDT' AND status='SUCCESS'
-                 AND created_at >= DATE_SUB(""" + ffdd.opsconsole.shared.config.BusinessPeriodSql.Legacy.DAY_START + """
-, INTERVAL 7 DAY)
-               GROUP BY 1
+              SELECT businessDay AS windowDay, SUM(payouts) AS payoutCommission, SUM(grossInflow) AS grossInflow
+                FROM daily
+               GROUP BY businessDay
             )
             SELECT CASE
                      WHEN COALESCE(flow.grossInflow, 0) <= 0 THEN 0
@@ -446,7 +524,8 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
               LEFT JOIN flow ON flow.windowDay = windows.windowDay
              ORDER BY windows.windowDay ASC
             """)
-    List<BigDecimal> riskPressureSeries(@Param("since") LocalDateTime since);
+    List<BigDecimal> riskPressureSeries(@Param("firstDay") java.time.LocalDate firstDay,
+            @Param("startAt") LocalDateTime startAt, @Param("endAt") LocalDateTime endAt);
 
     @Select("""
             SELECT COALESCE(NULLIF(SUBSTRING_INDEX(rule_codes, ',', 1), ''), decision) AS nm,

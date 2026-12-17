@@ -6,6 +6,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
 import ffdd.opsconsole.finance.facade.SupportPaymentFacts.Source;
+import ffdd.opsconsole.finance.facade.SupportFundsReadFacade.SourceRevision;
+import ffdd.opsconsole.finance.facade.SupportFundsReadFacade.Peer;
 import org.apache.ibatis.annotations.*;
 
 /** Fixed scope MVCC projections. No locking read or hidden production/deletion filter. */
@@ -51,6 +53,53 @@ public interface SupportFundReadMapper {
     LocalDateTime observedAt();
     @Select("SELECT nx_support_fund_schema_ready_v1()") @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE)
     Boolean schemaReady();
+
+    // Compare committed sets rather than a timestamp watermark. A late commit is still visible
+    // on the following read, including zero-cash receipts and updates to an older order.
+    @Select("""
+        SELECT user_id customerId,'wallet' channel,CONCAT_WS(':',id,fund_incarnation,fund_revision,version,sandbox,is_deleted) revision
+          FROM nx_user_wallet
+        UNION ALL SELECT customer_id,'receipt',CONCAT_WS(':',COUNT(*),MAX(operation_id))
+          FROM nx_support_fund_operation_party GROUP BY customer_id
+        UNION ALL SELECT user_id,'ledger',CONCAT_WS(':',COUNT(*),MAX(id),MAX(updated_at),
+          BIT_XOR(CRC32(CONCAT_WS(':',id,status,is_deleted,asset,direction,amount,balance_after))))
+          FROM nx_wallet_ledger GROUP BY user_id
+        UNION ALL SELECT user_id,'withdrawal',CONCAT_WS(':',COUNT(*),MAX(id),MAX(updated_at),
+          BIT_XOR(CRC32(CONCAT_WS(':',id,status,is_deleted,amount,d2_actual_fee,d2_net_receive,completed_at,d5_payout_attempt_no))))
+          FROM nx_withdrawal_order GROUP BY user_id
+        UNION ALL SELECT user_id,'deposit',CONCAT_WS(':',COUNT(*),MAX(id),MAX(updated_at),
+          BIT_XOR(CRC32(CONCAT_WS(':',id,status,is_deleted,amount,ledger_id,credited_at))))
+          FROM nx_deposit_order GROUP BY user_id
+        UNION ALL SELECT user_id,'order',CONCAT_WS(':',COUNT(*),MAX(id),MAX(updated_at),
+          BIT_XOR(CRC32(CONCAT_WS(':',id,payment_status,order_status,is_deleted,amount_usdt,paid_at))))
+          FROM nx_order GROUP BY user_id
+        UNION ALL SELECT user_id,'payment',CONCAT_WS(':',COUNT(*),MAX(id),MAX(updated_at),
+          BIT_XOR(CRC32(CONCAT_WS(':',id,payment_status,is_deleted,amount_usdt,wallet_ledger_id,paid_at))))
+          FROM nx_payment_record GROUP BY user_id
+        UNION ALL SELECT user_id,'genesis',CONCAT_WS(':',COUNT(*),MAX(id),MAX(updated_at),
+          BIT_XOR(CRC32(CONCAT_WS(':',id,status,is_deleted,amount_usdt,wallet_ledger_id,paid_at))))
+          FROM nx_genesis_order GROUP BY user_id
+        UNION ALL SELECT user_id,'purchase',CONCAT_WS(':',COUNT(*),SUM(version),MAX(updated_at))
+          FROM nx_purchase_payment_intent GROUP BY user_id
+        UNION ALL SELECT user_id,'chain',CONCAT_WS(':',COUNT(*),MAX(id),
+          BIT_XOR(CRC32(CONCAT_WS(':',id,status,net_amount,ledger_id,credited_at))))
+          FROM nx_cregis_deposit_event GROUP BY user_id
+        UNION ALL SELECT user_id,'reorg',CONCAT_WS(':',COUNT(*),SUM(version),MAX(updated_at))
+          FROM nx_cregis_reorg_resolution GROUP BY user_id
+        UNION ALL SELECT i.user_id,'bank',CONCAT_WS(':',COUNT(*),SUM(i.version),SUM(h.version),MAX(i.updated_at),MAX(h.updated_at))
+          FROM nx_vietqr_intent i LEFT JOIN nx_hdpay_payin_order h ON h.merchant_order_id=i.intent_no GROUP BY i.user_id
+        UNION ALL SELECT user_id,'reconciliation',CONCAT_WS(':',COUNT(*),SUM(version),MAX(updated_at))
+          FROM nx_vietqr_reconciliation WHERE user_id IS NOT NULL GROUP BY user_id
+        ORDER BY customerId,channel
+        """)
+    List<SourceRevision> sourceRevisions();
+
+    @Select("""
+        SELECT DISTINCT p.customer_id customerId,q.customer_id relatedId
+          FROM nx_support_fund_operation_party p JOIN nx_support_fund_operation_party q
+            ON q.operation_id=p.operation_id AND p.customer_id < q.customer_id
+        """)
+    List<Peer> relatedCustomers();
     @Select("SELECT datetime_precision FROM information_schema.COLUMNS WHERE table_schema=DATABASE() AND table_name='nx_withdrawal_order' AND column_name='completed_at'")
     @Options(useCache=false,flushCache=Options.FlushCachePolicy.TRUE)
     Integer withdrawalSuccessPrecision();

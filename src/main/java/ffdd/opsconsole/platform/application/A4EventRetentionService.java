@@ -7,12 +7,9 @@ import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
 import java.time.LocalDateTime;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class A4EventRetentionService {
@@ -23,17 +20,15 @@ public class A4EventRetentionService {
     private final AuditLogService auditLogService;
     private final A4RuntimePolicyService policy;
 
-    @Scheduled(cron = "${nexion.events.retention.cron:0 45 3 * * *}")
+    /** One independently committed batch per scheduler call. */
     @Transactional(rollbackFor = Exception.class)
-    public void scheduledCleanup() {
-        RetentionRun run = runNow();
-        log.info("A4 event retention completed lockAcquired={} months={} outboxRows={} behaviorFactRows={} cutoff={}",
-                run.lockAcquired(), run.retentionMonths(), run.outboxRows(), run.behaviorFactRows(), run.cutoff());
+    public RetentionRun scheduledCleanup() {
+        return runNowInternal(null, 1);
     }
 
     @Transactional(rollbackFor = Exception.class)
     public RetentionRun runNow() {
-        return runNowInternal(null);
+        return runNowInternal(null, MAX_BATCHES_PER_RUN);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -41,10 +36,10 @@ public class A4EventRetentionService {
         if (expectedRetentionMonths == null) {
             throw new ffdd.opsconsole.shared.exception.BizException(422, "RETENTION_EXPECTED_MONTHS_REQUIRED");
         }
-        return runNowInternal(expectedRetentionMonths);
+        return runNowInternal(expectedRetentionMonths, MAX_BATCHES_PER_RUN);
     }
 
-    private RetentionRun runNowInternal(Integer expectedRetentionMonths) {
+    private RetentionRun runNowInternal(Integer expectedRetentionMonths, int maxBatches) {
         LocalDateTime evaluatedAt = LocalDateTime.now();
         int months = policy.eventRetentionMonths();
         if (expectedRetentionMonths != null && expectedRetentionMonths != months) {
@@ -55,8 +50,8 @@ public class A4EventRetentionService {
         }
         try {
             LocalDateTime cutoff = evaluatedAt.minusMonths(months);
-            int outbox = drainOutbox(cutoff);
-            int behaviorFacts = drainBehaviorFacts(cutoff);
+            int outbox = drainOutbox(cutoff, maxBatches);
+            int behaviorFacts = drainBehaviorFacts(cutoff, maxBatches);
             auditLogService.recordRequired(AuditLogWriteRequest.builder()
                     .action("A4_EVENT_RETENTION_EXECUTED")
                     .resourceType("A4_EVENT_RETENTION")
@@ -64,7 +59,7 @@ public class A4EventRetentionService {
                     .actorType("SYSTEM").actorUsername("system")
                     .result("SUCCESS").riskLevel("MEDIUM")
                     .detail(Map.of("retentionMonths", months, "cutoff", cutoff.toString(),
-                            "batchSize", BATCH_SIZE, "maxBatches", MAX_BATCHES_PER_RUN,
+                            "batchSize", BATCH_SIZE, "maxBatches", maxBatches,
                             "outboxRows", outbox, "behaviorFactRows", behaviorFacts,
                             "terminalOutboxOnly", true, "idempotent", true))
                     .build());
@@ -74,9 +69,9 @@ public class A4EventRetentionService {
         }
     }
 
-    private int drainOutbox(LocalDateTime cutoff) {
+    private int drainOutbox(LocalDateTime cutoff, int maxBatches) {
         int total = 0;
-        for (int batch = 0; batch < MAX_BATCHES_PER_RUN; batch++) {
+        for (int batch = 0; batch < maxBatches; batch++) {
             int affected = mapper.deleteTerminalAnalyticsEventsBefore(cutoff, BATCH_SIZE);
             total += affected;
             if (affected < BATCH_SIZE) break;
@@ -84,9 +79,9 @@ public class A4EventRetentionService {
         return total;
     }
 
-    private int drainBehaviorFacts(LocalDateTime cutoff) {
+    private int drainBehaviorFacts(LocalDateTime cutoff, int maxBatches) {
         int total = 0;
-        for (int batch = 0; batch < MAX_BATCHES_PER_RUN; batch++) {
+        for (int batch = 0; batch < maxBatches; batch++) {
             int affected = behaviorMapper.deleteExpiredFacts(cutoff, BATCH_SIZE);
             total += affected;
             if (affected < BATCH_SIZE) break;

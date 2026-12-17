@@ -35,6 +35,9 @@ public class SupportFundsReadService implements SupportFundsReadFacade {
     }
     public SupportFundsReadService(SupportFundsReadMapper mapper,SupportFundReadService net) {this(mapper,Objects.requireNonNull(net),null);}
     public SupportFundsReadService(SupportFundsReadMapper mapper) {this(mapper,null,null);}
+    @Override public Directory samplingDirectory() {
+        return net.samplingDirectory();
+    }
     @Override public NetSnapshot readNetContributions(Collection<Long> ids,Runnable batchRead) {
         return readNetContributions(ids,batchRead,null);
     }

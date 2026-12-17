@@ -40,6 +40,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 /** Internal full-source adapter. The public owner authorizes before entry and rechecks before returning HTTP. */
 @ApplicationService
 public class SupportLeaderboardSourceService {
+    @org.springframework.beans.factory.annotation.Autowired private SupportAnalyticsFactSampler analytics;
     private final SupportLeaderboardMapper mapper;
     private final FinanceSupportPaymentFactsFacade finance;
     private final SupportFundsReadFacade funds;
@@ -65,7 +66,7 @@ public class SupportLeaderboardSourceService {
     @Transactional(readOnly=true,propagation=Propagation.MANDATORY)
     public Read readForAuthorizedLeaderboard(Context authorizedContext) {
         Objects.requireNonNull(authorizedContext);
-        CapturedFacts captured=captureMaterial(()->{});
+        CapturedFacts captured=captureMaterial(()->{},false);
         return projectCaptured(captured,authorizedContext);
     }
 
@@ -90,17 +91,18 @@ public class SupportLeaderboardSourceService {
     public CapturedFacts captureForSampling(Runnable batchRead) {
         if(!TransactionSynchronizationManager.isSynchronizationActive())
             throw new IllegalStateException("SUPPORT_LEADERBOARD_CAPTURE_SYNCHRONIZATION_REQUIRED");
-        return captureMaterial(batchRead);
+        return captureMaterial(batchRead,true);
     }
 
-    private CapturedFacts captureMaterial(Runnable batchRead) {
+    private CapturedFacts captureMaterial(Runnable batchRead,boolean sampling) {
         requireReadBoundary();
         final LocalDateTime cutoff;
         final Evidence raw;
         try {
             cutoff=mapper.nowUtc();
             if (cutoff==null) throw failed();
-            raw=readEvidence(batchRead);
+            raw=readEvidence(batchRead,sampling && analytics!=null
+                    ? analytics.leaderboardFacts(cutoff.toInstant(ZoneOffset.UTC),batchRead) : null);
         } catch (DataAccessException ex) {throw failed();}
         TransactionSynchronization boundary=null;
         if(TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -116,20 +118,22 @@ public class SupportLeaderboardSourceService {
             throw new IllegalStateException("SUPPORT_LEADERBOARD_CALLER_RR_REQUIRED");
     }
 
-    private Evidence readEvidence(Runnable batchRead) {
+    private Evidence readEvidence(Runnable batchRead,SupportAnalyticsFactSnapshot shared) {
             List<Account> accounts=ordered(mapper.accounts(),Account::id);
             List<QualificationInterval> qualifications=ordered(mapper.qualifications(),QualificationInterval::id);
             List<MemberInterval> memberships=ordered(mapper.memberships(),MemberInterval::id);
             List<Group> groups=ordered(mapper.groups(),Group::id);
             List<Binding> bindings=ordered(mapper.currentBindings(),Binding::id);
-            List<Long> customers=ordered(mapper.productionCustomers(),id -> id);
+            List<Long> customers=ordered(shared==null?mapper.productionCustomers():shared.subjects(),id -> id);
             if (customers.stream().anyMatch(id -> id<=0)) throw failed();
-            List<AttributionRow> attributions=ordered(mapper.attributions(),AttributionRow::factId);
-            List<AttributionProof> proofs=ordered(mapper.attributionProofs(),AttributionProof::factId);
+            List<AttributionRow> attributions=ordered(shared==null?mapper.attributions():shared.attributions(),AttributionRow::factId);
+            List<AttributionProof> proofs=ordered(shared==null?mapper.attributionProofs():shared.proofs().stream()
+                    .map(p->new AttributionProof(p.factId(),p.sourcePartition(),p.captureDbUtc(),p.sourceFactJson(),
+                            p.attributionEvidenceJson())).toList(),AttributionProof::factId);
             // No private ALL scope or writer is used: these IDs are explicit internal public-aggregate source subjects.
-            SupportPaymentFacts.Snapshot financial=customers.isEmpty()?null:finance.readHistory(customers);
+            SupportPaymentFacts.Snapshot financial=customers.isEmpty()?null:shared==null?finance.readHistory(customers):shared.payments();
             if (!customers.isEmpty() && financial==null) throw failed();
-            NetSnapshot net=funds.readNetContributions(customers,batchRead);
+            NetSnapshot net=shared==null?funds.readNetContributions(customers,batchRead):shared.contributions();
             if (net==null) throw failed();
             return new Evidence(accounts,qualifications,memberships,groups,bindings,customers,attributions,proofs,financial,net,
                 mapper.qualificationCutoverUtc());

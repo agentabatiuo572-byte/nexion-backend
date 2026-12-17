@@ -221,7 +221,10 @@ public class QuestCompletionFactConsumer {
             return;
         }
         if (weeklySnapshots != null) {
-            if (!weeklySnapshots.publishedFor(userId, occurredAt, mission.instanceKey())) {
+            boolean valid = "weekly_t2_nex_swap".equals(mission.questCode())
+                    ? weeklySnapshots.publishedForExchange(userId, occurredAt, mission.instanceKey())
+                    : weeklySnapshots.publishedFor(userId, occurredAt, mission.instanceKey());
+            if (!valid) {
                 throw new BizException(409, "QUEST_COMPLETION_STALE_INSTANCE_EVENT");
             }
             return;

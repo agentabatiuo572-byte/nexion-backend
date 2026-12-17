@@ -6,33 +6,28 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 /** Archives only post-policy audit rows carrying an explicit expire_at; legacy rows remain untouched. */
 public class AuditRetentionService {
-    static final int ARCHIVE_BATCH_SIZE = 200;
+    public static final int ARCHIVE_BATCH_SIZE = 200;
     static final int MAX_BATCHES_PER_RUN = 10;
     private final AuditLogMapper mapper;
     private final AuditLogService auditLogService;
     private final A2RuntimePolicy policy;
 
-    @Scheduled(cron = "${nexion.audit.retention.cron:0 15 3 * * *}")
+    /** One independently committed batch per scheduler call. */
     @Transactional(rollbackFor = Exception.class)
-    public void scheduledCleanup() {
-        RetentionRun run = runNow();
-        log.info("A2 audit archive completed months={} archivedRows={} removedHotRows={} evaluatedAt={}",
-                run.retentionMonths(), run.archivedRows(), run.affectedRows(), run.evaluatedAt());
+    public RetentionRun scheduledCleanup() {
+        return runNowInternal(null, 1);
     }
 
     @Transactional(rollbackFor = Exception.class)
     public RetentionRun runNow() {
-        return runNowInternal(null);
+        return runNowInternal(null, MAX_BATCHES_PER_RUN);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -40,10 +35,10 @@ public class AuditRetentionService {
         if (expectedRetentionMonths == null) {
             throw new ffdd.opsconsole.shared.exception.BizException(422, "RETENTION_EXPECTED_MONTHS_REQUIRED");
         }
-        return runNowInternal(expectedRetentionMonths);
+        return runNowInternal(expectedRetentionMonths, MAX_BATCHES_PER_RUN);
     }
 
-    private RetentionRun runNowInternal(Integer expectedRetentionMonths) {
+    private RetentionRun runNowInternal(Integer expectedRetentionMonths, int maxBatches) {
         int months = policy.retentionMonths();
         if (expectedRetentionMonths != null && expectedRetentionMonths != months) {
             throw new ffdd.opsconsole.shared.exception.BizException(409, "RETENTION_PARAMETERS_STALE");
@@ -56,7 +51,7 @@ public class AuditRetentionService {
         int archived = 0;
         int removed = 0;
         try {
-            for (int batch = 0; batch < MAX_BATCHES_PER_RUN; batch++) {
+            for (int batch = 0; batch < maxBatches; batch++) {
                 List<Long> ids = mapper.lockExpiredForArchive(now, ARCHIVE_BATCH_SIZE);
                 List<Long> locked = ids == null ? List.of() : ids;
                 for (Long id : locked) {
@@ -72,7 +67,7 @@ public class AuditRetentionService {
                     .actorType("SYSTEM").actorUsername("system")
                     .result("SUCCESS").riskLevel("MEDIUM")
                     .detail(Map.of("retentionMonths", months, "evaluatedAt", now.toString(),
-                            "batchLimit", ARCHIVE_BATCH_SIZE, "maxBatches", MAX_BATCHES_PER_RUN,
+                            "batchLimit", ARCHIVE_BATCH_SIZE, "maxBatches", maxBatches,
                             "archivedRows", archived,
                             "removedHotRows", removed, "legacyRowsEligible", false, "idempotent", true))
                     .build());

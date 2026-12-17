@@ -352,6 +352,9 @@ public class SupportPerformanceSampler {
         if (enabled && !asOf.isBefore(SupportPerformance.HISTORY_START)) cache.markRefreshFailed(asOf);
     }
 
+    record Cash(Instant from,List<ConfirmedWithdrawal> withdrawals,List<ConfirmedDepositCorrection> corrections,
+                List<WithdrawalReference> references) { }
+
     static final class Capture {
         private final SupportPerformance.Snapshot directory;
         private final List<ConfirmedWithdrawal> withdrawals = new ArrayList<>();
@@ -368,6 +371,18 @@ public class SupportPerformanceSampler {
             this.deposits = deposits;
             this.purchases = purchases;
             this.references = references;
+        }
+
+        void retain(Cash old,java.util.Set<Long> unchanged) {
+            old.withdrawals().stream().filter(row->unchanged.contains(row.customerId())).forEach(withdrawals::add);
+            old.corrections().stream().filter(row->unchanged.contains(row.customerId())).forEach(depositCorrections::add);
+            old.references().stream().filter(row->unchanged.contains(row.customerId())).forEach(withdrawalReferences::add);
+        }
+
+        Cash cash() {
+            if (withdrawalReadFailed || directory.months().isEmpty()) return null;
+            return new Cash(directory.historyStart(),List.copyOf(withdrawals),List.copyOf(depositCorrections),
+                    List.copyOf(withdrawalReferences));
         }
 
         PerformanceCapture cashScope() {

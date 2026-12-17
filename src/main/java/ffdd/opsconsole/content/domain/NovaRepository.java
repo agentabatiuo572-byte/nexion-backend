@@ -7,6 +7,10 @@ import java.util.Map;
 import java.util.Optional;
 
 public interface NovaRepository {
+    default void initializeDefaults() {
+        ensureTables();
+    }
+
     void ensureTables();
 
     List<NovaChannelView> channels();

@@ -8,6 +8,7 @@ import ffdd.opsconsole.risk.domain.RiskScoreUserView;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.outbox.EventOutboxService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
@@ -21,6 +22,7 @@ import org.springframework.context.event.EventListener;
 @Component
 @PrimaryOnly
 @Order(20)
+@Slf4j
 @RequiredArgsConstructor
 public class K4ScoreBackfillInitializer implements ApplicationRunner {
     public static final int CHUNK_SIZE = 200;
@@ -40,32 +42,40 @@ public class K4ScoreBackfillInitializer implements ApplicationRunner {
     }
 
     public synchronized void backfillCanonicalScores() {
+        refreshScores(true);
+    }
+
+    private void refreshScores(boolean reconcile) {
         if (closing) return;
-        transactionExecutor.execute(() -> {
+        if (reconcile) transactionExecutor.execute(() -> {
             riskRepository.synchronizeScoringUsers();
             return null;
         });
-        BackfillBatch batch = transactionExecutor.execute(() -> {
+        java.util.List<String> users = transactionExecutor.execute(() -> {
             RiskScoreModelView model = riskRepository.activeScoringModel()
                     .orElseThrow(() -> new BizException(500, "K4_ACTIVE_MODEL_REQUIRED"));
             if (!K4RiskScorer.isCurrentModelSnapshot(model)) {
-                return new BackfillBatch(model, java.util.List.of());
+                return java.util.List.of();
             }
-            return new BackfillBatch(
-                    model,
-                    riskRepository.scoreUserNosNeedingProjection(model.version(), CHUNK_SIZE));
+            return riskRepository.pendingScoreUsers(model.version(), CHUNK_SIZE, reconcile);
         });
-        for (String userNo : batch.userNos()) {
+        for (String userNo : users) {
             if (closing) break;
-            executeProjectionWithBoundedRetry(batch.model(), userNo);
+            try {
+                executeProjectionWithBoundedRetry(userNo);
+            } catch (RuntimeException failure) {
+                // Each user owns a physical transaction. Its rollback keeps the work for the next poll.
+                log.error("K4 projection rolled back, queued for retry userNo={} cause={}",
+                        userNo, failure.getClass().getSimpleName());
+            }
         }
     }
 
-    private void executeProjectionWithBoundedRetry(RiskScoreModelView model, String userNo) {
+    private void executeProjectionWithBoundedRetry(String userNo) {
         for (int attempt = 1; attempt <= 2; attempt++) {
             try {
                 transactionExecutor.execute(() -> {
-                    projectOneUser(model, userNo);
+                    projectOneUser(userNo);
                     return null;
                 });
                 return;
@@ -77,9 +87,13 @@ public class K4ScoreBackfillInitializer implements ApplicationRunner {
         }
     }
 
-    private void projectOneUser(RiskScoreModelView model, String userNo) {
-        RiskScoreUserView current = riskRepository.findScoreUser(userNo)
-                .orElseThrow(() -> new BizException(500, "K4_SCORE_USER_MISSING_DURING_BACKFILL"));
+    private void projectOneUser(String userNo) {
+        RiskScoreUserView current = riskRepository.beginScoreProjection(userNo).orElse(null);
+        if (current == null) return; // Retired or already handled by a concurrent command.
+        // Publishing a model can supersede the one that was active when the batch was selected.
+        RiskScoreModelView model = riskRepository.activeScoringModel()
+                .filter(K4RiskScorer::isCurrentModelSnapshot)
+                .orElseThrow(() -> new BizException(500, "K4_ACTIVE_MODEL_REQUIRED"));
         RiskScoreRawInput input = riskRepository.scoringInput(userNo)
                 .orElseThrow(() -> new BizException(500, "K4_SCORE_INPUT_MISSING_DURING_BACKFILL"));
         K4RiskScorer.ScoreResult result = scorer.score(input, model);
@@ -93,11 +107,13 @@ public class K4ScoreBackfillInitializer implements ApplicationRunner {
 
     /** Keeps newly registered and retired users aligned without requiring a service restart. */
     @Scheduled(fixedDelayString = "${nexion.risk.k4.sync-delay-ms:5000}", scheduler = "k4ScoreTaskScheduler")
-    public void synchronizeRuntimeUsers() {
-        backfillCanonicalScores();
+    public synchronized void synchronizeRuntimeUsers() {
+        refreshScores(false);
     }
 
-    private record BackfillBatch(RiskScoreModelView model, java.util.List<String> userNos) {
+    @Scheduled(cron = "${nexion.risk.k4.reconcile-cron:0 5 3 * * *}", scheduler = "k4ScoreTaskScheduler")
+    public void reconcileDaily() {
+        backfillCanonicalScores();
     }
 
 }

@@ -119,44 +119,52 @@ public class SupportWorkbenchService {
             }
             q.put("filter",selected); q.put("keyword",keyword==null || keyword.isBlank()?null:keyword.trim());
             q.put("offset",Math.multiplyExact(page-1,size)); q.put("limit",size);
-            var totals=new LinkedHashMap<>(mapper.overview(q));
-            totals.put("activeTotal",rules.activityWindowDays()==null || number(totals.get("unknownWindowCount"))>0
-                    ?null:totals.get("knownActiveCount"));
-            if(rules.dormantDays()==null) totals.put("dormantTotal",null);
-            if(rules.maintenanceDays()==null) totals.put("dueTotal",null);
+            boolean customOrder = teamOrder != null || options != null && options.filters();
+            q.put("pageStateRequest",true);
+            q.put("customOrder",customOrder);
+            var totals=new LinkedHashMap<String,Object>();
             var pageData=new LinkedHashMap<String,Object>();
             pageData.put("pageNum",page); pageData.put("pageSize",size);
             pageData.put("filter",selected); pageData.put("available",available(selected,rules));
             List<Map<String, Object>> pageRows;
             try {
-                if (teamOrder == null && (options == null || !options.filters())) {
-                    pageData.put("total", mapper.count(q));
-                    pageRows = mapper.customers(q);
-                } else {
-                    // Preserve the workbench's own order among customers without a sortable value.
-                    var ids = new ArrayList<>(mapper.matchingCustomerIds(q));
-                    if (selection != null) ids.removeIf(id -> !selection.matches(id));
-                    if (teamOrder != null) ids.sort(teamOrder);
-                    pageData.put("total", (long) ids.size());
-                    var selectedIds = ids.stream().skip(number(q.get("offset"))).limit(size).toList();
-                    if (selectedIds.isEmpty()) {
-                        pageRows = List.of();
-                    } else {
-                        q.put("teamPageIds", selectedIds);
-                        q.put("offset", 0L);
-                        pageRows = mapper.customers(q).stream()
-                                .sorted(Comparator.comparingInt(row -> selectedIds.indexOf(number(row.get("customerId")))))
-                                .toList();
+                var state = mapper.pageState(q);
+                var first = state.get(0);
+                for (var key : List.of("boundTotal","knownActiveCount","unknownWindowCount","dormantTotal",
+                        "unknownCount","dueTotal","waitingReplyTotal","firstContactTotal","stoppedTotal","todoTotal"))
+                    totals.put(key,first.get(key));
+                pageData.put("total",number(first.get("filteredTotal")));
+                pageRows = first.get("customerId")==null ? List.of() : state;
+                if (customOrder) {
+                    var eligible = new ArrayList<>(pageRows);
+                    if (selection != null) eligible.removeIf(row -> !selection.matches(number(row.get("customerId"))));
+                    if (teamOrder != null) eligible.sort(Comparator.comparing(row -> number(row.get("customerId")),teamOrder));
+                    pageData.put("total",(long)eligible.size());
+                    pageRows=eligible.stream().skip(number(q.get("offset"))).limit(size).toList();
+                }
+                if (!pageRows.isEmpty()) {
+                    q.put("assignmentIds",pageRows.stream().map(row->number(row.get("assignmentId"))).toList());
+                    var details=new HashMap<Long,Map<String,Object>>();
+                    for (var detail:mapper.pageDetails(q)) details.put(number(detail.get("customerId")),detail);
+                    for (var row:pageRows) {
+                        totals.keySet().forEach(row::remove);
+                        row.remove("filteredTotal");
+                        row.putAll(Objects.requireNonNull(details.get(number(row.get("customerId")))));
                     }
                 }
             } catch (DataAccessException ex) {
                 if (!withdrawing) throw ex;
                 log.warn("B153 withdrawing customer filter unavailable", ex);
+                if (totals.isEmpty()) totals.putAll(mapper.overview(q));
                 pageData.put("total", null);
                 pageData.put("available", false);
                 pageData.put("unavailableReason", "READ_FAILED");
                 pageRows = List.of();
             }
+            totals.put("activeTotal",rules.activityWindowDays()==null || number(totals.get("unknownWindowCount"))>0
+                    ?null:totals.get("knownActiveCount"));
+            if(rules.dormantDays()==null) totals.put("dormantTotal",null);
+            if(rules.maintenanceDays()==null) totals.put("dueTotal",null);
             var pageInviters=inviters(pageRows);
             var deviceCounts = options != null && options.deviceCounts()
                     ? profiles.listDeviceCounts(pageRows.stream().map(row -> number(row.get("customerId"))).toList())

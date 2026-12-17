@@ -82,20 +82,24 @@ public class QuestCanonicalEventConsumer {
             return;
         }
         String eventType = message.getEventType();
-        // The current product window never backfills expired weeks. A late
-        // authoritative threshold fact must terminate once, before it can wait
-        // for a binding or repeatedly fail the current-week instance check.
+        // Only the server-verified exchange route can finish an assigned week after the cutoff.
         Map<String,Object> payload = readPayload(message.getPayload());
         List<Long> users = QuestCanonicalEventProjector.weeklyCandidateUserIds(eventType,payload);
         String expectedWeek = QuestCanonicalEventProjector.expectedWeeklyInstance(eventType,payload);
         boolean authoritative = Boolean.TRUE.equals(message.getServerAuthoritative());
         Long weeklyUser = QuestCanonicalEventProjector.positiveLongStatic(payload.get("user_id"));
+        boolean verifiedExchange = authoritative && weeklySnapshots!=null && weeklyUser!=null && expectedWeek!=null
+                && H3WeeklyExchangeReferralEventConsumer.EXCHANGE_EVENT.equals(eventType)
+                && "H3_WEEKLY_EXCHANGE_REFERRAL".equals(message.getAggregateType())
+                && payload.get("sourceEventId")!=null
+                && ("EXCHANGE:"+payload.get("sourceEventId")).equals(message.getAggregateId())
+                && weeklySnapshots.publishedForExchange(weeklyUser,message.getEventTs(),expectedWeek);
         boolean missingRegionalKey=weeklySnapshots!=null && authoritative && WEEKLY_THRESHOLD_EVENTS.contains(eventType)
                 && weeklyUser!=null && expectedWeek==null && weeklySnapshots.current(weeklyUser).calendarVersion()!=null;
         boolean expiredWeek = missingRegionalKey || (!authoritative || !WEEKLY_THRESHOLD_EVENTS.contains(eventType) ? false : weeklySnapshots == null
                 ? message.getEventTs() != null && !sameIsoWeek(message.getEventTs(), LocalDateTime.now(WEEK_ZONE))
                 : weeklyUser != null && message.getEventTs() != null
-                    && !weeklySnapshots.publishedFor(weeklyUser, message.getEventTs(), expectedWeek));
+                    && !verifiedExchange && !weeklySnapshots.publishedFor(weeklyUser, message.getEventTs(), expectedWeek));
         if (WEEKLY_THRESHOLD_EVENTS.contains(eventType)
                 && Boolean.TRUE.equals(message.getServerAuthoritative())
                 && message.getEventTs() != null
@@ -121,7 +125,7 @@ public class QuestCanonicalEventConsumer {
                         user,eventType,message.getEventTs(),expectedWeek).isEmpty());
         boolean publishedWeeklyWindow = weeklySnapshots != null && Boolean.TRUE.equals(message.getServerAuthoritative())
                 && WEEKLY_THRESHOLD_EVENTS.contains(eventType) && weeklyUser != null
-                && weeklySnapshots.publishedFor(weeklyUser,message.getEventTs(),expectedWeek);
+                && (verifiedExchange || weeklySnapshots.publishedFor(weeklyUser,message.getEventTs(),expectedWeek));
         boolean frozenDayOneBinding = false;
         if (dayOneInstanceMapper != null && objectMapper != null && message.getEventTs() != null) {
             if ("H3_DAY_ONE_S1_ROI_VIEWED".equals(eventType)) {

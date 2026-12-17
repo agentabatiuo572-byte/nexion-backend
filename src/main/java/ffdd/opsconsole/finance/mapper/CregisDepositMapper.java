@@ -155,7 +155,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
     int claimProvisionGate();
     @Select("SELECT COUNT(*) FROM nx_cregis_deposit_address WHERE project_id=#{projectId} AND chain_id=#{chainId}")
     int allocatedAddressCount(@Param("projectId") long projectId, @Param("chainId") String chainId);
-    String POOL_SCOPE = "(a.chain_id=#{chainId} OR (#{chainId} IN ('2510','60') AND a.chain_id IN ('2510','60')))";
+    String POOL_SCOPE = "a.chain_id IN (#{chainId},CASE #{chainId} WHEN '2510' THEN '60' WHEN '60' THEN '2510' ELSE #{chainId} END)";
     String FREE_POOL_ADDRESSES = """
             FROM nx_cregis_deposit_address a
             WHERE a.project_id=#{projectId} AND a.address IS NOT NULL
@@ -165,7 +165,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
               AND (a.chain_id='195' OR NOT EXISTS (
                 SELECT 1 FROM nx_cregis_deposit_address other
                  WHERE other.project_id=a.project_id AND other.address=a.address
-                   AND other.chain_id IN ('2510','60') AND other.chain_id<>a.chain_id
+                   AND other.chain_id=CASE a.chain_id WHEN '2510' THEN '60' WHEN '60' THEN '2510' END
                    AND (other.user_id IS NOT NULL OR other.purpose<>'WALLET_TOPUP'
                         OR other.state NOT IN ('UNASSIGNED','VERIFYING')
                         OR (other.state='UNASSIGNED' AND other.chain_id=#{chainId}))))
@@ -174,7 +174,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             AND NOT (a.chain_id IN ('2510','60') AND a.state='VERIFYING' AND EXISTS (
                 SELECT 1 FROM nx_cregis_deposit_address other
                  WHERE other.project_id=a.project_id AND other.address=a.address
-                   AND other.chain_id IN ('2510','60') AND other.chain_id<>a.chain_id
+                   AND other.chain_id=CASE a.chain_id WHEN '2510' THEN '60' WHEN '60' THEN '2510' END
                    AND other.state IN ('UNASSIGNED','READY','DIRECT_PURCHASE')))
             """;
     @Select("SELECT COUNT(*) " + FREE_POOL_ADDRESSES)
@@ -367,7 +367,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
             ORDER BY EXISTS (
                 SELECT 1 FROM nx_cregis_deposit_address other
                  WHERE other.project_id=a.project_id AND other.address=a.address
-                   AND other.chain_id IN ('2510','60') AND other.chain_id<>a.chain_id
+                   AND other.chain_id=CASE a.chain_id WHEN '2510' THEN '60' WHEN '60' THEN '2510' END
                    AND other.state='UNASSIGNED' AND other.user_id IS NULL
                    AND other.purpose='WALLET_TOPUP'
              ) DESC,FIND_IN_SET(a.address,#{checkedAddresses})>0 DESC,a.chain_id=#{chainId} DESC,RAND() LIMIT 5
@@ -385,7 +385,7 @@ public interface CregisDepositMapper extends BaseMapper<CregisDepositEventEntity
               AND NOT EXISTS (
                 SELECT 1 FROM nx_cregis_deposit_address other
                  WHERE other.project_id=a.project_id AND other.address=a.address
-                   AND other.chain_id IN ('2510','60') AND other.chain_id<>a.chain_id
+                   AND other.chain_id=CASE a.chain_id WHEN '2510' THEN '60' WHEN '60' THEN '2510' END
               )
             ORDER BY a.id LIMIT 1
             """)

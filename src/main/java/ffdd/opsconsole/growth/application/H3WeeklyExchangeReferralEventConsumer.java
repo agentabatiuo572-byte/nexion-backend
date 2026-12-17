@@ -86,11 +86,17 @@ public class H3WeeklyExchangeReferralEventConsumer {
             if (rolloutEffectiveAt == null) {
                 throw new IllegalStateException("H3_WEEKLY_EXCHANGE_REFERRAL_ROLLOUT_UNAVAILABLE");
             }
-            var period = weeklySnapshots == null ? null : weeklySnapshots.current(fact.ownerUserId());
+            if (fact.occurredAt().isBefore(rolloutEffectiveAt)) {
+                deliveryService.markSkipped(CONSUMER_GROUP, claim.eventId(), SKIPPED_OUTSIDE_CURRENT_ROLLOUT_WEEK);
+                return;
+            }
+            var period = weeklySnapshots == null ? null : source == SourceKind.EXCHANGE
+                    ? weeklySnapshots.exchangePeriod(fact.ownerUserId(), fact.occurredAt())
+                    : weeklySnapshots.current(fact.ownerUserId());
             boolean inCurrentWeek = weeklySnapshots == null
                     ? weeklyInstance(fact.occurredAt().atZone(WEEK_ZONE).toInstant()).equals(weeklyInstance(clock.instant()))
-                    : weeklySnapshots.eligible(fact.ownerUserId(), period, fact.occurredAt());
-            if (fact.occurredAt().isBefore(rolloutEffectiveAt) || !inCurrentWeek) {
+                    : source == SourceKind.EXCHANGE || weeklySnapshots.eligible(fact.ownerUserId(), period, fact.occurredAt());
+            if (!inCurrentWeek) {
                 deliveryService.markSkipped(CONSUMER_GROUP, claim.eventId(), SKIPPED_OUTSIDE_CURRENT_ROLLOUT_WEEK);
                 return;
             }

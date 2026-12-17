@@ -2,6 +2,7 @@ package ffdd.opsconsole.treasury.infrastructure;
 
 
 import lombok.RequiredArgsConstructor;
+import ffdd.opsconsole.shared.config.BusinessCalendar;
 import ffdd.opsconsole.shared.outbox.EventOutboxService;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.treasury.domain.TreasuryCoverageSource;
@@ -143,6 +144,22 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
     }
 
     @Override
+    public Map<LocalDateTime, BigDecimal> reserveFlowsSince(List<LocalDateTime> starts, LocalDateTime end) {
+        var ordered = starts.stream().distinct().sorted(java.util.Comparator.reverseOrder()).toList();
+        var intervals = new BigDecimal[ordered.size()];
+        for (var row : mapper.reserveIntervals(ordered, ordered.get(ordered.size() - 1), end)) {
+            intervals[row.bucket()] = row.net();
+        }
+        var totals = new HashMap<LocalDateTime, BigDecimal>();
+        BigDecimal cumulative = BigDecimal.ZERO;
+        for (int i = 0; i < intervals.length; i++) {
+            cumulative = cumulative.add(nz(intervals[i]));
+            totals.put(ordered.get(i), cumulative);
+        }
+        return totals;
+    }
+
+    @Override
     public List<Map<String, Object>> liquidityFlowWindows(LocalDateTime startAt, LocalDateTime endAt) {
         return Optional.ofNullable(mapper.liquidityFlowWindows(startAt, endAt)).orElseGet(List::of);
     }
@@ -170,7 +187,10 @@ public class MybatisTreasuryLedgerRepository implements TreasuryLedgerRepository
 
     @Override
     public List<BigDecimal> riskPressureSeries(LocalDateTime since) {
-        return mapper.riskPressureSeries(since).stream()
+        var calendar = BusinessCalendar.legacy();
+        var today = calendar.dateAtStorage(since.plusDays(7));
+        return mapper.riskPressureSeries(today.minusDays(7), calendar.storageStart(today).minusDays(7),
+                        calendar.storageStart(today.plusDays(1))).stream()
                 .map(this::nz)
                 .toList();
     }

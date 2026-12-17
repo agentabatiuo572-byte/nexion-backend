@@ -161,11 +161,12 @@ final class SupportAnalyticsCacheCodec {
         c.activities().values().forEach(SupportAnalyticsCacheCodec::activity);
         c.invitations().values().forEach(i->required(i.completeness()));
         c.verifiedNet().values().forEach(n->{required(n.customers());required(n.origins());required(n.attributions());required(n.gaps());n.customers().values().forEach(v->required(v.state()));});
+        var subjects=new HashSet<>(snapshot.subjects());
         java.util.Set<Long> ids=null;
         for(var view:c.customers().values()) {
             var current=new java.util.HashSet<Long>();
             for(var customer:view) {
-                if(customer.customerId()<=0 || !snapshot.subjects().contains(customer.customerId()) || !current.add(customer.customerId()))throw new IllegalArgumentException();
+                if(customer.customerId()<=0 || !subjects.contains(customer.customerId()) || !current.add(customer.customerId()))throw new IllegalArgumentException();
                 required(customer.category());required(customer.placement());required(customer.owner());
                 required(customer.first().status());required(customer.first().state());
                 var m=required(customer.metrics());required(m.lifetimeBasis());required(m.lifetimeStatus());

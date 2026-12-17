@@ -20,13 +20,7 @@ public class SupportAnalyticsRedisStore {
         if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
         return redis.call('PEXPIRE', KEYS[1], ARGV[2])
         """,Long.class);
-    static final DefaultRedisScript<Long> PUBLISH=new DefaultRedisScript<>("""
-        if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-        redis.call('SET', KEYS[2], ARGV[2])
-        redis.call('SET', KEYS[2] .. ':version', ARGV[1])
-        redis.call('DEL', KEYS[1])
-        return 1
-        """,Long.class);
+    static final DefaultRedisScript<Long> PUBLISH=SupportSnapshotShards.PUBLISH;
     static final DefaultRedisScript<Long> RELEASE=new DefaultRedisScript<>("""
         if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
         return redis.call('DEL', KEYS[1])
@@ -38,12 +32,13 @@ public class SupportAnalyticsRedisStore {
     SupportAnalyticsRedisStore(SupportSnapshotRedis snapshots) {this(snapshots.template);}
 
     String version() {
-        try {return SupportSnapshotRedis.version(redis,List.of(VERSION_KEY,SNAPSHOT_KEY));}
+        try {return SupportSnapshotShards.version(redis,SNAPSHOT_KEY,VERSION_KEY);}
         catch(DataAccessException failure) {throw unavailable();}
     }
     public String read() {
-        try {return redis.opsForValue().get(SNAPSHOT_KEY);}
+        try {return SupportSnapshotShards.read(redis,SNAPSHOT_KEY,VERSION_KEY,SNAPSHOT_KEY);}
         catch(DataAccessException failure) {throw unavailable();}
+        catch(java.io.IOException | RuntimeException failure) {throw new BizException(503,"SUPPORT_ANALYTICS_CACHE_INVALID");}
     }
     public String tryLock() {
         String token=UUID.randomUUID().toString();
@@ -58,7 +53,11 @@ public class SupportAnalyticsRedisStore {
     }
     public boolean publish(String token,String payload) {
         if(token==null || token.isBlank() || payload==null || payload.isBlank())throw new IllegalArgumentException("COMPLETE_STATISTICS_GENERATION_REQUIRED");
-        try {return Long.valueOf(1).equals(redis.execute(PUBLISH,List.of(LOCK_KEY,SNAPSHOT_KEY),token,payload));}
+        try {
+            SupportSnapshotShards.checkMemory(redis);
+            return SupportSnapshotShards.publish(redis,LOCK_KEY,SNAPSHOT_KEY,VERSION_KEY,token,token,payload,
+                    "current",null,java.util.Map.of());
+        }
         catch(DataAccessException failure) {throw unavailable();}
     }
     public void release(String token) {

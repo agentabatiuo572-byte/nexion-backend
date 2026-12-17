@@ -104,8 +104,11 @@ public interface SupportGroupMapper {
     Member memberCurrent(@Param("id") Long id);
     @Select("SELECT "+MEMBER_COLUMNS+" FROM nx_support_group_member_history WHERE agent_admin_id=#{id} AND ends_at IS NULL")
     Member memberSnapshot(Long id);
-    @Select("<script>SELECT " + GROUP_COLUMNS + " FROM nx_support_group scope_group WHERE scope_group.id=#{id} " + GROUP_SCOPE_PREDICATE + " FOR SHARE</script>")
+    String READABLE_GROUP_SQL = "<script>SELECT " + GROUP_COLUMNS + " FROM nx_support_group scope_group WHERE scope_group.id=#{id} " + GROUP_SCOPE_PREDICATE + " FOR SHARE</script>";
+    @Select(READABLE_GROUP_SQL)
     Group readableGroup(@Param("scope") ReadScope scope,@Param("id") Long id);
+    @SelectProvider(type=ScopeSnapshot.class,method="group")
+    Group readableGroupSnapshot(@Param("scope") ReadScope scope,@Param("id") Long id);
     @Select("<script>SELECT " + GROUP_COLUMNS + " FROM nx_support_group scope_group WHERE 1=1 " + GROUP_SCOPE_PREDICATE + " ORDER BY scope_group.id FOR SHARE</script>")
     List<Group> scopedGroups(@Param("scope") ReadScope scope);
     // Directory aggregates share one scoped read; unknown current histories never become zero counts.
@@ -170,8 +173,17 @@ public interface SupportGroupMapper {
           </when><otherwise>1=0</otherwise></choose>)
           <if test="scope != null and scope.requestedAgentId != null">AND scope_agent.id=#{scope.requestedAgentId}</if>
         """;
-    @Select("<script>SELECT COUNT(*) FROM nx_admin scope_agent WHERE scope_agent.id=#{agent} " + AGENT_SCOPE_PREDICATE + " FOR SHARE</script>")
+    String READABLE_AGENT_SQL = "<script>SELECT COUNT(*) FROM nx_admin scope_agent WHERE scope_agent.id=#{agent} " + AGENT_SCOPE_PREDICATE + " FOR SHARE</script>";
+    @Select(READABLE_AGENT_SQL)
     int readableAgent(@Param("scope") ReadScope scope,@Param("agent") Long agent);
+    @SelectProvider(type=ScopeSnapshot.class,method="agent")
+    int readableAgentSnapshot(@Param("scope") ReadScope scope,@Param("agent") Long agent);
+
+    /** Use identical scope predicates, removing locks from both the outer and nested selects. */
+    final class ScopeSnapshot {
+        public static String group() { return READABLE_GROUP_SQL.replace(" FOR SHARE", ""); }
+        public static String agent() { return READABLE_AGENT_SQL.replace(" FOR SHARE", ""); }
+    }
     @Select("<script>SELECT scope_agent.id,COALESCE(NULLIF(TRIM(scope_agent.nickname),''),CONCAT('账号 ',scope_agent.id)) name,scope_agent.status,scope_agent.version FROM nx_admin scope_agent WHERE scope_agent.id=#{id} " + AGENT_SCOPE_PREDICATE + " FOR SHARE</script>")
     Map<String,Object> managementAccount(@Param("scope") ReadScope scope,@Param("id") Long id);
     @Select("<script>SELECT a.id,COALESCE(NULLIF(TRIM(a.nickname),''),CONCAT('账号 ',a.id)) name,a.status,a.version FROM nx_admin a WHERE a.id=#{id} AND a.is_deleted=0 AND " + SCOPE_SUPER_ADMIN + " FOR SHARE</script>")
