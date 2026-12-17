@@ -67,6 +67,18 @@ public class SupportWorkbenchController {
                 ? performance.analytics(raw, listing) : analytics.teamQuery(raw, listing));
     }
 
+    @GetMapping("/customers/{customerId}/team-analysis")
+    @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
+    public ApiResult<Map<String,Object>> teamAnalysis(@PathVariable long customerId,
+            @RequestParam(required = false) String includeTeamGrowth,
+            @RequestParam(required = false) String expectedTeamVersion, HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        if (!"true".equals(includeTeamGrowth)) return ApiResult.fail(404, "RESOURCE_NOT_FOUND");
+        productionPathGuard.requireOpsWriteAllowed();
+        SupportWorkbenchService.requireSafeId(customerId);
+        return ApiResult.ok(teamMembers.supportAnalysis(customerId, expectedTeamVersion));
+    }
+
     @GetMapping("/customers/{customerId}/team-members")
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
     public ApiResult<Map<String,Object>> teamMembers(@PathVariable long customerId,
