@@ -348,6 +348,138 @@ public class OpsAuditCenterService {
     }
 
     @Transactional(readOnly = true)
+    public ApiResult<AuditOperationReads.Bell> bell(AuditLogQueryRequest request) {
+        var filter = accessPolicy.constrain(request);
+        boolean ownOnly = accessPolicy.current().ownActorOnly();
+        var pending = operationIndex(filter, ownOnly, STATUS_PENDING, null, null, true, true);
+        if (pending.isEmpty()) return ApiResult.ok(new AuditOperationReads.Bell(0, null));
+        // Keep the overview's SOS/ID ordering for tickets with identical submission times.
+        var oldest = pending.stream().min(Comparator.comparing(AuditOperationTicketEntity::getCreatedAt)).orElseThrow();
+        var visible = operationPage(List.of(oldest), 0, 1, filter, ownOnly);
+        Directory directory = adminIdentities.load();
+        var ticket = pageTickets(visible, directory).get(0);
+        // The generic identity projection only visits gift batches under records, ticket or operationQueue.
+        var batch = ticket.giftCodeBatch();
+        if (batch != null) {
+            for (String field : List.of("maker", "checker")) {
+                batch.put(field + "Identity", directory.resolveActor((Number) batch.get(field + "Id"),
+                        (String) batch.get(field), oldest.getCreatedAt()));
+            }
+        }
+        return ApiResult.ok(new AuditOperationReads.Bell(pending.size(), ticket));
+    }
+
+    @Transactional(readOnly = true)
+    public ApiResult<AuditOperationReads.PendingPage> pendingPage(AuditLogQueryRequest request, int pageNum,
+            int pageSize, String queueType, String queueRole, String linkedObject, String locateId) {
+        var filter = accessPolicy.constrain(request);
+        var scope = accessPolicy.current();
+        var pending = operationIndex(filter, scope.ownActorOnly(), STATUS_PENDING, null, null, true, true);
+        var makers = scope.ownActorOnly() ? Map.<String, Long>of() : auditedMakers(pending);
+        Long viewer = A2ReplayContext.authenticatedAdminId();
+        Directory directory = adminIdentities.load();
+        var account = directory.byId(viewer);
+        var roles = switch (queueRole) {
+            case "all" -> List.<String>of();
+            case "财务" -> List.of("财务", "finance");
+            case "风控" -> List.of("风控", "risk");
+            case "增长" -> List.of("增长", "growth");
+            case "内容" -> List.of("内容", "content");
+            case "客服" -> List.of("客服", "support");
+            case "超管" -> List.of("超管", "总管理员", "superadmin", "super_admin", "super admin");
+            default -> List.of(queueRole.toLowerCase(Locale.ROOT));
+        };
+        int mine = 0, sos = 0, fund = 0;
+        var rows = new java.util.ArrayList<AuditOperationTicketEntity>();
+        for (var row : pending) {
+            var command = deserializeCommand(row.getCommandJson());
+            String type = queueTypeOf(row);
+            boolean urgent = isTrue(row.getSos());
+            // The legacy login match affects only the PC counter, never visibility or decision rights.
+            if (scope.ownActorOnly() || viewer != null && viewer.equals(ticketMakerId(row, command, makers.get(row.getOperationId())))
+                    || !GiftCodeBatches.supports(command) && account != null && StringUtils.hasText(account.account())
+                    && account.account().equals(row.getOperatorName().trim())) mine++;
+            if (urgent) sos++;
+            if ("fund".equals(type)) fund++;
+            if (!"all".equals(queueType) && !queueType.equals(type) && !("sos".equals(queueType) && urgent)) continue;
+            var role = row.getOperatorRole().trim().toLowerCase(Locale.ROOT);
+            if (!roles.isEmpty() && roles.stream().noneMatch(role::contains)) continue;
+            if (StringUtils.hasText(linkedObject) && !linkedObject.equals(row.getObjectText())) {
+                if (!SponsorChangeService.supports(command) || command.params() == null) continue;
+                JsonNode snapshot = objectMapper.valueToTree(command.params().get("sponsorChangeSnapshot"));
+                if (snapshot.has("preview") && sponsorChanges.canView()) snapshot = snapshot.path("preview");
+                if (!linkedObject.equals(snapshot.path("newSponsor").path("userNo").asText(null))) continue;
+            }
+            rows.add(row);
+        }
+        rows.sort(Comparator.comparingInt(row -> isTrue(row.getSos()) ? 0 : "fund".equals(queueTypeOf(row)) ? 1 : 2));
+        int size = pageSize < 1 ? 10 : Math.min(pageSize, 100);
+        int number = locatedPage(rows, pageNum, size, locateId);
+        var visible = operationPage(rows, (number - 1L) * size, size, filter, scope.ownActorOnly());
+        var records = pageTickets(visible, directory);
+        return ApiResult.ok(new AuditOperationReads.PendingPage(rows.size(), number, size, records,
+                pending.size(), mine, sos, fund));
+    }
+
+    private String queueTypeOf(AuditOperationTicketEntity row) {
+        String type = row.getOperationType().trim().toLowerCase(Locale.ROOT);
+        return switch (type) {
+            case "fund", "acct", "sos" -> type;
+            default -> "param";
+        };
+    }
+
+    private int locatedPage(List<AuditOperationTicketEntity> rows, int requested, int size, String locateId) {
+        if (StringUtils.hasText(locateId)) {
+            for (int i = 0; i < rows.size(); i++) {
+                if (locateId.equals(rows.get(i).getOperationId())) return i / size + 1;
+            }
+        }
+        return Math.max(1, Math.min(requested, (rows.size() - 1) / size + 1));
+    }
+
+    private List<AuditOperationTicket> pageTickets(List<ViewerTicket> visible, Directory directory) {
+        var names = objectDisplayNames(visible.stream().map(ViewerTicket::row).toList());
+        return visible.stream().map(ticket -> toTicket(ticket, names, directory)).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public ApiResult<AuditOperationReads.HistoryPage> historyPage(AuditLogQueryRequest request, int pageNum,
+            int pageSize, String locateId) {
+        var filter = accessPolicy.constrain(request);
+        boolean ownOnly = accessPolicy.current().ownActorOnly();
+        var index = operationIndex(filter, ownOnly, null, null, null, false);
+        // A terminal ticket wins over its archived history. Only a non-terminal ticket needs a fallback.
+        var pending = index.stream().filter(row -> STATUS_PENDING.equals(status(row.getStatus())))
+                .map(AuditOperationTicketEntity::getOperationId).toList();
+        var legacy = pending.isEmpty() ? List.<AuditOperationHistoryEntity>of() : historyMapper.selectList(
+                new LambdaQueryWrapper<AuditOperationHistoryEntity>().eq(AuditOperationHistoryEntity::getIsDeleted, 0)
+                        .in(AuditOperationHistoryEntity::getOperationId, pending)
+                        .orderByDesc(AuditOperationHistoryEntity::getId));
+        var fallbackTime = LocalDateTime.now();
+        var times = new LinkedHashMap<String, LocalDateTime>();
+        for (var row : index) {
+            if (TERMINAL_STATUSES.contains(status(row.getStatus()))) {
+                times.put(row.getOperationId(), row.getDecidedAt() == null ? fallbackTime : row.getDecidedAt());
+            }
+        }
+        for (var row : legacy) {
+            times.putIfAbsent(row.getOperationId(), row.getCreatedAt() == null ? parseHistoryTime(row.getTimeLabel()) : row.getCreatedAt());
+        }
+        var rows = index.stream().filter(row -> times.containsKey(row.getOperationId()))
+                .sorted(Comparator.comparing((AuditOperationTicketEntity row) -> times.get(row.getOperationId())).reversed()
+                        .thenComparing(AuditOperationTicketEntity::getOperationId, Comparator.reverseOrder()))
+                .toList();
+        int size = pageSize < 1 ? 4 : Math.min(pageSize, 100);
+        int number = locatedPage(rows, pageNum, size, locateId);
+        var visible = operationPage(rows, (number - 1L) * size, size, filter, ownOnly);
+        Directory directory = adminIdentities.load();
+        var records = pageTickets(visible, directory);
+        return ApiResult.ok(new AuditOperationReads.HistoryPage(rows.size(), number, size, records,
+                history(records, visible, directory, legacy, fallbackTime)));
+    }
+
+    @Transactional(readOnly = true)
     public ApiResult<PageResult<AuditOperationTicket>> operations(AuditLogQueryRequest request, String status,
             String operationCode, String objectId, int pageNum, int pageSize) {
         String state = StringUtils.hasText(status) ? status.trim().toLowerCase(Locale.ROOT) : null;
@@ -371,13 +503,18 @@ public class OpsAuditCenterService {
     // Most reads need neither command snapshots nor any before/after payload to select the page.
     private List<AuditOperationTicketEntity> operationIndex(AuditLogQueryRequest filter, boolean ownOnly,
             String state, String operationCode, String objectId, boolean queue) {
+        return operationIndex(filter, ownOnly, state, operationCode, objectId, queue, false);
+    }
+
+    private List<AuditOperationTicketEntity> operationIndex(AuditLogQueryRequest filter, boolean ownOnly,
+            String state, String operationCode, String objectId, boolean queue, boolean activePending) {
         String code = StringUtils.hasText(operationCode) ? operationCode.trim() : null;
         String target = StringUtils.hasText(objectId) ? objectId.trim() : null;
-        String command = ownOnly || code != null ? "command_json"
+        String command = ownOnly || code != null || activePending ? "command_json"
                 : queue ? "IF(sos = 1, command_json, NULL) AS command_json" : "NULL AS command_json";
         var query = new QueryWrapper<AuditOperationTicketEntity>()
                 .select("id", "operation_id", "status", "operation_type", "sos", "source_domain",
-                        "action", "object_text", "operator_name", "created_at", command)
+                        "action", "object_text", "operator_name", "operator_role", "created_at", "decided_at", command)
                 .eq("is_deleted", 0).eq(target != null, "object_text", target);
         // Legacy blank or unrecognised statuses are pending in the full overview.
         if (STATUS_PENDING.equals(state)) query.notIn("status", TERMINAL_STATUSES);
@@ -395,8 +532,9 @@ public class OpsAuditCenterService {
         var normal = new java.util.ArrayList<AuditOperationTicketEntity>();
         for (var row : rows) {
             boolean sos = isTrue(row.getSos()) && STATUS_PENDING.equals(status(row.getStatus()));
-            String op = code != null || sos
+            String op = activePending || code != null || sos
                     ? ticketMetadata(row, deserializeCommand(row.getCommandJson())).operationCode() : null;
+            if (activePending && "l5_task_approve".equals(op)) continue;
             if (code != null && !code.equals(op)) continue;
             if (sos && OpsKillSwitchService.RESTORE_OPERATION.equals(op)) urgent.add(row);
             else normal.add(row);
@@ -3141,6 +3279,14 @@ public class OpsAuditCenterService {
 
     private List<AuditOperationHistory> history(List<AuditOperationTicket> tickets, List<ViewerTicket> visible,
             Directory directory) {
+        return history(tickets, visible, directory, historyMapper.selectList(
+                new LambdaQueryWrapper<AuditOperationHistoryEntity>()
+                        .eq(AuditOperationHistoryEntity::getIsDeleted, 0)
+                        .orderByDesc(AuditOperationHistoryEntity::getId)), null);
+    }
+
+    private List<AuditOperationHistory> history(List<AuditOperationTicket> tickets, List<ViewerTicket> visible,
+            Directory directory, List<AuditOperationHistoryEntity> legacy, LocalDateTime fallbackTime) {
         Set<String> visibleIds = tickets.stream().map(AuditOperationTicket::id).collect(Collectors.toSet());
         Map<String, AuditOperationTicket> ticketsById = tickets.stream()
                 .collect(Collectors.toMap(AuditOperationTicket::id, ticket -> ticket, (left, right) -> left));
@@ -3156,7 +3302,8 @@ public class OpsAuditCenterService {
                                 ? null : ticketsById.get(ticket.getOperationId()).ruleTaskAction(),
                         status(ticket.getStatus()),
                         executionChain(ticket.getOperationId(), ticket.getOperatorName(), ticket.getStatus(), decisionActors),
-                        ticket.getDecidedAt() == null ? LocalDateTime.now().format(ISO) : ticket.getDecidedAt().format(ISO),
+                        ticket.getDecidedAt() == null ? (fallbackTime == null ? LocalDateTime.now() : fallbackTime).format(ISO)
+                                : ticket.getDecidedAt().format(ISO),
                         "原因:" + (StringUtils.hasText(ticket.getDecisionReason())
                                 ? ticket.getDecisionReason()
                                 : ticket.getReason()) + (ticketsById.get(ticket.getOperationId()) != null
@@ -3169,10 +3316,7 @@ public class OpsAuditCenterService {
                         ticketsById.get(ticket.getOperationId()).staleReasons(),
                         ticketsById.get(ticket.getOperationId()).operatorIdentity(),
                         handlerIdentity(decisionActors, ticket.getOperationId()))));
-        historyMapper.selectList(new LambdaQueryWrapper<AuditOperationHistoryEntity>()
-                        .eq(AuditOperationHistoryEntity::getIsDeleted, 0)
-                        .orderByDesc(AuditOperationHistoryEntity::getId))
-                .stream()
+        legacy.stream()
                 .filter(row -> visibleIds.contains(row.getOperationId()))
                 .map(row -> new AuditOperationHistory(
                         row.getOperationId(),
@@ -3196,11 +3340,15 @@ public class OpsAuditCenterService {
     }
 
     private LocalDateTime historyTime(AuditOperationHistory row) {
-        if (!StringUtils.hasText(row.t())) {
+        return parseHistoryTime(row.t());
+    }
+
+    private LocalDateTime parseHistoryTime(String time) {
+        if (!StringUtils.hasText(time)) {
             return LocalDateTime.MIN;
         }
         try {
-            return LocalDateTime.parse(row.t(), ISO);
+            return LocalDateTime.parse(time, ISO);
         } catch (RuntimeException ignored) {
             return LocalDateTime.MIN;
         }

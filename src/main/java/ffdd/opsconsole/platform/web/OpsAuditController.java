@@ -198,6 +198,32 @@ public class OpsAuditController {
         return auditCenterService.pendingSummary(request);
     }
 
+    @GetMapping(value = "/operations/pending-summary", params = "view=BELL")
+    public ApiResult<AuditOperationReads.Bell> bell(AuditLogQueryRequest request) {
+        return auditCenterService.bell(request);
+    }
+
+    @GetMapping(value = "/operations", params = "view=PENDING")
+    public ApiResult<AuditOperationReads.PendingPage> pendingPage(
+            AuditLogQueryRequest request,
+            @RequestParam(defaultValue = "1") int pageNum,
+            @RequestParam(defaultValue = "10") int pageSize,
+            @RequestParam(defaultValue = "all") String queueType,
+            @RequestParam(defaultValue = "all") String queueRole,
+            @RequestParam(required = false) String linkedObject,
+            @RequestParam(required = false) String locateId) {
+        return auditCenterService.pendingPage(request, pageNum, pageSize, queueType, queueRole, linkedObject, locateId);
+    }
+
+    @GetMapping(value = "/operations", params = "view=HISTORY")
+    public ApiResult<AuditOperationReads.HistoryPage> historyPage(
+            AuditLogQueryRequest request,
+            @RequestParam(defaultValue = "1") int pageNum,
+            @RequestParam(defaultValue = "4") int pageSize,
+            @RequestParam(required = false) String locateId) {
+        return auditCenterService.historyPage(request, pageNum, pageSize, locateId);
+    }
+
     @GetMapping("/operations")
     public ApiResult<PageResult<AuditCenterOverview.AuditOperationTicket>> operations(
             AuditLogQueryRequest request,
