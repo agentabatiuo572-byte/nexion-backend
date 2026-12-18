@@ -58,9 +58,13 @@ final class SupportSnapshotShards {
         local missing = {}
         for id in pairs(live) do missing[id] = true end
         for _,id in ipairs(stored) do missing[id] = nil end
-        for i=7,#ARGV,2 do missing[ARGV[i]] = nil end
-        if next(missing) then return 0 end
-        for i=7,#ARGV,2 do redis.call('HSET',KEYS[4],ARGV[i],ARGV[i+1]) end
+        -- A retained board may need a damaged part absent from the new capture.
+        for id in string.gmatch(ARGV[7],'[^,]+') do
+            if live[id] then missing[id] = true end
+        end
+        for i=8,#ARGV,2 do missing[ARGV[i]] = nil end
+        if next(missing) then return -1 end
+        for i=8,#ARGV,2 do redis.call('HSET',KEYS[4],ARGV[i],ARGV[i+1]) end
         if performance then
             for i=6,8 do
                 if ARGV[i-2] == '1' then redis.call('SET',KEYS[i],ARGV[3],'EX',259200) end
@@ -97,6 +101,8 @@ final class SupportSnapshotShards {
             String parts=manifest(redis,key,versionKey,"full");
             if (parts==null) return redis.opsForValue().get(key);
             var header=parts.split("[|]",3);
+            if (header.length!=3 || header[0].isEmpty() || header[1].isEmpty() || header[2].isEmpty())
+                throw new IOException("SUPPORT_SNAPSHOT_MANIFEST_INVALID");
             var ids=List.of(header[2].split(","));
             var values=redis.<String,String>opsForHash().multiGet(base+CHUNKS+header[1],ids);
             // A publisher can replace and retire fields between the pointer and bulk reads.
@@ -142,6 +148,7 @@ final class SupportSnapshotShards {
         private final String chunks;
         private final String day;
         private final Set<String> stored;
+        private final StringJoiner damaged=new StringJoiner(",");
         private final List<String> changed=new ArrayList<>();
         private final StringJoiner ids=new StringJoiner(",");
         private final MessageDigest hash=sha256();
@@ -152,7 +159,40 @@ final class SupportSnapshotShards {
         Parts(StringRedisTemplate redis,String key,String day) {
             this.day=day;
             chunks=key+CHUNKS+day;
-            stored=new HashSet<>(redis.<String,String>opsForHash().keys(chunks));
+            var fields=redis.<String,String>opsForHash();
+            var existing=new ArrayList<>(fields.keys(chunks));
+            stored=new HashSet<>();
+            // Verify compressed content in bounded batches. A bad field is regenerated
+            // only if this capture can supply the original bytes with the same digest.
+            byte[] buffer=new byte[16384];
+            for (int start=0;start<existing.size();start+=64) {
+                var ids=existing.subList(start,Math.min(start+64,existing.size()));
+                var values=fields.multiGet(chunks,ids);
+                for (int i=0;i<ids.size();i++) {
+                    String id=ids.get(i);
+                    if (matches(id,values.get(i),buffer)) stored.add(id);
+                    else damaged.add(id);
+                }
+            }
+            if (damaged.length()>0) LOG.warn("Support snapshot damaged parts detected key={}",key);
+        }
+
+        private boolean matches(String id,String value,byte[] buffer) {
+            if (value==null) return false;
+            hash.reset();
+            try (var gzip=new GZIPInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(value)))) {
+                int length=0;
+                for (int n;(n=gzip.read(buffer))!=-1;) {
+                    length+=n;
+                    if (length>3*LIMIT+buffer.length) return false;
+                    hash.update(buffer,0,n);
+                }
+                return HexFormat.of().formatHex(hash.digest()).equals(id);
+            } catch (IllegalArgumentException | IOException invalid) {
+                return false;
+            } finally {
+                hash.reset();
+            }
         }
 
         @Override public void write(char[] data,int offset,int length) throws IOException {
@@ -226,8 +266,21 @@ final class SupportSnapshotShards {
                 keys.add(board+MANIFEST);
             });
         }
+        args.add(parts.damaged.toString());
         args.addAll(parts.changed);
-        boolean committed=Long.valueOf(1).equals(redis.execute(PUBLISH,keys,args.toArray()));
+        boolean performance=failureKey!=null;
+        if (performance) checkMemory(redis);
+        Long outcome;
+        try {
+            outcome=redis.execute(PUBLISH,keys,args.toArray());
+        } finally {
+            if (performance) checkMemory(redis);
+        }
+        if (Long.valueOf(-1).equals(outcome)) {
+            LOG.warn("Support snapshot publication rejected due to incomplete parts key={}",key);
+            throw new IllegalStateException("SUPPORT_SNAPSHOT_PART_MISSING");
+        }
+        boolean committed=Long.valueOf(1).equals(outcome);
         LOG.info("Support snapshot key={} rawBytes={} changedChunks={} writtenBytes={} committed={}",
                 key,parts.bytes,parts.changed.size()/2,parts.written,committed);
         return committed;
