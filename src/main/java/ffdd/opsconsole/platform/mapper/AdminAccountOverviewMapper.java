@@ -21,7 +21,8 @@ public interface AdminAccountOverviewMapper {
     }
 
     @Select("""
-            SELECT a.id, a.username, a.nickname, a.email, a.super_admin AS superAdmin, a.status, a.version,
+            SELECT a.id, a.username, a.nickname, a.`alias`, a.created_at AS createdAt, a.email,
+                   a.super_admin AS superAdmin, a.status, a.version,
                    roles.role_code AS roleCode, s.tfa_required, s.tfa_secret_encrypted, s.tfa_bound_at,
                    s.tfa_reset_at, s.last_login_at, s.credential_delivery_status,
                    s.avatar_asset_id, s.avatar_version, s.avatar_gender
@@ -52,10 +53,10 @@ public interface AdminAccountOverviewMapper {
 
     @Select("""
             <script>
-            SELECT resource_id AS resourceId, actor_id AS actorId, actor_username AS actorUsername,
+            SELECT resource_id AS resourceId, actor_id AS actorId, actor_type AS actorType, actor_username AS actorUsername,
                    detail_json AS detailJson, created_at AS createdAt
               FROM (
-                  SELECT resource_id, actor_id, actor_username, detail_json, created_at,
+                  SELECT resource_id, actor_id, actor_type, actor_username, detail_json, created_at,
                          ROW_NUMBER() OVER (PARTITION BY resource_id ORDER BY id DESC) AS rn
                     FROM nx_audit_log
                    WHERE is_deleted = 0 AND resource_type = 'A1_ADMIN_ACCOUNT'

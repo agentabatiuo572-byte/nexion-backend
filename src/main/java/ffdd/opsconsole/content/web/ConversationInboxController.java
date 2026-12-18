@@ -43,6 +43,27 @@ public class ConversationInboxController {
     private final ObjectProvider<RobotSupportService> robots;
     private final ConversationInboxMapper inbox;
     private final ObjectMapper json;
+    private final ffdd.opsconsole.shared.admin.AdminIdentities adminIdentities;
+
+    // Hash only actors already present in this response, so an unrelated rename changes no page.
+    private Map<Long, ffdd.opsconsole.shared.admin.AdminIdentities.Identity> inboxActors(
+            java.util.Collection<Fact> facts, List<InboxRow> records) {
+        var ids = new java.util.TreeSet<Long>();
+        for (var fact : facts) {
+            if (fact.ownerAgentId() != null && fact.ownerAgentId().matches("[0-9]+"))
+                ids.add(Long.valueOf(fact.ownerAgentId()));
+        }
+        for (var record : records) {
+            String agent = record.conversation().ownerAgentId();
+            if (agent != null && agent.matches("[0-9]+")) ids.add(Long.valueOf(agent));
+            if (record.holder() != null && record.holder().adminId() != null) ids.add(record.holder().adminId());
+        }
+        if (ids.isEmpty()) return Map.of();
+        var directory = adminIdentities.load();
+        var visible = new LinkedHashMap<Long, ffdd.opsconsole.shared.admin.AdminIdentities.Identity>();
+        for (var id : ids) visible.put(id, directory.byId(id));
+        return visible;
+    }
 
     // The client cannot request a broader read mode. Supervisors who also serve customers see the union.
     private List<ReadScope> scopes() {
@@ -122,7 +143,7 @@ public class ConversationInboxController {
         // A digest is a transfer hint only. Re-run all live authorization and data reads before comparing.
         var digest = MessageDigest.getInstance("SHA-256");
         json.writeValue(new DigestOutputStream(OutputStream.nullOutputStream(), digest),
-                List.of(scopes, summaryOnly, facts.values(), records));
+                List.of(scopes, summaryOnly, facts.values(), records, inboxActors(facts.values(), records)));
         String version = HexFormat.of().formatHex(digest.digest());
         boolean unchanged = version.equals(knownVersion);
         List<Preview> previews = List.of();
@@ -171,7 +192,7 @@ public class ConversationInboxController {
         var records=page.getRecords().stream().map(row->new InboxRow(row,holders.get(row.userId()))).toList();
         var digest=MessageDigest.getInstance("SHA-256");
         json.writeValue(new DigestOutputStream(OutputStream.nullOutputStream(),digest),
-                List.of(scopes,pageNum,pageSize,page.getTotal(),records));
+                List.of(scopes,pageNum,pageSize,page.getTotal(),records,inboxActors(List.of(), records)));
         String version=HexFormat.of().formatHex(digest.digest());
         boolean unchanged=version.equals(knownVersion);
         var previews=unchanged ? List.<Preview>of() : texts(scopes,page.getRecords().stream()

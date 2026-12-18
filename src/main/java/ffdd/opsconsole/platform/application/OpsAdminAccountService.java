@@ -1,6 +1,7 @@
 package ffdd.opsconsole.platform.application;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import ffdd.opsconsole.auth.infrastructure.AdminEntity;
 import ffdd.opsconsole.auth.mapper.AdminMapper;
 import ffdd.opsconsole.auth.mapper.AdminRoleRelationMapper;
@@ -34,6 +35,7 @@ import ffdd.opsconsole.platform.mapper.AdminRbacActionMapper;
 import ffdd.opsconsole.platform.mapper.AdminRbacGrantMapper;
 import ffdd.opsconsole.platform.mapper.AdminSecurityBaselineMapper;
 import ffdd.opsconsole.platform.mapper.OpsOptionsMapper;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogQueryRequest;
@@ -51,6 +53,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -59,6 +62,7 @@ import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -74,6 +78,7 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
     private static final Pattern ACTION_CODE_PATTERN = Pattern.compile("\\(([A-Za-z][A-Za-z0-9_-]*)\\)");
     private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
     private static final Pattern ADMIN_USERNAME_PATTERN = Pattern.compile("^[a-z0-9._-]{3,32}$");
+    private static final Pattern ADMIN_ALIAS_PATTERN = Pattern.compile("[\\p{IsHan}A-Za-z0-9]{1,8}");
     private static final Pattern AUDIT_FROM_ROLE_PATTERN = Pattern.compile("\\\"fromRole\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"");
     private static final Pattern AUDIT_TO_ROLE_PATTERN = Pattern.compile("\\\"toRole\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"");
     private static final String PASSWORD_CHANGE_REQUIRED = "PASSWORD_CHANGE_REQUIRED";
@@ -207,16 +212,26 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
         ffdd.opsconsole.content.application.SupportDefaultAvatarCatalog.gender(request.avatarGender());
         if(Boolean.TRUE.equals(request.useDefaultAvatar()) && (request.avatarAssetId()!=null || !"support".equals(role)))
             return ApiResult.fail(422,"AVATAR_DEFAULT_INTENT_INVALID");
+        if (request.alias() != null) {
+            var error = checkNewAlias(request.alias());
+            if (error != null) return failLike(error);
+        }
         String initialPassword = generateTemporaryPassword();
         AdminEntity admin = new AdminEntity();
         admin.setUsername(username);
         admin.setPasswordHash(passwordEncoder.encode(initialPassword));
         admin.setNickname(displayName);
+        admin.setAlias((String) request.alias());
         admin.setEmail(email);
         admin.setSuperAdmin("super".equals(role) ? 1 : 0);
         admin.setStatus(1);
         admin.setIsDeleted(0);
-        int inserted = adminMapper.insert(admin);
+        int inserted;
+        try {
+            inserted = adminMapper.insert(admin);
+        } catch (DuplicateKeyException duplicate) {
+            return aliasConflict(duplicate);
+        }
         if(Boolean.TRUE.equals(request.useDefaultAvatar()) && (inserted!=1 || admin.getId()==null))
             throw new ffdd.opsconsole.shared.exception.BizException(500,"ADMIN_ID_MISSING");
         if (A2ReplayContext.isReplaying() && request.avatarAssetId() != null && (inserted != 1 || admin.getId() == null))
@@ -268,7 +283,68 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
                 created.sessionDetails(),
                 created.roleHistory(),
                 created.version(),
-                initialPassword,created.avatarAssetId(),created.avatarVersion(),created.avatarGender()));
+                initialPassword,created.avatarAssetId(),created.avatarVersion(),created.avatarGender(),created.alias()));
+    }
+
+    @Transactional
+    public ApiResult<AdminAccountOverview.OperatorRecord> changeAlias(
+            String idempotencyKey, String accountId, ObjectNode fields) {
+        Long actorId = A2ReplayContext.authenticatedAdminId();
+        if (actorId == null || !A2ReplayContext.hasAuthority("platform_a1_write")
+                || !"super".equals(authorizationRole(actorId.toString()))) {
+            return ApiResult.fail(403, "ACCOUNT_COMMAND_FORBIDDEN");
+        }
+        var target = parseAccountId(accountId).map(adminMapper::selectActiveForUpdate).orElse(null);
+        if (target == null) return ApiResult.fail(404, "ACCOUNT_NOT_FOUND");
+        String id = target.getId().toString();
+        if (lockMapper.countActiveByTarget("A", "account", id) > 0) {
+            return ApiResult.fail(409, "OBJECT_LOCKED_BY_A2");
+        }
+        var alias = fields.path("alias");
+        var expected = fields.path("expectedAlias");
+        if (alias.isMissingNode() || alias.isNull() || alias.isTextual() && alias.textValue().isEmpty()) {
+            return ApiResult.fail(422, "ADMIN_ALIAS_REQUIRED");
+        }
+        if (!alias.isTextual() || !ADMIN_ALIAS_PATTERN.matcher(alias.textValue()).matches()
+                || !expected.isNull() && (!expected.isTextual() || !ADMIN_ALIAS_PATTERN.matcher(expected.textValue()).matches())) {
+            return ApiResult.fail(422, "ADMIN_ALIAS_INVALID");
+        }
+        if (!Objects.equals(expected.textValue(), target.getAlias())) {
+            return ApiResult.fail(409, "ADMIN_ALIAS_STALE");
+        }
+        String after = alias.textValue();
+        if (after.equals(target.getAlias())) return ApiResult.ok(requireOperator(id));
+        Long owner = adminMapper.findActiveAliasOwner(after);
+        if (owner != null && !target.getId().equals(owner)) return ApiResult.fail(409, "ADMIN_ALIAS_TAKEN");
+        try {
+            if (adminMapper.updateAlias(target.getId(), after) != 1) return ApiResult.fail(409, "ADMIN_ALIAS_STALE");
+        } catch (DuplicateKeyException duplicate) {
+            return aliasConflict(duplicate);
+        }
+        var detail = new LinkedHashMap<String, Object>();
+        detail.put("before", target.getAlias());
+        detail.put("after", after);
+        detail.put("idempotencyKey", idempotencyKey.trim());
+        auditLogService.recordRequired(AuditLogWriteRequest.builder()
+                .action("A1_ACCOUNT_ALIAS_UPDATED").resourceType("A1_ADMIN_ACCOUNT").resourceId(id)
+                .actorType("ADMIN").actorId(actorId).result("SUCCESS").riskLevel("HIGH").detail(detail).build());
+        return ApiResult.ok(requireOperator(id));
+    }
+
+    private ApiResult<Void> checkNewAlias(Object value) {
+        if (!(value instanceof String alias) || !ADMIN_ALIAS_PATTERN.matcher(alias).matches()) {
+            return ApiResult.fail(422, "ADMIN_ALIAS_INVALID");
+        }
+        return adminMapper.findActiveAliasOwner(alias) != null ? ApiResult.fail(409, "ADMIN_ALIAS_TAKEN") : null;
+    }
+
+    private ApiResult<AdminAccountOverview.OperatorRecord> aliasConflict(DuplicateKeyException duplicate) {
+        // Only the alias index can close a pending approval. Other unique keys retain their original handling.
+        String message = duplicate.getMostSpecificCause().getMessage();
+        if (message != null && (message.endsWith(".uk_admin_active_alias'") || message.endsWith("'uk_admin_active_alias'"))) {
+            return ApiResult.fail(409, "ADMIN_ALIAS_TAKEN");
+        }
+        throw duplicate;
     }
 
     @Transactional
@@ -1008,6 +1084,7 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
             var denied=requireSessionRevokeAuthorization(actor,account);
             if(denied!=null)throw new ffdd.opsconsole.shared.exception.BizException(denied.getCode(),denied.getMessage());
         }else if(!"super".equals(actor.role()))throw new ffdd.opsconsole.shared.exception.BizException(403,"ACCOUNT_COMMAND_FORBIDDEN");
+        if ("ACCOUNT_ALIAS".equals(scope)) return actor.id();
         if(java.util.Set.of("ACCOUNT_PROFILE","ACCOUNT_2FA_RESET","ACCOUNT_PASSWORD_RESET","SECURITY_BASELINE").contains(scope) && governanceRecoveryRequired())
             throw new ffdd.opsconsole.shared.exception.BizException(403,"ADMIN_GOVERNANCE_RECOVERY_ONLY");
         if(governanceRecoveryRequired()) {
@@ -1065,11 +1142,12 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
         var accounts = overviewMapper.accounts();
         if (accounts.isEmpty()) return List.of();
         Map<String, List<AuditLogRecord>> histories = overviewRoleHistory(accounts);
+        var directory = AdminIdentities.fromAccounts(accounts);
         return accounts.stream().map(admin -> {
             String role = Optional.ofNullable(admin.getRoleCode()).map(this::roleKey)
                     .filter(roles::contains).orElseGet(() -> defaultRole(admin, roles));
             var history = histories.getOrDefault(String.valueOf(admin.getId()), List.of());
-            return operatorRecord(admin, admin.getState(), role, roleHistory(history, role));
+            return operatorRecord(admin, admin.getState(), role, roleHistory(history, role, directory));
         }).toList();
     }
 
@@ -1085,17 +1163,18 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
 
     private List<AdminAccountOverview.OperatorRecord> operators() {
         List<AdminEntity> admins = adminRows();
+        var directory = AdminIdentities.fromAccounts(admins);
         return admins.stream()
-                .map(this::operatorRecord)
+                .map(admin -> operatorRecord(admin, directory))
                 .sorted(Comparator.comparing(record -> parseAccountId(record.id()).orElse(Long.MAX_VALUE)))
                 .toList();
     }
 
-    private AdminAccountOverview.OperatorRecord operatorRecord(AdminEntity admin) {
+    private AdminAccountOverview.OperatorRecord operatorRecord(AdminEntity admin, AdminIdentities.Directory directory) {
         String id = String.valueOf(admin.getId());
         AdminAccountStateEntity state = accountStateMapper.selectActiveByAdminId(admin.getId());
         String role = roleFromRelation(admin.getId()).orElseGet(() -> defaultRole(admin));
-        return operatorRecord(admin, state, role, roleHistory(id, role));
+        return operatorRecord(admin, state, role, roleHistory(id, role, directory));
     }
 
     private AdminAccountOverview.OperatorRecord operatorRecord(AdminEntity admin, AdminAccountStateEntity state,
@@ -1125,7 +1204,8 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
                         .toList(),
                 history,
                 accountVersion(admin, state),
-                null,state==null?null:state.getAvatarAssetId(),state==null || state.getAvatarVersion()==null?0L:state.getAvatarVersion(),state==null?null:state.getAvatarGender());
+                null,state==null?null:state.getAvatarAssetId(),state==null || state.getAvatarVersion()==null?0L:state.getAvatarVersion(),
+                state==null?null:state.getAvatarGender(), admin.getAlias());
     }
 
     private String accountVersion(AdminEntity admin, AdminAccountStateEntity state) {
@@ -1154,21 +1234,23 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
         return null;
     }
 
-    private List<AdminAccountOverview.RoleHistoryRecord> roleHistory(String accountId, String currentRole) {
+    private List<AdminAccountOverview.RoleHistoryRecord> roleHistory(String accountId, String currentRole,
+            AdminIdentities.Directory directory) {
         try {
             AuditLogQueryRequest query = new AuditLogQueryRequest();
             query.setAction("A1_OPERATOR_ROLE_CHANGED");
             query.setResourceType("A1_ADMIN_ACCOUNT");
             query.setResourceId(accountId);
             query.setLimit(20);
-            return roleHistory(auditLogService.list(query), currentRole);
+            return roleHistory(auditLogService.list(query), currentRole, directory);
         } catch (RuntimeException ex) {
             log.warn("A1 role history unavailable for accountId={}", accountId, ex);
-            return roleHistory(List.of(), currentRole);
+            return roleHistory(List.of(), currentRole, directory);
         }
     }
 
-    private List<AdminAccountOverview.RoleHistoryRecord> roleHistory(List<AuditLogRecord> records, String currentRole) {
+    private List<AdminAccountOverview.RoleHistoryRecord> roleHistory(List<AuditLogRecord> records, String currentRole,
+            AdminIdentities.Directory directory) {
         List<AdminAccountOverview.RoleHistoryRecord> history = (records == null ? List.<AuditLogRecord>of() : records)
                 .stream()
                 .map(record -> new AdminAccountOverview.RoleHistoryRecord(
@@ -1176,7 +1258,8 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
                         auditRole(record.getDetailJson(), AUDIT_TO_ROLE_PATTERN),
                         record.getCreatedAt() == null ? "" : record.getCreatedAt().format(ISO),
                         firstText(record.getActorUsername(), record.getActorId() == null ? null : String.valueOf(record.getActorId()), "system"),
-                        "AUDIT"))
+                        "AUDIT", "ADMIN".equals(record.getActorType())
+                                ? directory.resolveActor(record.getActorId(), record.getActorUsername(), record.getCreatedAt()) : null))
                 .filter(record -> StringUtils.hasText(record.toRole()))
                 .toList();
         if (!history.isEmpty()) {
@@ -1729,6 +1812,13 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
 
     ApiResult<Void> reviewDisplayNameProposal(AuditReplayCommand command) {
         Map<String, Object> params = command.params() == null ? Map.of() : command.params();
+        if ("a1_account_create".equals(command.op()) && params.get("alias") != null) {
+            if (governanceRecoveryRequired() && !"super".equals(normalizeRole(str(params, "role")))) {
+                return ApiResult.fail(403, "ADMIN_GOVERNANCE_RECOVERY_ONLY");
+            }
+            var error = checkNewAlias(params.get("alias"));
+            if (error != null) return error;
+        }
         String displayName = firstText(str(params, "displayName"));
         if ("a1_account_update_profile".equals(command.op())) {
             var current = findOperator(str(params, "accountId")).orElse(null);
@@ -1781,7 +1871,7 @@ public class OpsAdminAccountService implements ffdd.opsconsole.platform.domain.A
                         null,                       // ignoredCredentialDelivery
                         reason, operator,
                         str(p, "initialPassword"),str(p,"avatarAssetId"),str(p,"avatarGender"),
-                        p.get("useDefaultAvatar")==null?null:Boolean.valueOf(str(p,"useDefaultAvatar")));
+                        p.get("useDefaultAvatar")==null?null:Boolean.valueOf(str(p,"useDefaultAvatar")), p.get("alias"));
                 return createAccount(idem, req);
             }
             case "a1_account_update_profile" -> {

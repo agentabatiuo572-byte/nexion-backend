@@ -3,6 +3,7 @@ package ffdd.opsconsole.treasury.domain;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -25,7 +26,8 @@ public record TreasuryLedgerBillView(
         LocalDateTime updatedAt) {
 
     public record D4Row(@JsonUnwrapped TreasuryLedgerBillView bill,
-                        @JsonInclude(JsonInclude.Include.ALWAYS) String supportAdvisorName) { }
+                        @JsonInclude(JsonInclude.Include.ALWAYS) String supportAdvisorName,
+                        @JsonInclude(JsonInclude.Include.ALWAYS) AdminIdentities.Identity supportAdvisorIdentity) { }
 
     public record D4Page(long total, long pageNum, long pageSize, List<D4Row> records, boolean advisorColumn) { }
 

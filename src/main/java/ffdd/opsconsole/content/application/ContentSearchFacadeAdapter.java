@@ -43,7 +43,8 @@ public class ContentSearchFacadeAdapter implements ContentSearchFacade {
                                 conversation.userId() == null ? null : "用户 " + conversation.userId(),
                                 conversation.lastMessage()),
                         "/service/sessions?conversation=" + conversation.conversationNo(),
-                        exactScore(q, conversation.conversationNo(), conversation.ownerAgentName(), conversation.ownerAgentId())))
+                        exactScore(q, conversation.conversationNo(), conversation.ownerAgentName(), conversation.ownerAgentId()),
+                        conversation.ownerAgentId() == null ? null : Long.valueOf(conversation.ownerAgentId())))
                 .toList();
     }
 

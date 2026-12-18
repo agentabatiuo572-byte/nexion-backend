@@ -27,7 +27,15 @@ public record AdminLoginResponse(String accessToken, String tokenType, AdminSess
             boolean passwordChangeRequired,
             boolean idleTimeoutDisabled,
             List<String> supportReadModes,
-            boolean supportScopedReader) {
+            boolean supportScopedReader,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS) String alias) {
+        public AdminSession(Long adminId, String username, String operator, String role, String roleCode,
+                List<String> authorities, List<String> effectiveMenus, List<EffectiveMenuNode> effectiveMenuNodes,
+                boolean passwordChangeRequired, boolean idleTimeoutDisabled, List<String> supportReadModes,
+                boolean supportScopedReader) {
+            this(adminId, username, operator, role, roleCode, authorities, effectiveMenus, effectiveMenuNodes,
+                    passwordChangeRequired, idleTimeoutDisabled, supportReadModes, supportScopedReader, null);
+        }
         public AdminSession(Long adminId, String username, String operator, String role, String roleCode,
                 List<String> authorities, List<String> effectiveMenus, List<EffectiveMenuNode> effectiveMenuNodes,
                 boolean passwordChangeRequired, boolean idleTimeoutDisabled) {

@@ -328,8 +328,9 @@ public class OpsFinanceController {
             @PathVariable String withdrawalNo,
             @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody(required = false) D2LateConflict.ReviewRequest request) {
-        return financeService.reviewLateConflict(withdrawalNo, idempotencyKey, request,
+        var review = financeService.reviewLateConflict(withdrawalNo, idempotencyKey, request,
                 supportOwnership.currentCustomerOrderScope(), supportOwnership);
+        return d1Customers.reviewedConflict(review);
     }
 
     @PostMapping("/withdrawals/batch")

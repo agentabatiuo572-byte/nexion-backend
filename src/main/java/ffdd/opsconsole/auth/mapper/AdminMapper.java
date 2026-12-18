@@ -37,7 +37,7 @@ public interface AdminMapper extends BaseMapper<AdminEntity> {
 
     @Select("""
             <script>
-            SELECT id, username, COALESCE(NULLIF(nickname,''), NULLIF(username,'')) AS displayName
+            SELECT id, username, COALESCE(NULLIF(nickname,''), NULLIF(username,'')) AS displayName, `alias`
               FROM nx_admin
              WHERE is_deleted=0
                AND id IN
@@ -47,7 +47,7 @@ public interface AdminMapper extends BaseMapper<AdminEntity> {
     List<AdminIdIdentity> findIdentitiesByIds(@Param("ids") Collection<Long> ids);
 
     /** Display name keeps the repository-wide nickname-before-username order. */
-    record AdminIdIdentity(Long id, String username, String displayName) { }
+    record AdminIdIdentity(Long id, String username, String displayName, String alias) { }
 
     @Select("""
             <script>
@@ -68,6 +68,12 @@ public interface AdminMapper extends BaseMapper<AdminEntity> {
     @Select("SELECT * FROM nx_admin WHERE id=#{adminId} AND is_deleted=0 FOR UPDATE")
     AdminEntity selectActiveForUpdate(@Param("adminId") Long adminId);
 
+    @Select("SELECT id FROM nx_admin WHERE active_alias = LOWER(#{alias})")
+    Long findActiveAliasOwner(@Param("alias") String alias);
+
+    @Update("UPDATE nx_admin SET `alias`=#{alias}, updated_at=updated_at WHERE id=#{adminId} AND is_deleted=0")
+    int updateAlias(@Param("adminId") Long adminId, @Param("alias") String alias);
+
     @Update("UPDATE nx_admin SET version=version+1, updated_at=NOW() WHERE id=#{adminId} AND is_deleted=0")
     int touchVersion(@Param("adminId") Long adminId);
 
@@ -83,7 +89,8 @@ public interface AdminMapper extends BaseMapper<AdminEntity> {
 
     @Update("""
             UPDATE nx_admin
-               SET username=#{username}, nickname=#{nickname}, email=#{email}, version=version+1, updated_at=NOW()
+               SET username_since=IF(username=#{username}, username_since, NOW(6)),
+                   username=#{username}, nickname=#{nickname}, email=#{email}, version=version+1, updated_at=NOW()
              WHERE id=#{adminId} AND version=#{expectedVersion} AND is_deleted=0
             """)
     int updateProfileIfVersion(

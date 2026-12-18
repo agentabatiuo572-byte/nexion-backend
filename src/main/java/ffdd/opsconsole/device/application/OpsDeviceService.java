@@ -326,6 +326,8 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     private DeviceMonthlyTargetReadService monthlyTargetReads;
     @Autowired
     private StorefrontSeriesRepresentatives seriesRepresentatives;
+    @Autowired
+    private ffdd.opsconsole.shared.admin.AdminIdentities adminIdentities;
 
     @org.springframework.beans.factory.annotation.Value("${nexion.simulated-tasks.enabled:false}")
     private boolean simulatedTasksEnabled;
@@ -1936,10 +1938,10 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
 
     private static DeviceOrderView orderCustomer(DeviceOrderView order,
             ffdd.opsconsole.finance.mapper.D1CustomerIdentityMapper.Customer customer) {
-        return customer == null ? order.withCustomerIdentity(null, null, null)
+        return customer == null ? order.withCustomerIdentity(null, null, null, null)
                 : order.withCustomerIdentity(StringUtils.hasText(customer.nickname()) ? customer.nickname() : null,
                         customer.supportAdvisorName(),
-                        customer.supportAdvisorAccount());
+                        customer.supportAdvisorAccount(), customer.supportAdvisorAlias());
     }
 
     private ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope deviceReadScope() {
@@ -4706,6 +4708,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
             row.put("effectiveReleaseMonth", releaseMonth + phaseOffset);
             Map<String, Object> provenance = forceUnlockProvenance.get(gate.id());
             row.put("forceUnlockApprovedBy", provenance == null ? "" : provenance.get("operator"));
+            row.put("forceUnlockApprovedByIdentity", provenance == null ? null : provenance.get("operatorIdentity"));
             row.put("forceUnlockAuditId", provenance == null ? "" : provenance.get("auditId"));
             row.put("forceUnlockApprovedAt", provenance == null ? "" : provenance.get("approvedAt"));
             response.add(row);
@@ -4716,6 +4719,7 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     /** Only the audit that enabled the current force unlock may identify its approver. */
     private Map<String, Map<String, Object>> forceUnlockProvenance(List<DeviceGenerationGateView> gates) {
         Map<String, Map<String, Object>> provenance = new LinkedHashMap<>();
+        ffdd.opsconsole.shared.admin.AdminIdentities.Directory directory = null;
         for (DeviceGenerationGateView gate : gates) {
             if (!Boolean.TRUE.equals(gate.forceUnlock())) continue;
             try {
@@ -4729,11 +4733,17 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
                 if (latest == null) continue;
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("operator", latest.getActorUsername() == null ? "" : latest.getActorUsername());
+                if ("ADMIN".equals(latest.getActorType())) {
+                    if (directory == null) directory = adminIdentities.load();
+                    row.put("operatorIdentity", directory.resolveActor(
+                            latest.getActorId(), latest.getActorUsername(), latest.getCreatedAt()));
+                }
                 row.put("auditId", latest.getId() == null ? "" : String.valueOf(latest.getId()));
                 row.put("approvedAt", latest.getCreatedAt() == null ? "" : latest.getCreatedAt().toString());
                 provenance.put(gate.id(), row);
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException error) {
                 // 溯源取不到不能让整页失败:页面会显示「未记录」,而不是伪造一个批准人。
+                log.warn("Generation gate audit unavailable for {}, {}", gate.id(), error.getClass().getSimpleName());
             }
         }
         return provenance;

@@ -107,7 +107,7 @@ public interface SupportBindingMapper extends BaseMapper<SupportAgentAssignmentE
     @Select("""
         <script>SELECT scope_customer.id customerId, scope_binding.agent_admin_id agentAdminId,
                          COALESCE(NULLIF(TRIM(ad.nickname),''),ad.username) agentName,
-                         ad.username agentAccount, scope_binding.source
+                         ad.username agentAccount, IF(ad.is_deleted=0,ad.`alias`,NULL) agentAlias, scope_binding.source
           FROM nx_user scope_customer
           LEFT JOIN nx_support_agent_user_assignment scope_binding
             ON scope_binding.user_id=scope_customer.id AND
@@ -233,15 +233,15 @@ public interface SupportBindingMapper extends BaseMapper<SupportAgentAssignmentE
            AND scope_q.qualification_kind='SERVICE' AND scope_q.state='ENABLED' AND
         """;
     String ELIGIBLE_AGENT_FROM=ELIGIBLE_AGENT_BASE_FROM+SupportGroupMapper.UNIQUE_QUALIFICATION;
-    record OrderAdvisorOption(Long adminId, String name, String account, boolean active) {}
+    record OrderAdvisorOption(Long adminId, String name, String account, boolean active, String alias) {}
 
     @Select("""
         <script>
-        SELECT advisor.adminId, advisor.name, advisor.account, advisor.active FROM (
+        SELECT advisor.adminId, advisor.name, advisor.account, advisor.active, advisor.`alias` FROM (
           SELECT scope_agent.id adminId, COALESCE(NULLIF(TRIM(scope_agent.nickname),''),scope_agent.username) name,
                  scope_agent.username account, EXISTS (SELECT 1
         """ + ELIGIBLE_AGENT_FROM + """
-                   AND a.id=scope_agent.id FOR SHARE) active
+                   AND a.id=scope_agent.id FOR SHARE) active, scope_agent.`alias`
           FROM nx_admin scope_agent
           WHERE scope_agent.is_deleted=0
           <if test="scope != null">

@@ -305,6 +305,7 @@ public class SupportOwnershipService {
                 view.put("agentAdminId", advisor);
                 view.put("agentName", row.get("agentName"));
                 view.put("agentAccount", row.get("agentAccount"));
+                view.put("agentAlias", row.get("agentAlias"));
                 view.put("source", row.get("source"));
                 result.put(id, view);
             }

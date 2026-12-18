@@ -24,6 +24,15 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class OpsPaymentSecurityService {
+    private final ffdd.opsconsole.shared.admin.AdminIdentities adminIdentities;
+
+    // A command is always loaded for its original actor. Add current identity only after storage.
+    private Map<String,Object> withActor(Map<String,Object> result,long actor) {
+        if (result.get("changedBy") == null) return result;
+        var view = new LinkedHashMap<>(result);
+        view.put("changedByIdentity", adminIdentities.load().resolveActor(actor, null, null));
+        return view;
+    }
     public static final String RELEASE="user_c5_payment_password_release";
     public static final String POLICY_WRITE="user_c5_payment_password_policy_write";
     private static final String EFFECT="仅解除钱包支付密码锁定并清零错误次数；保留支付密码和历史记录，银行及链上直付不受影响。";
@@ -61,7 +70,7 @@ public class OpsPaymentSecurityService {
             throw new BizException(422,"PAYMENT_PASSWORD_POLICY_INPUT_INVALID");
         long actor=ownership.actorId(); String hash=digest(encode(request));
         Map<String,Object> command=open(actor,"policy",key,0,null,hash);
-        if(command.get("response_json")!=null) return decode(command.get("response_json"));
+        if(command.get("response_json")!=null) return withActor(decode(command.get("response_json")),actor);
         Map<String,Object> old=credentials.policy(true);
         if(old==null) throw new BizException(503,"PAYMENT_PASSWORD_POLICY_UNAVAILABLE");
         String auditId=null,operator=AdminActorResolver.resolve("admin:"+actor),status="REJECTED";
@@ -76,7 +85,7 @@ public class OpsPaymentSecurityService {
         Map<String,Object> receipt=map("commandKey",key,"status",status,"auditId",auditId,"changedAt",time(changed),
                 "changedBy",changed==null?null:operator,"reason",request.reason().trim(),"oldValues",values(old),
                 "newValues",v,"effectDescription",POLICY_EFFECT);
-        finish(actor,"policy",key,receipt); return receipt;
+        finish(actor,"policy",key,receipt); return withActor(receipt,actor);
     }
 
     public Map<String,Object> policyReceipt(String key) { return receipt("policy",null,key); }
@@ -177,7 +186,7 @@ public class OpsPaymentSecurityService {
         if(!String.valueOf(user).equals(request.userId())) throw new BizException(404,"PAYMENT_PASSWORD_RECORD_NOT_FOUND");
         long actor=ownership.actorId(); String surface=support?"support":"global";
         Map<String,Object> command=open(actor,surface,key,user,record,digest(encode(request)));
-        if(command.get("response_json")!=null) return decode(command.get("response_json"));
+        if(command.get("response_json")!=null) return withActor(decode(command.get("response_json")),actor);
         // Match the App lock order: credential, user/ownership, then security history.
         Map<String,Object> credential=credentials.credential(user,true);
         ownership.lockCustomer(user); authorize(user,support);
@@ -196,7 +205,7 @@ public class OpsPaymentSecurityService {
         Map<String,Object> result=map("commandKey",key,"status",status,"userId",String.valueOf(user),"recordId",record,
                 "operation",request.operation(),"auditId",auditId,"changedAt",time(changed),"changedBy",changed==null?null:operator,
                 "reason",request.reason().trim(),"record",view(row));
-        finish(actor,surface,key,result); return result;
+        finish(actor,surface,key,result); return withActor(result,actor);
     }
 
     public Map<String,Object> releaseReceipt(Long user,boolean support,String key) {
@@ -209,7 +218,7 @@ public class OpsPaymentSecurityService {
         if(row==null || user!=null&&number(row,"user_id")!=user) throw new BizException(404,"PAYMENT_PASSWORD_COMMAND_NOT_FOUND");
         if(!"policy".equals(surface)) authorize(number(row,"user_id"),"support".equals(surface));
         if(row.get("response_json")==null) throw new BizException(409,"PAYMENT_PASSWORD_COMMAND_PENDING");
-        return decode(row.get("response_json"));
+        return withActor(decode(row.get("response_json")),ownership.actorId());
     }
 
     private Map<String,Object> ownedRecord(String id,Long user,boolean support,boolean lock) {

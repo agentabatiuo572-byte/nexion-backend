@@ -1,6 +1,7 @@
 package ffdd.opsconsole.team.web;
 
 import ffdd.opsconsole.common.api.OpsAdminApi;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.team.application.BinaryCommissionSettlementService;
 import ffdd.opsconsole.team.application.BinaryCommissionSettlementService.AssignmentResult;
@@ -30,6 +31,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class OpsBinarySettlementController {
     private final BinaryCommissionSettlementService service;
     private final BinaryCurrentPeriodService currentPeriodService;
+    @org.springframework.beans.factory.annotation.Autowired private AdminIdentities adminIdentities;
 
     @GetMapping("/current-period")
     @PreAuthorize("hasAuthority('network_f3_read')")
@@ -48,7 +50,11 @@ public class OpsBinarySettlementController {
             @RequestParam(defaultValue = "20") int pageSize,
             Authentication authentication) {
         authenticatedAdmin(authentication);
-        return ApiResult.ok(service.assignments(ownerUserId, memberUserId, status, page, pageSize));
+        var result = service.assignments(ownerUserId, memberUserId, status, page, pageSize);
+        if (result.records().stream().noneMatch(row -> "MANUAL".equals(row.assignmentSource()))) return ApiResult.ok(result);
+        var directory = adminIdentities.load();
+        return ApiResult.ok(new BinaryCommissionSettlementService.AssignmentPage(result.ownerUserId(), result.status(),
+                result.page(), result.pageSize(), result.total(), result.records().stream().map(row -> row.withAssigner(directory)).toList()));
     }
 
     @PostMapping("/assignments")

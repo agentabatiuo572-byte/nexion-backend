@@ -1,5 +1,7 @@
 package ffdd.opsconsole.platform.web;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.platform.application.OpsAdminAccountService;
 import ffdd.opsconsole.platform.dto.AdminAccountActionRequest;
@@ -51,6 +53,30 @@ public class OpsAdminAccountController {
             @RequestBody(required = false) AdminAccountCreateRequest request) {
         return idempotent("ACCOUNT_CREATE", idempotencyKey, "", request,
                 () -> accountService.createAccount(idempotencyKey, request));
+    }
+
+    @PatchMapping("/accounts/{accountId}/alias")
+    @PreAuthorize("hasAuthority('platform_a1_write') and @superAdminAuthorization.isSuperAdmin(authentication)")
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public ApiResult<AdminAccountOverview.OperatorRecord> changeAlias(
+            @RequestHeader(value = OpsAdminApi.IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
+            @PathVariable String accountId, @RequestBody(required = false) ObjectNode request) {
+        try {
+            String actor = accountService.commandActor("ACCOUNT_ALIAS", accountId, request);
+            ObjectNode fields = request == null ? JsonNodeFactory.instance.objectNode() : request;
+            if (fields.path("alias").isTextual()) fields.put("alias", fields.get("alias").textValue().strip());
+            // A missing expectedAlias is a different command from an explicit first-time null.
+            String hash = sha256(actor + "|" + accountId + "|" + fields.path("expectedAlias") + "|" + fields.path("alias"));
+            String scope = "A1:ACCOUNT_ALIAS";
+            if (idempotencyService.retainedRequestHash(scope, idempotencyKey) != null
+                    && idempotencyService.activeRequest(scope, idempotencyKey) == null) {
+                return ApiResult.fail(409, "IDEMPOTENCY_RESULT_UNKNOWN");
+            }
+            return (ApiResult) idempotencyService.execute(scope, idempotencyKey, hash, ApiResult.class,
+                    () -> accountService.changeAlias(idempotencyKey, accountId, fields));
+        } catch (BizException ex) {
+            return ApiResult.fail(ex.getCode(), ex.getMessage());
+        }
     }
 
     @PatchMapping("/accounts/{accountId}/role")

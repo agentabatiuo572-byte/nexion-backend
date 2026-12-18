@@ -2,6 +2,7 @@ package ffdd.opsconsole.platform.web;
 
 
 import lombok.RequiredArgsConstructor;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.audit.AuditLogQueryRequest;
@@ -77,6 +78,8 @@ public class OpsAuditController {
     private final AuditRetentionService auditRetentionService;
     @Autowired
     private ExportMaskingAuthorization exportMaskingAuthorization;
+    @Autowired
+    private AdminIdentities adminIdentities;
 
     @GetMapping("/reason-policy")
     @PreAuthorize("isAuthenticated()")
@@ -413,10 +416,14 @@ public class OpsAuditController {
             throw new BizException(409, "A2_EXPORT_SNAPSHOT_CHANGED_RETRY");
         }
         StringBuilder csv = new StringBuilder(8192).append('\ufeff');
-        appendCsvRow(csv, "时间", "操作者", "动作", "资源类型", "资源编号",
+        appendCsvRow(csv, "时间", "操作者", "操作者花名", "动作", "资源类型", "资源编号",
                 "业务编号", "结果", "风险级别", "Schema 版本");
+        var directory = rows.stream().anyMatch(row -> "ADMIN".equals(row.getActorType())) ? adminIdentities.load() : null;
         for (AuditLogRecord row : rows) {
+            var identity = directory != null && "ADMIN".equals(row.getActorType())
+                    ? directory.resolveActor(row.getActorId(), row.getActorUsername(), row.getCreatedAt()) : null;
             appendCsvRow(csv, row.getCreatedAt(), masked ? maskAuditIdentifier(row.getActorUsername()) : row.getActorUsername(),
+                    identity == null ? null : identity.alias(),
                     row.getAction(), row.getResourceType(), masked ? maskAuditIdentifier(row.getResourceId()) : row.getResourceId(),
                     masked ? maskAuditIdentifier(row.getBizNo()) : row.getBizNo(), row.getResult(), row.getRiskLevel(),
                     row.getSchemaVersion() == null ? "legacy" : row.getSchemaVersion());
@@ -633,12 +640,12 @@ public class OpsAuditController {
         }
     }
 
-    public record AuditExportScope(List<String> domains, String actor) {
+    public record AuditExportScope(List<String> domains, String actor, String requesterId) {
         static AuditExportScope from(AuditLogQueryRequest query) {
             List<String> allowed = query.getAllowedDomains();
             List<String> domains = query.getDomain() != null
                     && (allowed == null || allowed.contains(query.getDomain())) ? List.of(query.getDomain()) : allowed;
-            return new AuditExportScope(domains, query.getOperatorExact());
+            return new AuditExportScope(domains, query.getOperatorExact(), AdminActorResolver.subjectId());
         }
 
         boolean canRecover(AuditExportScope issued, String explicitDomain) {
@@ -646,7 +653,8 @@ public class OpsAuditController {
                 // Older receipts have no scope metadata. A requested domain still bounds the old result.
                 return actor == null && (domains == null || explicitDomain != null && domains.contains(explicitDomain));
             }
-            return (actor == null || actor.equals(issued.actor()))
+            return (issued.requesterId() == null || issued.requesterId().equals(requesterId))
+                    && (actor == null || actor.equals(issued.actor()))
                     && (domains == null || issued.domains() != null && domains.containsAll(issued.domains()));
         }
     }

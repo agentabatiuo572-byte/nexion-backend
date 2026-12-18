@@ -601,8 +601,10 @@ public class SupportPerformanceExportService {
         };
         return switch (c) {
             case "agent" -> "客服";
+            case "agentalias" -> "客服花名";
             case "group" -> "事件组";
             case "supervisoratcutoff" -> "截止时主管";
+            case "supervisoratcutoffalias" -> "截止时主管花名";
             case "month" -> "月份";
             case "performanceamount" -> "业绩额(USDT)";
             case "inflowtotal" -> "入金合计(USDT)";
@@ -639,6 +641,7 @@ public class SupportPerformanceExportService {
             case "customerno" -> "客户编码";
             case "maskednickname" -> "客户昵称";
             case "eventagent" -> "事件客服";
+            case "eventagentalias" -> "事件客服花名";
             case "eventgroup" -> "事件组";
             case "bindingperiods" -> "绑定段";
             case "devicepurchases" -> "购机参考";

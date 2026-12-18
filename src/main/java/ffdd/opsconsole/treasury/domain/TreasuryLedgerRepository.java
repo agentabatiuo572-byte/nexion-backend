@@ -1,5 +1,6 @@
 package ffdd.opsconsole.treasury.domain;
 
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -255,7 +256,11 @@ public interface TreasuryLedgerRepository extends TreasuryCoverageSource {
 
     List<TreasuryLedgerBillView> userLedgerRows(Long userId, int limit);
 
-    record D4Account(Long userId, String nickname, String supportAdvisorName) { }
+    record D4Account(Long userId, String nickname, String supportAdvisorName, String advisorAccount, String advisorAlias) {
+        public AdminIdentities.Identity advisorIdentity() {
+            return advisorAccount == null ? null : new AdminIdentities.Identity(advisorAccount, supportAdvisorName, advisorAlias);
+        }
+    }
 
     default List<D4Account> d4Accounts(List<Long> userIds) {
         return List.of();

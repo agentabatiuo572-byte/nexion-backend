@@ -1,6 +1,7 @@
 package ffdd.opsconsole.shared.audit.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import ffdd.opsconsole.shared.audit.AuditLogQueryRequest;
 import ffdd.opsconsole.shared.audit.AuditLogRecord;
 import ffdd.opsconsole.shared.audit.AuditStatsBucket;
 import ffdd.opsconsole.shared.audit.A2AuditAggregate;
@@ -264,6 +265,9 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
             SELECT id,
                    action,
                    resource_id AS resourceId,
+                   actor_type AS actorType,
+                   actor_id AS actorId,
+                   created_at AS createdAt,
                    actor_username AS actorUsername
               FROM nx_audit_log
              WHERE is_deleted = 0
@@ -275,6 +279,22 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
                  <foreach collection='operationIds' item='operationId' open='(' separator=',' close=')'>
                    #{operationId}
                  </foreach>
+             UNION ALL
+             SELECT original_audit_id, JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.action')),
+                    JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.resourceId')), 'ADMIN',
+                    CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.actorId')), 'null') AS SIGNED),
+                    original_created_at, NULL
+               FROM nx_audit_log_archive
+              WHERE content_sha256 IS NOT NULL
+                AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.actorType'))='ADMIN'
+                AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.resourceType'))='A2_OPERATION'
+                AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.result'))='SUCCESS'
+                AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.action')) IN
+                    ('A2_OPERATION_APPROVED','A2_OPERATION_REJECTED','A2_OPERATION_WITHDRAWN','A2_OPERATION_EXECUTED')
+                AND JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.resourceId')) IN
+                <foreach collection='operationIds' item='operationId' open='(' separator=',' close=')'>
+                  #{operationId}
+                </foreach>
              ORDER BY id DESC
             </script>
             """)
@@ -294,6 +314,34 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
             )
             """)
     int insertAuditLog(@Param("log") AuditLogWrite log);
+
+    // Match the trusted subject on the log, never the actor text inside detail_json.
+    String LOG_ADMIN = """
+            SELECT 1 FROM nx_admin person
+             WHERE person.is_deleted=0 AND CAST(nx_audit_log.actor_type AS BINARY)='ADMIN'
+               AND CAST(COALESCE(nx_audit_log.actor_username,'') AS BINARY) NOT LIKE 'user:%'
+               AND person.id=COALESCE(nx_audit_log.actor_id, (
+                   SELECT legacy.id FROM nx_admin legacy
+                    WHERE CAST(legacy.username AS BINARY)=CAST(nx_audit_log.actor_username AS BINARY)
+                      AND legacy.created_at &lt;= nx_audit_log.created_at
+                      AND (legacy.username_since IS NULL OR legacy.username_since &lt; nx_audit_log.created_at)
+                      AND legacy.username NOT LIKE '%*%'
+                      AND LOWER(legacy.username) NOT IN
+                          ('system','system_migration','migration','scheduler','unassigned','anonymous','unknown')))
+            """;
+    String LOG_OPERATOR_FILTER = """
+             <if test='logOperator != null and logOperator.adminId != null'>
+               AND EXISTS (
+            """ + LOG_ADMIN + """
+                   AND person.id=#{logOperator.adminId})
+             </if>
+             <if test='logOperator != null and logOperator.keyword != null'>
+               AND (actor_username LIKE CONCAT('%', #{logOperator.keyword}, '%') OR EXISTS (
+            """ + LOG_ADMIN + """
+                   AND (nx_audit_log.actor_id IS NOT NULL OR COALESCE(nx_audit_log.actor_username,'') NOT LIKE '%*%')
+                   AND person.active_alias LIKE CONCAT('%',LOWER(#{logOperator.keyword}),'%')))
+             </if>
+            """;
 
     @Select("""
             <script>
@@ -328,7 +376,7 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
              <if test='actorId != null'>AND actor_id = #{actorId}</if>
              <if test='result != null and result != ""'>AND result = #{result}</if>
              <if test='riskLevel != null and riskLevel != ""'>AND risk_level = #{riskLevel}</if>
-             <if test='operator != null and operator != ""'>AND actor_username LIKE CONCAT('%', #{operator}, '%')</if>
+            """ + LOG_OPERATOR_FILTER + """
              <if test='operatorExact != null and operatorExact != ""'>AND actor_username = #{operatorExact}</if>
              <if test='object != null and object != ""'>
                AND (resource_type LIKE CONCAT('%', #{object}, '%')
@@ -378,7 +426,7 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
                               @Param("result") String result,
                               @Param("riskLevel") String riskLevel,
                               @Param("domain") String domain,
-                              @Param("operator") String operator,
+                              @Param("logOperator") AuditLogQueryRequest.LogOperator logOperator,
                               @Param("operatorExact") String operatorExact,
                               @Param("object") String object,
                               @Param("startTime") LocalDateTime startTime,
@@ -400,7 +448,8 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
              <if test='q.actorId != null'>AND actor_id = #{q.actorId}</if>
              <if test='q.result != null and q.result != ""'>AND result = #{q.result}</if>
              <if test='q.riskLevel != null and q.riskLevel != ""'>AND risk_level = #{q.riskLevel}</if>
-             <if test='q.operator != null and q.operator != ""'>AND actor_username LIKE CONCAT('%', #{q.operator}, '%')</if>
+             <bind name="logOperator" value="q.logOperator"/>
+            """ + LOG_OPERATOR_FILTER + """
              <if test='q.operatorExact != null and q.operatorExact != ""'>AND actor_username = #{q.operatorExact}</if>
              <if test='q.object != null and q.object != ""'>
                AND (resource_type LIKE CONCAT('%', #{q.object}, '%') OR resource_id LIKE CONCAT('%', #{q.object}, '%')
@@ -452,7 +501,8 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
              <if test='q.actorId != null'>AND actor_id = #{q.actorId}</if>
              <if test='q.result != null and q.result != ""'>AND result = #{q.result}</if>
              <if test='q.riskLevel != null and q.riskLevel != ""'>AND risk_level = #{q.riskLevel}</if>
-             <if test='q.operator != null and q.operator != ""'>AND actor_username LIKE CONCAT('%', #{q.operator}, '%')</if>
+             <bind name="logOperator" value="q.logOperator"/>
+            """ + LOG_OPERATOR_FILTER + """
              <if test='q.operatorExact != null and q.operatorExact != ""'>AND actor_username = #{q.operatorExact}</if>
              <if test='q.object != null and q.object != ""'>
                AND (resource_type LIKE CONCAT('%', #{q.object}, '%') OR resource_id LIKE CONCAT('%', #{q.object}, '%')
@@ -861,9 +911,10 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
     /** Proposal actors by the approved operation id; keeps proposer separate from approver. */
     @Select("""
             <script>
-            SELECT operationId, actorUsername
+            SELECT operationId, actorUsername, actorId, createdAt
               FROM (
-                SELECT resource_id AS operationId, actor_username AS actorUsername, id AS seq
+                SELECT resource_id AS operationId, actor_username AS actorUsername,
+                       actor_id AS actorId, created_at AS createdAt, id AS seq
                   FROM nx_audit_log
                  WHERE is_deleted=0 AND resource_type='A2_OPERATION'
                    AND action='A2_OPERATION_PROPOSED' AND result='SUCCESS' AND actor_type='ADMIN'
@@ -872,6 +923,8 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
                 UNION ALL
                 SELECT JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.resourceId')) AS operationId,
                        JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.actorUsername')) AS actorUsername,
+                       CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.actorId')), 'null') AS SIGNED) AS actorId,
+                       original_created_at AS createdAt,
                        original_audit_id AS seq
                   FROM nx_audit_log_archive
                  WHERE content_sha256 IS NOT NULL
@@ -889,8 +942,22 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
 
     @Select("""
             <script>
-            SELECT settlementNo, actorType, actorUsername, detailJson, recordedAt FROM (
-              SELECT resource_id AS settlementNo, actor_type AS actorType, actor_username AS actorUsername,
+            SELECT operation_id AS operationId, operator_name AS actorUsername,
+                   CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(command_json,'$.params.makerAdminId')),'null') AS SIGNED) AS actorId,
+                   created_at AS createdAt
+              FROM nx_audit_operation_ticket
+             WHERE is_deleted=0 AND operation_id IN
+               <foreach collection="operationIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+               AND CASE WHEN JSON_VALID(command_json)
+                     THEN JSON_UNQUOTE(JSON_EXTRACT(command_json,'$.op'))='f3_binary_settle' ELSE FALSE END
+            </script>
+            """)
+    List<A2SettlementProposal> findF3SettlementMakers(@Param("operationIds") Collection<String> operationIds);
+
+    @Select("""
+            <script>
+            SELECT settlementNo, actorType, actorUsername, actorId, detailJson, recordedAt FROM (
+              SELECT resource_id AS settlementNo, actor_type AS actorType, actor_username AS actorUsername, actor_id AS actorId,
                      detail_json AS detailJson, DATE_FORMAT(created_at,'%Y-%m-%dT%H:%i:%s.%f') AS recordedAt, id AS seq
                 FROM nx_audit_log
                WHERE is_deleted=0 AND resource_type='BINARY_SETTLEMENT'
@@ -900,6 +967,7 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
               SELECT JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.resourceId')) AS settlementNo,
                      JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.actorType')) AS actorType,
                      JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.actorUsername')) AS actorUsername,
+                     CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.actorId')), 'null') AS SIGNED) AS actorId,
                      JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.detail')) AS detailJson,
                      DATE_FORMAT(original_created_at,'%Y-%m-%dT%H:%i:%s.%f') AS recordedAt, original_audit_id AS seq
                 FROM nx_audit_log_archive
@@ -915,8 +983,8 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
     List<F3SettlementAudit> findF3SettlementAudits(@Param("settlementNos") Collection<String> settlementNos);
 
     @Select("""
-            SELECT settlementNo, actorType, actorUsername, detailJson, recordedAt FROM (
-              SELECT resource_id AS settlementNo, actor_type AS actorType, actor_username AS actorUsername,
+            SELECT settlementNo, actorType, actorUsername, actorId, detailJson, recordedAt FROM (
+              SELECT resource_id AS settlementNo, actor_type AS actorType, actor_username AS actorUsername, actor_id AS actorId,
                      detail_json AS detailJson, DATE_FORMAT(created_at,'%Y-%m-%dT%H:%i:%s.%f') AS recordedAt, id AS seq
                 FROM nx_audit_log
                WHERE is_deleted=0 AND resource_type='BINARY_SETTLEMENT'
@@ -925,6 +993,7 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
               SELECT JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.resourceId')) AS settlementNo,
                      JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.actorType')) AS actorType,
                      JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.actorUsername')) AS actorUsername,
+                     CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.actorId')), 'null') AS SIGNED) AS actorId,
                      JSON_UNQUOTE(JSON_EXTRACT(cold_payload,'$.detail')) AS detailJson,
                      DATE_FORMAT(original_created_at,'%Y-%m-%dT%H:%i:%s.%f') AS recordedAt, original_audit_id AS seq
                 FROM nx_audit_log_archive
@@ -947,12 +1016,12 @@ public interface AuditLogMapper extends BaseMapper<AuditLogEntity> {
             """)
     List<UserCode> findUserCodes(@Param("userIds") Collection<Long> userIds);
 
-    record F3SettlementAudit(String settlementNo, String actorType, String actorUsername,
+    record F3SettlementAudit(String settlementNo, String actorType, String actorUsername, Long actorId,
                              String detailJson, String recordedAt) { }
     record UserCode(Long userId, String user) { }
 
     record H8SettlementAudit(String settlementNo, String traceId, String actorUsername) { }
     record H8SettlementBatchAudit(String traceId, String settled) { }
     record H8A2Approval(String traceId, String operationId, String actorUsername) { }
-    record A2SettlementProposal(String operationId, String actorUsername) { }
+    record A2SettlementProposal(String operationId, String actorUsername, Long actorId, LocalDateTime createdAt) { }
 }

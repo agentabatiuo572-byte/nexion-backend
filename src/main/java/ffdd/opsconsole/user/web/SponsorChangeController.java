@@ -1,9 +1,9 @@
 package ffdd.opsconsole.user.web;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.user.application.SponsorChangeService;
-import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -20,13 +20,13 @@ public class SponsorChangeController {
     private final SponsorChangeService changes;
 
     @GetMapping("/candidate")
-    public ApiResult<Map<String, Object>> candidate(@PathVariable String userKey, @RequestParam String type,
+    public ApiResult<ObjectNode> candidate(@PathVariable String userKey, @RequestParam String type,
             @RequestParam String value, @RequestParam(required = false) String countryCode) {
         return ApiResult.ok(changes.candidate(userKey, type, value, countryCode));
     }
 
     @GetMapping("/preview")
-    public ApiResult<Map<String, Object>> preview(@PathVariable String userKey, @RequestParam String newSponsor) {
+    public ApiResult<ObjectNode> preview(@PathVariable String userKey, @RequestParam String newSponsor) {
         return ApiResult.ok(changes.preview(userKey, newSponsor));
     }
 }

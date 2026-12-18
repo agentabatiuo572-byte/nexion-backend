@@ -12,11 +12,12 @@ public record SupportKnowledgeOverview(
         List<String> queues,
         List<String> escalations,
         List<String> sources,
-        Map<String, String> faqLastModifiedBy) {
+        Map<String, String> faqLastModifiedBy,
+        Map<String, ffdd.opsconsole.shared.admin.AdminIdentities.Identity> faqLastModifiedByIdentity) {
 
     public SupportKnowledgeOverview(List<SupportFaqView> faqs, List<SupportSlaView> sla,
                                     List<String> categories, List<String> surfaces, List<String> statuses,
                                     List<String> queues, List<String> escalations, List<String> sources) {
-        this(faqs, sla, categories, surfaces, statuses, queues, escalations, sources, Map.of());
+        this(faqs, sla, categories, surfaces, statuses, queues, escalations, sources, Map.of(), Map.of());
     }
 }

@@ -59,10 +59,12 @@ public class RobotOpsReadService {
     private static final String PROFILE_COLUMNS = """
             SELECT r.id,r.nickname,r.phone,r.enabled,r.rank_code,r.registered_at,r.support_agent_id,
                 w.usdt,w.uvt,a.nickname advisor_name,a.username advisor_account,
+                IF(a.is_deleted=0,a.`alias`,NULL) advisor_alias,
                 (SELECT COUNT(*) FROM nx_robot_device d WHERE d.user_id=r.id) device_count,
                 (SELECT COUNT(*) FROM nx_robot_device d WHERE d.user_id=r.id AND d.slot_state='ACTIVE') active_count
             """;
     private static final String ORDER_COLUMNS = "SELECT o.*,r.nickname,r.phone,a.nickname advisor_name,a.username advisor_account,"
+            + "IF(a.is_deleted=0,a.`alias`,NULL) advisor_alias,"
             + "p.paid_at,p.refunded_at," + ORDER_TIME + " ordered_at," + ORDER_STATE + " order_state ";
 
     private final JdbcTemplate db;
@@ -264,6 +266,7 @@ public class RobotOpsReadService {
         String account = clean(row.getString("advisor_account"));
         view.put("supportAdvisorName", advisor == null ? account : advisor);
         view.put("supportAdvisorAccount", account);
+        view.put("supportAdvisorAlias", row.getString("advisor_alias"));
         view.put("pendingApproval", null);
         return view;
     }
@@ -290,6 +293,7 @@ public class RobotOpsReadService {
             String account = row.getString("advisor_account");
             advisor.put("agentName", name == null ? account : name);
             advisor.put("agentAccount", account);
+            advisor.put("agentAlias", row.getString("advisor_alias"));
             advisor.put("source", "ROBOT_ADMIN");
         }
         return new UserProfileListView(userNo(row.getLong("id")), row.getString("nickname"), mask(row.getString("phone")),

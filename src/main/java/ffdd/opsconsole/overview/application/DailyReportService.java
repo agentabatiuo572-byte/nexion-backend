@@ -1,6 +1,7 @@
 package ffdd.opsconsole.overview.application;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import ffdd.opsconsole.auth.infrastructure.AdminEntity;
 import ffdd.opsconsole.auth.mapper.AdminMapper;
 import ffdd.opsconsole.common.boundary.ApplicationService;
 import ffdd.opsconsole.content.application.SupportOwnershipService;
@@ -141,7 +142,7 @@ public class DailyReportService {
                 }
             }
             LocalDateTime now = storage(clock.instant());
-            Operator actor = operator(adminId);
+            Operator actor = operator(activeAdmin(adminId));
             if (action == RemarkAction.DELETE) {
                 if (report.deleteRemark(remarkId) != 1) throw new IllegalStateException("DAILY_REPORT_REMARK_DELETE_FAILED");
                 audit(adminId,actor,"B6_DAILY_REPORT_REMARK_DELETED","B6_DAILY_REPORT_REMARK",remarkId.toString(),
@@ -219,7 +220,8 @@ public class DailyReportService {
             if (visible < minimum || visible > 200) return ApiResult.fail(400,"DAILY_REPORT_EXPORT_REASON_INVALID",
                     fields("field","reason","minChars",minimum,"maxChars",200));
 
-            Operator actor = operator(adminId);
+            var admin = activeAdmin(adminId);
+            Operator actor = operator(admin);
             String no = "B6-EXP-"+UUID.randomUUID().toString().replace("-","").toUpperCase(Locale.ROOT);
             String reason = request.reason().strip();
             var row = new ExportRow(no,from,to,asOf,request.rowCount(),reason,adminId,actor.name(),actor.account(),now);
@@ -228,7 +230,9 @@ public class DailyReportService {
                     fields("sourceDomain","B","exportNo",no,"from",from,"to",to,"asOf",instant(asOf),
                             "rowCount",row.rowCount(),"reason",A2RuntimePolicy.reasonForAudit(reason),
                             "operator",actor,"recordedAt",instant(now),"idempotencyKey",key.trim()));
-            return ApiResult.ok(fields("exportNo",no,"recordedAt",instant(now),"operator",actor));
+            // Keep the export heading with the original receipt, including on a later retry after a rename.
+            return ApiResult.ok(fields("exportNo",no,"recordedAt",instant(now),"operator",
+                    fields("name",actor.name(),"account",actor.account(),"alias",admin.getAlias())));
         });
     }
 
@@ -257,11 +261,15 @@ public class DailyReportService {
         return Long.parseLong(id);
     }
 
-    private Operator operator(long adminId) {
+    private AdminEntity activeAdmin(long adminId) {
         var admin = admins.selectById(adminId);
         if (admin == null || !Integer.valueOf(1).equals(admin.getStatus()) || Integer.valueOf(1).equals(admin.getIsDeleted())) {
             throw new BizException(403,"ADMIN_PERMISSION_DENIED");
         }
+        return admin;
+    }
+
+    private Operator operator(AdminEntity admin) {
         String account = admin.getUsername();
         return new Operator(StringUtils.hasText(admin.getNickname()) ? admin.getNickname() : account,account);
     }

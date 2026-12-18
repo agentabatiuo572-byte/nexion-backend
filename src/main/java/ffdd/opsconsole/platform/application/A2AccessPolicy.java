@@ -418,6 +418,7 @@ public class A2AccessPolicy {
     public AuditLogQueryRequest constrain(AuditLogQueryRequest request) {
         AuditLogQueryRequest query = request == null ? new AuditLogQueryRequest() : request;
         query.setAllowedDomains(null);
+        query.setOwnLogOperator(null);
         if (StringUtils.hasText(query.getDomain())) {
             String domain = query.getDomain().trim().toUpperCase(Locale.ROOT);
             if (!domain.matches("[A-M]")) {
@@ -429,6 +430,7 @@ public class A2AccessPolicy {
         }
         Scope scope = current();
         if (scope.ownActorOnly()) {
+            query.setOwnLogOperator(new AuditLogQueryRequest.LogOperator(query.getOperator(), A2ReplayContext.authenticatedAdminId()));
             query.setOperator(null);
             query.setOperatorExact(scope.actor());
         } else if (scope.allowedDomains() != null) {
