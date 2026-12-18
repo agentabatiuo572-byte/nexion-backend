@@ -3276,15 +3276,20 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
         return ApiResult.ok(response);
     }
 
-    /** Classifies the complete normalized batch, including dependent fields, without writing it. */
-    public boolean e3ConfigBatchAmplifies(Map<String, Object> rawValues) {
+    /** A2 displays the same snapshot used to classify the proposal, never a client-supplied value. */
+    public record E3ConfigReview(String beforeValue, boolean amplifies) {}
+
+    public E3ConfigReview reviewE3ConfigBatch(Map<String, Object> rawValues) {
         try {
-            Map<String, String> before = new LinkedHashMap<>(deviceRepository.e3Config());
+            Map<String, String> before = deviceRepository.e3Config();
+            Map<String, String> beforeDisplay = displayE3Values(before);
             Map<String, String> candidate = new LinkedHashMap<>(before);
             Map<String, String> normalized = new LinkedHashMap<>();
+            var original = new java.util.StringJoiner(" / ");
             for (Map.Entry<String, Object> entry : rawValues.entrySet()) {
                 String key = normalizeE3Key(entry.getKey());
                 String value = normalizeE3Value(key, entry.getValue() == null ? null : String.valueOf(entry.getValue())).value();
+                original.add(entry.getKey() + "=" + beforeDisplay.getOrDefault(key, "—"));
                 normalized.put(key, value);
                 candidate.put(key, value);
             }
@@ -3293,21 +3298,22 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
             normalized.forEach((key, value) -> {
                 if (!value.equals(before.get(key))) changedKeys.add(key);
             });
-            return e3AmplifiesFinancialOutflow(before, candidate, changedKeys);
+            return new E3ConfigReview(original.toString(), e3AmplifiesFinancialOutflow(before, candidate, changedKeys));
         } catch (IllegalArgumentException invalid) {
             throw new ffdd.opsconsole.shared.exception.BizException(422, invalid.getMessage());
         }
     }
 
     /** A2 classifies the same normalized candidate that the E3 writer checks at execution. */
-    public boolean e3ConfigAmplifies(String rawKey, String rawValue) {
+    public E3ConfigReview reviewE3Config(String rawKey, String rawValue) {
         try {
             String key = normalizeE3Key(rawKey);
             Map<String, String> before = deviceRepository.e3Config();
             Map<String, String> candidate = new LinkedHashMap<>(before);
             candidate.put(key, normalizeE3Value(key, rawValue).value());
             validateE3Candidate(candidate);
-            return e3AmplifiesFinancialOutflow(before, candidate, Set.of(key));
+            return new E3ConfigReview(displayE3Values(before).getOrDefault(key, "—"),
+                    e3AmplifiesFinancialOutflow(before, candidate, Set.of(key)));
         } catch (IllegalArgumentException invalid) {
             throw new ffdd.opsconsole.shared.exception.BizException(422, invalid.getMessage());
         }

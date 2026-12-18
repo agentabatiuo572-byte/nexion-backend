@@ -1937,6 +1937,10 @@ public class AuditReplayBusinessPermissionGuard {
             throw new ffdd.opsconsole.shared.exception.BizException(422, "F2_PURCHASE_RATE_SET_BY_BENEFICIARY_RANK_IN_F1");
         }
         DelegatedProposalDescriptor descriptor = delegatedDescriptor(command);
+        // Only new E3 proposals require a server snapshot. Historical recovery still uses the original command.
+        if (descriptor == null && isE3Config(command)) {
+            return ApiResult.fail(OpsErrorCode.FORBIDDEN.httpStatus(), "A2_BUSINESS_CONTEXT_UNMAPPED");
+        }
         if (descriptor == null) {
             return delegated || isH8Settlement(command)
                     || command != null && "h8_referral_settlement_user".equalsIgnoreCase(text(command.op()))
@@ -2442,6 +2446,14 @@ public class AuditReplayBusinessPermissionGuard {
                 "E5","acct",false,new AuditLockTarget("E","legacy_unknown",c.taskNo()));
     }
 
+    static boolean isE3Config(AuditReplayCommand command) {
+        if (command == null || command.domain() == null || !"E".equalsIgnoreCase(command.domain().trim())) {
+            return false;
+        }
+        String op = command.op() == null ? "" : command.op().trim();
+        return "e3_config".equalsIgnoreCase(op) || "e3_config_batch".equalsIgnoreCase(op);
+    }
+
     private TreeMap<String, Object> canonicalE3BatchValues(Map<String, Object> params) {
         Object raw = params == null ? null : params.get("values");
         if (!(raw instanceof Map<?, ?> input) || input.isEmpty()) {
@@ -2459,13 +2471,13 @@ public class AuditReplayBusinessPermissionGuard {
 
     private DelegatedProposalDescriptor e3ConfigBatchDescriptor(Map<String, Object> params) {
         TreeMap<String, Object> values = canonicalE3BatchValues(params);
-        boolean amplifies = devices.e3ConfigBatchAmplifies(values);
+        var review = devices.reviewE3ConfigBatch(values);
         return new DelegatedProposalDescriptor(
                 "批量更新升级置换设置", String.join(",", values.keySet()),
-                "以服务器执行时状态为准",
+                review.beforeValue(),
                 values.entrySet().stream().map(entry -> entry.getKey() + "=" + entry.getValue())
                         .collect(java.util.stream.Collectors.joining(" / ")),
-                "E3", "param", amplifies, null);
+                "E3", "param", review.amplifies(), null);
     }
 
     private DelegatedProposalDescriptor e3ConfigDescriptor(Map<String, Object> params) {
@@ -2475,14 +2487,15 @@ public class AuditReplayBusinessPermissionGuard {
         if (targetId == null || nextValue.isBlank()) {
             return null;
         }
+        var review = devices.reviewE3Config(key, nextValue);
         return new DelegatedProposalDescriptor(
                 "更新 E3 生命周期配置 · " + key,
                 key,
-                "以服务器执行时状态为准",
+                review.beforeValue(),
                 nextValue,
                 "E3",
                 "param",
-                devices.e3ConfigAmplifies(key, nextValue),
+                review.amplifies(),
                 new AuditLockTarget("E", "device_e3_config", targetId));
     }
 
