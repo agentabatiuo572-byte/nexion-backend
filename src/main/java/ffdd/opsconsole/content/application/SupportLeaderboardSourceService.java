@@ -589,7 +589,9 @@ public class SupportLeaderboardSourceService {
     }
     private static String fingerprint(Context context,Evidence raw,List<Candidate> candidates,Coverage coverage) {
         try {
-            ByteArrayOutputStream bytes=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(bytes);
+            var digest=MessageDigest.getInstance("SHA-256");
+            var out=new DataOutputStream(new BufferedOutputStream(
+                    new DigestOutputStream(OutputStream.nullOutputStream(),digest)));
             write(out,"support-leaderboard-source-v3-net");write(out,SupportLeaderboardPolicy.DEFINITION);
             write(out,context.board());write(out,context.rankMonth()==null?null:context.rankMonth().toString());
             write(out,context.referenceMonth().toString());write(out,context.currency());write(out,context.scope());
@@ -613,16 +615,21 @@ public class SupportLeaderboardSourceService {
             }
             // Evaluation clocks are reported separately; source identity is the complete read tuple and projection, not a clock.
             write(out,coverage);write(out,candidates);
-            return "slbs-v3:"+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray()));
+            out.flush();
+            return "slbs-v3:"+HexFormat.of().formatHex(digest.digest());
         } catch(IOException | ReflectiveOperationException | NoSuchAlgorithmException ex) {throw new IllegalStateException(ex);}
     }
+    // Reflection returns a new component array on every call. Cache only the record schema, never its data.
+    private static final ClassValue<RecordComponent[]> COMPONENTS=new ClassValue<>() {
+        @Override protected RecordComponent[] computeValue(Class<?> type) {return type.getRecordComponents();}
+    };
     private static void write(DataOutputStream out,Object value) throws IOException,ReflectiveOperationException {
         if(value==null) {out.writeByte(0);return;}
         out.writeByte(1);
         if (value instanceof Collection<?> rows) {out.writeInt(rows.size());for(Object row:rows)write(out,row);return;}
         if (value.getClass().isRecord()) {
             write(out,value.getClass().getName());
-            for(RecordComponent field:value.getClass().getRecordComponents()) {
+            for(RecordComponent field:COMPONENTS.get(value.getClass())) {
                 write(out,field.getName());write(out,field.getAccessor().invoke(value));
             }
             return;

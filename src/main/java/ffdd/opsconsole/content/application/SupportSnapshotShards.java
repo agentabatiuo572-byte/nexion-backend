@@ -128,10 +128,97 @@ final class SupportSnapshotShards {
 
     static boolean publish(StringRedisTemplate redis,String lock,String key,String versionKey,String token,
                            String revision,String payload,String day,String failureKey,Map<String,Boolean> boards) {
-        String chunks=key+CHUNKS+day;
-        var stored=new HashSet<>(redis.<String,String>opsForHash().keys(chunks));
-        var keys=new ArrayList<>(List.of(lock,key+MANIFEST,versionKey,chunks));
-        var args=new ArrayList<>(List.of(token,revision,"","0","0","0"));
+        var parts=new Parts(redis,key,day);
+        // Only the six analytics views use the repeated observation time. Preserve their existing header.
+        int atTime=payload.indexOf(EVALUATED);
+        String repeated=atTime<0?null:payload.substring(atTime,payload.indexOf('"',atTime+EVALUATED.length())+1);
+        parts.split(payload,true,repeated);
+        return publish(redis,lock,key,versionKey,token,revision,parts,failureKey,boards);
+    }
+
+    /** Stream the performance JSON in bounded windows. Only the final Lua call publishes a generation. */
+    static final class Parts extends java.io.Writer {
+        private static final int LIMIT=128*1024;
+        private final String chunks;
+        private final String day;
+        private final Set<String> stored;
+        private final List<String> changed=new ArrayList<>();
+        private final StringJoiner ids=new StringJoiner(",");
+        private final MessageDigest hash=sha256();
+        private int bytes,written;
+        private char[] window;
+        private int count;
+
+        Parts(StringRedisTemplate redis,String key,String day) {
+            this.day=day;
+            chunks=key+CHUNKS+day;
+            stored=new HashSet<>(redis.<String,String>opsForHash().keys(chunks));
+        }
+
+        @Override public void write(char[] data,int offset,int length) throws IOException {
+            if (window==null) window=new char[2*LIMIT];
+            while (length>0) {
+                int copied=Math.min(length,window.length-count);
+                System.arraycopy(data,offset,window,count,copied);
+                count+=copied;
+                offset+=copied;
+                length-=copied;
+                if (count==window.length) {
+                    int consumed=split(new String(window),false,null);
+                    count-=consumed;
+                    System.arraycopy(window,consumed,window,0,count);
+                }
+            }
+        }
+
+        // A flush is not an end-of-document signal. The trailing partial chunk needs more input.
+        @Override public void flush() {}
+        @Override public void close() {
+            if (count>0) split(new String(window,0,count),true,null);
+            count=0;
+        }
+
+        private int split(String payload,boolean last,String repeated) {
+            int start=0;
+            // Retain 40 characters of lookahead for a customer ID that crosses the window boundary.
+            while (last ? start<payload.length() : payload.length()-start>=LIMIT+40) {
+                int limit=Math.min(start+LIMIT,payload.length());
+                int end=limit;
+                for (int at=start+24*1024;at<limit;at++) {
+                    if (payload.charAt(at)=='"' && (payload.startsWith("\"customerId\":",at)
+                            || payload.startsWith("\"rootCustomerId\":",at))) {
+                        int comma=payload.indexOf(',',at);
+                        if (comma>at && comma-at<40 && (payload.charAt(comma-1)&7)==0) {end=at;break;}
+                    }
+                }
+                if (Character.isHighSurrogate(payload.charAt(end-1)) && end<payload.length()) end--;
+                String part=payload.substring(start,end);
+                if (repeated!=null) {
+                    part=part.replace(repeated,"\0");
+                    if (start==0) part=repeated+"\n"+part;
+                }
+                byte[] raw=part.getBytes(StandardCharsets.UTF_8);
+                start=end;
+                bytes+=raw.length;
+                String id=HexFormat.of().formatHex(hash.digest(raw));
+                ids.add(id);
+                if (!stored.add(id)) continue;
+                var data=new ByteArrayOutputStream();
+                try (var gzip=new GZIPOutputStream(data)) {gzip.write(raw);}
+                catch (IOException failure) {throw new IllegalStateException("SUPPORT_SNAPSHOT_COMPRESSION_FAILED",failure);}
+                String compressed=Base64.getEncoder().encodeToString(data.toByteArray());
+                written+=compressed.length();
+                changed.add(id);
+                changed.add(compressed);
+            }
+            return start;
+        }
+    }
+
+    static boolean publish(StringRedisTemplate redis,String lock,String key,String versionKey,String token,
+                           String revision,Parts parts,String failureKey,Map<String,Boolean> boards) {
+        var keys=new ArrayList<>(List.of(lock,key+MANIFEST,versionKey,parts.chunks));
+        var args=new ArrayList<>(List.of(token,revision,revision+"|"+parts.day+"|"+parts.ids,"0","0","0"));
         if (failureKey!=null) {
             keys.add(failureKey);
             boards.forEach((board,write)->{
@@ -139,48 +226,10 @@ final class SupportSnapshotShards {
                 keys.add(board+MANIFEST);
             });
         }
-        var ids=new StringJoiner(",");
-        var hash=sha256();
-        // One observation time is repeated across the six customer views. A raw zero byte
-        // cannot occur in JSON. Restore the exact field before the existing decoder sees it.
-        int atTime=payload.indexOf(EVALUATED);
-        String repeated=atTime<0?null:payload.substring(atTime,payload.indexOf('"',atTime+EVALUATED.length())+1);
-        int bytes=0,written=0;
-        for (int start=0;start<payload.length();) {
-            // A customer boundary resynchronizes the next group after an insert or a variable-length edit.
-            int limit=Math.min(start+128*1024,payload.length());
-            int end=limit;
-            for (int at=start+24*1024;at<limit;at++) {
-                if (payload.charAt(at)=='"' && (payload.startsWith("\"customerId\":",at)
-                        || payload.startsWith("\"rootCustomerId\":",at))) {
-                    int last=payload.indexOf(',',at);
-                    if (last>at && last-at<40 && (payload.charAt(last-1)&7)==0) {end=at;break;}
-                }
-            }
-            if (Character.isHighSurrogate(payload.charAt(end-1))) end--;
-            String part=payload.substring(start,end);
-            if (repeated!=null) {
-                part=part.replace(repeated,"\0");
-                if (start==0) part=repeated+"\n"+part;
-            }
-            byte[] raw=part.getBytes(StandardCharsets.UTF_8);
-            start=end;
-            bytes+=raw.length;
-            String id=HexFormat.of().formatHex(hash.digest(raw));
-            ids.add(id);
-            if (!stored.add(id)) continue;
-            var data=new ByteArrayOutputStream();
-            try (var gzip=new GZIPOutputStream(data)) {gzip.write(raw);}
-            catch (IOException failure) {throw new IllegalStateException("SUPPORT_SNAPSHOT_COMPRESSION_FAILED",failure);}
-            String compressed=Base64.getEncoder().encodeToString(data.toByteArray());
-            written+=compressed.length();
-            args.add(id);
-            args.add(compressed);
-        }
-        args.set(2,revision+"|"+day+"|"+ids);
+        args.addAll(parts.changed);
         boolean committed=Long.valueOf(1).equals(redis.execute(PUBLISH,keys,args.toArray()));
         LOG.info("Support snapshot key={} rawBytes={} changedChunks={} writtenBytes={} committed={}",
-                key,bytes,(args.size()-6)/2,written,committed);
+                key,parts.bytes,parts.changed.size()/2,parts.written,committed);
         return committed;
     }
 

@@ -268,6 +268,10 @@ public class SupportFundJournalBindingService implements SupportFundJournalFacad
 
     private Event decodeEvent(JsonNode node) throws com.fasterxml.jackson.core.JsonProcessingException {
         JsonNode decoded = node.deepCopy();
+        return decodeEventInPlace(decoded);
+    }
+
+    private Event decodeEventInPlace(JsonNode decoded) throws com.fasterxml.jackson.core.JsonProcessingException {
         // MySQL JSON can store canonical integer IDs as doubles; keep signed receipt bytes unchanged.
         for (String endpoint : List.of("from", "to")) {
             if (decoded.get(endpoint) instanceof ObjectNode account && account.path("customerId").isNumber()) {
@@ -364,7 +368,7 @@ public class SupportFundJournalBindingService implements SupportFundJournalFacad
 
     // Source validators call this only after decodeReceipt has authenticated the original receipt.
     JsonNode readCurrentProof(String value) {
-        return ffdd.opsconsole.common.domain.LegacyUvtProof.current(read(value));
+        return ffdd.opsconsole.common.domain.LegacyUvtProof.projectFreshInPlace(read(value));
     }
 
     JsonNode canonical(JsonNode node) {
@@ -480,7 +484,8 @@ public class SupportFundJournalBindingService implements SupportFundJournalFacad
         var ids = new HashSet<String>();
         for (JsonNode node:readJson.get(input.orderedEventsJson()).original()) {
             try {
-                Event event = decodeEvent(ffdd.opsconsole.common.domain.LegacyUvtProof.current(node));
+                // current() already returns a private copy of the authenticated event.
+                Event event = decodeEventInPlace(ffdd.opsconsole.common.domain.LegacyUvtProof.current(node));
                 SupportFundAllocation.validate(event);
                 if (!ids.add(event.id()) || event.from() != null && !parties.contains(event.from().customerId())
                         || event.to() != null && !parties.contains(event.to().customerId()))
