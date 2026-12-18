@@ -3,6 +3,10 @@ package ffdd.opsconsole.content.application;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharsetEncoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -64,7 +68,10 @@ final class SupportSnapshotShards {
         end
         for i=8,#ARGV,2 do missing[ARGV[i]] = nil end
         if next(missing) then return -1 end
-        for i=8,#ARGV,2 do redis.call('HSET',KEYS[4],ARGV[i],ARGV[i+1]) end
+        -- Bound each AOF command to 64 pairs, retaining the single atomic publication.
+        for i=8,#ARGV,128 do
+            redis.call('HSET',KEYS[4],unpack(ARGV,i,math.min(i+127,#ARGV)))
+        end
         if performance then
             for i=6,8 do
                 if ARGV[i-2] == '1' then redis.call('SET',KEYS[i],ARGV[3],'EX',259200) end
@@ -79,9 +86,17 @@ final class SupportSnapshotShards {
         end
         redis.call('SET',KEYS[2],ARGV[3])
         redis.call('SET',KEYS[3],ARGV[2])
+        local retired = {}
         for _,id in ipairs(stored) do
-            if not live[id] then redis.call('HDEL',KEYS[4],id) end
+            if not live[id] then
+                retired[#retired+1] = id
+                if #retired == 64 then
+                    redis.call('HDEL',KEYS[4],unpack(retired))
+                    retired = {}
+                end
+            end
         end
+        if #retired > 0 then redis.call('HDEL',KEYS[4],unpack(retired)) end
         redis.call('DEL',KEYS[1])
         return 1
         """, Long.class);
@@ -152,6 +167,9 @@ final class SupportSnapshotShards {
         private final List<String> changed=new ArrayList<>();
         private final StringJoiner ids=new StringJoiner(",");
         private final MessageDigest hash=sha256();
+        private final CharsetEncoder encoder=StandardCharsets.UTF_8.newEncoder()
+                .onMalformedInput(CodingErrorAction.REPLACE);
+        private final ByteBuffer raw=ByteBuffer.allocate(3*LIMIT+256);
         private int bytes,written;
         private char[] window;
         private int count;
@@ -224,7 +242,7 @@ final class SupportSnapshotShards {
             while (last ? start<payload.length() : payload.length()-start>=LIMIT+40) {
                 int limit=Math.min(start+LIMIT,payload.length());
                 int end=limit;
-                for (int at=start+24*1024;at<limit;at++) {
+                for (int at=start+80*1024;at<limit;at++) {
                     if (payload.charAt(at)=='"' && (payload.startsWith("\"customerId\":",at)
                             || payload.startsWith("\"rootCustomerId\":",at))) {
                         int comma=payload.indexOf(',',at);
@@ -232,19 +250,25 @@ final class SupportSnapshotShards {
                     }
                 }
                 if (Character.isHighSurrogate(payload.charAt(end-1)) && end<payload.length()) end--;
-                String part=payload.substring(start,end);
+                CharBuffer chars;
                 if (repeated!=null) {
-                    part=part.replace(repeated,"\0");
+                    String part=payload.substring(start,end).replace(repeated,"\0");
                     if (start==0) part=repeated+"\n"+part;
-                }
-                byte[] raw=part.getBytes(StandardCharsets.UTF_8);
+                    chars=CharBuffer.wrap(part);
+                } else chars=CharBuffer.wrap(payload,start,end);
+                // Reuse the encoded bytes for the digest and (only for new fields) gzip.
+                raw.clear();
+                if (!encoder.reset().encode(chars,raw,true).isUnderflow() || !encoder.flush(raw).isUnderflow())
+                    throw new IllegalStateException("SUPPORT_SNAPSHOT_ENCODING_FAILED");
+                int length=raw.position();
                 start=end;
-                bytes+=raw.length;
-                String id=HexFormat.of().formatHex(hash.digest(raw));
+                bytes+=length;
+                hash.update(raw.array(),0,length);
+                String id=HexFormat.of().formatHex(hash.digest());
                 ids.add(id);
                 if (!stored.add(id)) continue;
                 var data=new ByteArrayOutputStream();
-                try (var gzip=new GZIPOutputStream(data)) {gzip.write(raw);}
+                try (var gzip=new GZIPOutputStream(data)) {gzip.write(raw.array(),0,length);}
                 catch (IOException failure) {throw new IllegalStateException("SUPPORT_SNAPSHOT_COMPRESSION_FAILED",failure);}
                 String compressed=Base64.getEncoder().encodeToString(data.toByteArray());
                 written+=compressed.length();

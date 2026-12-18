@@ -19,7 +19,12 @@ public interface SupportDirectReferralReadMapper {
             + "SELECT CAST(#{slot} AS SIGNED) lookupOrdinal, ";
     String BATCH_END = "</foreach></script>";
 
-    @Select(BATCH_SELECT + ENTRY_COLUMNS + ENTRY_FILTER + BATCH_END)
+    // A settlement number is unique. Keep both assets in input order so MySQL
+    // assigns each matching entry to the same zero-based slot as the old UNION.
+    String ENTRY_KEYS = "<foreach collection='numbers' item='no' separator=','>"
+            + "CONCAT(#{no},':USDT'),CONCAT(#{no},':NEX')</foreach>";
+    @Select("<script>SELECT CAST(CEIL(FIELD(source_ref," + ENTRY_KEYS + ")/2)-1 AS SIGNED) lookupOrdinal, "
+            + ENTRY_COLUMNS + "WHERE source_ref IN (" + ENTRY_KEYS + ")</script>")
     List<Map<String,Object>> entriesBatch(@Param("numbers") List<String> numbers);
 
     @Select(BATCH_SELECT + ORDER_COLUMNS + BATCH_END)

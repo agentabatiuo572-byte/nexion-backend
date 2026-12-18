@@ -27,7 +27,7 @@ import org.springframework.web.servlet.HandlerMapping;
 public class SlowLockObservation implements Interceptor {
     private static final long THRESHOLD = TimeUnit.SECONDS.toNanos(2);
     private static final Pattern TARGET = Pattern.compile(
-            "(?i)\\b(?:FROM|UPDATE|INTO|JOIN)\\s+`?(nx_user|nx_admin)\\b");
+            "(?i)\\b(?:FROM|UPDATE|INTO|JOIN)\\s+`?(nx_user|nx_admin|nx_business_notification_control)\\b");
     private static final Pattern LOCK = Pattern.compile("(?i)\\bFOR\\s+(UPDATE|SHARE)\\b");
 
     @Override
@@ -55,19 +55,24 @@ public class SlowLockObservation implements Interceptor {
                     String table = target.group(1);
                     String action = write ? "WRITE" : "FOR_" + lock.group(1);
                     if (slow) log.warn("slow_lock_statement table={} action={} route={} elapsedMs={} completed={}",
-                            table, action, route(), TimeUnit.NANOSECONDS.toMillis(end - start), completed);
+                            table, action, route(table), TimeUnit.NANOSECONDS.toMillis(end - start), completed);
                     if (transactional && TransactionSynchronizationManager.getSynchronizations().stream()
                             .noneMatch(sync -> sync instanceof LockStart first && first.table().equals(table))) {
-                        TransactionSynchronizationManager.registerSynchronization(new LockStart(table, action, route(), end));
+                        TransactionSynchronizationManager.registerSynchronization(new LockStart(table, action, route(table), end));
                     }
                 }
             }
         }
     }
 
-    private static String route() {
-        if (!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes context))
-            return "background";
+    private static String route(String table) {
+        if (!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes context)) {
+            if (!"nx_business_notification_control".equalsIgnoreCase(table)) return "background";
+            return StackWalker.getInstance().walk(frames -> frames.map(StackWalker.StackFrame::getClassName)
+                    .filter(name -> name.endsWith(".BusinessNotificationService") || name.endsWith(".ProductionSupportPushScheduler"))
+                    .findFirst().map(name -> name.endsWith(".BusinessNotificationService")
+                            ? "notification-scan" : "support-push").orElse("background"));
+        }
         var request = context.getRequest();
         Object template = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
         return template == null ? "before-routing" : request.getMethod() + " " + template;
