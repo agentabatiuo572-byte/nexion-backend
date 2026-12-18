@@ -42,7 +42,8 @@ public final class AdminIdentityWeb implements ResponseBodyAdvice<Object> {
 
     @Override
     public boolean supports(MethodParameter type, Class<? extends HttpMessageConverter<?>> converter) {
-        return type.getParameterType() == Object.class || ApiResult.class.isAssignableFrom(type.getParameterType());
+        return type.getParameterType() == Object.class || ApiResult.class.isAssignableFrom(type.getParameterType())
+                || org.springframework.http.ResponseEntity.class.isAssignableFrom(type.getParameterType());
     }
 
     @Override
@@ -102,7 +103,7 @@ public final class AdminIdentityWeb implements ResponseBodyAdvice<Object> {
             case "/risk/radar/signals", "/risk/radar/signals/{}", "/risk/radar/signals/{}/status" ->
                     p -> p.eachAndRecords(row -> p.login(row, "handledBy"));
             case "/risk/alert-subscription" -> p -> p.each("", row -> p.alias(row, "subscriber", "subscriberAlias"));
-            case "/overview/daily-report", "/overview/daily-report/remarks" -> p -> {
+            case "/overview/daily-report", "/overview/daily-report/remarks", "/overview/daily-report/remarks/{}" -> p -> {
                 for (String path : new String[]{"remarks", ""}) p.each(path, remark -> {
                     for (String field : new String[]{"createdBy", "updatedBy"}) {
                         if (remark.get(field) instanceof ObjectNode row && row.has("account")) {
@@ -154,7 +155,7 @@ public final class AdminIdentityWeb implements ResponseBodyAdvice<Object> {
                 p.logins("records.pendingApproval pendingApproval", "submittedBy");
             };
             case "/teams/promotion-log", "/teams/reward-payouts" -> p -> p.logins("items", "operator");
-            case "/teams/commissions" -> p -> p.logins("operationHistory activeSuspensions", "operator");
+            case "/commissions", "/teams/commissions" -> p -> p.logins("operationHistory activeSuspensions", "operator");
             case "/market/nex/curve" -> p -> p.logins("objectStates", "pendingOperator");
             case "/market/nex/genesis/operations" -> p -> p.logins("simulations", "operator");
             case "/growth/trials" -> p -> p.logins("sessions.pendingApproval", "submittedBy");
@@ -216,7 +217,7 @@ public final class AdminIdentityWeb implements ResponseBodyAdvice<Object> {
                 p.each("profile.service.data", p::agent);
                 p.each("profile.annotations.data.notes", p::note);
             };
-            case "/content/support-workbench/customers/{}/maintenance/history",
+            case "/content/support-workbench/customers/{}/maintenance", "/content/support-workbench/customers/{}/maintenance/history",
                     "/content/support-workbench/performance/details" -> p -> {
                 for (String path : new String[]{"cycles", "executions", "records"})
                     p.each(path, row -> p.reference(row, "agent", "agentAdminId"));
