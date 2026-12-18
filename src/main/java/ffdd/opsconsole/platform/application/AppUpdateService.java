@@ -32,6 +32,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class AppUpdateService {
+    private final ffdd.opsconsole.shared.admin.AdminIdentities adminIdentities;
     private static final String IOS_SIGNING_PREFIX = "ios-signing-";
     private final JdbcTemplate jdbc;
     private final AppUpdateApkService apkUploads;
@@ -68,7 +69,8 @@ public class AppUpdateService {
     public record PublicView(String platform, String decision, Policy policy) {}
     public record Snapshot(String status, Policy live, Policy candidate, boolean restoring, Policy livePackage, Policy liveResource,
                            Policy previousPackage, Policy previousResource) {}
-    public record Event(String action, String actor, String reason, String createdAt, Snapshot before, Snapshot after) {}
+    public record Event(String action, String actor, String reason, String createdAt, Snapshot before, Snapshot after,
+                        ffdd.opsconsole.shared.admin.AdminIdentities.Identity actorIdentity) {}
     public record AdminView(String platform, long revision, String status, Policy live, Policy candidate, Policy previous,
                             boolean canRestore, boolean restoring, String requestReason, List<Artifact> artifacts,
                             List<String> allowedActions, List<Event> history, Policy livePackage, Policy liveResource,
@@ -507,11 +509,15 @@ public class AppUpdateService {
         String addressRequiredMessage = "ios".equals(platform) && iosSigningUrl.isBlank()
                 ? signingAddressRequiredMessage()
                 : null;
+        var directory = adminIdentities.load();
         List<Event> history = jdbc.query("""
-                SELECT action,actor,reason,created_at,before_json,after_json FROM nx_app_update_history
+                SELECT action,actor,reason,created_at,before_json,after_json,
+                       IF(actor_id REGEXP '^[1-9][0-9]*$',CAST(actor_id AS UNSIGNED),NULL) AS admin_id
+                FROM nx_app_update_history
                 WHERE platform=? ORDER BY revision DESC LIMIT 100
                 """, (r,n) -> new Event(r.getString(1),r.getString(2),r.getString(3),r.getTimestamp(4).toInstant().toString(),
-                        decode(r.getString(5),Snapshot.class),decode(r.getString(6),Snapshot.class)),platform);
+                        decode(r.getString(5),Snapshot.class),decode(r.getString(6),Snapshot.class),
+                        directory.resolveActor(r.getObject(7, Long.class), r.getString(2), r.getTimestamp(4).toLocalDateTime())),platform);
         return new AdminView(platform,row.revision,s.status,s.live,s.candidate,s.previous,s.canRestore,s.restoring,
                 s.requestReason,artifacts(platform),actions(platform,s,admin),history,s.livePackage,s.liveResource,
                 s.previousPackage,s.previousResource,autoPublish(platform,s),

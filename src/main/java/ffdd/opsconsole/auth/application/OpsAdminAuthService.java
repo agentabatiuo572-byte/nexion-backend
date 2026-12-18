@@ -362,7 +362,7 @@ public class OpsAdminAuthService {
                 safeMenuNodes,
                 passwordChangeRequired,
                 adminSessionRegistry.isIdleDisabled(),
-                supportReadModes, supportOwnership.supportScopedSession(admin.getId()));
+                supportReadModes, supportOwnership.supportScopedSession(admin.getId()), admin.getAlias());
     }
 
     private boolean passwordChangeRequired(Long adminId) {

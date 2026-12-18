@@ -232,12 +232,18 @@ public final class SupportLeaderboard {
     }
 
     public static Page page(Snapshot snapshot, String keyword, long pageNum, int pageSize, String expectedVersion, long actorId) {
+        return page(snapshot,keyword,pageNum,pageSize,expectedVersion,actorId,Map.of());
+    }
+    public static Page page(Snapshot snapshot, String keyword, long pageNum, int pageSize, String expectedVersion,
+                            long actorId, Map<Long,String> sampleAliases) {
         if (pageNum < 1 || pageNum > 9007199254740991L || pageSize < 1 || pageSize > 100
                 || pageNum > Long.MAX_VALUE / pageSize || keyword != null && keyword.length() > 200) throw invalid();
         requireExpected(snapshot, expectedVersion, pageNum > 1);
         String search = keyword == null ? "" : keyword.strip().toLowerCase(Locale.ROOT);
         List<Row> matches = snapshot.rows().stream().filter(r -> search.isEmpty()
-            || r.name().toLowerCase(Locale.ROOT).contains(search) || Long.toString(r.agentId()).equals(search)).toList();
+            || r.name().toLowerCase(Locale.ROOT).contains(search)
+            || sampleAliases.getOrDefault(r.agentId(),"").toLowerCase(Locale.ROOT).contains(search)
+            || Long.toString(r.agentId()).equals(search)).toList();
         long offset = (pageNum - 1) * pageSize;
         List<Row> records = offset >= matches.size() ? List.of() : matches.subList((int)offset, (int)Math.min(offset + pageSize, matches.size()));
         Row mine = snapshot.rows().stream().filter(r -> r.agentId() == actorId).findFirst().orElse(null);

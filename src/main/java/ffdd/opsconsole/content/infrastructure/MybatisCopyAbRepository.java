@@ -33,6 +33,7 @@ import ffdd.opsconsole.content.mapper.CopyFrameworkParamMapper;
 import ffdd.opsconsole.content.mapper.CopyVersionMapper;
 import ffdd.opsconsole.content.mapper.CopyVersionOptionMapper;
 import ffdd.opsconsole.content.mapper.ContentAudienceEstimateMapper;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import ffdd.opsconsole.shared.exception.BizException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -67,6 +68,7 @@ public class MybatisCopyAbRepository implements CopyAbRepository {
     private final ContentAudienceEstimateMapper audienceEstimateMapper;
     private final CopyAudiencePhaseProvider audiencePhaseProvider;
     private final ObjectMapper objectMapper;
+    @org.springframework.beans.factory.annotation.Autowired private AdminIdentities adminIdentities;
 
     private static final List<CopySeed> COPY_SEEDS = List.of();
     private static final List<VersionSeed> HCB_VERSIONS = List.of();
@@ -108,12 +110,15 @@ public class MybatisCopyAbRepository implements CopyAbRepository {
 
     @Override
     public List<CopyVersionRow> listVersions(String copyKey) {
+        var directory = adminIdentities.load();
         return versionMapper.selectList(new LambdaQueryWrapper<CopyVersionEntity>()
                         .eq(CopyVersionEntity::getIsDeleted, 0)
                         .eq(StringUtils.hasText(copyKey), CopyVersionEntity::getCopyKey, copyKey)
                         .orderByDesc(CopyVersionEntity::getId))
                 .stream()
-                .map(this::toVersionRow)
+                .map(row -> toVersionRow(row, "seed".equals(row.getLastOperator()) ? null :
+                        directory.resolveActor(null, row.getLastOperator(),
+                                row.getUpdatedAt() == null ? row.getCreatedAt() : row.getUpdatedAt())))
                 .toList();
     }
 
@@ -1014,6 +1019,10 @@ public class MybatisCopyAbRepository implements CopyAbRepository {
     }
 
     private CopyVersionRow toVersionRow(CopyVersionEntity entity) {
+        return toVersionRow(entity, null);
+    }
+
+    private CopyVersionRow toVersionRow(CopyVersionEntity entity, AdminIdentities.Identity operatorIdentity) {
         CopyAudienceTarget audienceTarget = readAudience(entity.getAudienceJson(), entity.getAudience());
         return new CopyVersionRow(
                 entity.getCopyKey(),
@@ -1032,7 +1041,7 @@ public class MybatisCopyAbRepository implements CopyAbRepository {
                 entity.getVersionNote(),
                 estimateAudience(audienceTarget), MessageTranslations.read(entity.getTranslationsJson()),
                 entity.getCreatedAt() == null ? null : entity.getCreatedAt().toString(),
-                entity.getUpdatedAt() == null ? null : entity.getUpdatedAt().toString());
+                entity.getUpdatedAt() == null ? null : entity.getUpdatedAt().toString(), operatorIdentity);
     }
 
     private CopyExperimentRow toExperimentRow(CopyExperimentEntity entity) {

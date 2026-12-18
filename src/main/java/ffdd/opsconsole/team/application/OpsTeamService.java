@@ -6,6 +6,7 @@ import ffdd.opsconsole.growth.facade.VoucherGrantFacade;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import ffdd.opsconsole.shared.api.ApiResult;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
@@ -285,6 +286,7 @@ public class OpsTeamService implements AuditReplayable {
     private final LeaderboardPauseSnapshotService pauseSnapshots;
     private final VRankBootstrapService rankBootstrap;
     private final AmbassadorMaterialService ambassadorMaterials;
+    @org.springframework.beans.factory.annotation.Autowired private AdminIdentities adminIdentities;
 
     // These service methods also build write receipts and the App's rate response. Keep those reads independent.
     private static boolean adminGet(String method) {
@@ -925,10 +927,11 @@ public class OpsTeamService implements AuditReplayable {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("domain", "F3");
         response.put("metrics", f3Metrics(summary));
-        var settlements = binarySettlements();
+        var directory = admin ? adminIdentities.load() : null;
+        var settlements = binarySettlements(directory);
         response.put("formula", f3Formula(settings, settlements));
         response.put("settlements", admin ? settlements : binarySettlements());
-        response.put("blockedAttempts", auditLogService.f3BlockedSettlementAttempts(100));
+        response.put("blockedAttempts", auditLogService.f3BlockedSettlementAttempts(100, directory));
         response.put("maxTrackGmv", intValue(summary.get("maxTrackGmv"), 0));
         response.put("maxTrackGmvRaw", decimalValue(summary.get("maxTrackGmvRaw"), null));
         response.put("maxDailyCapUsdRaw", decimalValue(summary.get("maxDailyCapUsdRaw"), null));
@@ -2955,9 +2958,13 @@ public class OpsTeamService implements AuditReplayable {
     }
 
     private List<Map<String, Object>> binarySettlements() {
+        return binarySettlements(null);
+    }
+
+    private List<Map<String, Object>> binarySettlements(AdminIdentities.Directory directory) {
         var settlements = commissionRepository.binarySettlements(100);
         var reviews = auditLogService.f3SettlementReviews(settlements.stream()
-                .map(row -> String.valueOf(row.get("settlementNo"))).toList());
+                .map(row -> String.valueOf(row.get("settlementNo"))).toList(), directory);
         return settlements.stream().map(raw -> {
             Map<String, Object> row = normalizeBinarySettlementMap(raw);
             String settlementNo = (String) raw.get("settlementNo");
@@ -2968,6 +2975,10 @@ public class OpsTeamService implements AuditReplayable {
                 row.put(key, review.get(key));
             }
             if (!row.containsKey("settlementMode")) row.put("settlementMode", review.get("settlementMode"));
+            if ("MANUAL".equals(row.get("settlementMode"))) {
+                if (review.containsKey("proposerIdentity")) row.put("proposerIdentity", review.get("proposerIdentity"));
+                if (review.containsKey("approverIdentity")) row.put("approverIdentity", review.get("approverIdentity"));
+            }
             return row;
         }).toList();
     }

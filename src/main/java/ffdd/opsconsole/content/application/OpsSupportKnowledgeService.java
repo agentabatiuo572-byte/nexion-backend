@@ -43,6 +43,7 @@ public class OpsSupportKnowledgeService {
 
     private final SupportKnowledgeRepository knowledgeRepository;
     private final AuditLogService auditLogService;
+    private final ffdd.opsconsole.shared.admin.AdminIdentities adminIdentities;
     private final EventOutboxService eventOutboxService;
     private final Clock clock;
     private final OpsReadTimeSeedPolicy readTimeSeedPolicy;
@@ -59,8 +60,11 @@ public class OpsSupportKnowledgeService {
         Map<String, String> operators = eventOutboxService.findLatestSupportFaqOperators(refs);
         Map<String, String> displayNames = auditLogService.findDisplayNamesByUsernames(operators.values());
         Map<String, String> faqLastModifiedBy = new LinkedHashMap<>();
+        var directory = adminIdentities.load();
+        var identities = new LinkedHashMap<String, ffdd.opsconsole.shared.admin.AdminIdentities.Identity>();
         faqs.forEach(faq -> {
             String operator = operators.get(faq.id());
+            identities.put(faq.id(), directory.resolveActor(null, operator, faq.updatedAt()));
             faqLastModifiedBy.put(faq.id(), operator == null ? null : displayNames.get(operator.trim()));
         });
         return ApiResult.ok(new SupportKnowledgeOverview(
@@ -72,7 +76,7 @@ public class OpsSupportKnowledgeService {
                 slaQueues(slaRules),
                 slaEscalations(slaRules),
                 List.of("nx_help_article", "nx_support_sla_rule"),
-                faqLastModifiedBy));
+                faqLastModifiedBy, identities));
     }
 
     @Transactional(rollbackFor = Exception.class)

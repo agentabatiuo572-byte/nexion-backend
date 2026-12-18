@@ -1,12 +1,15 @@
 package ffdd.opsconsole.team.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import ffdd.opsconsole.shared.config.BusinessCalendar;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import org.apache.ibatis.annotations.AutomapConstructor;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -45,7 +48,7 @@ public interface BinaryCommissionSettlementMapper extends BaseMapper<Object> {
                    CASE WHEN a.id IS NULL THEN NULL
                         WHEN """ + BinaryPlacementSourceSql.AUTOMATIC + """
                           THEN 'AUTO'
-                        ELSE 'MANUAL' END assignmentSource
+                        ELSE 'MANUAL' END assignmentSource, a.assigned_by_admin_id assignedByAdminId
             """ + ASSIGNMENT_READ_SCOPE + " ORDER BY u.created_at ASC, u.id ASC LIMIT #{limit} OFFSET #{offset}")
     List<AssignmentMemberRow> listAssignmentMembers(@Param("ownerUserId") Long ownerUserId,
                                                    @Param("memberUserId") Long memberUserId,
@@ -54,7 +57,25 @@ public interface BinaryCommissionSettlementMapper extends BaseMapper<Object> {
                                                    @Param("limit") int limit);
 
     record AssignmentMemberRow(Long ownerUserId, Long memberUserId, String leg,
-                               String assignedBy, LocalDateTime assignedAt, String assignmentSource) {
+                               String assignedBy, LocalDateTime assignedAt, String assignmentSource,
+                               @JsonIgnore Long assignedByAdminId, AdminIdentities.Identity assignedByIdentity) {
+        @AutomapConstructor
+        public AssignmentMemberRow(Long ownerUserId, Long memberUserId, String leg, String assignedBy,
+                                   LocalDateTime assignedAt, String assignmentSource, Long assignedByAdminId) {
+            this(ownerUserId, memberUserId, leg, assignedBy, assignedAt, assignmentSource, assignedByAdminId, null);
+        }
+
+        public AssignmentMemberRow(Long ownerUserId, Long memberUserId, String leg, String assignedBy,
+                                   LocalDateTime assignedAt, String assignmentSource) {
+            this(ownerUserId, memberUserId, leg, assignedBy, assignedAt, assignmentSource, null, null);
+        }
+
+        public AssignmentMemberRow withAssigner(AdminIdentities.Directory directory) {
+            if (!"MANUAL".equals(assignmentSource)) return this;
+            return new AssignmentMemberRow(ownerUserId, memberUserId, leg, assignedBy, assignedAt, assignmentSource,
+                    assignedByAdminId, directory.resolve(assignedByAdminId, assignedBy, assignedAt));
+        }
+
         /**
          * DATETIME uses the configured storage zone. Expose
          * the same value as an offset-bearing instant while keeping assignedAt intact.

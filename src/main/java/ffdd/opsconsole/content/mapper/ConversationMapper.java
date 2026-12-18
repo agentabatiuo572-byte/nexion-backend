@@ -113,6 +113,21 @@ public interface ConversationMapper extends BaseMapper<ConversationEntity> {
     @Update("UPDATE nx_conversation SET archived=#{archived},version=version+1,updated_at=#{now} WHERE conversation_no=#{no} AND is_deleted=0 AND archived=#{previous} AND version=#{version}")
     int updateArchived(@Param("no") String no,@Param("archived") boolean archived,@Param("previous") boolean previous,@Param("version") Long version,@Param("now") LocalDateTime now);
 
+    // Only authorized admin queries supply a scope. Keep the shared customer query alias-free.
+    String CONVERSATION_KEYWORD = """
+             <if test='keyword != null and keyword != ""'>
+               AND (c.conversation_no LIKE CONCAT('%', #{keyword}, '%')
+                    OR COALESCE((SELECT COALESCE(NULLIF(a.nickname,''),a.username) FROM nx_support_agent_user_assignment sa JOIN nx_admin a ON a.id=sa.agent_admin_id WHERE sa.user_id=c.user_id AND sa.status='ACTIVE' AND sa.is_deleted=0),'待分配') LIKE CONCAT('%', #{keyword}, '%')
+                    <if test='_parameter.containsKey("scope") and scope != null'>
+                      OR EXISTS(SELECT 1 FROM nx_support_agent_user_assignment sa
+                          JOIN nx_admin a ON a.id=sa.agent_admin_id AND a.is_deleted=0
+                          WHERE sa.user_id=c.user_id AND sa.status='ACTIVE' AND sa.is_deleted=0
+                            AND LOCATE(LOWER(#{keyword}),LOWER(a.alias)) &gt; 0)
+                    </if>
+                    OR c.last_message LIKE CONCAT('%', #{keyword}, '%'))
+             </if>
+            """;
+
     String SCOPED_COUNT_BASE = """
             <script>
             SELECT COUNT(*)
@@ -123,11 +138,7 @@ public interface ConversationMapper extends BaseMapper<ConversationEntity> {
              <if test='type != null and type != ""'>AND ((LOWER(#{type})='human' AND c.conversation_type IN ('advisor','support')) OR c.conversation_type=LOWER(#{type}))</if>
              <if test='ownerAgentId != null and ownerAgentId != ""'>AND EXISTS(SELECT 1 FROM nx_support_agent_user_assignment sa JOIN nx_support_agent_profile sp ON sp.admin_id=sa.agent_admin_id AND sp.enabled=1 AND sp.is_deleted=0 JOIN nx_admin a ON a.id=sa.agent_admin_id AND a.status=1 AND a.is_deleted=0 WHERE sa.user_id=c.user_id AND sa.agent_admin_id=#{ownerAgentId} AND sa.status='ACTIVE' AND sa.is_deleted=0)</if>
              <if test='userId != null'>AND c.user_id=#{userId}</if>
-             <if test='keyword != null and keyword != ""'>
-               AND (c.conversation_no LIKE CONCAT('%', #{keyword}, '%')
-                    OR COALESCE((SELECT COALESCE(NULLIF(a.nickname,''),a.username) FROM nx_support_agent_user_assignment sa JOIN nx_admin a ON a.id=sa.agent_admin_id WHERE sa.user_id=c.user_id AND sa.status='ACTIVE' AND sa.is_deleted=0),'待分配') LIKE CONCAT('%', #{keyword}, '%')
-                    OR c.last_message LIKE CONCAT('%', #{keyword}, '%'))
-             </if>
+            """ + CONVERSATION_KEYWORD + """
              <if test='unreadOnly != null and unreadOnly'>AND c.unread_count &gt; 0 AND c.status &lt;&gt; 'CLOSED' AND c.archived=0</if>
             </script>
             """;
@@ -218,11 +229,7 @@ public interface ConversationMapper extends BaseMapper<ConversationEntity> {
              <if test='type != null and type != ""'>AND ((LOWER(#{type})='human' AND c.conversation_type IN ('advisor','support')) OR c.conversation_type=LOWER(#{type}))</if>
              <if test='ownerAgentId != null and ownerAgentId != ""'>AND EXISTS(SELECT 1 FROM nx_support_agent_user_assignment sa JOIN nx_support_agent_profile sp ON sp.admin_id=sa.agent_admin_id AND sp.enabled=1 AND sp.is_deleted=0 JOIN nx_admin a ON a.id=sa.agent_admin_id AND a.status=1 AND a.is_deleted=0 WHERE sa.user_id=c.user_id AND sa.agent_admin_id=#{ownerAgentId} AND sa.status='ACTIVE' AND sa.is_deleted=0)</if>
              <if test='userId != null'>AND c.user_id=#{userId}</if>
-             <if test='keyword != null and keyword != ""'>
-               AND (c.conversation_no LIKE CONCAT('%', #{keyword}, '%')
-                    OR COALESCE((SELECT COALESCE(NULLIF(a.nickname,''),a.username) FROM nx_support_agent_user_assignment sa JOIN nx_admin a ON a.id=sa.agent_admin_id WHERE sa.user_id=c.user_id AND sa.status='ACTIVE' AND sa.is_deleted=0),'待分配') LIKE CONCAT('%', #{keyword}, '%')
-                    OR c.last_message LIKE CONCAT('%', #{keyword}, '%'))
-             </if>
+            """ + CONVERSATION_KEYWORD + """
              <if test='unreadOnly != null and unreadOnly'>AND c.unread_count &gt; 0 AND c.status &lt;&gt; 'CLOSED' AND c.archived=0</if>
              <if test='stableCursor != null and stableCursor and beforeId != null'>AND c.id &lt; #{beforeId}</if>
              <choose>

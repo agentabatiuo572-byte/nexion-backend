@@ -1,6 +1,7 @@
 package ffdd.opsconsole.platform.application;
 
 import ffdd.opsconsole.auth.mapper.AdminMapper;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -17,6 +18,7 @@ import org.springframework.util.StringUtils;
  */
 @Service
 public class AdminObjectDisplayNameService {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(AdminObjectDisplayNameService.class);
     private final AdminMapper adminMapper;
 
     public AdminObjectDisplayNameService(AdminMapper adminMapper) {
@@ -59,6 +61,25 @@ public class AdminObjectDisplayNameService {
             return names;
         } catch (RuntimeException ignored) {
             return Map.of();
+        }
+    }
+
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public Map<Long, AdminIdentities.Identity> identitiesByIds(Collection<Long> ids) {
+        List<Long> normalized = positiveIds(ids);
+        Map<Long, AdminIdentities.Identity> identities = new LinkedHashMap<>();
+        if (normalized.isEmpty()) return identities;
+        try {
+            for (var row : adminMapper.findIdentitiesByIds(normalized)) {
+                if (row != null && row.id() != null && StringUtils.hasText(row.displayName())) {
+                    identities.put(row.id(), new AdminIdentities.Identity(row.username(), row.displayName().trim(), row.alias()));
+                }
+            }
+            return identities;
+        } catch (RuntimeException failure) {
+            // Keep the same optional lookup semantics as byIds, including for unassigned rows with null IDs.
+            LOG.warn("Optional administrator identity lookup failed ({})", failure.getClass().getSimpleName());
+            return java.util.Collections.emptyMap();
         }
     }
 

@@ -487,7 +487,7 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
         boolean superAdmin = !scoped && "SUPER_ADMIN".equalsIgnoreCase(roleResolver.resolveCode());
         boolean advisorColumns = superAdmin || (scoped && supportOwnership.defaultQueryScope(null, null).mode()
                 == ffdd.opsconsole.content.domain.SupportGroupFacts.ReadMode.MANAGED);
-        return Map.of("advisorColumns", advisorColumns, "maskingSelectable", superAdmin);
+        return Map.of("advisorColumns", advisorColumns, "advisorAliasColumn", advisorColumns, "maskingSelectable", superAdmin);
     }
 
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
@@ -624,7 +624,7 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
                 .append(",国家/地区,生命周期,V-Rank,状态");
         if (full) csv.append(",风险分,风险等级,设备数,活跃设备数,USDT余额,UVT余额");
         csv.append(",注册时间,最近登录");
-        if (advisorColumns) csv.append(",专属客服昵称,专属客服账号");
+        if (advisorColumns) csv.append(",专属客服昵称,专属客服花名,专属客服账号");
         csv.append("\r\n");
         for (int offset = 0; offset < rows.size(); offset += pageSize) {
             var batch = rows.subList(offset, Math.min(offset + pageSize, rows.size()));
@@ -657,6 +657,8 @@ public class OpsUserService implements ffdd.opsconsole.platform.domain.AuditRepl
                     boolean bound = advisor != null && "BOUND".equals(advisor.get("state"));
                     Object name = bound ? advisor.get("agentName") : advisor == null ? "—" : "暂无专属客服";
                     csv.append(',').append(csvCell(name)).append(',');
+                    Object alias = bound ? advisor.get("agentAlias") : null;
+                    csv.append(advisor == null ? csvCell("—") : alias == null ? "\"\"" : csvCell(alias)).append(',');
                     csv.append(bound ? csvCell(advisor.get("agentAccount")) : advisor == null ? csvCell("—") : "\"\"");
                 }
                 csv.append("\r\n");

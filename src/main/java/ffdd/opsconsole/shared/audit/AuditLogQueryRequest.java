@@ -21,6 +21,22 @@ public class AuditLogQueryRequest {
     private String domain;
     private String operator;
     private String operatorExact;
+    /** SUPPORT's keyword is for the log only. Its approval queue still uses the original maker scope. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private LogOperator ownLogOperator;
+
+    public record LogOperator(String keyword, Long adminId) {
+        public LogOperator {
+            keyword = keyword == null || keyword.isBlank() ? null : keyword.trim();
+        }
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public LogOperator getLogOperator() {
+        if (ownLogOperator != null) return ownLogOperator;
+        return operator == null || operator.isBlank() ? null : new LogOperator(operator, null);
+    }
+
     private String object;
     @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
     private LocalDateTime startTime;

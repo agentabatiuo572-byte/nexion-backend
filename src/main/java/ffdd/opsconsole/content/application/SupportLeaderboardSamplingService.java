@@ -61,7 +61,7 @@ public class SupportLeaderboardSamplingService {
 
     public record Result(String status,int planned,int scanned,int due,int committed,int superseded,int failed,int deferred,int retired) { }
     private record Plan(Instant now,int interval,NavigableMap<String,Context> contexts) { }
-    private record Prepared(List<Snapshot> snapshots,int retired,Map<Long,String> accounts) { }
+    private record Prepared(List<Snapshot> snapshots,int retired,Map<Long,String> accounts,Map<Long,String> aliases) { }
 
     /** A bounded cursor advances on failures too, so one bad stream cannot starve the rest. */
     public synchronized Result sample() {
@@ -73,18 +73,21 @@ public class SupportLeaderboardSamplingService {
         try(var lease=heartbeats==null?SupportBackgroundLeaseHeartbeat.foreground(()->cache.renew(token)):heartbeats.start(()->cache.renew(token))) {
             Map<String,SupportLeaderboardCache.Entry> entries=new HashMap<>();
             Map<String,Map<Long,String>> sampleAccounts=new HashMap<>();
+            Map<String,Map<Long,String>> sampleAliases=new HashMap<>();
             try {
                 var generation=cache.current();
                 entries.putAll(generation.entries());
                 sampleAccounts.putAll(generation.sampleAccounts());
+                sampleAliases.putAll(generation.sampleAliases());
             }
             catch(BizException failure){if(!Set.of("SUPPORT_LEADERBOARD_CACHE_NOT_READY","SUPPORT_LEADERBOARD_CACHE_INVALID").contains(failure.getMessage()))throw failure;}
-            Result result=sampleLocked(entries,sampleAccounts,lease::renew);
+            Result result=sampleLocked(entries,sampleAccounts,sampleAliases,lease::renew);
             if(!entries.isEmpty()) {
                 var activeSamples=new HashSet<String>();
                 entries.values().forEach(entry->activeSamples.add(entry.publication().snapshot().context().evaluatedAt().toString()));
                 sampleAccounts.keySet().retainAll(activeSamples);
-                if(!cache.publish(token,new SupportLeaderboardCache.Generation(entries,sampleAccounts),
+                sampleAliases.keySet().retainAll(activeSamples);
+                if(!cache.publish(token,new SupportLeaderboardCache.Generation(entries,sampleAccounts,sampleAliases),
                         ()->{lease.finish();cache.renew(token);}))return empty("LEASE_LOST");
             } else {lease.finish();cache.renew(token);}
             return result;
@@ -92,7 +95,7 @@ public class SupportLeaderboardSamplingService {
         finally {try {cache.release(token);}catch(RuntimeException failure){warn("RELEASE_FAILED",null,failure);}}
     }
     private Result sampleLocked(Map<String,SupportLeaderboardCache.Entry> entries,
-                                Map<String,Map<Long,String>> sampleAccounts,Runnable batchRead) {
+                                Map<String,Map<Long,String>> sampleAccounts,Map<String,Map<Long,String>> sampleAliases,Runnable batchRead) {
         final Plan plan;
         try {plan=reads.execute(status->{int interval=SupportLeaderboardPolicy.REFRESH_MINUTES;
             Instant now=now();return new Plan(now,interval,contexts(now));});}
@@ -130,13 +133,15 @@ public class SupportLeaderboardSamplingService {
                     snapshots.add(SupportLeaderboard.calculate(read.context(),read.sourceVersion(),read.candidateCoverage(),read.candidates()));
                 }
                 Map<Long,String> accounts=new HashMap<>();
-                if(cache.agentAccountEnabled()) {
-                    var ids=new HashSet<Long>();
-                    snapshots.forEach(snapshot->snapshot.rows().forEach(row->ids.add(row.agentId())));
-                    for(var account:captured.accounts())
-                        if(ids.contains(account.id()) && account.username()!=null)accounts.put(account.id(),account.username());
+                Map<Long,String> aliases=new HashMap<>();
+                var ids=new HashSet<Long>();
+                snapshots.forEach(snapshot->snapshot.rows().forEach(row->ids.add(row.agentId())));
+                for(var account:captured.accounts()) {
+                    if(!ids.contains(account.id()))continue;
+                    if(cache.agentAccountEnabled() && account.username()!=null)accounts.put(account.id(),account.username());
+                    if(account.alias()!=null)aliases.put(account.id(),account.alias());
                 }
-                return new Prepared(List.copyOf(snapshots),retired,Map.copyOf(accounts));
+                return new Prepared(List.copyOf(snapshots),retired,Map.copyOf(accounts),Map.copyOf(aliases));
             });
         }catch(SamplingStopped stopped){return empty("IDLE");}
         catch(RuntimeException failure){warn("SOURCE_BATCH_FAILED",null,failure);
@@ -155,7 +160,9 @@ public class SupportLeaderboardSamplingService {
                 Snapshot enriched=SupportLeaderboard.withMovement(snapshot,Objects.requireNonNull(baseline));
                 Publication committedPublication=publications.publish(enriched); // Returns after its REQUIRES_NEW commit.
                 entries.put(key,new SupportLeaderboardCache.Entry(committedPublication,false));
-                if(!prepared.accounts().isEmpty())sampleAccounts.put(enriched.context().evaluatedAt().toString(),prepared.accounts());
+                String sample=committedPublication.snapshot().context().evaluatedAt().toString();
+                if(!prepared.accounts().isEmpty())sampleAccounts.put(sample,prepared.accounts());
+                if(!prepared.aliases().isEmpty())sampleAliases.put(sample,prepared.aliases());
                 committed++;
             }catch(BizException failure){
                 if(failure.getCode()==409 && "SUPPORT_LEADERBOARD_LATE_EVALUATION".equals(failure.getMessage()))superseded++;

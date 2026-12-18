@@ -5,6 +5,7 @@ import ffdd.opsconsole.common.boundary.ApplicationService;
 import ffdd.opsconsole.content.facade.ContentSearchFacade;
 import ffdd.opsconsole.finance.facade.FinanceSearchFacade;
 import ffdd.opsconsole.platform.dto.AdminGlobalSearchResult;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.user.facade.UserSearchFacade;
 import java.util.ArrayList;
@@ -27,6 +28,7 @@ public class OpsGlobalSearchService {
     private final UserSearchFacade userSearchFacade;
     private final ContentSearchFacade contentSearchFacade;
     private final FinanceSearchFacade financeSearchFacade;
+    @org.springframework.beans.factory.annotation.Autowired private AdminIdentities adminIdentities;
 
     public ApiResult<List<AdminGlobalSearchResult>> search(String keyword, Integer limit) {
         String q = keyword == null ? "" : keyword.trim();
@@ -47,9 +49,11 @@ public class OpsGlobalSearchService {
                         .thenComparingInt(hit -> KIND_ORDER.getOrDefault(hit.kind().toLowerCase(Locale.ROOT), 99))
                         .thenComparing(AdminSearchHit::title))
                 .forEach(hit -> deduped.putIfAbsent(hit.kind() + ":" + hit.id(), hit));
-        return ApiResult.ok(deduped.values().stream()
-                .limit(finalLimit)
-                .map(hit -> new AdminGlobalSearchResult(hit.kind(), hit.id(), hit.title(), hit.subtitle(), hit.href()))
+        var visible = deduped.values().stream().limit(finalLimit).toList();
+        var directory = visible.stream().anyMatch(hit -> hit.ownerAgentId() != null) ? adminIdentities.load() : null;
+        return ApiResult.ok(visible.stream()
+                .map(hit -> new AdminGlobalSearchResult(hit.kind(), hit.id(), hit.title(), hit.subtitle(), hit.href(),
+                        directory == null ? null : directory.byId(hit.ownerAgentId())))
                 .toList());
     }
 

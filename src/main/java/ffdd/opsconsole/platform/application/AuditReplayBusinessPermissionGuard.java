@@ -466,6 +466,12 @@ public class AuditReplayBusinessPermissionGuard {
                 && OpsTeamService.isCommissionEventStatusKey(value(command.params(), "key"));
     }
 
+    ApiResult<Void> validateAccountCreateMaker() {
+        return hasAuthority("platform_a1_write") && hasAuthority("platform_a2_write")
+                && superAdmins.isSuperAdmin(SecurityContextHolder.getContext().getAuthentication())
+                ? ApiResult.ok() : ApiResult.fail(403, "ROLE_ASSIGNMENT_FORBIDDEN");
+    }
+
     public ApiResult<Void> validateProposal(AuditReplayCommand command) {
         if (isD1D2Replay(command) && supportOwnership.currentSupportReader())
             return ApiResult.fail(403, "ADMIN_PERMISSION_DENIED");

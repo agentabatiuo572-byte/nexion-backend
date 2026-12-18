@@ -1,6 +1,7 @@
 package ffdd.opsconsole.user.application;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import ffdd.opsconsole.common.boundary.ApplicationService;
 import ffdd.opsconsole.content.application.SupportBindingService;
 import ffdd.opsconsole.content.domain.SupportAssignment;
@@ -9,6 +10,7 @@ import ffdd.opsconsole.platform.application.A2ReplayContext;
 import ffdd.opsconsole.platform.domain.AuditLockTarget;
 import ffdd.opsconsole.platform.domain.AuditReplayCommand;
 import ffdd.opsconsole.platform.domain.AuditReplayContext;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
 import ffdd.opsconsole.shared.exception.BizException;
@@ -56,6 +58,7 @@ public class SponsorChangeService {
     private final AuditLogService audit;
     private final EventOutboxService outbox;
     private final ObjectMapper json;
+    private final AdminIdentities adminIdentities;
 
     public static boolean supports(AuditReplayCommand command) {
         return command != null && "C".equalsIgnoreCase(command.domain()) && OPERATION.equalsIgnoreCase(command.op());
@@ -66,7 +69,7 @@ public class SponsorChangeService {
     }
 
     @Transactional(isolation = Isolation.REPEATABLE_READ)
-    public Map<String, Object> candidate(String userKey, String type, String value, String countryCode) {
+    public ObjectNode candidate(String userKey, String type, String value, String countryCode) {
         requireSuperAdmin();
         Member subject = requiredSubject(userKey);
         String search = Objects.toString(value, "").trim();
@@ -97,11 +100,13 @@ public class SponsorChangeService {
         if (tree.members().stream().anyMatch(row -> row.member().id() == target.id())) {
             throw problem(422, "SPONSOR_DESCENDANT_CYCLE");
         }
-        return fields("candidate", identity(target, false));
+        ObjectNode response = json.valueToTree(fields("candidate", identity(target, false)));
+        fillAdvisorIdentities(response, adminIdentities.load());
+        return response;
     }
 
     @Transactional(isolation = Isolation.REPEATABLE_READ)
-    public Map<String, Object> preview(String userKey, String newSponsor) {
+    public ObjectNode preview(String userKey, String newSponsor) {
         requireSuperAdmin();
         Member subject = requiredSubject(userKey);
         Member target = member(newSponsor);
@@ -109,16 +114,46 @@ public class SponsorChangeService {
         var parties = fields("subject", basicIdentity(subject, true), "oldSponsor", null,
                 "newSponsor", basicIdentity(target, false));
         Advisor advisor = null;
+        AdminIdentities.Directory directory = null;
+        Map<String, Object> review;
         try {
             Member old = oldSponsor(subject);
             parties.put("oldSponsor", basicIdentity(old, false));
+            directory = adminIdentities.load();
             advisor = targetAdvisor(subject, target);
             parties.put("subject", identity(subject, true));
             parties.put("oldSponsor", identity(old, false));
             parties.put("newSponsor", identity(target, false));
-            return projection(plan(subject, target, old, advisor), parties);
+            review = projection(plan(subject, target, old, advisor), parties);
         } catch (DataAccessException unavailable) {
-            return incomplete(parties, advisor, List.of("READ_FAILED"));
+            review = incomplete(parties, advisor, List.of("READ_FAILED"));
+        }
+        ObjectNode response = json.valueToTree(review);
+        if (directory != null) fillAdvisorIdentities(response, directory);
+        return response;
+    }
+
+    /** Called on the authorized response only. A2 keeps the original names and administrator IDs in its snapshot. */
+    public void fillAdvisorIdentities(ObjectNode snapshot, AdminIdentities.Directory directory) {
+        var view = snapshot.get("preview") instanceof ObjectNode preview ? preview : snapshot;
+        for (String key : List.of("candidate", "subject", "oldSponsor", "newSponsor")) {
+            if (view.get(key) instanceof ObjectNode party) {
+                var savedId = party.remove("supportAdvisorAdminId");
+                var identity = savedId == null ? null : directory.byId(savedId.numberValue());
+                party.set("supportAdvisorIdentity", json.valueToTree(identity));
+            }
+        }
+        var advisor = view.path("advisor");
+        if (advisor.get("target") instanceof ObjectNode target) {
+            var identity = directory.byId(target.path("agentAdminId").numberValue());
+            target.put("username", identity == null ? null : identity.account());
+            target.put("alias", identity == null ? null : identity.alias());
+        }
+        for (var change : advisor.path("changes")) {
+            if (change instanceof ObjectNode group) {
+                var identity = directory.byId(group.path("fromAgentAdminId").numberValue());
+                group.set("fromAgentIdentity", json.valueToTree(identity));
+            }
         }
     }
 
@@ -495,6 +530,7 @@ public class SponsorChangeService {
         var advisor = binding == null ? null : repository.advisor(binding.agentAdminId());
         var result = basicIdentity(member, includeSource);
         result.put("supportAdvisorName", advisor == null ? null : advisor.name());
+        result.put("supportAdvisorAdminId", binding == null ? null : binding.agentAdminId());
         if (includeSource) result.put("supportBindingSource", binding == null ? null : binding.source());
         return result;
     }

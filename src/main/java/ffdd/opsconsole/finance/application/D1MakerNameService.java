@@ -1,6 +1,7 @@
 package ffdd.opsconsole.finance.application;
 
 import ffdd.opsconsole.auth.mapper.AdminMapper;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -41,22 +42,27 @@ public class D1MakerNameService {
         return withName(row, names(Stream.of(row)));
     }
 
-    private Map<Long, String> names(Stream<Map<String, Object>> rows) {
+    private Map<Long, AdminIdentities.Identity> names(Stream<Map<String, Object>> rows) {
         var ids = rows.map(D1MakerNameService::makerId).filter(Objects::nonNull).distinct().toList();
-        var names = new HashMap<Long, String>();
+        var names = new HashMap<Long, AdminIdentities.Identity>();
         if (ids.isEmpty()) return names;
 
         for (var identity : admins.findIdentitiesByIds(ids)) {
             String name = StringUtils.hasText(identity.displayName()) ? identity.displayName() : identity.username();
-            if (StringUtils.hasText(name)) names.put(identity.id(), AdminActorResolver.maskPhone(name.strip()));
+            if (StringUtils.hasText(name)) {
+                names.put(identity.id(), new AdminIdentities.Identity(AdminActorResolver.maskPhone(identity.username()),
+                        AdminActorResolver.maskPhone(name.strip()), identity.alias()));
+            }
         }
         return names;
     }
 
-    private static Map<String, Object> withName(Map<String, Object> row, Map<Long, String> names) {
+    private static Map<String, Object> withName(Map<String, Object> row, Map<Long, AdminIdentities.Identity> names) {
         if (!row.containsKey("makerId")) return row;
         var result = new LinkedHashMap<>(row);
-        result.put("makerName", names.get(makerId(row)));
+        var identity = names.get(makerId(row));
+        result.put("makerName", identity == null ? null : identity.displayName());
+        result.put("makerIdentity", identity);
         return result;
     }
 

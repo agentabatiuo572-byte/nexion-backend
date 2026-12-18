@@ -22,7 +22,8 @@ public interface TreasuryLedgerMapper extends BaseMapper<WalletLedgerEntity> {
 
     @Select("""
         <script>
-        SELECT u.id userId, u.nickname, COALESCE(NULLIF(a.nickname,''),a.username) supportAdvisorName
+        SELECT u.id userId, u.nickname, COALESCE(NULLIF(a.nickname,''),a.username) supportAdvisorName,
+               IF(a.is_deleted=0,a.username,NULL) advisorAccount, IF(a.is_deleted=0,a.`alias`,NULL) advisorAlias
         FROM nx_user u
         LEFT JOIN nx_support_agent_user_assignment scope_binding
           ON scope_binding.user_id=u.id AND

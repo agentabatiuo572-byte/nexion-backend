@@ -41,9 +41,10 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class SupportPerformanceCache {
-    // v7 readers reject unknown JSON fields. Keep their snapshots intact during rollout and rollback.
+    // The v8 reader rejects new account fields. Keep its sharded publications intact for rollback.
     private static final String PREFIX = "uvel:support:performance:";
-    private static final String CURRENT = PREFIX + "v8:";
+    private static final String V8 = PREFIX + "v8:";
+    private static final String CURRENT = PREFIX + "v9:";
     static final String SNAPSHOT_KEY = CURRENT + "snapshot";
     static final String LOCK_KEY = CURRENT + "lock";
     static final String FAILED_KEY = CURRENT + "refresh-failed";
@@ -70,7 +71,7 @@ public class SupportPerformanceCache {
     private final AtomicReference<Decoded> decoded = new AtomicReference<>();
     private final AtomicReference<Decoded> previousDay = new AtomicReference<>();
     private record Decoded(String key, SupportSnapshotRedis.Revision revision, String payload,
-                           DaySnapshot publication, boolean fallback) { }
+                           DaySnapshot publication, String fallbackPrefix) { }
 
     @org.springframework.beans.factory.annotation.Autowired
     SupportPerformanceCache(SupportSnapshotRedis snapshots, Clock clock) {
@@ -222,17 +223,26 @@ public class SupportPerformanceCache {
         // Only one full load per process on a version change. Keep one prior day, not one per board.
         synchronized (memo) {
             boolean current = key.equals(SNAPSHOT_KEY);
-            String revisionKey = current ? CUTOFF_KEY : null;
-            String version = SupportSnapshotShards.version(redis, key, revisionKey);
+            String suffix = key.substring(CURRENT.length());
             Decoded previous = memo.get();
-            if (previous != null && previous.key().equals(key) && previous.revision().matches(version)) {
-                return previous.publication();
+            String payload = null, revisionKey = null, version = null, fallbackPrefix = null;
+            // Yesterday's boards can remain on v8 all day. Memoize their shard revisions too.
+            for (String prefix : List.of(CURRENT, V8)) {
+                key = prefix + suffix;
+                revisionKey = current ? prefix + "cutoff" : null;
+                version = SupportSnapshotShards.version(redis, key, revisionKey);
+                if (previous != null && previous.key().equals(key) && previous.revision().matches(version)) {
+                    return previous.publication();
+                }
+                payload = SupportSnapshotShards.read(redis, key, revisionKey, prefix + "snapshot");
+                if (payload != null) {
+                    if (V8.equals(prefix)) fallbackPrefix = V8;
+                    break;
+                }
             }
-            String payload = SupportSnapshotShards.read(redis, key, revisionKey, SNAPSHOT_KEY);
-            boolean fallback = payload == null;
-            if (fallback) {
-                String suffix = key.substring(CURRENT.length());
-                payload = redis.opsForValue().get(PREFIX + "v7:" + suffix);
+            if (payload == null) {
+                fallbackPrefix = PREFIX + "v7:";
+                payload = redis.opsForValue().get(fallbackPrefix + suffix);
                 if (payload == null) payload = redis.opsForValue().get(PREFIX + "v6:" + suffix);
                 version = null;
             }
@@ -242,7 +252,7 @@ public class SupportPerformanceCache {
             if (current && publication.snapshot().asOf().isAfter(Instant.now().plusSeconds(5))) throw invalid();
             if (version == null || version.equals(SupportSnapshotShards.version(redis, key, revisionKey))) {
                 memo.set(new Decoded(key, new SupportSnapshotRedis.Revision(version),
-                        version == null ? payload : null, publication, fallback));
+                        version == null ? payload : null, publication, fallbackPrefix));
             }
             return publication;
         }
@@ -272,7 +282,7 @@ public class SupportPerformanceCache {
                             && booked.amountCoverage(month.from(), month.to()) == SupportPerformance.Coverage.COMPLETE,
                     day + ":firstPayment", sameDay && booked != null));
             if (published) decoded.set(new Decoded(SNAPSHOT_KEY, new SupportSnapshotRedis.Revision(revision),
-                    null, publication, false));
+                    null, publication, null));
             return published;
         } catch (java.io.IOException failure) {
             throw new IllegalArgumentException("SUPPORT_PERFORMANCE_GENERATION_INVALID", failure);
@@ -288,7 +298,8 @@ public class SupportPerformanceCache {
         try {
             if (Boolean.TRUE.equals(redis.hasKey(FAILED_KEY))) return true;
             var current = decoded.get();
-            return current != null && current.fallback() && Boolean.TRUE.equals(redis.hasKey(PREFIX + "v7:refresh-failed"));
+            return current != null && current.fallbackPrefix() != null
+                    && Boolean.TRUE.equals(redis.hasKey(current.fallbackPrefix() + "refresh-failed"));
         } catch (DataAccessException failure) { throw unavailable(); }
     }
 

@@ -39,11 +39,12 @@ public record DeviceOrderView(
                 orderedAt, updatedAt, null);
     }
 
-    public DeviceOrderView withCustomerIdentity(String nickname, String advisorName, String advisorAccount) {
+    public DeviceOrderView withCustomerIdentity(String nickname, String advisorName, String advisorAccount, String advisorAlias) {
         Map<String, String> identity = new LinkedHashMap<>();
         identity.put("nickname", nickname);
         identity.put("supportAdvisorName", advisorName);
         identity.put("supportAdvisorAccount", advisorAccount);
+        identity.put("supportAdvisorAlias", advisorAlias);
         return new DeviceOrderView(orderNo, userNo, skuId, skuName, skuSource, amount, state, dcLocation, ageText,
                 orderedAt, updatedAt, refundAmountUsdt, identity);
     }

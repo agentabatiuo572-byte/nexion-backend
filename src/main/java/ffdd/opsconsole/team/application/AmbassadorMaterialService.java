@@ -3,6 +3,7 @@ package ffdd.opsconsole.team.application;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.audit.AuditLogService;
 import ffdd.opsconsole.shared.audit.AuditLogWriteRequest;
@@ -53,6 +54,7 @@ public class AmbassadorMaterialService {
     private final AuditLogService audit;
     private final AdminPermissionCache permissions;
     private final Environment environment;
+    private final AdminIdentities adminIdentities;
 
     public Map<String,Object> appPacket(long user,long id) { return packet(owned(user,id,false),null); }
     public Map<String,Object> adminPacket(long id) { long admin=requireAdmin("network_f4_read"); return packet(required(id,false),admin); }
@@ -94,10 +96,11 @@ public class AmbassadorMaterialService {
         var grants = permissions.getPermissionCodes(admin);
         if (!grants.contains("network_f4_read")) throw new BizException(403, "PERMISSION_DENIED");
         var batch = new ListMaterials(grants, files);
+        var directory = reviews.isEmpty() ? null : adminIdentities.load();
         Map<Long, Map<String, Object>> packets = new LinkedHashMap<>();
         for (long id : ids) {
             var material = materials.get(id);
-            packets.put(id, packet(material.application(), admin, material.current(), reviews.getOrDefault(id, List.of()), batch));
+            packets.put(id, packet(material.application(), admin, material.current(), reviews.getOrDefault(id, List.of()), batch, directory));
         }
         return packets;
     }
@@ -261,8 +264,13 @@ public class AmbassadorMaterialService {
     }
 
     public Map<String,Object> proposal(long id,Long expectedRevision) {
+        return proposal(id, expectedRevision, null);
+    }
+
+    private Map<String,Object> proposal(long id,Long expectedRevision, AdminIdentities.Directory directory) {
         long admin=requireAdmin("network_f4_read");
-        var app=required(id,false); var result=packet(app,admin);
+        var app=required(id,false);
+        var result=packet(app, admin, mapper.current(id), mapper.reviews(id), null, directory);
         Map<String,Object> proposal=new LinkedHashMap<>();
         for(String field:List.of("applicationId","bucket","budgetUsdt","materialRevision","materialState","businessReview","financeReview","canApprove","approvalBlockers")) proposal.put(field,result.get(field));
         proposal.put("recognizedBudgetUsdt",((Map<?,?>)result.get("financeReview")).get("recognizedBudgetUsdt"));
@@ -279,13 +287,16 @@ public class AmbassadorMaterialService {
                 && Objects.toString(command.params().get("key"),"").matches("F\\.ambassador\\.[1-9][0-9]{0,15}\\.status");
     }
     public Map<String,Object> proposal(AuditReplayCommand command) {
+        return proposal(command, null);
+    }
+    private Map<String,Object> proposal(AuditReplayCommand command, AdminIdentities.Directory directory) {
         if(!isProposal(command)) return null;
         String key=String.valueOf(command.params().get("key"));
         long id=Long.parseLong(key.substring("F.ambassador.".length(),key.length()-".status".length()));
         Object revision=command.params().get("expectedMaterialRevision");
         String value=Objects.toString(revision,"");
         Long expected=value.matches("[0-9]{1,18}")?Long.valueOf(value):null;
-        var result=proposal(id,expected);
+        var result=proposal(id,expected,directory);
         String decision=switch(Objects.toString(command.params().get("value"),"").trim().toLowerCase(Locale.ROOT)) {
             case "approved","通过","已批" -> "APPROVE";
             case "rejected","驳回","已驳" -> "REJECT";
@@ -302,17 +313,23 @@ public class AmbassadorMaterialService {
         return result;
     }
     public Map<String,Object> queueProposal(AuditReplayCommand command) {
+        return queueProposal(command, null);
+    }
+    public Map<String,Object> queueProposal(AuditReplayCommand command, AdminIdentities.Directory directory) {
         if(!isProposal(command)) return null;
         var auth=SecurityContextHolder.getContext().getAuthentication();
         if(auth==null || auth.getAuthorities().stream().noneMatch(a->"network_f4_read".equals(a.getAuthority()))) return null;
-        return proposal(command);
+        return proposal(command, directory);
     }
 
     private Map<String,Object> packet(Application app,Long admin) {
-        return packet(app, admin, mapper.current(app.id()), mapper.reviews(app.id()), null);
+        var current = mapper.current(app.id());
+        var reviews = mapper.reviews(app.id());
+        return packet(app, admin, current, reviews, null, admin == null || reviews.isEmpty() ? null : adminIdentities.load());
     }
 
-    private Map<String,Object> packet(Application app, Long admin, Revision current, List<Review> reviews, ListMaterials batch) {
+    private Map<String,Object> packet(Application app, Long admin, Revision current, List<Review> reviews, ListMaterials batch,
+                                      AdminIdentities.Directory directory) {
         long revision=current==null?0:current.revision();
         var business=latest(reviews,revision,"BUSINESS"); var finance=latest(reviews,revision,"FINANCE");
         var missing=missing(app,current);
@@ -333,7 +350,10 @@ public class AmbassadorMaterialService {
         data.put("attachments", current == null ? List.of() : attachments(current).stream()
                 .map(a -> attachment(batch == null ? mapper.file(app.id(), a.fileId())
                         : batch.files().get(new FileRef(app.id(), a.fileId())))).toList());
-        data.put("businessReview",reviewView(business)); data.put("financeReview",reviewView(finance)); data.put("missingKinds",missing);
+        // App material packets and summaries have no admin viewer and retain their original shape.
+        java.util.function.Function<Review,Map<String,Object>> viewOf = admin == null || directory == null
+                ? this::reviewView : review -> adminReviewView(review, directory);
+        data.put("businessReview",viewOf.apply(business)); data.put("financeReview",viewOf.apply(finance)); data.put("missingKinds",missing);
         data.put("statement",current==null?"":current.statement()); data.put("canSubmit","PENDING".equals(app.status()) && admin==null);
         data.put("canReviewBusiness","PENDING".equals(app.status()) && current!=null && grants.contains(BUSINESS));
         data.put("canReviewFinance","PENDING".equals(app.status()) && current!=null && grants.contains(FINANCE));
@@ -344,7 +364,7 @@ public class AmbassadorMaterialService {
         data.put("proposalBlockers",proposalBlockers);
         data.put("canProposeApproval",proposalBlockers.isEmpty());
         data.put("legacyApproved","APPROVED".equals(app.status()) && current==null);
-        data.put("reviewHistory",reviews.stream().map(r->{var view=reviewView(r);if(admin!=null)view.put("idempotencyKey",r.idempotencyKey());view.put("materialRevision",r.revision());view.put("stage",r.stage());return view;}).toList());
+        data.put("reviewHistory",reviews.stream().map(r->{var view=viewOf.apply(r);if(admin!=null)view.put("idempotencyKey",r.idempotencyKey());view.put("materialRevision",r.revision());view.put("stage",r.stage());return view;}).toList());
         return data;
     }
 
@@ -405,6 +425,11 @@ public class AmbassadorMaterialService {
     private Map<String,Object> attachment(FileRow file) {
         if(file==null) throw new BizException(409,"AMBASSADOR_MATERIAL_FILE_MISSING");
         return Map.of("fileId",file.fileId(),"kind",file.kind(),"name",file.name(),"contentType",file.contentType(),"sizeBytes",file.sizeBytes());
+    }
+    private Map<String,Object> adminReviewView(Review review, AdminIdentities.Directory directory) {
+        var result = reviewView(review);
+        if (review != null) result.put("reviewerIdentity", directory.byId(review.reviewerId()));
+        return result;
     }
     private Map<String,Object> reviewView(Review review) {
         Map<String,Object> result=new LinkedHashMap<>(); result.put("status",review==null?"PENDING":review.status());

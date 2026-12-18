@@ -54,6 +54,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @ConditionalOnProperty(prefix = "nexion.robot", name = "enabled", havingValue = "true")
 @RequiredArgsConstructor
 public class RobotAccountService {
+    private final ffdd.opsconsole.shared.admin.AdminIdentities adminIdentities;
     private static final Set<String> TAGS = Set.of("DEMO", "TRAINING", "TEST");
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final String ACCOUNTS = """
@@ -960,6 +961,7 @@ public class RobotAccountService {
         checkPage(pageNum, pageSize);
         requireRow(userId);
         long total = db.queryForObject("SELECT COUNT(*) FROM nx_robot_operation WHERE user_id=?", Long.class, userId);
+        var directory = adminIdentities.load();
         var records = db.query("""
                 SELECT l.created_at,l.actor,l.action,l.before_value,l.after_value,l.note,l.command_key,
                        o.sku_id,o.quantity,o.product_name
@@ -982,14 +984,28 @@ public class RobotAccountService {
             RobotOperationLog log = RobotOperationLog.project(action, before, after);
             row.put("at", at(rs.getTimestamp(1)));
             row.put("operator", rs.getString(2));
+            row.put("operatorIdentity", directory.resolveActor(null, rs.getString(2), rs.getTimestamp(1).toLocalDateTime()));
             row.put("action", log.action());
-            row.put("before", log.before());
-            row.put("after", log.after());
+            if ("SUPPORT_AGENT".equals(action)) {
+                row.put("before", agentLog(log.before(), before, directory));
+                row.put("after", agentLog(log.after(), after, directory));
+            } else {
+                row.put("before", log.before());
+                row.put("after", log.after());
+            }
             row.put("note", rs.getString(6));
             row.put("commandKey", rs.getString(7));
             return row;
         }, userId, pageSize, (pageNum - 1L) * pageSize);
         return new PageResult<>(total, pageNum, pageSize, records);
+    }
+
+    private Object agentLog(Object projected, JsonNode stored,
+            ffdd.opsconsole.shared.admin.AdminIdentities.Directory directory) {
+        if (!(projected instanceof Map<?, ?> values) || stored == null) return projected;
+        Map<Object, Object> result = new LinkedHashMap<>(values);
+        result.put("supportAgentIdentity", directory.byId(stored.path("id").asLong()));
+        return result;
     }
 
     private Map<String, Object> requireRow(long userId) {

@@ -46,7 +46,8 @@ public final class SupportAnalyticsQueryVersion {
     public record Reads(ReadState authority, ReadState candidates, ReadState finance,
             ReadState attribution, ReadState invitations, ReadState devices, ReadState activity, ReadState tasks) { }
     public record Personnel(long adminId, Integer accountStatus, Long accountVersion,
-            Boolean profileEnabled, Boolean profileDeleted, Long profileVersion,String displayName,String profileSeatType,String avatarAssetId,Long avatarVersion) {
+            Boolean profileEnabled, Boolean profileDeleted, Long profileVersion,String displayName,String profileSeatType,String avatarAssetId,Long avatarVersion,String alias) {
+        public Personnel(long adminId,Integer accountStatus,Long accountVersion,Boolean profileEnabled,Boolean profileDeleted,Long profileVersion,String displayName,String profileSeatType,String avatarAssetId,Long avatarVersion){this(adminId,accountStatus,accountVersion,profileEnabled,profileDeleted,profileVersion,displayName,profileSeatType,avatarAssetId,avatarVersion,null);}
         public Personnel(long adminId,Integer accountStatus,Long accountVersion,Boolean profileEnabled,Boolean profileDeleted,Long profileVersion,String displayName,String profileSeatType){this(adminId,accountStatus,accountVersion,profileEnabled,profileDeleted,profileVersion,displayName,profileSeatType,null,null);}
         public Personnel(long adminId,Integer accountStatus,Long accountVersion,Boolean profileEnabled,Boolean profileDeleted,Long profileVersion){this(adminId,accountStatus,accountVersion,profileEnabled,profileDeleted,profileVersion,null,null);}
     }
@@ -437,7 +438,7 @@ public final class SupportAnalyticsQueryVersion {
         e.s("authority"); e.s("ADMIN"); e.n(a.scope().actorId()); e.en(a.scope().mode());
         e.n(a.scope().requestedGroupId()); e.n(a.scope().requestedAgentId()); e.ids(a.authorizedGroupIds());
         e.rows("personnel", a.personnel(), Personnel::adminId, p -> bytes(x -> { x.n(p.adminId()); x.n(p.accountStatus());
-            x.n(p.accountVersion()); x.bool(p.profileEnabled()); x.bool(p.profileDeleted()); x.n(p.profileVersion());x.s(p.displayName());x.s(p.profileSeatType());x.s(p.avatarAssetId());x.n(p.avatarVersion()); }));
+            x.n(p.accountVersion()); x.bool(p.profileEnabled()); x.bool(p.profileDeleted()); x.n(p.profileVersion());x.s(p.displayName());x.s(p.alias());x.s(p.profileSeatType());x.s(p.avatarAssetId());x.n(p.avatarVersion()); }));
         e.rows("roles", a.roles(), Role::relationId, r -> bytes(x -> { x.n(r.relationId()); x.n(r.roleId()); x.n(r.adminId()); x.s(r.roleCode()); x.n(r.status()); }));
         e.rows("permissions", a.permissions(), p -> new PermissionKey(p.roleRelationId(), p.rolePermissionId(), p.permissionId()), p -> bytes(x -> {
             x.n(p.roleRelationId()); x.n(p.roleId()); x.n(p.rolePermissionId()); x.n(p.permissionId()); x.s(p.permissionCode());

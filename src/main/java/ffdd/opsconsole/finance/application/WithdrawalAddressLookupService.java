@@ -49,7 +49,7 @@ public class WithdrawalAddressLookupService {
             var lastWithdrawal = userMatches.stream().filter(match -> "WITHDRAWN".equals(match.relationType()))
                     .map(Match::relationAt).max(Comparator.naturalOrder()).orElse(null);
             return new Customer(userId, number, StringUtils.hasText(customer.nickname()) ? customer.nickname() : null,
-                    avatarRef, customer.supportAdvisorName(), customer.supportAdvisorAccount(), relations,
+                    avatarRef, customer.supportAdvisorName(), customer.supportAdvisorAccount(), customer.supportAdvisorAlias(), relations,
                     userMatches.stream().mapToLong(Match::withdrawalCount).sum(),
                     userMatches.stream().mapToLong(Match::paidWithdrawalCount).sum(), lastWithdrawal);
         }).toList();
@@ -82,7 +82,7 @@ public class WithdrawalAddressLookupService {
 
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record Customer(Long userId, String userNo, String nickname, String avatarRef, String supportAdvisorName,
-                           String supportAdvisorAccount, List<Relation> relations, long withdrawalCount,
+                           String supportAdvisorAccount, String supportAdvisorAlias, List<Relation> relations, long withdrawalCount,
                            long paidWithdrawalCount, LocalDateTime lastWithdrawalAt) { }
 
     public record Relation(String type, String network, LocalDateTime at,

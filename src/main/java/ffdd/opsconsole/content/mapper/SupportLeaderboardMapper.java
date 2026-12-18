@@ -24,7 +24,7 @@ public interface SupportLeaderboardMapper {
             AND FIND_IN_SET('advisor',REPLACE(LOWER(p.service_types),' ',''))>0
             AND EXISTS(SELECT 1 FROM nx_admin_role_relation rr JOIN nx_admin_role r ON r.id=rr.role_id
               WHERE rr.admin_id=a.id AND rr.is_deleted=0 AND r.is_deleted=0 AND r.status=1 AND r.role_code='SUPPORT')
-            THEN 1 ELSE 0 END serviceProfile,a.username
+            THEN 1 ELSE 0 END serviceProfile,a.username,IF(a.is_deleted=0,a.alias,NULL) AS `alias`
         FROM nx_admin a LEFT JOIN nx_support_agent_profile p ON p.admin_id=a.id
           LEFT JOIN nx_admin_account_state s ON s.admin_id=a.id AND s.is_deleted=0
           LEFT JOIN nx_support_admin_avatar_asset v ON v.id=s.avatar_asset_id
@@ -74,7 +74,7 @@ public interface SupportLeaderboardMapper {
     record Account(Long id,String nickname,Integer status,Integer isDeleted,Long version,
                    Integer profileEnabled,Integer profileDeleted,Long profileVersion,String profileSeatType,
                    String avatarAssetId,Long avatarVersion,String avatarState,Long avatarAdminId,Integer compatibleRole,
-                   Integer serviceProfile,String username) {
+                   Integer serviceProfile,String username,String alias) {
         @AutomapConstructor
         public Account { }
 
@@ -83,7 +83,7 @@ public interface SupportLeaderboardMapper {
                        String avatarAssetId,Long avatarVersion,String avatarState,Long avatarAdminId,Integer compatibleRole,
                        Integer serviceProfile) {
             this(id,nickname,status,isDeleted,version,profileEnabled,profileDeleted,profileVersion,profileSeatType,
-                    avatarAssetId,avatarVersion,avatarState,avatarAdminId,compatibleRole,serviceProfile,null);
+                    avatarAssetId,avatarVersion,avatarState,avatarAdminId,compatibleRole,serviceProfile,null,null);
         }
     }
     record QualificationInterval(Long id,Long agentId,String state,Long version,LocalDateTime startsAt,LocalDateTime endsAt) { }

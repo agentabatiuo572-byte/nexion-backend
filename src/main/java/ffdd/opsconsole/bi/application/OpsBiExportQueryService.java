@@ -22,6 +22,7 @@ import org.springframework.util.StringUtils;
 @Service
 @RequiredArgsConstructor
 public class OpsBiExportQueryService {
+    private final ffdd.opsconsole.shared.admin.AdminIdentities adminIdentities;
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final BiReportRepository reportRepository;
@@ -64,9 +65,17 @@ public class OpsBiExportQueryService {
             }
         }
         // Same canonical append order as each A2 query, so each bounded head is sufficient.
+        var directory = adminIdentities.load();
         return ApiResult.ok(records.values().stream()
                 .sorted(Comparator.comparing(AuditLogRecord::getId).reversed())
-                .limit(boundedLimit).map(this::auditRow).toList());
+                .limit(boundedLimit).map(audit -> {
+                    var row = auditRow(audit);
+                    if ("ADMIN".equals(audit.getActorType())) {
+                        row.put("whoIdentity", directory.resolveActor(
+                                audit.getActorId(), audit.getActorUsername(), audit.getCreatedAt()));
+                    }
+                    return row;
+                }).toList());
     }
 
     private Map<String, Object> auditRow(AuditLogRecord audit) {

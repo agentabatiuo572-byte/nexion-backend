@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import ffdd.opsconsole.auth.infrastructure.AdminEntity;
 import ffdd.opsconsole.auth.mapper.AdminMapper;
 import ffdd.opsconsole.platform.application.A2RuntimePolicy;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import ffdd.opsconsole.shared.audit.mapper.AuditLogMapper;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.shared.security.AdminActorResolver;
@@ -77,10 +78,10 @@ public class AuditLogService {
         return new F3Residual(remainderA, remainderB, remainderA.max(remainderB));
     }
 
-    public Map<String, Map<String, Object>> f3SettlementReviews(Collection<String> settlementNos) {
+    public Map<String, Map<String, Object>> f3SettlementReviews(Collection<String> settlementNos,
+                                                               AdminIdentities.Directory directory) {
         if (settlementNos.isEmpty()) return Map.of();
         Map<String, Map<String, Object>> result = new LinkedHashMap<>();
-        Map<String, String> operations = new LinkedHashMap<>();
         for (var audit : auditLogMapper.findF3SettlementAudits(settlementNos)) {
             if (result.containsKey(audit.settlementNo())) continue;
             JsonNode detail = f3AuditDetail(audit.detailJson());
@@ -109,22 +110,14 @@ public class AuditLogService {
             row.put("approverName", operationId == null ? null
                     : firstText(detail.path("approverName").asText(null), f3HistoricalActorName(audit.actorUsername())));
             row.put("a2OperationId", operationId);
-            if (operationId != null) operations.put(audit.settlementNo(), operationId);
+            f3Approver(row, audit, directory);
             result.put(audit.settlementNo(), row);
         }
-        if (!operations.isEmpty()) {
-            Map<String, String> proposers = new LinkedHashMap<>();
-            auditLogMapper.findA2SettlementProposals(operations.values().stream().distinct().toList())
-                    .forEach(row -> proposers.putIfAbsent(row.operationId(), row.actorUsername()));
-            operations.forEach((settlementNo, operationId) -> {
-                var review = result.get(settlementNo);
-                if (review.get("proposerName") == null) review.put("proposerName", f3HistoricalActorName(proposers.get(operationId)));
-            });
-        }
+        f3Proposers(result.values(), directory, true);
         return result;
     }
 
-    public List<Map<String, Object>> f3BlockedSettlementAttempts(int limit) {
+    public List<Map<String, Object>> f3BlockedSettlementAttempts(int limit, AdminIdentities.Directory directory) {
         var attempts=auditLogMapper.findF3BlockedSettlementAttempts(Math.max(1, Math.min(100, limit)));
         var rows=new java.util.ArrayList<Map<String, Object>>();
         var ownerIds=new java.util.LinkedHashSet<Long>();
@@ -144,8 +137,10 @@ public class AuditLogService {
             for (String key : List.of("settlementDate", "reason", "settlementMode", "a2OperationId", "proposerName", "approverName")) {
                 row.put(key, detail == null ? null : detail.path(key).asText(null));
             }
+            f3Approver(row, audit, directory);
             rows.add(row);
         }
+        if (directory != null) f3Proposers(rows, directory, false);
         Map<Long,String> users = ownerIds.isEmpty() ? Map.of()
                 : auditLogMapper.findUserCodes(ownerIds).stream()
                     .collect(java.util.stream.Collectors.toMap(AuditLogMapper.UserCode::userId, AuditLogMapper.UserCode::user));
@@ -158,6 +153,48 @@ public class AuditLogService {
             row.put("user", ownerId == null ? null : users.get(ownerId));
         }
         return rows;
+    }
+
+    private void f3Approver(Map<String,Object> row, AuditLogMapper.F3SettlementAudit audit,
+                            AdminIdentities.Directory directory) {
+        if (directory == null || !"ADMIN".equals(audit.actorType()) || !"MANUAL".equals(row.get("settlementMode"))) return;
+        if (!StringUtils.hasText((String) row.get("a2OperationId"))) {
+            if (row.get("approverName") != null) row.put("approverIdentity", null);
+            if (row.get("proposerName") != null) row.put("proposerIdentity", null);
+            return;
+        }
+        // The same operation can be blocked more than once. Use the checker on this specific attempt.
+        row.put("approverIdentity", directory.resolveActor(audit.actorId(),
+                audit.actorId() == null ? audit.actorUsername() : null, LocalDateTime.parse(audit.recordedAt())));
+    }
+
+    private void f3Proposers(Collection<Map<String,Object>> rows, AdminIdentities.Directory directory, boolean fillName) {
+        var ids = rows.stream().map(row -> (String) row.get("a2OperationId"))
+                .filter(StringUtils::hasText).distinct().toList();
+        if (ids.isEmpty()) return;
+        Map<String, AuditLogMapper.A2SettlementProposal> proposals = new LinkedHashMap<>();
+        auditLogMapper.findA2SettlementProposals(ids).forEach(row -> proposals.putIfAbsent(row.operationId(), row));
+        if (fillName) {
+            for (var row : rows) {
+                var proposal = proposals.get(row.get("a2OperationId"));
+                if (proposal != null && row.get("proposerName") == null)
+                    row.put("proposerName", f3HistoricalActorName(proposal.actorUsername()));
+            }
+        }
+        if (directory == null) return;
+        var missing = ids.stream().filter(id -> !proposals.containsKey(id) || proposals.get(id).actorId() == null).toList();
+        if (!missing.isEmpty()) {
+            for (var ticket : auditLogMapper.findF3SettlementMakers(missing)) {
+                if (ticket.actorId() != null || !proposals.containsKey(ticket.operationId()))
+                    proposals.put(ticket.operationId(), ticket);
+            }
+        }
+        for (var row : rows) {
+            if (!row.containsKey("approverIdentity") || !StringUtils.hasText((String) row.get("a2OperationId"))) continue;
+            var maker = proposals.get(row.get("a2OperationId"));
+            row.put("proposerIdentity", maker == null ? null
+                    : directory.resolveActor(maker.actorId(), maker.actorId() == null ? maker.actorUsername() : null, maker.createdAt()));
+        }
     }
 
     private String f3HistoricalActorName(String actor) {
@@ -346,7 +383,7 @@ public class AuditLogService {
                 textOrNull(query.getResult()),
                 textOrNull(query.getRiskLevel()),
                 textOrNull(query.getDomain()),
-                textOrNull(query.getOperator()),
+                query.getLogOperator(),
                 textOrNull(query.getOperatorExact()),
                 textOrNull(query.getObject()),
                 query.getStartTime(),

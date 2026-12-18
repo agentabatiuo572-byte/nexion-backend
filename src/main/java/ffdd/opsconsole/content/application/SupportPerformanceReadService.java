@@ -17,6 +17,7 @@ import ffdd.opsconsole.content.mapper.SupportLeaderboardAuthorizationMapper;
 import ffdd.opsconsole.content.mapper.SupportLeaderboardMapper;
 import ffdd.opsconsole.shared.config.BusinessCalendar;
 import ffdd.opsconsole.platform.application.AdminObjectDisplayNameService;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.user.application.TeamListing;
 import java.math.BigDecimal;
@@ -204,11 +205,11 @@ public class SupportPerformanceReadService {
             Comparator<Event> order = query.sortKey() == SupportAnalyticsQueryRequest.Sort.AMOUNT
                     ? Comparator.comparing(e -> e.settlementUnknown() ? null : e.deltaUsdt(), Comparator.nullsLast(amounts))
                     : descending ? Comparator.comparing(Event::effectiveAt).reversed() : Comparator.comparing(Event::effectiveAt);
-            var agentNames = names.byIds(disclosed.stream().map(e -> e.attribution().agentId()).filter(Objects::nonNull).distinct().toList());
+            var agents = names.identitiesByIds(disclosed.stream().map(e -> e.attribution().agentId()).toList());
             var groupNames = leaderboard.groups().stream().filter(g -> g.name() != null)
                     .collect(Collectors.toMap(SupportLeaderboardMapper.Group::id, SupportLeaderboardMapper.Group::name));
             records = disclosed.stream().sorted(order.thenComparing(e -> publicEventId(e.id())))
-                    .map(e -> eventRow(e, visibleCustomers.get(e.customerId()), agentNames, groupNames)).toList();
+                    .map(e -> eventRow(e, visibleCustomers.get(e.customerId()), agents.get(e.attribution().agentId()), groupNames)).toList();
         } else if (firstView) {
             var kind = query.view() == View.FIRST_DEPOSITS ? "DEPOSIT" : "DEVICE_PURCHASE";
             Comparator<FirstPayment> order = query.sortKey() == SupportAnalyticsQueryRequest.Sort.AMOUNT
@@ -222,10 +223,9 @@ public class SupportPerformanceReadService {
                             && historicalScope(first.attribution(), scope, groups)
                             && (!filtered || permittedIds.contains(first.customerId()))).toList();
             visibleFirst = firstFacts.stream().filter(first -> visibleCustomers.containsKey(first.customerId())).toList();
-            var firstNames = names.byIds(visibleFirst.stream().map(FirstPayment::attribution).map(EventAttribution::agentId)
-                    .filter(Objects::nonNull).distinct().toList());
+            var agents = names.identitiesByIds(visibleFirst.stream().map(first -> first.attribution().agentId()).toList());
             records = visibleFirst.stream().sorted(order.thenComparingLong(FirstPayment::customerId).thenComparing(FirstPayment::factId))
-                    .map(first -> firstRow(first, visibleCustomers.get(first.customerId()), firstNames))
+                    .map(first -> firstRow(first, visibleCustomers.get(first.customerId()), agents.get(first.attribution().agentId())))
                     .toList();
         } else {
             records = maps(original.get("records")).stream().map(row -> {
@@ -382,14 +382,14 @@ public class SupportPerformanceReadService {
                         List.of("HISTORY_INCOMPLETE"), SupportAnalyticsStats.FirstState.UNKNOWN);
     }
 
-    private static Map<String, Object> firstRow(FirstPayment first, RootDisplayRow customer, Map<Long, String> agents) {
+    private static Map<String, Object> firstRow(FirstPayment first, RootDisplayRow customer, AdminIdentities.Identity agent) {
         var attribution = first.attribution();
         var row = fields("id", publicEventId(first.factId()), "customerId", Long.toString(first.customerId()),
                 "customerNo", customer.customerNo(), "nickname", customer.nickname(),
                 "kind", first.kind(), "currency", first.currency(), "amount", text(first.amount()),
                 "succeededAt", first.at().toString(), "agentId", text(attribution.agentId()),
-                "groupId", text(attribution.groupId()), "agentDisplayName",
-                attribution.agentId() == null ? null : agents.get(attribution.agentId()));
+                "groupId", text(attribution.groupId()), "agentDisplayName", agent == null ? null : agent.displayName(),
+                "agentIdentity", agent);
         if (first.channel() != null) row.put("channel", first.channel());
         return row;
     }
@@ -519,8 +519,9 @@ public class SupportPerformanceReadService {
         requireVersion(query.expectedVersion(), version, "SUPPORT_LEADERBOARD_VERSION_CHANGED");
         if (complete) rank(observed, snapshot, window, query, groups, publication.evidence(), agentAccountEnabled);
         addRankGaps(observed, query.board(), complete);
-        var matches = observed.stream().filter(r -> query.keyword() == null
-                || r.name().toLowerCase(Locale.ROOT).contains(query.keyword().toLowerCase(Locale.ROOT))).toList();
+        String search = query.keyword() == null ? "" : query.keyword().toLowerCase(Locale.ROOT);
+        var matches = observed.stream().filter(r -> search.isEmpty() || r.name().toLowerCase(Locale.ROOT).contains(search)
+                || r.alias() != null && r.alias().toLowerCase(Locale.ROOT).contains(search)).toList();
         boolean refreshFailed = cache.refreshFailed();
         Map<String, Object> body = fields("metricVersion", SupportPerformance.DEFINITION_VERSION, "generation", "READY",
                 "viewVersion", version, "queryVersion", version, "sourceVersion", snapshot.sourceVersion(),
@@ -796,7 +797,7 @@ public class SupportPerformanceReadService {
                         binding -> !query.rangeContract() || leaderboardActivityScope(binding.attribution(), groups))
                         .forEach((key, measured) -> performance.put(key, count(measured, amountComplete)));
             }
-            var row = fields("agentId", Long.toString(id), "name", name, "avatarUrl", avatarUrl,
+            var row = fields("agentId", Long.toString(id), "name", name, "alias", account.alias(), "avatarUrl", avatarUrl,
                     "groupName", group, "qualification", qualification, "rank", null, "isTied", false,
                     "rankMetricCoverage", metricComplete ? "COMPLETE" : metric == null ? "UNKNOWN" : "PARTIAL",
                     "firstPayment", boardCount(first, firstComplete), "customers", boardCount(customers, currentCountsComplete),
@@ -810,7 +811,7 @@ public class SupportPerformanceReadService {
                         "purchaseCount", firstComplete ? first - deposits : null));
             }
             if (agentAccountEnabled && account.username() != null) row.put("agentAccount", account.username());
-            return new Ranked(id, name, metric, row, avatar);
+            return new Ranked(id, name, account.alias(), metric, row, avatar);
         }).sorted(Comparator.comparing(Ranked::amount, Comparator.nullsLast(Comparator.reverseOrder()))
                 .thenComparingLong(Ranked::id)).toList();
         return new BoardRows(observed, version, complete, candidatesComplete);
@@ -1087,14 +1088,14 @@ public class SupportPerformanceReadService {
                 || event.kind() == Kind.WITHDRAWAL).map(Event::deltaUsdt).toList());
     }
 
-    private static Map<String, Object> eventRow(Event e, RootDisplayRow customer, Map<Long, String> agents, Map<Long, String> groups) {
+    private static Map<String, Object> eventRow(Event e, RootDisplayRow customer, AdminIdentities.Identity agent, Map<Long, String> groups) {
         var amounts = e.missingAmounts(false);
         var reasons = e.factReasons();
         reasons.addAll(amounts.values());
         return fields("eventId", publicEventId(e.id()), "customerId", Long.toString(e.customerId()), "customerNo", customer.customerNo(),
                 "maskedNickname", SupportPerformance.maskNickname(customer.nickname()),
                 "attributionState", e.attribution().state().name(), "agentId", text(e.attribution().agentId()),
-                "agentName", e.attribution().agentId() == null ? null : agents.get(e.attribution().agentId()), "groupId", text(e.attribution().groupId()),
+                "agentName", agent == null ? null : agent.displayName(), "agentIdentity", agent, "groupId", text(e.attribution().groupId()),
                 "groupName", e.attribution().groupId() == null ? null : groups.get(e.attribution().groupId()),
                 "kind", e.kind() == Kind.WITHDRAWAL_REFERENCE ? "WITHDRAWAL"
                         : e.kind() == Kind.REFERENCE ? e.sourceStatus() : e.kind().name(), "channel", e.channel(),
@@ -1217,6 +1218,6 @@ public class SupportPerformanceReadService {
 
     private static Long id(Object value) { return value == null ? null : Long.valueOf(value.toString()); }
 
-    private record Ranked(long id, String name, BigDecimal amount, Map<String, Object> row,
+    private record Ranked(long id, String name, String alias, BigDecimal amount, Map<String, Object> row,
                           SupportLeaderboardAuthorizationMapper.AssetReference avatar) { }
 }

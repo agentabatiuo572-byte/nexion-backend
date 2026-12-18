@@ -17,6 +17,7 @@ import ffdd.opsconsole.content.mapper.SupportAnalyticsMapper;
 import ffdd.opsconsole.content.mapper.SupportAnalyticsMapper.RootDisplayRow;
 import ffdd.opsconsole.content.mapper.SupportLeaderboardMapper;
 import ffdd.opsconsole.platform.application.AdminObjectDisplayNameService;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -114,22 +115,24 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
         var subtotals = List.copyOf(buckets.values());
         if (subtotals.isEmpty()) return new Table(type, Columns.forType(type), List.of(), coverage, 0, List.of());
 
-        var agentNames = names.byIds(subtotals.stream().map(row -> row.attribution().agentId())
-                .filter(Objects::nonNull).distinct().toList());
         var groupNames = groupNames();
         var monthlyEvents = booked.events().stream().filter(event -> month.contains(event.effectiveAt()))
                 .collect(Collectors.groupingBy(event -> SupportPerformanceAggregation.subtotalAttribution(event.attribution())));
         var firstPayments = booked.firstPayments();
         var supervisors = history.supervisorsAtCutoff(LocalDateTime.ofInstant(month.to(), ZoneOffset.UTC));
-        var supervisorNames = names.byIds(supervisors.stream().map(SupportPerformanceHistoryMapper.Supervisor::adminId).distinct().toList());
         var byGroup = supervisors.stream().collect(Collectors.toMap(SupportPerformanceHistoryMapper.Supervisor::groupId,
                 SupportPerformanceHistoryMapper.Supervisor::adminId));
+        var identities = names.identitiesByIds(subtotals.stream().map(MonthlySubtotal::attribution)
+                .flatMap(a -> java.util.stream.Stream.of(a.agentId(), byGroup.get(a.groupId()))).toList());
         var rows = subtotals.stream().map(subtotal -> {
             var assignment = subtotal.attribution();
             var events = monthlyEvents.getOrDefault(assignment, List.of());
-            var row = values(subtotal, window, agentNames, groupNames, coverage);
-            Long supervisor = byGroup.get(assignment.groupId());
-            if (supervisor != null) row.put("supervisorAtCutoff", supervisorNames.get(supervisor));
+            var row = values(subtotal, window, identities.get(assignment.agentId()), groupNames, coverage);
+            var supervisor = identities.get(byGroup.get(assignment.groupId()));
+            if (supervisor != null) {
+                row.put("supervisorAtCutoff", supervisor.displayName());
+                row.put("supervisorAtCutoffAlias", supervisor.alias());
+            }
             boolean knownAttribution = assignment.state() != SupportPerformance.AttributionState.UNKNOWN;
             SupportPerformanceMetrics.counts(snapshot, month.from(), month.to(), events, assignment::equals, firstPayments)
                     .forEach((key, count) -> {
@@ -197,8 +200,7 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
             }
         }
         var disclosed = monthEvents.stream().filter(event -> identifiable(event, allowed)).toList();
-        var agentNames = names.byIds(disclosed.stream().map(event -> event.attribution().agentId())
-                .filter(Objects::nonNull).distinct().toList());
+        var identities = names.identitiesByIds(disclosed.stream().map(event -> event.attribution().agentId()).toList());
         List<Map<String, String>> rows = new ArrayList<>();
         if (type == Type.CUSTOMER_DETAIL) {
             var cumulative = portfolio.stream().filter(event -> identifiable(event, allowed))
@@ -206,14 +208,14 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
                     .collect(Collectors.toMap(CustomerAgent::of, Event::deltaUsdt, BigDecimal::add));
             disclosed.stream().collect(Collectors.groupingBy(CustomerAgent::of, LinkedHashMap::new, Collectors.toList()))
                     .forEach((key, events) -> rows.add(customer(window, month, coverage, events, allowed.get(key.customerId()),
-                            key.agentId() == null ? null : agentNames.get(key.agentId()), cumulative.get(key),
+                            identities.get(key.agentId()), cumulative.get(key),
                             snapshot.bindings().stream().filter(binding -> binding.customerId() == key.customerId()
                                     && Objects.equals(key.agentId(), binding.attribution().agentId())
                                     && visible(binding.attribution(), scope, actor)).toList(), completeCustomerDetail)));
         } else {
             var groups = groupNames();
             disclosed.forEach(event -> rows.add(transaction(event, allowed.get(event.customerId()).customerNo(),
-                    event.attribution().agentId() == null ? null : agentNames.get(event.attribution().agentId()), groups, coverage)));
+                    identities.get(event.attribution().agentId()), groups, coverage)));
         }
         var restricted = monthEvents.stream().filter(event -> !identifiable(event, allowed)).toList();
         if (!restricted.isEmpty()) {
@@ -259,13 +261,14 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
     }
 
     private static Map<String, String> customer(Window window, SupportPerformance.Month month, Coverage coverage,
-            List<Event> events, RootDisplayRow display, String name, BigDecimal cumulative,
+            List<Event> events, RootDisplayRow display, AdminIdentities.Identity agent, BigDecimal cumulative,
             List<SupportPerformance.Binding> bindings, boolean completeCustomerDetail) {
         Map<String, String> row = new LinkedHashMap<>();
         var subtotal = SupportPerformanceAggregation.subtotal(month.month(), events.get(0).attribution(), events);
         row.put("customerNo", display.customerNo());
         row.put("maskedNickname", completeCustomerDetail ? display.nickname() : SupportPerformance.maskNickname(display.nickname()));
-        row.put("eventAgent", name);
+        row.put("eventAgent", agent == null ? null : agent.displayName());
+        row.put("eventAgentAlias", agent == null ? null : agent.alias());
         var periods = new LinkedHashSet<String>();
         java.util.stream.Stream.concat(events.stream().map(Event::bindingPeriod).filter(Objects::nonNull),
                 bindings.stream().map(binding -> new SupportPerformance.BindingPeriod(binding.from(), binding.to())))
@@ -287,13 +290,14 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
         return row;
     }
 
-    private static Map<String, String> transaction(Event event, String customerNo, String agentName,
+    private static Map<String, String> transaction(Event event, String customerNo, AdminIdentities.Identity agent,
             Map<Long, String> groups, Coverage coverage) {
         Map<String, String> row = new LinkedHashMap<>();
         row.put("effectiveAt", event.effectiveAt().toString());
         row.put("occurredAt", event.occurredAt() == null ? null : event.occurredAt().toString());
         row.put("customerNo", customerNo);
-        row.put("eventAgent", agentName);
+        row.put("eventAgent", agent == null ? null : agent.displayName());
+        row.put("eventAgentAlias", agent == null ? null : agent.alias());
         if (event.attribution().groupId() != null) row.put("eventGroup", groups.get(event.attribution().groupId()));
         row.put("kind", event.kind() == Kind.WITHDRAWAL_REFERENCE ? "WITHDRAWAL"
                 : event.kind() == Kind.REFERENCE ? event.sourceStatus() : event.kind().name());
@@ -333,11 +337,12 @@ class SupportPerformanceExportFacts implements PerformanceExportFactSource {
     }
 
     private static Map<String, String> values(MonthlySubtotal subtotal, Window window,
-            Map<Long, String> agentNames, Map<Long, String> groupNames, Coverage coverage) {
+            AdminIdentities.Identity agent, Map<Long, String> groupNames, Coverage coverage) {
         Map<String, String> row = new LinkedHashMap<>();
         var attribution = subtotal.attribution();
         if (attribution.agentId() != null) {
-            row.put("agent", agentNames.get(attribution.agentId()));
+            row.put("agent", agent == null ? null : agent.displayName());
+            row.put("agentAlias", agent == null ? null : agent.alias());
         } else {
             row.put("agent", attribution.state() == SupportPerformance.AttributionState.UNASSIGNED ? "未分配" : "归属未知");
         }

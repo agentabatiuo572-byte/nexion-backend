@@ -90,3 +90,4 @@ migrations/20261218_b330_score_queue.sql
 migrations/20261218_b331_reporting.sql
 migrations/20261218_b334_nova_runtime.sql
 migrations/20261218_b336_time_indexes.sql
+migrations/20261218_b320_admin_alias.sql

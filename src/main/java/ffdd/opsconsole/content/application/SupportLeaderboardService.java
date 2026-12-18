@@ -116,7 +116,7 @@ public class SupportLeaderboardService {
             Map<String,Object> body=metadata(r,initial);
             if(agent!=null) body.put("row",row(SupportLeaderboard.publicSummary(snapshot,agent,r.query().expectedVersion()),r,initial.actor()));
             else {
-                Page p=SupportLeaderboard.page(snapshot,r.query().keyword(),r.query().pageNum(),r.query().pageSize(),r.query().expectedVersion(),initial.actor());
+                Page p=SupportLeaderboard.page(snapshot,r.query().keyword(),r.query().pageNum(),r.query().pageSize(),r.query().expectedVersion(),initial.actor(),r.agentAliases());
                 Podium podium=SupportLeaderboard.podium(snapshot);
                 body.putAll(map("total",p.total(),"ranked",p.ranked(),"unranked",p.unranked(),"matched",p.matched(),
                     "pageNum",p.pageNum(),"pageSize",p.pageSize(),"rows",p.rows().stream().map(x->row(x,r,initial.actor())).toList(),
@@ -130,7 +130,7 @@ public class SupportLeaderboardService {
         catch(IllegalArgumentException | IllegalStateException | NullPointerException ex){reauthorize(initial);throw unavailable();}
     }
     private record Resolved(Normalized query,Publication publication,List<YearMonth> months,Instant now,int interval,
-        boolean refreshFailed,Map<Long,String> agentAccounts) { }
+        boolean refreshFailed,Map<Long,String> agentAccounts,Map<Long,String> agentAliases) { }
     private Resolved resolve(Map<String,List<String>> raw,Authorization access) {
         SupportLeaderboardQuery query=SupportLeaderboardQuery.fromParameters(raw);
         Instant now=clock.instant();
@@ -156,8 +156,9 @@ public class SupportLeaderboardService {
         if((selected.referenceMonth().equals(currentMonth) || selected.businessPeriod().from().equals(SupportLeaderboardPolicy.PRODUCTION_START))
                 && !selected.businessPeriod().equals(published.businessPeriod()))
             throw new BizException(503,"SUPPORT_LEADERBOARD_CACHE_NOT_READY");
-        var agentAccounts=generation.sampleAccounts().getOrDefault(published.evaluatedAt().toString(),Map.of());
-        return new Resolved(preliminary,publication,months,now,SupportLeaderboardPolicy.REFRESH_MINUTES,entry.refreshFailed(),agentAccounts);
+        String sample=published.evaluatedAt().toString();
+        return new Resolved(preliminary,publication,months,now,SupportLeaderboardPolicy.REFRESH_MINUTES,entry.refreshFailed(),
+                generation.sampleAccounts().getOrDefault(sample,Map.of()),generation.sampleAliases().getOrDefault(sample,Map.of()));
     }
     private static Context context(Normalized q,Authorization a,Instant now) {
         Set<Long> groups=q.groupId()==null?a.scopes().get(q.scope()):Set.of(q.groupId());
@@ -219,6 +220,7 @@ public class SupportLeaderboardService {
             "movement",map("kind",m.kind().name(),"places",m.places(),"previousRank",m.previousRank(),"baselineAt",m.baselineAt()==null?null:m.baselineAt().toString(),
                 "baselineVersion",m.baselineVersion(),"reason",m.reason().name()),"canViewCustomers",ownership.canReadAgent(actor,r.agentId()));
         var agentAccount=resolved.agentAccounts().get(r.agentId());
+        result.put("alias",resolved.agentAliases().get(r.agentId()));
         if (agentAccount!=null) result.put("agentAccount",agentAccount);
         return result;
     }

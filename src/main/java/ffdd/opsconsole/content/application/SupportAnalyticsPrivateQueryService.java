@@ -11,6 +11,8 @@ import ffdd.opsconsole.content.mapper.SupportAnalyticsMapper.*;
 import ffdd.opsconsole.device.facade.SupportDeviceReadFacade.DeviceEvidence;
 import ffdd.opsconsole.finance.facade.SupportPaymentFacts;
 import ffdd.opsconsole.finance.facade.SupportFundsReadFacade;
+import ffdd.opsconsole.platform.application.AdminObjectDisplayNameService;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.user.application.TeamListing;
 import ffdd.opsconsole.user.domain.UserInviterView;
@@ -28,6 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class SupportAnalyticsPrivateQueryService {
     private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(SupportAnalyticsPrivateQueryService.class);
     @Autowired private SupportCustomerSelection selections;
+    @Autowired private AdminObjectDisplayNameService names;
     private final SupportOwnershipService ownership;
     private final SupportAnalyticsService stats;
     private final SupportAnalyticsMapper mapper;
@@ -311,6 +314,9 @@ public class SupportAnalyticsPrivateQueryService {
             var missing=facts.stream().map(Detail::factId).filter(id->!agentDisplayNames.containsKey(id)||agentDisplayNames.get(id)==null).distinct().toList();
             if(!missing.isEmpty())agentDisplayNames.putAll(historicalAgentDisplayNames(c.scope,missing));
         }
+        // An event's agent may have left the current roster. Do not expand the personnel version for them.
+        var identities=names.identitiesByIds(facts.stream().filter(f->c.current.containsKey(f.customerId()))
+            .map(Detail::agentId).toList());
         BigDecimal total=BigDecimal.ZERO,visible=BigDecimal.ZERO;
         var customers=new HashSet<Long>();var visibleCustomers=new HashSet<Long>();
         for(var fact:facts) {
@@ -323,7 +329,7 @@ public class SupportAnalyticsPrivateQueryService {
                 "customerId",Long.toString(fact.customerId()),"customerNo",display.customerNo(),"nickname",display.nickname(),
                 "kind",fact.kind(),"currency",q.currency(),"amount",decimal(fact.amount()),"succeededAt",time(fact.at()),
                 "agentId",fact.agentId()==null?null:fact.agentId().toString(),"groupId",fact.groupId()==null?null:fact.groupId().toString(),
-                "agentDisplayName",agentDisplayNames.get(fact.factId()))));
+                "agentDisplayName",agentDisplayNames.get(fact.factId()),"agentIdentity",identities.get(fact.agentId()))));
         }
         if(expected.confirmedAmount()==null)throw historyIncomplete();
         if(total.compareTo(expected.confirmedAmount())!=0)throw detailMismatch();
@@ -465,7 +471,7 @@ public class SupportAnalyticsPrivateQueryService {
     private SupportAnalyticsQueryVersion.Evidence evidence(Normalized q,SupportAnalyticsService.QueryEvaluation e,Sources s) {
         var c=e.evidence();var v=SupportAnalyticsQueryVersion.ReadState.COMPLETE;
         var authority=new SupportAnalyticsQueryVersion.Authority(c.scope,s.groups(),
-            s.people().stream().map(p->new SupportAnalyticsQueryVersion.Personnel(p.id(),p.status(),p.version(),nullableBool(p.profileEnabled()),nullableBool(p.profileDeleted()),p.profileVersion(),p.nickname()==null?p.username():p.nickname(),p.profileSeatType(),p.avatarAssetId(),p.avatarVersion())).toList(),
+            s.people().stream().map(p->new SupportAnalyticsQueryVersion.Personnel(p.id(),p.status(),p.version(),nullableBool(p.profileEnabled()),nullableBool(p.profileDeleted()),p.profileVersion(),p.nickname()==null?p.username():p.nickname(),p.profileSeatType(),p.avatarAssetId(),p.avatarVersion(),p.alias())).toList(),
             s.roles().stream().map(r->new SupportAnalyticsQueryVersion.Role(r.relationId(),r.roleId(),r.adminId(),r.roleCode(),r.status())).toList(),
             s.grants().stream().map(p->new SupportAnalyticsQueryVersion.Permission(p.roleRelationId(),p.roleId(),p.rolePermissionId(),p.permissionId(),p.permissionCode(),p.roleStatus(),p.permissionStatus())).toList(),
             s.qualifications().stream().map(r->new SupportAnalyticsQueryVersion.Qualification(r.id(),r.adminId(),r.kind(),r.state(),r.version(),r.startsAt(),r.endsAt())).toList(),
@@ -538,7 +544,9 @@ public class SupportAnalyticsPrivateQueryService {
                 var members=selected.stream().filter(c->Objects.equals(c.owner().agentId(),a.accountId())).toList();
                 var metric=stats.selectedCurrent(e,members);
                 Object sort=switch(q.sortKey()){case BOUND_CUSTOMER_COUNT -> (long)members.size();case ACTIVE_CUSTOMER_COUNT -> confirmed(metric.activity().active());case FIRST_CONFIRMED_CUSTOMER_COUNT -> confirmed(metric.firstConfirmed());case DEVICE_COUNT -> confirmed(metric.devices().held());case PERSONAL_DEPOSIT -> deposit(metric.ownLifetime(),q.currency());default -> null;};
-                out.add(new Row(a.accountId(),"",sort,map("accountId",Long.toString(a.accountId()),"displayName",person.nickname()==null?person.username():person.nickname(),"avatar",personAvatar(person),"avatarRef",a.serviceAccount() && s.grants().stream().anyMatch(g->"service_m1_read".equals(g.permissionCode()))?personAvatarRef(person,null):null,"account",account(a),"current",current(metric),"funds",funds(s,members.stream().map(SupportAnalyticsStats.Customer::customerId).collect(java.util.stream.Collectors.toSet())))));}}
+                out.add(new Row(a.accountId(),"",sort,map("accountId",Long.toString(a.accountId()),"displayName",person.nickname()==null?person.username():person.nickname(),
+                    "username",person.username(),"alias",person.alias(),"avatar",personAvatar(person),
+                    "avatarRef",a.serviceAccount() && s.grants().stream().anyMatch(g->"service_m1_read".equals(g.permissionCode()))?personAvatarRef(person,null):null,"account",account(a),"current",current(metric),"funds",funds(s,members.stream().map(SupportAnalyticsStats.Customer::customerId).collect(java.util.stream.Collectors.toSet())))));}}
         }
         return out;
     }
@@ -568,10 +576,15 @@ public class SupportAnalyticsPrivateQueryService {
     private static Map<String,Object> customer(SupportAnalyticsStats.Customer c,Sources s,UserInviterView inviter) {
         var d=s.display().get(c.customerId());var t=s.tasks().get(c.customerId());var m=c.metrics();var statistics=customerStatistics(c);
         var advisor=s.people().stream().filter(p->Objects.equals(p.id(),c.owner().agentId())).findFirst().orElse(null);
+        var advisorName=advisor==null?null:advisor.nickname()==null?advisor.username():advisor.nickname();
+        var advisorIdentity=advisor==null || !Integer.valueOf(0).equals(advisor.deleted()) ? null :
+                new AdminIdentities.Identity(advisor.username(),advisorName.isEmpty()?advisor.username():advisorName.trim(),advisor.alias());
         return map("customerId",Long.toString(c.customerId()),"customerNo",d.customerNo(),"nickname",d.nickname(),"avatar",customerAvatarRef(d),"level",level(d),"inviter",inviter(inviter),
             "customTags",s.tags().stream().filter(tg->tg.customerId().equals(c.customerId())).sorted(Comparator.comparing(CustomerTagRow::id)).map(CustomerTagRow::tag).toList(),
             "systemTags",systemTags(d),"systemTagsStatus","PARTIAL","profileRef","/api/admin/content/support-workbench/customers/"+c.customerId(),
-            "registeredAt",time(d.registeredAt()),"assignedAt",utc(d.assignedAt()),"category",c.category().name(),"placement",c.placement().name(),"handoverRequired",c.handoverRequired(),"owner",map("agentId",id(c.owner().agentId()),"groupId",id(c.owner().groupId()),"agentName",advisor==null?null:advisor.nickname()==null?advisor.username():advisor.nickname(),"advisorAvatar",personAvatar(advisor),"advisorAvatarRef",personAvatarRef(advisor,c.customerId())),
+            "registeredAt",time(d.registeredAt()),"assignedAt",utc(d.assignedAt()),"category",c.category().name(),"placement",c.placement().name(),"handoverRequired",c.handoverRequired(),
+            "owner",map("agentId",id(c.owner().agentId()),"groupId",id(c.owner().groupId()),"agentName",advisorName,
+                "agentIdentity",advisorIdentity,"advisorAvatar",personAvatar(advisor),"advisorAvatarRef",personAvatarRef(advisor,c.customerId())),
             "first",statistics.get("first"),"lifetime",statistics.get("lifetime"),"lifetimeStatus",statistics.get("lifetimeStatus"),
             "invitations",statistics.get("invitations"),"devices",devices(m.devices()),"activity",statistics.get("activity"),
             "task",t==null?map("status","UNAVAILABLE"):map("status",s.taskRead().name(),"enabled",nullableBool(t.enabled()),"due",nullableBool(t.due()),"waitingReply",nullableBool(t.waitingReply()),"firstContact",nullableBool(t.firstContact()),"nextDueAt",utc(t.nextDueAt()),"waitingSinceAt",businessTime(t.waitingSinceAt())),"funds",funds(s,Set.of(c.customerId())));

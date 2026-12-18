@@ -6,6 +6,7 @@ import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 import ffdd.opsconsole.content.domain.SupportRules;
+import org.apache.ibatis.annotations.AutomapConstructor;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Options;
@@ -340,7 +341,13 @@ public interface SupportAnalyticsMapper {
 
     String IDS="<choose><when test=\"ids != null and !ids.isEmpty()\"><foreach collection=\"ids\" item=\"id\" open=\"(\" separator=\",\" close=\")\">#{id}</foreach></when><otherwise>(NULL)</otherwise></choose>";
     // ids below are internal sets already returned by the authorized current-root/roster readers, never HTTP IDs.
-    @Select("<script>SELECT a.id,a.status,a.version,p.enabled profileEnabled,p.is_deleted profileDeleted,p.version profileVersion,p.seat_type profileSeatType,a.nickname,a.username,av.avatar_asset_id avatarAssetId,av.avatar_version avatarVersion FROM nx_admin a LEFT JOIN nx_support_agent_profile p ON p.admin_id=a.id LEFT JOIN nx_admin_account_state av ON av.admin_id=a.id AND av.is_deleted=0 WHERE a.id IN "+IDS+" AND "+READ_SCOPE+" ORDER BY a.id</script>")
+    @Select("""
+        <script>SELECT a.id,a.status,a.version,p.enabled profileEnabled,p.is_deleted profileDeleted,
+          p.version profileVersion,p.seat_type profileSeatType,a.nickname,a.username,
+          av.avatar_asset_id avatarAssetId,av.avatar_version avatarVersion,a.alias,a.is_deleted deleted
+        FROM nx_admin a LEFT JOIN nx_support_agent_profile p ON p.admin_id=a.id
+          LEFT JOIN nx_admin_account_state av ON av.admin_id=a.id AND av.is_deleted=0 WHERE a.id IN
+        """+IDS+" AND "+READ_SCOPE+" ORDER BY a.id</script>")
     List<PersonStamp> personnelStamps(@Param("scope") ReadScope scope,@Param("ids") Collection<Long> ids);
     @Select("<script>SELECT rr.id relationId,r.id roleId,rr.admin_id adminId,r.role_code roleCode,r.status FROM nx_admin_role_relation rr JOIN nx_admin_role r ON r.id=rr.role_id AND r.is_deleted=0 AND r.status=1 WHERE rr.is_deleted=0 AND rr.admin_id IN "+IDS+" AND "+READ_SCOPE+" ORDER BY rr.id</script>")
     List<RoleStamp> roleStamps(@Param("scope") ReadScope scope,@Param("ids") Collection<Long> ids);
@@ -423,7 +430,9 @@ public interface SupportAnalyticsMapper {
     List<PendingReplyRow> pendingReplyRows(@Param("scope") ReadScope scope,@Param("ids") Collection<Long> ids);
 
     record PermissionStamp(Long roleRelationId,Long roleId,Long rolePermissionId,Long permissionId,String permissionCode,Integer roleStatus,Integer permissionStatus) { }
-    record PersonStamp(Long id,Integer status,Long version,Integer profileEnabled,Integer profileDeleted,Long profileVersion,String profileSeatType,String nickname,String username,String avatarAssetId,Long avatarVersion) {
+    record PersonStamp(Long id,Integer status,Long version,Integer profileEnabled,Integer profileDeleted,Long profileVersion,String profileSeatType,String nickname,String username,String avatarAssetId,Long avatarVersion,String alias,Integer deleted) {
+        @AutomapConstructor public PersonStamp { }
+        public PersonStamp(Long id,Integer status,Long version,Integer profileEnabled,Integer profileDeleted,Long profileVersion,String profileSeatType,String nickname,String username,String avatarAssetId,Long avatarVersion){this(id,status,version,profileEnabled,profileDeleted,profileVersion,profileSeatType,nickname,username,avatarAssetId,avatarVersion,null,0);}
         public PersonStamp(Long id,Integer status,Long version,Integer profileEnabled,Integer profileDeleted,Long profileVersion,String profileSeatType,String nickname,String username){this(id,status,version,profileEnabled,profileDeleted,profileVersion,profileSeatType,nickname,username,null,null);}
     }
     record RoleStamp(Long relationId,Long roleId,Long adminId,String roleCode,Integer status) { }

@@ -684,6 +684,7 @@ $migrations = @(
   (Join-Path $root "scripts\migrations\20261218_b331_reporting.sql")
   (Join-Path $root "scripts\migrations\20261218_b334_nova_runtime.sql")
   (Join-Path $root "scripts\migrations\20261218_b336_time_indexes.sql")
+  (Join-Path $root "scripts\migrations\20261218_b320_admin_alias.sql")
 )
 
 # Retirement invariant: the normal dev/prod startup chain can apply canonical

@@ -71,7 +71,7 @@ public class OpsPurchasePaymentController {
     @GetMapping("/purchase-payment-records/{intentNo}") @PreAuthorize("hasAuthority('finance_d1_read')")
     @CustomerPhoneView(":userId")
     public ApiResult<Map<String,Object>> detail(@PathVariable String intentNo) {
-        return ApiResult.ok(d1Customers.detail(service.detail(intentNo, supportOwnership.currentCustomerOrderScope(), supportOwnership)));
+        return ApiResult.ok(d1Customers.purchaseDetail(service.detail(intentNo, supportOwnership.currentCustomerOrderScope(), supportOwnership)));
     }
     @PostMapping("/purchase-payment-records/{intentNo}/revalidate-deliver") @PreAuthorize("hasAuthority('finance_d1_bank_reconcile')")
     public ApiResult<Map<String,Object>> revalidate(@PathVariable String intentNo,@RequestHeader("Idempotency-Key") String key,@RequestBody Map<String,Object> body){

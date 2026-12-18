@@ -13,7 +13,7 @@ public interface D1CustomerIdentityMapper {
             <script>
             SELECT u.id userId, u.nickname,
                    u.avatar_url avatarObjectKey, COALESCE(NULLIF(a.nickname,''),a.username) supportAdvisorName,
-                   a.username supportAdvisorAccount
+                   a.username supportAdvisorAccount, IF(a.is_deleted=0,a.`alias`,NULL) supportAdvisorAlias
               FROM nx_user u
               LEFT JOIN nx_support_agent_user_assignment scope_binding
                 ON scope_binding.user_id=u.id AND
@@ -26,5 +26,5 @@ public interface D1CustomerIdentityMapper {
     List<Customer> customers(@Param("ids") Collection<Long> ids);
 
     record Customer(Long userId, String nickname, String avatarObjectKey, String supportAdvisorName,
-                    String supportAdvisorAccount) {}
+                    String supportAdvisorAccount, String supportAdvisorAlias) {}
 }

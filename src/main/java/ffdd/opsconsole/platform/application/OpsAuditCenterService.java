@@ -47,6 +47,9 @@ import ffdd.opsconsole.platform.mapper.AuditConfirmCategoryMapper;
 import ffdd.opsconsole.platform.mapper.AuditObjectLockMapper;
 import ffdd.opsconsole.platform.mapper.AuditOperationHistoryMapper;
 import ffdd.opsconsole.platform.mapper.AuditOperationTicketMapper;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
+import ffdd.opsconsole.shared.admin.AdminIdentities.Directory;
+import ffdd.opsconsole.shared.admin.AdminIdentities.Identity;
 import ffdd.opsconsole.shared.api.ApiResult;
 import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.audit.AuditLogQueryRequest;
@@ -195,6 +198,8 @@ public class OpsAuditCenterService {
     @Autowired
     private AdminObjectDisplayNameService adminObjectDisplayNames;
     @Autowired
+    private AdminIdentities adminIdentities;
+    @Autowired
     private ffdd.opsconsole.team.application.AmbassadorMaterialService ambassadorMaterials;
     @Autowired
     private OpsTeamService teams;
@@ -295,11 +300,12 @@ public class OpsAuditCenterService {
         boolean ownOnly = accessPolicy.current().ownActorOnly();
         var visible = visibleTickets(ticketRows(filter, ownOnly), ownOnly);
         Map<Long, String> displayNames = objectDisplayNames(visible.stream().map(ViewerTicket::row).toList());
-        List<AuditOperationTicket> tickets = visible.stream().map(ticket -> toTicket(ticket.row(), ticket.mine(), ticket.makerId(), displayNames))
+        Directory directory = adminIdentities.load();
+        List<AuditOperationTicket> tickets = visible.stream().map(ticket -> toTicket(ticket, displayNames, directory))
                 .sorted(Comparator.comparing(ticket -> !(STATUS_PENDING.equals(ticket.status()) && ticket.sos()
                         && OpsKillSwitchService.RESTORE_OPERATION.equals(ticket.operationCode()))))
                 .toList();
-        List<AuditOperationHistory> history = history(tickets, visible);
+        List<AuditOperationHistory> history = history(tickets, visible, directory);
         List<AuditLogRecord> logs = recentLogs(filter);
         AuditLogQueryRequest aggregateFilter = calendarTodayFilter(filter);
         List<A2AuditAggregate> aggregates = auditLogService.aggregate(aggregateFilter);
@@ -323,6 +329,7 @@ public class OpsAuditCenterService {
         int sosCount = (int) pending.stream().filter(row -> isTrue(row.getSos())).count();
         var visible = operationPage(pending, 0, 20, filter, ownOnly);
         var names = objectDisplayNames(visible.stream().map(ViewerTicket::row).toList());
+        Directory directory = adminIdentities.load();
         Long viewer = A2ReplayContext.authenticatedAdminId();
         var items = visible.stream().map(ticket -> {
             var row = ticket.row();
@@ -334,7 +341,8 @@ public class OpsAuditCenterService {
                     roleGateText(row.getRoleGate(), command), STATUS_PENDING, ticketMetadata(row, command).operationCode(),
                     ruleTaskAction(command), retiredOperation(command),
                     approvalQualificationForViewer(row, command, ticket.makerId(), viewer).getCode() == 0,
-                    decisionQualification(row, command, ticket.makerId(), viewer, false).getCode() == 0);
+                    decisionQualification(row, command, ticket.makerId(), viewer, false).getCode() == 0,
+                    ticket.operatorIdentity(directory), directory.byId(a1AccountObjectId(row, command)), proposedAlias(command));
         }).toList();
         return ApiResult.ok(new AuditOperationReads.PendingSummary(pending.size(), sosCount, Instant.now().toString(), items));
     }
@@ -354,7 +362,8 @@ public class OpsAuditCenterService {
         var index = operationIndex(filter, ownOnly, state, operationCode, objectId, true);
         var visible = operationPage(index, (number - 1L) * size, size, filter, ownOnly);
         var names = objectDisplayNames(visible.stream().map(ViewerTicket::row).toList());
-        var records = visible.stream().map(ticket -> toTicket(ticket.row(), ticket.mine(), ticket.makerId(), names)).toList();
+        Directory directory = adminIdentities.load();
+        var records = visible.stream().map(ticket -> toTicket(ticket, names, directory)).toList();
         return ApiResult.ok(new PageResult<>(index.size(), number, size, records));
     }
 
@@ -419,14 +428,16 @@ public class OpsAuditCenterService {
         var visible = visibleTickets(List.of(row), ownOnly);
         if (visible.isEmpty()) return ApiResult.fail(404, "A2_OPERATION_NOT_FOUND");
         var viewer = visible.get(0);
-        var ticket = toTicket(row, viewer.mine(), viewer.makerId(), objectDisplayNames(List.of(row)));
-        return ApiResult.ok(new AuditOperationReads.Detail(ticket, operationHistory(row, ticket)));
+        Directory directory = adminIdentities.load();
+        var ticket = toTicket(viewer, objectDisplayNames(List.of(row)), directory);
+        return ApiResult.ok(new AuditOperationReads.Detail(ticket, operationHistory(row, ticket, directory)));
     }
 
     // Match history()'s terminal-ticket precedence without loading unrelated history or decision actors.
-    private List<AuditOperationHistory> operationHistory(AuditOperationTicketEntity row, AuditOperationTicket ticket) {
+    private List<AuditOperationHistory> operationHistory(AuditOperationTicketEntity row, AuditOperationTicket ticket,
+            Directory directory) {
         boolean terminal = TERMINAL_STATUSES.contains(ticket.status());
-        var actors = terminal ? decisionActors(List.of(row)) : Map.<String, DecisionActor>of();
+        var actors = terminal ? decisionActors(List.of(row), directory) : Map.<String, DecisionActor>of();
         String action = ticket.action();
         String state = ticket.status();
         String time;
@@ -448,7 +459,8 @@ public class OpsAuditCenterService {
         }
         return List.of(new AuditOperationHistory(ticket.id(), action, ticket.ruleTaskAction(), state,
                 executionChain(ticket.id(), ticket.operator(), state, actors), time, note, ticket.operationCode(),
-                ticket.sponsorChangeSnapshot(), ticket.sponsorChangeResult(), ticket.staleReasons()));
+                ticket.sponsorChangeSnapshot(), ticket.sponsorChangeResult(), ticket.staleReasons(),
+                terminal ? ticket.operatorIdentity() : null, handlerIdentity(actors, ticket.id())));
     }
 
     @Transactional(readOnly = true)
@@ -515,8 +527,9 @@ public class OpsAuditCenterService {
         Long viewer = A2ReplayContext.authenticatedAdminId();
         var auditedMakers = auditedMakers(rows);
         return rows.stream().map(row -> {
-                    Long maker = ticketMakerId(row, deserializeCommand(row.getCommandJson()), auditedMakers.get(row.getOperationId()));
-                    return new ViewerTicket(row, viewer != null && viewer.equals(maker), maker);
+                    Long audited = auditedMakers.get(row.getOperationId());
+                    Long maker = ticketMakerId(row, deserializeCommand(row.getCommandJson()), audited);
+                    return new ViewerTicket(row, viewer != null && viewer.equals(maker), maker, audited == null);
                 }).filter(ticket -> !ownOnly || ticket.mine()).toList();
     }
 
@@ -592,6 +605,10 @@ public class OpsAuditCenterService {
 
     public ApiResult<AuditOperationTicket> createProposal(String idempotencyKey, AuditOperationProposalRequest request) {
         var command = request == null ? null : request.command();
+        if (command != null && "A".equalsIgnoreCase(command.domain()) && "a1_account_create".equals(command.op())) {
+            var permission = replayBusinessPermissionGuard.validateAccountCreateMaker();
+            if (permission.getCode() != 0) return ApiResult.fail(permission.getCode(), permission.getMessage());
+        }
         if (SponsorChangeService.supports(command)) {
             var permission = replayBusinessPermissionGuard.validateProposal(command);
             if (permission.getCode() != 0) return ApiResult.fail(permission.getCode(), permission.getMessage());
@@ -713,6 +730,14 @@ public class OpsAuditCenterService {
         AuditReplayBusinessPermissionGuard.DelegatedProposalDescriptor descriptor = proposalContext.getData();
         Map<String, Object> auditDetail = new LinkedHashMap<>();
         AuditLockTarget target = request.target();
+        if (command != null && "A".equals(command.domain()) && "a1_account_create".equals(command.op())
+                && command.params() != null && command.params().get("alias") != null) {
+            String username = Objects.toString(command.params().get("username"), "").trim().toLowerCase(Locale.ROOT);
+            if (username.isBlank() || !new AuditLockTarget("A", "account", username).equals(target)
+                    || !username.equals(objectText) || (request.targets() != null && !request.targets().isEmpty())) {
+                return fail(OpsErrorCode.VALIDATION_FAILED, "A2_TARGET_MISMATCH");
+            }
+        }
         if (A2ReplayContext.isAvatarCommand(command)) {
             var expectedTarget = A2ReplayContext.avatarTarget(command);
             if ("a1_account_create".equals(command.op()) && target != null && target.id() != null)
@@ -2684,7 +2709,13 @@ public class OpsAuditCenterService {
         return boundMaker != null && boundMaker > 0 ? boundMaker : null;
     }
 
-    private record ViewerTicket(AuditOperationTicketEntity row, boolean mine, Long makerId) {}
+    private record ViewerTicket(AuditOperationTicketEntity row, boolean mine, Long makerId, boolean noMakerAudit) {
+        Identity operatorIdentity(Directory directory) {
+            // A rejected/conflicting maker ID must never fall back to another account with the same login.
+            if (makerId == null && !noMakerAudit) return null;
+            return directory.resolveActor(makerId, row.getOperatorName(), row.getCreatedAt());
+        }
+    }
 
     private record TicketMetadata(String operationCode, FundEffect fundEffect, String refundOrderNo) {
         private static final TicketMetadata NONE = new TicketMetadata(null, null, null);
@@ -2731,15 +2762,25 @@ public class OpsAuditCenterService {
     }
 
     private AuditOperationTicket toTicket(AuditOperationTicketEntity row, boolean mine) {
-        return toTicket(row, mine, ticketMakerId(row, deserializeCommand(row.getCommandJson())), null);
+        Long audited = auditedMakers(List.of(row)).get(row.getOperationId());
+        Long maker = ticketMakerId(row, deserializeCommand(row.getCommandJson()), audited);
+        return toTicket(new ViewerTicket(row, mine, maker, audited == null), null, adminIdentities.load());
     }
 
     private AuditOperationTicket toTicket(AuditOperationTicketEntity row, boolean mine, Long makerId) {
-        return toTicket(row, mine, makerId, null);
+        return toTicket(new ViewerTicket(row, mine, makerId, false), null, adminIdentities.load());
     }
 
-    private AuditOperationTicket toTicket(AuditOperationTicketEntity row, boolean mine, Long makerId,
-            Map<Long, String> displayNames) {
+    private JsonNode proposedAlias(AuditReplayCommand command) {
+        if (command == null || !"A".equals(command.domain()) || !"a1_account_create".equals(command.op())) return null;
+        // Only account proposals have this key. An omitted optional alias is shown as an explicit null.
+        return command.params() != null && command.params().get("alias") instanceof String alias
+                ? objectMapper.getNodeFactory().textNode(alias) : objectMapper.getNodeFactory().nullNode();
+    }
+
+    private AuditOperationTicket toTicket(ViewerTicket visible, Map<Long, String> displayNames, Directory directory) {
+        var row = visible.row();
+        Long makerId = visible.makerId();
         AuditReplayCommand command = deserializeCommand(row.getCommandJson());
         Long viewer = A2ReplayContext.authenticatedAdminId();
         var approve = approvalQualificationForViewer(row, command, makerId, viewer);
@@ -2776,6 +2817,8 @@ public class OpsAuditCenterService {
                                 identity.retain("userNo", "nickname", "phoneMasked", "referralCode", "status", "vRank", "sandbox");
                             }
                         }
+                    } else {
+                        sponsorChanges.fillAdvisorIdentities(snapshot, directory);
                     }
                 }
                 if (!includeAdvisor && sponsorResult instanceof ObjectNode result) {
@@ -2798,7 +2841,7 @@ public class OpsAuditCenterService {
                 !isRoleGrantsCommand(command) && isTrue(row.getAmplifies()),
                 isTrue(row.getSos()),
                 row.getCreatedAt() == null ? row.getTimeLabel() : row.getCreatedAt().format(ISO),
-                mine,
+                visible.mine(),
                 roleGateText(row.getRoleGate(), command),
                 reason,
                 status(row.getStatus()), phoneCalibrationProposal(command),
@@ -2812,7 +2855,7 @@ public class OpsAuditCenterService {
                             && Set.of("approved","通过","已批").contains(Objects.toString(command.params().get("value"),"").trim().toLowerCase(Locale.ROOT)),
                 metadata.operationCode(), metadata.fundEffect(), metadata.refundOrderNo(), retiredOperation(command),
                 ruleTaskAction(command),
-                ambassadorMaterials.queueProposal(command), originalAmount, refundAmount,
+                ambassadorMaterials.queueProposal(command, directory), originalAmount, refundAmount,
                 approve.getCode() == 0, reject.getCode() == 0,
                 approve.getCode() == 0 ? null : approve.getCode(), approve.getCode() == 0 ? null : approve.getMessage(),
                 reject.getCode() == 0 ? null : reject.getCode(), reject.getCode() == 0 ? null : reject.getMessage(),
@@ -2822,7 +2865,8 @@ public class OpsAuditCenterService {
                 H3GrowthApproval.missionTarget(command), AuditReplayBusinessPermissionGuard.skuCreateRequestId(command),
                 resultSkuId(row, command),
                 GiftCodeBatches.supports(command) ? giftQueries.proposal(row.getOperationId()) : null,
-                sponsorSnapshot, sponsorResult, sponsorStaleReasons);
+                sponsorSnapshot, sponsorResult, sponsorStaleReasons,
+                visible.operatorIdentity(directory), directory.byId(a1AccountObjectId(row, command)), proposedAlias(command));
     }
 
     private F4SettlementResult f4BusinessResult(AuditOperationTicketEntity ticket, AuditReplayCommand command) {
@@ -3091,14 +3135,15 @@ public class OpsAuditCenterService {
         return baseline;
     }
 
-    private List<AuditOperationHistory> history(List<AuditOperationTicket> tickets, List<ViewerTicket> visible) {
+    private List<AuditOperationHistory> history(List<AuditOperationTicket> tickets, List<ViewerTicket> visible,
+            Directory directory) {
         Set<String> visibleIds = tickets.stream().map(AuditOperationTicket::id).collect(Collectors.toSet());
         Map<String, AuditOperationTicket> ticketsById = tickets.stream()
                 .collect(Collectors.toMap(AuditOperationTicket::id, ticket -> ticket, (left, right) -> left));
         List<AuditOperationTicketEntity> terminal = visible.stream().map(ViewerTicket::row)
                 .filter(ticket -> TERMINAL_STATUSES.contains(status(ticket.getStatus())))
                 .toList();
-        Map<String, DecisionActor> decisionActors = decisionActors(terminal);
+        Map<String, DecisionActor> decisionActors = decisionActors(terminal, directory);
         Map<String, AuditOperationHistory> rowsByOperation = new LinkedHashMap<>();
         terminal.forEach(ticket -> rowsByOperation.putIfAbsent(ticket.getOperationId(), new AuditOperationHistory(
                         ticket.getOperationId(),
@@ -3117,7 +3162,9 @@ public class OpsAuditCenterService {
                                 ? null : ticketsById.get(ticket.getOperationId()).operationCode(),
                         ticketsById.get(ticket.getOperationId()).sponsorChangeSnapshot(),
                         ticketsById.get(ticket.getOperationId()).sponsorChangeResult(),
-                        ticketsById.get(ticket.getOperationId()).staleReasons())));
+                        ticketsById.get(ticket.getOperationId()).staleReasons(),
+                        ticketsById.get(ticket.getOperationId()).operatorIdentity(),
+                        handlerIdentity(decisionActors, ticket.getOperationId()))));
         historyMapper.selectList(new LambdaQueryWrapper<AuditOperationHistoryEntity>()
                         .eq(AuditOperationHistoryEntity::getIsDeleted, 0)
                         .orderByDesc(AuditOperationHistoryEntity::getId))
@@ -3136,7 +3183,7 @@ public class OpsAuditCenterService {
                                 ? null : ticketsById.get(row.getOperationId()).operationCode(),
                         ticketsById.get(row.getOperationId()).sponsorChangeSnapshot(),
                         ticketsById.get(row.getOperationId()).sponsorChangeResult(),
-                        ticketsById.get(row.getOperationId()).staleReasons()))
+                        ticketsById.get(row.getOperationId()).staleReasons(), null, null))
                 .forEach(row -> rowsByOperation.putIfAbsent(row.id(), row));
         return rowsByOperation.values().stream()
                 .sorted(Comparator.comparing(this::historyTime).reversed()
@@ -3155,7 +3202,12 @@ public class OpsAuditCenterService {
         }
     }
 
-    private Map<String, DecisionActor> decisionActors(List<AuditOperationTicketEntity> terminalTickets) {
+    private Identity handlerIdentity(Map<String, DecisionActor> actors, String operationId) {
+        var actor = actors.get(operationId);
+        return actor == null ? null : actor.identity();
+    }
+
+    private Map<String, DecisionActor> decisionActors(List<AuditOperationTicketEntity> terminalTickets, Directory directory) {
         Map<String, String> expectedActionByOperation = new LinkedHashMap<>();
         terminalTickets.forEach(ticket -> {
             String expectedAction = decisionAuditAction(ticket);
@@ -3170,9 +3222,11 @@ public class OpsAuditCenterService {
         auditLogService.listSuccessfulA2OutcomeRecords(expectedActionByOperation.keySet()).stream()
                 .filter(record -> expectedActionByOperation.get(record.getResourceId()) != null)
                 .filter(record -> expectedActionByOperation.get(record.getResourceId()).equals(record.getAction()))
-                .filter(record -> StringUtils.hasText(record.getActorUsername()))
+                .filter(record -> StringUtils.hasText(record.getActorUsername()) || record.getActorId() != null)
                 .forEach(record -> actors.putIfAbsent(record.getResourceId(),
-                        new DecisionActor(record.getActorUsername().trim(), record.getAction())));
+                        new DecisionActor(StringUtils.hasText(record.getActorUsername()) ? record.getActorUsername().trim() : "未知",
+                                StringUtils.hasText(record.getActorUsername()) ? record.getAction() : null, "ADMIN".equals(record.getActorType())
+                                ? directory.resolveActor(record.getActorId(), record.getActorUsername(), record.getCreatedAt()) : null)));
         return actors;
     }
 
@@ -3579,6 +3633,7 @@ public class OpsAuditCenterService {
         copy.setDomain(source.getDomain());
         copy.setOperator(source.getOperator());
         copy.setOperatorExact(source.getOperatorExact());
+        copy.setOwnLogOperator(source.getOwnLogOperator());
         copy.setObject(source.getObject());
         copy.setStartTime(source.getStartTime());
         copy.setEndTime(source.getEndTime());
@@ -3731,7 +3786,7 @@ public class OpsAuditCenterService {
         return new AuditLogSeed(ts, actor, role, action, obj, delta, domain, ip, resourceType);
     }
 
-    private record DecisionActor(String actor, String action) {
+    private record DecisionActor(String actor, String action, Identity identity) {
     }
 
     private record OperationSeed(

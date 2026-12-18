@@ -55,7 +55,7 @@ public interface PerformanceExportFactSource {
     final class Columns {
         private Columns() { }
         static final List<String> SUMMARY_COLUMNS = List.of(
-                "agent", "group", "supervisorAtCutoff", "month", "performanceAmount", "inflowTotal",
+                "agent", "agentAlias", "group", "supervisorAtCutoff", "supervisorAtCutoffAlias", "month", "performanceAmount", "inflowTotal",
                 "inflowByChannel.CHAIN_TOPUP", "inflowByChannel.VN_BANK_TOPUP",
                 "inflowByChannel.CHAIN_DIRECT_PURCHASE", "inflowByChannel.VN_BANK_DIRECT_PURCHASE",
                 "correctionTotal", "correctionByChannel.CHAIN_TOPUP", "correctionByChannel.VN_BANK_TOPUP",
@@ -73,7 +73,7 @@ public interface PerformanceExportFactSource {
                 "counts.withInflow", "counts.withWithdrawal", "counts.firstPayment", "counts.negativePerformance",
                 "asOf", "businessZone", "coverage", "missingSources");
         static final List<String> CUSTOMER_COLUMNS = List.of(
-                "customerNo", "maskedNickname", "eventAgent", "bindingPeriods", "month",
+                "customerNo", "maskedNickname", "eventAgent", "eventAgentAlias", "bindingPeriods", "month",
                 "inflowByChannel.CHAIN_TOPUP", "inflowByChannel.VN_BANK_TOPUP",
                 "inflowByChannel.CHAIN_DIRECT_PURCHASE", "inflowByChannel.VN_BANK_DIRECT_PURCHASE",
                 "correctionTotal", "withdrawalByChannel.TRC20.walletDebited",
@@ -82,7 +82,7 @@ public interface PerformanceExportFactSource {
                 "performanceAmount", "customerAgentCumulativePerformance", "asOf", "businessZone",
                 "coverage", "missingSources");
         static final List<String> TRANSACTION_COLUMNS = List.of(
-                "effectiveAt", "occurredAt", "customerNo", "eventAgent", "eventGroup", "kind",
+                "effectiveAt", "occurredAt", "customerNo", "eventAgent", "eventAgentAlias", "eventGroup", "kind",
                 "referenceCategories", "channel", "network", "businessNo", "businessAmount",
                 "businessCurrency", "roundingAdjustmentUsdt", "totalPaidUsdt", "performanceDeltaUsdt",
                 "walletDebitUsdt", "withdrawalFeeUsdt", "channelFeeUsdt", "networkFeeUsdt",

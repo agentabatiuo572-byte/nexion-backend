@@ -7,6 +7,8 @@ import ffdd.opsconsole.platform.domain.AuditLockTarget;
 import ffdd.opsconsole.platform.domain.AuditReplayCommand;
 import ffdd.opsconsole.platform.mapper.AuditObjectLockMapper;
 import ffdd.opsconsole.platform.mapper.AuditOperationTicketMapper;
+import ffdd.opsconsole.shared.admin.AdminIdentities;
+import ffdd.opsconsole.shared.admin.AdminIdentities.Identity;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -23,12 +25,12 @@ import org.springframework.stereotype.Service;
 @Service
 @RequiredArgsConstructor
 public class PendingApprovalProjection {
-    private static final PendingApproval GENERIC = new PendingApproval(null, null, null);
+    private static final PendingApproval GENERIC = new PendingApproval(null, null, null, null);
     private static final Map<String, String> VOUCHER_OPERATIONS = Map.of(
             "h7_voucher_delete", "删除代金券",
             "h7_voucher_revoke_available", "作废未使用的代金券");
-    private static final VoucherPendingApproval UNKNOWN_VOUCHER = new VoucherPendingApproval(null, null, null, null);
-    private static final H3PendingApproval UNKNOWN_H3 = new H3PendingApproval(null, null, null, null, null, null, null);
+    private static final VoucherPendingApproval UNKNOWN_VOUCHER = new VoucherPendingApproval(null, null, null, null, null);
+    private static final H3PendingApproval UNKNOWN_H3 = new H3PendingApproval(null, null, null, null, null, null, null, null);
     private static final Map<String, String> H3_CONFIG_ACTIONS = Map.ofEntries(
             Map.entry("dayOne.triReward", "调整新手任务三档奖励"),
             Map.entry("weekly.mult.P1", "调整每周倍率 P1"),
@@ -53,12 +55,30 @@ public class PendingApprovalProjection {
     private final AuditObjectLockMapper lockMapper;
     private final AuditOperationTicketMapper ticketMapper;
     private final ObjectMapper objectMapper;
+    private final AdminIdentities adminIdentities;
+
+    private Map<String,Identity> makers(List<AuditObjectLockMapper.PendingLock> locks) {
+        var ids = locks.stream().map(AuditObjectLockMapper.PendingLock::ticketId)
+                .filter(java.util.Objects::nonNull).distinct().toList();
+        var people = new HashMap<String,Identity>();
+        if (ids.isEmpty()) return people;
+        var auditIds = new HashMap<String,Long>();
+        ticketMapper.selectMakerAudits(ids).forEach(a -> auditIds.put(a.operationId(), a.makerId()));
+        var directory = adminIdentities.load();
+        for (var lock : locks) {
+            if (lock.ticketId() != null) people.put(lock.ticketId(), directory.resolveActor(
+                    auditIds.get(lock.ticketId()), lock.operatorName(), lock.createdAt()));
+        }
+        return people;
+    }
 
     public Map<String, PendingApproval> read(String domain, String targetType, Collection<String> authorizedIds) {
         if (authorizedIds.isEmpty()) return Map.of();
         Map<String, PendingApproval> approvals = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        for (var lock : lockMapper.selectPendingLocks(domain, targetType, authorizedIds)) {
-            approvals.put(lock.targetId(), describe(domain, targetType, lock));
+        var locks = lockMapper.selectPendingLocks(domain, targetType, authorizedIds);
+        var makers = makers(locks);
+        for (var lock : locks) {
+            approvals.put(lock.targetId(), describe(domain, targetType, lock, makers.get(lock.ticketId())));
         }
         return approvals;
     }
@@ -83,13 +103,15 @@ public class PendingApprovalProjection {
     public Map<String, PendingApproval> readK2RowFreeze(Collection<String> authorizedIds) {
         if (authorizedIds == null || authorizedIds.isEmpty()) return Map.of();
         Map<String, PendingApproval> approvals = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        for (var lock : lockMapper.selectPendingLocks("K", "arbitrage_row", authorizedIds)) {
-            approvals.put(lock.targetId(), describeK2RowFreeze(lock));
+        var locks = lockMapper.selectPendingLocks("K", "arbitrage_row", authorizedIds);
+        var makers = makers(locks);
+        for (var lock : locks) {
+            approvals.put(lock.targetId(), describeK2RowFreeze(lock, makers.get(lock.ticketId())));
         }
         return approvals;
     }
 
-    private PendingApproval describeK2RowFreeze(AuditObjectLockMapper.PendingLock lock) {
+    private PendingApproval describeK2RowFreeze(AuditObjectLockMapper.PendingLock lock, Identity identity) {
         if (lock.commandJson() == null || lock.operatorName() == null || lock.operatorName().isBlank()
                 || lock.createdAt() == null) return GENERIC;
         try {
@@ -99,7 +121,7 @@ public class PendingApprovalProjection {
                     || !"K".equals(command.path("domain").asText())
                     || !lock.targetId().equals(params.path("rowId").asText().trim())) return GENERIC;
             return new PendingApproval("冻结关联账户", lock.operatorName(),
-                    lock.createdAt().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME));
+                    lock.createdAt().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME), identity);
         } catch (JsonProcessingException invalidHistoricCommand) {
             return GENERIC;
         }
@@ -109,8 +131,10 @@ public class PendingApprovalProjection {
     public Map<String, VoucherPendingApproval> readVouchers(Collection<String> authorizedIds) {
         if (authorizedIds == null || authorizedIds.isEmpty()) return Map.of();
         Map<String, VoucherPendingApproval> approvals = new TreeMap<>();
-        for (var lock : lockMapper.selectPendingLocks("H", "voucher", authorizedIds)) {
-            approvals.put(lock.targetId(), describeVoucher(lock));
+        var locks = lockMapper.selectPendingLocks("H", "voucher", authorizedIds);
+        var makers = makers(locks);
+        for (var lock : locks) {
+            approvals.put(lock.targetId(), describeVoucher(lock, makers.get(lock.ticketId())));
         }
         return approvals;
     }
@@ -119,13 +143,15 @@ public class PendingApprovalProjection {
     public Map<String, H3PendingApproval> readH3Configs(Collection<String> authorizedKeys) {
         if (authorizedKeys == null || authorizedKeys.isEmpty()) return Map.of();
         Map<String, H3PendingApproval> approvals = new TreeMap<>();
-        for (var lock : lockMapper.selectPendingLocks("H", "h3_quest_config", authorizedKeys)) {
-            approvals.put(lock.targetId(), describeH3Config(lock));
+        var locks = lockMapper.selectPendingLocks("H", "h3_quest_config", authorizedKeys);
+        var makers = makers(locks);
+        for (var lock : locks) {
+            approvals.put(lock.targetId(), describeH3Config(lock, makers.get(lock.ticketId())));
         }
         return approvals;
     }
 
-    private H3PendingApproval describeH3Config(AuditObjectLockMapper.PendingLock lock) {
+    private H3PendingApproval describeH3Config(AuditObjectLockMapper.PendingLock lock, Identity identity) {
         if (lock.ticketId() == null || lock.ticketId().isBlank()
                 || lock.commandJson() == null || lock.operatorName() == null || lock.operatorName().isBlank()
                 || lock.createdAt() == null) return UNKNOWN_H3;
@@ -145,7 +171,7 @@ public class PendingApprovalProjection {
             String expectedValue = values.path("expectedValue").asText();
             return new H3PendingApproval(action, lock.ticketId(), lock.operatorName(),
                     lock.createdAt().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME), configKey,
-                    "__MISSING__".equals(expectedValue) ? null : expectedValue, values.path("value").asText());
+                    "__MISSING__".equals(expectedValue) ? null : expectedValue, values.path("value").asText(), identity);
         } catch (JsonProcessingException invalidHistoricCommand) {
             return UNKNOWN_H3;
         }
@@ -166,13 +192,15 @@ public class PendingApprovalProjection {
         List<String> targetIds = lockMapper.selectActiveTargetIds("H", "h3_mission");
         if (targetIds == null || targetIds.isEmpty()) return List.of();
         List<H3PendingMissionCreation> approvals = new ArrayList<>();
-        for (var lock : lockMapper.selectPendingLocks("H", "h3_mission", targetIds)) {
-            approvals.add(describeH3MissionCreation(lock));
+        var locks = lockMapper.selectPendingLocks("H", "h3_mission", targetIds);
+        var makers = makers(locks);
+        for (var lock : locks) {
+            approvals.add(describeH3MissionCreation(lock, makers.get(lock.ticketId())));
         }
         return approvals;
     }
 
-    private H3PendingMissionCreation describeH3MissionCreation(AuditObjectLockMapper.PendingLock lock) {
+    private H3PendingMissionCreation describeH3MissionCreation(AuditObjectLockMapper.PendingLock lock, Identity identity) {
         String code = safeH3MissionCode(lock.targetId());
         if (lock.ticketId() == null || lock.ticketId().isBlank()
                 || lock.commandJson() == null || lock.operatorName() == null || lock.operatorName().isBlank()
@@ -203,14 +231,14 @@ public class PendingApprovalProjection {
                     || !validCreateText(category) || !validCreateText(actionRoute)) return unknownH3Mission(code);
             return new H3PendingMissionCreation("新建任务", lock.ticketId(), lock.operatorName(),
                     lock.createdAt().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME), missionCode,
-                    missionName, missionType, values.path("rewardPoints").intValue(), category, actionRoute);
+                    missionName, missionType, values.path("rewardPoints").intValue(), category, actionRoute, identity);
         } catch (JsonProcessingException invalidHistoricCommand) {
             return unknownH3Mission(code);
         }
     }
 
     private static H3PendingMissionCreation unknownH3Mission(String code) {
-        return new H3PendingMissionCreation(null, null, null, null, code, null, null, null, null, null);
+        return new H3PendingMissionCreation(null, null, null, null, code, null, null, null, null, null, null);
     }
 
     private static String safeH3MissionCode(String code) {
@@ -233,7 +261,7 @@ public class PendingApprovalProjection {
                         && operation.targetType().equalsIgnoreCase(target.type()));
     }
 
-    private PendingApproval describe(String domain, String targetType, AuditObjectLockMapper.PendingLock lock) {
+    private PendingApproval describe(String domain, String targetType, AuditObjectLockMapper.PendingLock lock, Identity identity) {
         if (lock.commandJson() == null || lock.operatorName() == null || lock.operatorName().isBlank()
                 || lock.createdAt() == null) return GENERIC;
         try {
@@ -245,13 +273,13 @@ public class PendingApprovalProjection {
                 return GENERIC;
             }
             return new PendingApproval(operation.label(), lock.operatorName(),
-                    lock.createdAt().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME));
+                    lock.createdAt().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME), identity);
         } catch (JsonProcessingException invalidHistoricCommand) {
             return GENERIC;
         }
     }
 
-    private VoucherPendingApproval describeVoucher(AuditObjectLockMapper.PendingLock lock) {
+    private VoucherPendingApproval describeVoucher(AuditObjectLockMapper.PendingLock lock, Identity identity) {
         if (lock.ticketId() == null || lock.ticketId().isBlank()
                 || lock.commandJson() == null || lock.operatorName() == null || lock.operatorName().isBlank()
                 || lock.createdAt() == null) return UNKNOWN_VOUCHER;
@@ -271,7 +299,7 @@ public class PendingApprovalProjection {
                 return UNKNOWN_VOUCHER;
             }
             return new VoucherPendingApproval(label, lock.ticketId(), lock.operatorName(),
-                    lock.createdAt().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME));
+                    lock.createdAt().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME), identity);
         } catch (JsonProcessingException invalidHistoricCommand) {
             return UNKNOWN_VOUCHER;
         }
@@ -283,13 +311,13 @@ public class PendingApprovalProjection {
         }
     }
 
-    public record PendingApproval(String action, String submittedBy, String submittedAt) {}
+    public record PendingApproval(String action, String submittedBy, String submittedAt, Identity submittedByIdentity) {}
 
-    public record VoucherPendingApproval(String action, String ticketId, String submittedBy, String submittedAt) {}
+    public record VoucherPendingApproval(String action, String ticketId, String submittedBy, String submittedAt, Identity submittedByIdentity) {}
     public record H3PendingApproval(String action, String ticketId, String submittedBy, String submittedAt,
-                                    String configKey, String currentValue, String proposedValue) {}
+                                    String configKey, String currentValue, String proposedValue, Identity submittedByIdentity) {}
     public record H3PendingMissionCreation(String action, String ticketId, String submittedBy,
                                             String submittedAt, String missionCode, String missionName,
                                             String missionType, Integer rewardPoints, String category,
-                                            String actionRoute) {}
+                                            String actionRoute, Identity submittedByIdentity) {}
 }
