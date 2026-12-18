@@ -249,6 +249,7 @@ public class SupportPerformanceCache {
                 }
             }
             if (payload == null) return null;
+            if (!current) payload = LegacyPerformanceDays.decode(payload);
             var publication = previous != null && payload.equals(previous.payload())
                     ? previous.publication() : json.readValue(payload, DaySnapshot.class);
             if (current && publication.snapshot().asOf().isAfter(Instant.now().plusSeconds(5))) throw invalid();
