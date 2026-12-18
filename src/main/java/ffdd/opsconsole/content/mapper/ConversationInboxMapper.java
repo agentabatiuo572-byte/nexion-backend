@@ -72,6 +72,83 @@ public interface ConversationInboxMapper {
         }
     }
 
+    record PageKey(long id, boolean robot) {}
+
+    @SelectProvider(type=PageSql.class,method="count")
+    long pageCount(Map<String,Object> parameters);
+
+    @SelectProvider(type=PageSql.class,method="keys")
+    List<PageKey> pageKeys(Map<String,Object> parameters);
+
+    @SelectProvider(type=PageSql.class,method="details")
+    List<ContentConversationView> pageDetails(Map<String,Object> parameters);
+
+    final class PageSql {
+        private PageSql() {}
+        // Apply one visibility predicate before LIMIT. A supervisor's personal and managed scopes can overlap.
+        private static final String VISIBLE = """
+                JOIN nx_user scope_customer ON scope_customer.id=c.user_id
+                WHERE c.is_deleted=0 AND ((1=1
+                """ + SupportBindingMapper.CUSTOMER_SCOPE_PREDICATE + """
+                ) <if test='includePersonal'>OR (scope_customer.is_deleted=0 AND
+                """ + SupportBindingMapper.SCOPE_PERSONAL_BINDING + ")</if>) ";
+
+        private static final String KEYS = ConversationMapper.SCOPED_COUNT_BASE
+                .replace("<script>","").replace("</script>","")
+                .replace("SELECT COUNT(*)","""
+                        SELECT c.id,0 AS robot,CAST(c.conversation_no AS BINARY) cursorNo,
+                          <choose><when test="updatedAfter != null">c.updated_at</when>
+                          <otherwise>COALESCE(c.last_message_at,c.updated_at,c.created_at)</otherwise></choose> sortAt
+                        """)
+                .replace("WHERE c.is_deleted=0",VISIBLE) + """
+                <if test="includeRobots">
+                  UNION ALL
+                  SELECT c.id,1 AS robot,CAST(c.conversation_no AS BINARY) cursorNo,m.created_at sortAt
+                  FROM nx_robot_account r JOIN nx_admin a ON a.id=r.support_agent_id
+                  JOIN nx_robot_conversation c ON r.id=c.user_id
+                  LEFT JOIN nx_robot_support_message m ON m.id=c.last_message_id
+                  WHERE r.enabled=1 AND r.support_agent_id=#{scope.actorId}
+                  <if test="userId != null">AND r.id=#{userId}</if>
+                  <if test="keyword != null and keyword != ''">
+                    AND (LOCATE(BINARY LOWER(#{keyword}),BINARY LOWER(r.nickname))>0
+                      OR CAST(r.id AS CHAR)=#{keyword} OR CONCAT('u',r.id)=LOWER(#{keyword})
+                      OR LOCATE(BINARY LOWER(#{keyword}),BINARY LOWER(c.conversation_no))>0)
+                  </if>
+                </if>
+                """;
+
+        private static final String FROM = " FROM (" + KEYS + """
+                ) visible_conversations
+                <if test="updatedAfter != null">
+                  WHERE (sortAt &gt; #{updatedAfter}
+                    <if test="afterConversationNo != null">
+                      OR (sortAt=#{updatedAfter} AND cursorNo &gt; CAST(#{afterConversationNo} AS BINARY))
+                    </if>)
+                </if>
+                """;
+
+        public static String count() {
+            return "<script>SELECT COUNT(*)" + FROM + "</script>";
+        }
+
+        public static String keys() {
+            return "<script>SELECT id,robot" + FROM + """
+                    <choose><when test="updatedAfter != null">ORDER BY sortAt,cursorNo</when>
+                      <otherwise>ORDER BY sortAt DESC,id DESC,robot DESC</otherwise></choose>
+                    LIMIT #{pageSize} OFFSET #{offset}
+                    </script>
+                    """;
+        }
+
+        public static String details(Map<String,Object> parameters) {
+            String sql=ConversationMapper.SCOPED_PAGE_BASE.replace("WHERE c.is_deleted=0",VISIBLE + """
+                    AND c.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+                    """);
+            return parameters.get("updatedAfter")==null
+                    ? sql.replace("c.last_message AS lastMessage,", "NULL AS lastMessage,") : sql;
+        }
+    }
+
     record Preview(Long id, String conversationNo, Long version, String lastMessage) {}
 
     @Select("""

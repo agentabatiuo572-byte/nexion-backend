@@ -3,6 +3,7 @@ package ffdd.opsconsole.platform.web;
 
 import lombok.RequiredArgsConstructor;
 import ffdd.opsconsole.shared.api.ApiResult;
+import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.audit.AuditLogQueryRequest;
 import ffdd.opsconsole.shared.audit.AuditLogRecord;
 import ffdd.opsconsole.shared.audit.AuditLogService;
@@ -29,6 +30,7 @@ import ffdd.opsconsole.platform.dto.AuditExportRequest;
 import ffdd.opsconsole.platform.dto.AuditMechanismParamUpdateRequest;
 import ffdd.opsconsole.platform.dto.AuditOperationDecisionRequest;
 import ffdd.opsconsole.platform.dto.AuditOperationProposalRequest;
+import ffdd.opsconsole.platform.dto.AuditOperationReads;
 import ffdd.opsconsole.platform.dto.AuditOperationWithdrawRequest;
 import ffdd.opsconsole.platform.dto.RetentionExecutionRequest;
 import ffdd.opsconsole.platform.dto.RetentionExecutionView;
@@ -181,6 +183,32 @@ public class OpsAuditController {
     @GetMapping("/overview")
     public ApiResult<AuditCenterOverview> overview(AuditLogQueryRequest request) {
         return auditCenterService.overview(accessPolicy.constrain(request));
+    }
+
+    @GetMapping(value = "/overview", params = "view=SUMMARY")
+    public ApiResult<AuditOperationReads.OverviewSummary> overviewSummary(AuditLogQueryRequest request) {
+        return auditCenterService.overviewSummary(request);
+    }
+
+    @GetMapping("/operations/pending-summary")
+    public ApiResult<AuditOperationReads.PendingSummary> pendingSummary(AuditLogQueryRequest request) {
+        return auditCenterService.pendingSummary(request);
+    }
+
+    @GetMapping("/operations")
+    public ApiResult<PageResult<AuditCenterOverview.AuditOperationTicket>> operations(
+            AuditLogQueryRequest request,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String operationCode,
+            @RequestParam(required = false) String objectId,
+            @RequestParam(defaultValue = "1") int pageNum,
+            @RequestParam(defaultValue = "20") int pageSize) {
+        return auditCenterService.operations(request, status, operationCode, objectId, pageNum, pageSize);
+    }
+
+    @GetMapping("/operations/{operationId}")
+    public ApiResult<AuditOperationReads.Detail> operation(@PathVariable String operationId) {
+        return auditCenterService.operation(operationId);
     }
 
     @GetMapping("/logs")

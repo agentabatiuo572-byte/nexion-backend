@@ -1,0 +1,25 @@
+package ffdd.opsconsole.platform.dto;
+
+import ffdd.opsconsole.platform.dto.AuditCenterOverview.AuditConfirmCategory;
+import ffdd.opsconsole.platform.dto.AuditCenterOverview.AuditMechanismParam;
+import ffdd.opsconsole.platform.dto.AuditCenterOverview.AuditOperationHistory;
+import ffdd.opsconsole.platform.dto.AuditCenterOverview.AuditOperationStats;
+import ffdd.opsconsole.platform.dto.AuditCenterOverview.AuditOperationTicket;
+import ffdd.opsconsole.shared.audit.AuditStatsSummaryResponse;
+import java.util.List;
+
+public final class AuditOperationReads {
+    private AuditOperationReads() {}
+
+    public record OverviewSummary(AuditOperationStats stats, List<AuditMechanismParam> mechanismParams,
+                                  List<AuditConfirmCategory> confirmCategories, AuditStatsSummaryResponse auditSummary) {}
+
+    public record PendingSummary(int total, int sosCount, String asOf, List<PendingItem> items) {}
+
+    public record PendingItem(String id, String action, String obj, String objDisplayName, String operator,
+                              String operatorRole, String type, boolean amplifies, boolean sos, String ts,
+                              boolean mine, String roleGate, String status, String operationCode, String ruleTaskAction,
+                              boolean retiredOperation, boolean canApprove, boolean canReject) {}
+
+    public record Detail(AuditOperationTicket ticket, List<AuditOperationHistory> history) {}
+}

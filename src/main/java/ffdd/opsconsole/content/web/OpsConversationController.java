@@ -302,6 +302,50 @@ public class OpsConversationController {
                 request.readMode(), request.groupId())).getData()));
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.content.application.ConversationPageReader conversationPages;
+
+    public record Changes(long total, long pageNum, int pageSize, List<InboxRow> records,
+                          String nextUpdatedAfter, String nextAfterConversationNo) {}
+
+    @GetMapping(params="updatedAfter")
+    @PreAuthorize("hasAuthority('service_m3_read')")
+    @org.springframework.transaction.annotation.Transactional(rollbackFor=Exception.class,
+            isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public ApiResult<Changes> conversationChanges(@RequestParam LocalDateTime updatedAfter,
+            @RequestParam(required=false) String afterConversationNo,
+            @RequestParam(required=false) String status,@RequestParam(required=false) String type,
+            @RequestParam(required=false) String ownerAgentId,@RequestParam(required=false) Long userId,
+            @RequestParam(required=false) String keyword,@RequestParam(required=false) Boolean unreadOnly,
+            @RequestParam(defaultValue="1") long pageNum,@RequestParam(defaultValue="20") int pageSize,
+            @RequestParam(required=false) Boolean archived,
+            @RequestParam(required=false) ffdd.opsconsole.content.domain.SupportGroupFacts.ReadMode readMode,
+            @RequestParam(required=false) Long groupId) {
+        productionPathGuard.requireOpsWriteAllowed();
+        if (afterConversationNo!=null && (afterConversationNo.isBlank() || afterConversationNo.length()>48))
+            throw new BizException(422,"M3_CONVERSATION_CURSOR_INVALID");
+        Long agent=null;
+        if (ownerAgentId!=null && !ownerAgentId.isBlank()) {
+            try {
+                agent=Long.valueOf(ownerAgentId.trim());
+            } catch (NumberFormatException ex) {
+                throw new BizException(422,"SUPPORT_AGENT_FILTER_INVALID");
+            }
+            ffdd.opsconsole.content.application.SupportWorkbenchService.requireSafeId(agent);
+        }
+        var scope=readMode==null?ownership.defaultQueryScope(groupId,agent):ownership.queryScope(readMode,groupId,agent);
+        var request=new ConversationQueryRequest(status,type,ownerAgentId,userId,keyword,unreadOnly,pageNum,
+                (long)pageSize,archived,readMode,groupId);
+        var page=conversationPages.read(List.of(scope),request,updatedAfter,afterConversationNo);
+        var rows=page.getRecords();
+        var holders=sessions.holders(rows.stream().filter(row->!row.robot()).map(ContentConversationView::userId)
+                .filter(java.util.Objects::nonNull).distinct().toList());
+        var records=rows.stream().map(row->new InboxRow(row,holders.get(row.userId()))).toList();
+        var last=rows.isEmpty()?null:rows.get(rows.size()-1);
+        return ApiResult.ok(new Changes(page.getTotal(),pageNum,pageSize,records,
+                last==null?null:last.updatedAt().toString(),last==null?null:last.conversationNo()));
+    }
+
     // 主动发起会话 — M3 即时会话台 写
     @PreAuthorize("hasAuthority('service_m3_write')")
     @PostMapping

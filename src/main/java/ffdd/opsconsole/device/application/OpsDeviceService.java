@@ -1847,6 +1847,23 @@ public class OpsDeviceService implements ffdd.opsconsole.platform.domain.AuditRe
     }
 
     @Transactional
+    public Map<String, Long> orderCounts(String keyword, Long userId, String createdFrom,
+            String createdTo, String supportAdminId) {
+        var scope = supportOwnership.currentCustomerOrderScope();
+        Long advisorAdminId = supportOwnership.customerOrderAdvisorFilter(scope, supportAdminId);
+        var window = ffdd.opsconsole.shared.config.BusinessDateWindow.parse(createdFrom, createdTo);
+        var counts = new LinkedHashMap<String, Long>();
+        for (String state : List.of("placed", "paid", "provisioning", "activated", "inventory", "refunded",
+                "cancelled", "expired", "payment_failed", "provisioning_failed", "chargeback")) {
+            counts.put(state, 0L);
+        }
+        for (var row : catalogRepository.orderCounts(keyword, userId, scope, advisorAdminId, window)) {
+            counts.put(row.stateKey(), row.quantity());
+        }
+        return counts;
+    }
+
+    @Transactional
     public ApiResult<PageResult<DeviceOrderView>> ordersWithCustomers(DeviceOrderQueryRequest request, Long userId,
             String createdFrom, String createdTo, String supportAdminId) {
         var scope = supportOwnership.currentCustomerOrderScope();

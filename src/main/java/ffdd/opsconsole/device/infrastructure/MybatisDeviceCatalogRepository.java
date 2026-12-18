@@ -422,6 +422,15 @@ public class MybatisDeviceCatalogRepository implements DeviceCatalogRepository {
     }
 
     @Override
+    public List<OrderStateCount> orderCounts(String keyword, Long userId,
+            ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope, Long advisorAdminId,
+            BusinessDateWindow window) {
+        if (userId != null && userId <= 0)
+            throw new ffdd.opsconsole.shared.exception.BizException(422, "E4_USER_ID_INVALID");
+        return mapper.orderCounts(normalize(keyword), userId, scope, advisorAdminId, window);
+    }
+
+    @Override
     public PageResult<DeviceOrderView> pageOrders(DeviceOrderQueryRequest request) {
         return pageOrders(request, null, null, null, BusinessDateWindow.parse(null, null));
     }

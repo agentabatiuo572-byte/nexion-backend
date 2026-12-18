@@ -10,6 +10,7 @@ import ffdd.opsconsole.shared.config.BusinessCalendar;
 import ffdd.opsconsole.shared.exception.BizException;
 import ffdd.opsconsole.user.application.OpsUserService;
 import ffdd.opsconsole.user.application.TeamListing;
+import ffdd.opsconsole.user.application.TeamStatistics;
 import org.springframework.beans.factory.annotation.Autowired;
 import ffdd.opsconsole.user.domain.UserInviterView;
 import java.sql.Timestamp;
@@ -191,6 +192,64 @@ public class SupportWorkbenchService {
         });
     }
 
+    public Map<String,Object> customerCounts(ReadMode mode, Long groupId, Long agentId, String keyword,
+                                              RobotSupportService robots) {
+        if (keyword!=null && keyword.length()>200) throw new BizException(422,"SUPPORT_KEYWORD_TOO_LONG");
+        // Match the list's authorization on both sides of the activity checkpoint.
+        if (mode==null) ownership.defaultQueryScope(groupId,agentId);
+        else ownership.queryScope(mode,groupId,agentId);
+        var coverage=activity.checkpoint();
+        return transaction().execute(status -> {
+            var scope=mode==null ? ownership.defaultQueryScope(groupId,agentId) : ownership.queryScope(mode,groupId,agentId);
+            var rules=bindings.rules();
+            var q=query(scope,null,rules,coverage);
+            q.put("keyword",keyword==null || keyword.isBlank()?null:keyword.trim());
+            q.put("filter","ALL");
+            q.put("pageStateRequest",true);
+            var totals=mapper.customerCounts(q);
+            long bound=number(totals.get("boundTotal"));
+            long dormant=number(totals.get("dormantTotal"));
+            long unknown=number(totals.get("unknownCount"));
+            var counts=new LinkedHashMap<String,Long>();
+            // Robot customers are inserted only in the ALL list.
+            counts.put("ALL",bound+(robots==null?0:robots.customerCount(agentId,keyword,mode,groupId)));
+            counts.put("WINDOW_ACTIVE",number(totals.get("knownActiveCount")));
+            counts.put("ACTIVE",bound-dormant-unknown);
+            counts.put("DORMANT",dormant);
+            counts.put("UNKNOWN",unknown);
+            counts.put("DUE",number(totals.get("dueTotal")));
+            counts.put("WAITING_REPLY",number(totals.get("waitingReplyTotal")));
+            counts.put("FIRST_CONTACT",number(totals.get("firstContactTotal")));
+            counts.put("STOPPED",number(totals.get("stoppedTotal")));
+            counts.put("TODO",number(totals.get("todoTotal")));
+            // These two filters have additional scope and data requirements. Do not expose unauthorized counts.
+            q.remove("pageStateRequest");
+            if (scope.mode()==ReadMode.PERSONAL) {
+                q.put("filter","WITHDRAWING");
+                try {
+                    counts.put("WITHDRAWING",mapper.count(q));
+                } catch (DataAccessException ex) {
+                    log.warn("B327 withdrawing customer count unavailable",ex);
+                    counts.put("WITHDRAWING",null);
+                }
+            } else if (SupportOwnershipService.hasAuthority("service_m1_read")) {
+                selections.requireGrant(scope,"service_m1_read");
+                var policy=timeoutPolicy.current().getData();
+                if (policy==null || policy.closeMinutes()==null || policy.closeMinutes()<=0)
+                    throw new BizException(503,"M3_TIMEOUT_POLICY_NOT_CONFIGURED");
+                q.put("filter","SEVERE_OVERDUE");
+                q.put("severeCutoff",LocalDateTime.now(ffdd.opsconsole.shared.config.StorageTime.ZONE)
+                        .minusMinutes(policy.closeMinutes()));
+                counts.put("SEVERE_OVERDUE",mapper.count(q));
+            }
+            var result=metadata(scope,rules,coverage);
+            result.put("counts",counts);
+            result.put("total",counts.get("ALL"));
+            result.put("unavailable",counts.keySet().stream().filter(key->counts.get(key)==null || !available(key,rules)).toList());
+            return wire(result);
+        });
+    }
+
     private static void requirePersonalFundsScope(boolean required, ReadScope scope) {
         if (required && scope.mode() != ReadMode.PERSONAL) {
             throw new BizException(422, "SUPPORT_FUNDS_PERSONAL_SCOPE_REQUIRED");
@@ -302,6 +361,7 @@ public class SupportWorkbenchService {
     }
     static Map<String,Object> customerView(Map<String,Object> source,SupportRules rules,UserInviterView inviter) {
         var row=new LinkedHashMap<>(source);
+        row.put("customerNo", TeamStatistics.userNo(number(row.get("customerId"))));
         row.remove("assignmentStartsAt");
         var asset=row.remove("advisorAvatarAssetId");var avatarVersion=row.remove("advisorAvatarVersion");
         if(asset==null || asset.toString().isBlank()) {

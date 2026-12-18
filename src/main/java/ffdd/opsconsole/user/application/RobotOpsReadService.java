@@ -136,8 +136,24 @@ public class RobotOpsReadService {
         }, query.args.toArray()).stream().findFirst().orElse(null);
     }
 
+    public Map<String, Long> orderCounts(String keyword, Long userId, String createdFrom,
+                                          String createdTo, String supportAdminId) {
+        var query = orderQuery(new DeviceOrderQueryRequest(null, keyword, null, null),
+                userId, createdFrom, createdTo, supportAdminId);
+        var counts = new LinkedHashMap<String, Long>();
+        db.query("SELECT " + ORDER_STATE + " AS state_key, COUNT(*) AS quantity " + query.sql
+                + " GROUP BY state_key", row -> { counts.put(row.getString(1), row.getLong(2)); }, query.args.toArray());
+        return counts;
+    }
+
     public PageResult<Object> orders(PageResult<Object> real, DeviceOrderQueryRequest request, Long userId,
                                      String createdFrom, String createdTo, String supportAdminId) {
+        var query = orderQuery(request, userId, createdFrom, createdTo, supportAdminId);
+        return append(real, ORDER_COLUMNS, query, " ORDER BY ordered_at DESC,o.order_no DESC", (row, index) -> orderRow(row));
+    }
+
+    private Query orderQuery(DeviceOrderQueryRequest request, Long userId,
+                             String createdFrom, String createdTo, String supportAdminId) {
         var scope = ownership.currentCustomerOrderScope();
         var query = scope(ORDERS, scope, true);
         query.add(" AND COALESCE(p.hidden,0)=0");
@@ -154,7 +170,7 @@ public class RobotOpsReadService {
                     "%" + keyword + "%", "%" + keyword + "%", "%" + keyword + "%", keyword);
         }
         customer(query);
-        return append(real, ORDER_COLUMNS, query, " ORDER BY ordered_at DESC,o.order_no DESC", (row, index) -> orderRow(row));
+        return query;
     }
 
     public Map<String, Object> order(String orderNo) {

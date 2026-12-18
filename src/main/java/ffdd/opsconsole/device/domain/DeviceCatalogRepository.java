@@ -112,6 +112,14 @@ public interface DeviceCatalogRepository {
 
     PageResult<DeviceOrderView> pageOrders(DeviceOrderQueryRequest request);
 
+    record OrderStateCount(String stateKey, long quantity) {}
+
+    default List<OrderStateCount> orderCounts(String keyword, Long userId,
+            ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope, Long advisorAdminId,
+            ffdd.opsconsole.shared.config.BusinessDateWindow window) {
+        throw new UnsupportedOperationException("Device order counts are unavailable");
+    }
+
     default PageResult<DeviceOrderView> pageOrders(DeviceOrderQueryRequest request, Long userId,
             ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope, Long advisorAdminId,
             ffdd.opsconsole.shared.config.BusinessDateWindow window) {

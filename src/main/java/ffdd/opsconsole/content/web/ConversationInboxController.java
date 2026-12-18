@@ -139,6 +139,48 @@ public class ConversationInboxController {
                 unchanged ? List.of() : records, previews));
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private ffdd.opsconsole.content.application.ConversationPageReader pages;
+
+    public record Page(long total, long pageNum, long pageSize,
+                       @com.fasterxml.jackson.annotation.JsonUnwrapped Snapshot snapshot) {}
+
+    @GetMapping(params={"pageNum","!pageSize"})
+    public ApiResult<?> snapshotPage(@RequestParam long pageNum,
+            @RequestParam(defaultValue="false") boolean summaryOnly,
+            @RequestParam org.springframework.util.MultiValueMap<String,String> parameters)
+            throws IOException, NoSuchAlgorithmException {
+        return snapshotPage(pageNum,20,summaryOnly,parameters);
+    }
+
+    @GetMapping(params="pageSize")
+    public ApiResult<?> snapshotPage(@RequestParam(defaultValue="1") long pageNum, @RequestParam int pageSize,
+            @RequestParam(defaultValue="false") boolean summaryOnly,
+            @RequestParam org.springframework.util.MultiValueMap<String,String> parameters)
+            throws IOException, NoSuchAlgorithmException {
+        String knownVersion=parameters.getFirst("knownVersion");
+        if (summaryOnly) return snapshot(true,parameters.getFirst("dock"),knownVersion,parameters);
+        if (ffdd.opsconsole.content.application.SupportCustomerSelection.flag(parameters,"includeRouting"))
+            throw new BizException(422,"M3_INBOX_ROUTING_REQUIRES_SUMMARY");
+        var scopes=scopes();
+        var primary=scopes.get(0);
+        var page=pages.read(scopes,new ConversationQueryRequest(null,null,null,null,null,null,
+                pageNum,(long)pageSize,null,primary.mode(),null),null,null);
+        var holders=sessions.holders(page.getRecords().stream().filter(row->!row.robot())
+                .map(ContentConversationView::userId).filter(Objects::nonNull).distinct().toList());
+        var records=page.getRecords().stream().map(row->new InboxRow(row,holders.get(row.userId()))).toList();
+        var digest=MessageDigest.getInstance("SHA-256");
+        json.writeValue(new DigestOutputStream(OutputStream.nullOutputStream(),digest),
+                List.of(scopes,pageNum,pageSize,page.getTotal(),records));
+        String version=HexFormat.of().formatHex(digest.digest());
+        boolean unchanged=version.equals(knownVersion);
+        var previews=unchanged ? List.<Preview>of() : texts(scopes,page.getRecords().stream()
+                .filter(row->!row.robot() && !row.archived()).map(ContentConversationView::id).toList());
+        if (!scopes.equals(scopes())) throw new BizException(409,"M3_CONVERSATION_SCOPE_CHANGED");
+        return ApiResult.ok(new Page(page.getTotal(),pageNum,pageSize,new Snapshot(primary.actorId(),primary.mode(),
+                version,unchanged,null,List.of(),unchanged?List.of():records,previews)));
+    }
+
     @GetMapping("/previews")
     public ApiResult<List<Preview>> previews(@RequestParam List<Long> ids) {
         if (ids.isEmpty() || ids.size()>100) throw new BizException(422,"M3_PREVIEW_SIZE_INVALID");
