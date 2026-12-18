@@ -41,6 +41,13 @@ public final class BusinessSummarySql {
                 UNION ALL
                 SELECT l.user_id,l.created_at,l.amount,'BANK'
             """;
+    // B345: exclude only the verified pre-launch order numbers from B0/B6. Keep settlement and device records intact.
+    private static final String EXCLUDE_TEST_PURCHASES = """
+                   AND SHA2(o.order_no,256) NOT IN (
+                       'd70aeae1a6691763cd470c174a7c434f4f845e0d1dc8b16aff2fdb119f80159a',
+                       'b4209335abbc9702bef399af6f19201d570a5635c9983a37c61ef73b748c6572',
+                       'fdbf33a1068d06bf8ec3d7d6b0f8da222f3bc01330b5a029b44d8847d389357e')
+            """;
     private static final String REMAINING_FACTS = """
                  WHERE l.is_deleted=0 AND l.asset='USDT' AND l.direction='IN' AND l.status='SUCCESS'
                    AND l.biz_type='VIETQR_DEPOSIT' AND l.amount>0
@@ -70,9 +77,18 @@ public final class BusinessSummarySql {
                          ELSE 0 END AS refunded
                   FROM nx_order o
                  WHERE o.is_deleted=0 AND o.amount_usdt>0
+            """ + EXCLUDE_TEST_PURCHASES + """
                    AND ((o.payment_status='PAID' AND o.order_status='COMPLETED')
                      OR (o.payment_status='REFUNDED' AND o.order_status='REFUNDED'))
                    AND NOT EXISTS (SELECT 1 FROM nx_user u WHERE u.id=o.user_id AND u.sandbox=1)
+            ), settled_withdrawals AS (
+                SELECT w.user_id,w.completed_at,w.chain,w.amount,COALESCE(w.d2_actual_fee,w.fee,0) AS fee
+                  FROM nx_withdrawal_order w
+                 WHERE w.is_deleted=0 AND w.asset='USDT' AND w.status IN ('CONFIRMED','SUCCESS')
+                   AND w.completed_at IS NOT NULL
+                   AND (w.d5_payout_source IS NULL OR w.d5_payout_source NOT IN ('mock','dev-simulator'))
+                   AND SHA2(w.withdrawal_no,256) != '7d66d0857c606c55f641d42362d40cf001a5eebf68db5e464cb488575d0b91cb'
+                   AND NOT EXISTS (SELECT 1 FROM nx_user u WHERE u.id=w.user_id AND u.sandbox=1)
             ), registration_facts AS (
                 SELECT u.id,u.created_at,CONCAT('registered_', """
             + ffdd.opsconsole.auth.application.SessionClient.REGISTRATION_PLATFORM_SQL + """
@@ -84,23 +100,9 @@ public final class BusinessSummarySql {
                 UNION ALL SELECT user_id,occurred_at,'depositCount',1 FROM deposits
                 UNION ALL SELECT w.user_id,w.completed_at,
                     CASE WHEN w.chain='BANK-VND' THEN 'withdrawalVnd' ELSE 'withdrawalUsdt' END,w.amount
-                  FROM nx_withdrawal_order w
-                 WHERE w.is_deleted=0 AND w.asset='USDT' AND w.status IN ('CONFIRMED','SUCCESS')
-                   AND w.completed_at IS NOT NULL
-                   AND (w.d5_payout_source IS NULL OR w.d5_payout_source NOT IN ('mock','dev-simulator'))
-                   AND NOT EXISTS (SELECT 1 FROM nx_user u WHERE u.id=w.user_id AND u.sandbox=1)
-                UNION ALL SELECT w.user_id,w.completed_at,'withdrawalFees',COALESCE(w.d2_actual_fee,w.fee,0)
-                  FROM nx_withdrawal_order w
-                 WHERE w.is_deleted=0 AND w.asset='USDT' AND w.status IN ('CONFIRMED','SUCCESS')
-                   AND w.completed_at IS NOT NULL
-                   AND (w.d5_payout_source IS NULL OR w.d5_payout_source NOT IN ('mock','dev-simulator'))
-                   AND NOT EXISTS (SELECT 1 FROM nx_user u WHERE u.id=w.user_id AND u.sandbox=1)
-                UNION ALL SELECT w.user_id,w.completed_at,'withdrawalCount',1
-                  FROM nx_withdrawal_order w
-                 WHERE w.is_deleted=0 AND w.asset='USDT' AND w.status IN ('CONFIRMED','SUCCESS')
-                   AND w.completed_at IS NOT NULL
-                   AND (w.d5_payout_source IS NULL OR w.d5_payout_source NOT IN ('mock','dev-simulator'))
-                   AND NOT EXISTS (SELECT 1 FROM nx_user u WHERE u.id=w.user_id AND u.sandbox=1)
+                  FROM settled_withdrawals w
+                UNION ALL SELECT user_id,completed_at,'withdrawalFees',fee FROM settled_withdrawals
+                UNION ALL SELECT user_id,completed_at,'withdrawalCount',1 FROM settled_withdrawals
                 UNION ALL SELECT user_id,occurred_at,'salesGross',gross FROM sales
                 UNION ALL SELECT user_id,occurred_at,'salesRefunds',COALESCE(refunded,0) FROM sales
                 UNION ALL SELECT user_id,occurred_at,'salesRefundUnknown',1 FROM sales WHERE refunded IS NULL
@@ -157,6 +159,7 @@ public final class BusinessSummarySql {
                          AND vr.payment_status IN ('PAID','REFUNDED','CHARGEBACK','DISPUTED')
                        ORDER BY vr.paid_at IS NULL,vr.id LIMIT 1)
                  WHERE o.is_deleted=0 AND o.order_type IN ('SINGLE','BUNDLE','TRIAL_CONVERT','TRADE_IN','CAPACITY_KEEP')
+            """ + EXCLUDE_TEST_PURCHASES + """
                    AND (p.intent_no IS NOT NULL OR l.amount>0
                        OR o.payment_status IN ('PAID','CONFIRMED','SUCCESS','REFUNDED','CHARGEBACK','DISPUTED')
                        OR (o.paid_at IS NOT NULL AND o.payment_status IN ('CLOSED','CANCELLED')))
