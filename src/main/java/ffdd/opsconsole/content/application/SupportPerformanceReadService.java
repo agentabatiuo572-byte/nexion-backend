@@ -810,6 +810,7 @@ public class SupportPerformanceReadService {
                 row.put("firstPaymentBreakdown", fields("depositCount", firstComplete ? deposits : null,
                         "purchaseCount", firstComplete ? first - deposits : null));
             }
+            if (avatar != null) SupportLeaderboardService.putAvatarVersion(row, avatar.version());
             if (agentAccountEnabled && account.username() != null) row.put("agentAccount", account.username());
             return new Ranked(id, name, account.alias(), metric, row, avatar);
         }).sorted(Comparator.comparing(Ranked::amount, Comparator.nullsLast(Comparator.reverseOrder()))
