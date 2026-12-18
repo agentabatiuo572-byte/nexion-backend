@@ -2,9 +2,7 @@ package ffdd.opsconsole.growth.application;
 
 import ffdd.opsconsole.promotion.application.PromotionPublicService;
 import ffdd.opsconsole.promotion.mapper.PromotionMapper;
-import ffdd.opsconsole.shared.exception.BizException;
 import java.math.BigDecimal;
-import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -23,26 +21,15 @@ class H4EventCommerceServiceTest {
     private final PromotionPublicService promotions = mock(PromotionPublicService.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-10-25T12:00:00Z"), ZoneOffset.ofHours(8));
     private final GenesisRaffleService raffle = mock(GenesisRaffleService.class);
-    private final ffdd.opsconsole.platform.facade.PlatformConfigFacade config=mock(ffdd.opsconsole.platform.facade.PlatformConfigFacade.class);
-    private final H4EventCommerceService service = new H4EventCommerceService(db, promotions, clock, raffle, new EventDeviceGiftService(db, org.mockito.Mockito.mock(ffdd.opsconsole.device.application.TestCloudActivationAdmission.class)),config,null, org.mockito.Mockito.mock(ffdd.opsconsole.device.application.TestCloudActivationAdmission.class));
+    private final H4EventCommerceService service = new H4EventCommerceService(db, promotions, clock, raffle, new EventDeviceGiftService(db, org.mockito.Mockito.mock(ffdd.opsconsole.device.application.TestCloudActivationAdmission.class)),null, org.mockito.Mockito.mock(ffdd.opsconsole.device.application.TestCloudActivationAdmission.class));
     private static final long USER = 7L;
     private static final LocalDateTime START = LocalDateTime.of(2026, 10, 1, 0, 0);
     private static final LocalDateTime END = LocalDateTime.of(2026, 11, 1, 0, 0);
-    private static final Map<String, Object> TICKET_RULE = Map.of("action", "REINVEST_TICKETS", "thresholdUsdt", 100, "ticketsPerThreshold", 2);
     private static final Map<String, Object> GIFT_RULE = Map.of("targetInvites", 5, "windowDays", 7, "giftProductNo", "SERVER-A", "giftQuantity", 1);
-    private Map<String, Object> ticket;
 
     @BeforeEach
     void setUp() {
-        when(config.activeValue("G.staking.app_visible")).thenReturn(java.util.Optional.of("true"));
         when(db.user(USER, true)).thenReturn(Map.of("status", "ACTIVE", "sandbox", 0));
-        when(db.requiredRow(contains("nx_staking_product"))).thenReturn(Map.of("id", 1));
-        when(db.requiredRow(contains("nx_config_item"))).thenReturn(Map.of("config_value", "1000"));
-        Map<String, Object> position = Map.of("position_no", "RP-1", "amount_usdt", new BigDecimal("100.00"), "locked_at", Timestamp.valueOf(START.plusDays(1)));
-        when(db.one(contains("nx_staking_position"), eq(USER), eq("RP-1"), eq(START.plusHours(8)), eq(END.plusHours(8)))).thenReturn(position);
-        ticket = new HashMap<>(Map.of("id", 11L, "ticket_no", "GT-1", "quantity", 1, "status", "AVAILABLE", "issued_at", Timestamp.valueOf(START.plusDays(1))));
-        when(db.one(contains("nx_g7_repurchase_ticket"), eq(USER), eq("RP-1"))).thenAnswer(invocation -> ticket);
-        when(raffle.grant(anyLong(), anyString(), anyString(), anyLong(), any())).thenReturn(Map.of("receiptId", "GRT-1"));
         when(raffle.grant(anyLong(), anyString(), anyString(), anyLong(), any(), any())).thenReturn(Map.of("receiptId", "GRT-1"));
         when(db.write(anyString(), any(Object[].class))).thenReturn(1);
         when(db.count(contains("qualifying_windows"), any(Object[].class))).thenReturn(5L);
@@ -53,26 +40,6 @@ class H4EventCommerceServiceTest {
         when(db.requiredRow(contains("nx_admin_device_sku"), eq("SERVER-A"))).thenReturn(Map.of("power_text", "200 W", "datacenter", "DC1"));
     }
 
-    @Test void hiddenOrMissingStakingSwitchBlocksOpeningWithoutInvalidatingEarnedTickets(){
-        for(var value:List.of(java.util.Optional.of("false"),java.util.Optional.<String>empty())){
-            when(config.activeValue("G.staking.app_visible")).thenReturn(value);
-            assertThat(service.readiness("evt-reinvest-bonus",TICKET_RULE,START,END)).containsExactly("stakingAppVisible");
-            assertThat(service.awardReinvestTickets(USER,"evt-reinvest-bonus",TICKET_RULE,START,END,"RP-1"))
-                    .containsEntry("rewardType","GENESIS_TICKET").containsEntry("quantity",1L);
-        }
-        when(config.activeValue("G.staking.app_visible")).thenReturn(java.util.Optional.of(" true "));
-        assertThat(service.readiness("evt-reinvest-bonus",TICKET_RULE,START,END)).isEmpty();
-        verify(db,never()).write(anyString(),any(Object[].class));
-    }
-
-    @Test
-    void reinvestAddsOnlyTheDifferenceToTwoTicketsAndDoesNotCreateWheelTickets() {
-        Map<String, Object> receipt = service.award(USER, "reinvest", TICKET_RULE, START, END, "RP-1");
-        assertThat(receipt).containsEntry("rewardType", "GENESIS_TICKET").containsEntry("quantity", 1L).containsEntry("receiptId", "GRT-1");
-        verify(raffle).grant(USER, "H4_REINVEST", "reinvest:RP-1", 1L, "RP-1");
-        verify(db, never()).write(contains("nx_g7_repurchase_ticket"), any(Object[].class));
-        verify(db, never()).write(contains("nx_growth_spin_ticket"), any(Object[].class));
-    }
     @Test void referralCannotOpenWhenCombinedGiftQuantityExceedsAvailableStock(){
         var product=new HashMap<String,Object>(Map.of("product_type","SERVER","status","ACTIVE","vram_total_gb",16,"inventory_mode","FINITE","stock",0));
         when(db.product("SERVER-A",false)).thenReturn(product);
@@ -95,33 +62,6 @@ class H4EventCommerceServiceTest {
             assertThat(service.readiness("evt-refer-5-get-pro",GIFT_RULE,START,END)).containsExactly("giftProductNo");
         }
         verify(db,never()).write(anyString(),any(Object[].class));
-    }
-
-    @Test
-    void alreadySupplementedAndForfeitedTicketsCannotBeAwardedAgain() {
-        ticket.put("quantity", 2);
-        assertThatThrownBy(() -> service.award(USER, "reinvest", TICKET_RULE, START, END, "RP-1"))
-                .isInstanceOf(BizException.class).hasMessageContaining("H4_EVENT_NOT_ELIGIBLE");
-        ticket.put("quantity", 1); ticket.put("status", "FORFEITED");
-        assertThatThrownBy(() -> service.award(USER, "reinvest", TICKET_RULE, START, END, "RP-1"))
-                .isInstanceOf(BizException.class).hasMessageContaining("H4_EVENT_NOT_ELIGIBLE");
-        verify(db, never()).write(anyString(), any(Object[].class));
-    }
-
-    @Test
-    void missingOrForeignPositionAndFullGlobalCapacityFailBeforeWriting() {
-        when(db.one(contains("nx_staking_position"), eq(USER), eq("RP-1"), eq(START.plusHours(8)), eq(END.plusHours(8)))).thenReturn(null);
-        assertThatThrownBy(() -> service.award(USER, "reinvest", TICKET_RULE, START, END, "RP-1"))
-                .hasMessageContaining("H4_EVENT_NOT_ELIGIBLE");
-        verify(db, never()).write(anyString(), any(Object[].class));
-    }
-
-    @Test
-    void anotherEventCannotSupplementTheSamePositionTwice() {
-        when(db.count(contains("nx_genesis_raffle_ticket"), eq(USER), eq("RP-1"))).thenReturn(1L);
-        assertThatThrownBy(() -> service.award(USER, "reinvest", TICKET_RULE, START, END, "RP-1"))
-                .hasMessageContaining("H4_EVENT_NOT_ELIGIBLE");
-        verify(db, never()).write(anyString(), any(Object[].class));
     }
 
     @Test

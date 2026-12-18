@@ -2751,6 +2751,7 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
         if ("wheel".equalsIgnoreCase(String.valueOf(current.get("targetType")))) {
             return validation("EVENT_WHEEL_REWARD_MANAGED_BY_POOL");
         }
+        if (H4EventRuleService.isRetiredEvent(id)) return validation("EVENT_CODE_UNSUPPORTED");
         boolean hasRule = hasEventRule(id, false);
         boolean copyOnly = supportsH4EventRules(id) && hasRule;
         String value;
@@ -2875,6 +2876,7 @@ public class OpsGrowthService implements AuditReplayable, ApplicationEventPublis
             return validation("EVENT_STATUS_TRANSITION_INVALID");
         }
         if ("ongoing".equals(status)) {
+            if (H4EventRuleService.isRetiredEvent(id)) return validation("EVENT_CODE_UNSUPPORTED");
             var trialGate = requireTrialGateForH4Mutation();
             if (trialGate != null) return trialGate;
             var localized = eventPublicationContent(id, approved && !preview,

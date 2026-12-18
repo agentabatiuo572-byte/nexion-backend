@@ -19,7 +19,7 @@ class H4EventSeasonalVoucherTest {
     final LocalDateTime start=LocalDateTime.of(2026,10,24,0,0),end=start.plusDays(7);
     final Map<String,Object> rules=values("voucherId","BF20");
     final ffdd.opsconsole.promotion.application.PromotionPolicyResolver resolver=mock(ffdd.opsconsole.promotion.application.PromotionPolicyResolver.class);
-    final H4EventCommerceService service=new H4EventCommerceService(db,promotions,clock,null,null,null,resolver, org.mockito.Mockito.mock(ffdd.opsconsole.device.application.TestCloudActivationAdmission.class));
+    final H4EventCommerceService service=new H4EventCommerceService(db,promotions,clock,null,null,resolver, org.mockito.Mockito.mock(ffdd.opsconsole.device.application.TestCloudActivationAdmission.class));
     Map<String,Object> definition(){
         return values("voucher_id","BF20","status","active","voucher_type","percent","percent_value",20,
             "min_purchase_usd",0,"max_discount_usd",0,"audience","all","all_skus",1,"store_claimable",1,
