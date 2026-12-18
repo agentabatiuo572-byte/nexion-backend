@@ -25,9 +25,7 @@ public class H4EventCommerceEventConsumer {
     public void onOutboxMessage(EventOutboxMessage message) {
         if (message == null || !Boolean.TRUE.equals(message.getServerAuthoritative())
                 || !StringUtils.hasText(message.getAggregateId()) || !StringUtils.hasText(message.getEventId())) return;
-        boolean purchase = "checkout.completed".equals(message.getEventType()) && "ORDER".equals(message.getAggregateType());
-        boolean reinvest = "wallet.reinvest".equals(message.getEventType()) && "REPURCHASE_ORDER".equals(message.getAggregateType());
-        if (!purchase && !reinvest) return;
+        if (!"checkout.completed".equals(message.getEventType()) || !"ORDER".equals(message.getAggregateType())) return;
         var claim = deliveries.claim(message, GROUP, TOPIC, message.getEventId(), 0);
         if (!claim.claimed()) {
             if (!"SUCCESS".equals(claim.status()) && !"SKIPPED".equals(claim.status()))
@@ -38,8 +36,7 @@ public class H4EventCommerceEventConsumer {
             Map<String, Object> payload = json.readValue(message.getPayload(), new TypeReference<>() { });
             long userId = new BigDecimal(String.valueOf(payload.get("user_id"))).longValueExact();
             if (userId <= 0) throw new IllegalArgumentException("H4_EVENT_USER_REQUIRED");
-            if (purchase) engine.purchaseCompleted(userId, message.getAggregateId());
-            else engine.reinvestCompleted(userId, message.getAggregateId());
+            engine.purchaseCompleted(userId, message.getAggregateId());
             deliveries.markSuccess(GROUP, claim.eventId(), 1);
         } catch (RuntimeException ex) {
             deliveries.markFailure(GROUP, claim.eventId(), 0, ex.getMessage());

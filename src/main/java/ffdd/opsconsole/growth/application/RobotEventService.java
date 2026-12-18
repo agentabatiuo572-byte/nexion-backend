@@ -36,6 +36,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import static ffdd.opsconsole.growth.application.H4EventRuleService.date;
+import static ffdd.opsconsole.growth.application.H4EventRuleService.isRetiredEvent;
 import static ffdd.opsconsole.growth.application.H4EventRuleService.number;
 import static ffdd.opsconsole.growth.application.H4EventRuleService.text;
 import static ffdd.opsconsole.growth.application.H4EventRuleService.values;
@@ -51,7 +52,6 @@ public class RobotEventService {
                 ORDER BY h.changed_at DESC,h.id DESC LIMIT 1),0)=1
             """;
     private final H4EventRuleService policy;
-    private final H4EventCommerceService commerce;
     private final H4EventEngine presentation;
     private final ffdd.opsconsole.treasury.facade.TreasuryCoverageFacade coverage;
     private final AppGrowthEngagementMapper publications;
@@ -72,6 +72,7 @@ public class RobotEventService {
         String locale = InterfaceLanguages.baseCode(language);
         var rows = new ArrayList<Map<String, Object>>();
         for (var row : publications.eventState(0L, locale)) {
+            if (isRetiredEvent(text(row.get("eventCode")))) continue;
             var result = project(user, row, rule(text(row.get("eventCode")), false), locale);
             if (result.enabled() || !"AVAILABLE".equals(result.status()) || !"ended".equals(result.event().get("state"))) {
                 rows.add(result.event());
@@ -89,8 +90,8 @@ public class RobotEventService {
         String locale = InterfaceLanguages.baseCode(language);
         String code = AppGrowthEngagementService.reference(rawCode, "EVENT_CODE_REQUIRED");
         var page = publication(code, locale, false);
-        boolean retired = page == null;
-        if (retired) page = publication(code, locale, true);
+        boolean retired = page == null || isRetiredEvent(code);
+        if (page == null) page = publication(code, locale, true);
         if (page == null) return ApiResult.fail(404, "EVENT_NOT_FOUND");
         var rule = rule(code, false);
         var result = project(user, page, rule, locale);
@@ -138,6 +139,7 @@ public class RobotEventService {
             var replay = commands.replay(user, scope, key, code, Map.class);
             if (replay != null) return (ApiResult) replay;
         }
+        if (isRetiredEvent(code)) return ApiResult.fail(409, "EVENT_NOT_OPEN");
         var rule = rule(code, true);
         var result = switch (operation) {
             case "join" -> join(user, code, rule);
@@ -302,7 +304,6 @@ public class RobotEventService {
             }
             row.put("rewardName", H4EventEngine.displayRewardName(kind, rule.parameters(), source.get("rewardType"), source.get("rewardAmount"),
                     text(source.get("rewardName")), locale));
-            if ("evt-reinvest-bonus".equals(code) && !commerce.reinvestParticipationOpen(false)) row.put("href", "");
         }
         if (rule == null && !joined.isEmpty()) {
             row.put("rewardType", joined.get("reward_type"));
@@ -613,7 +614,7 @@ public class RobotEventService {
         if (row == null) return null;
         var start = date(row.get("starts_at"));
         var end = date(row.get("ends_at"));
-        boolean enabled = flag(row.get("enabled")) && (!"evt-reinvest-bonus".equals(code) || commerce.reinvestParticipationOpen(lock));
+        boolean enabled = !isRetiredEvent(code) && flag(row.get("enabled"));
         String phase = !enabled || start == null || end == null ? "DISABLED"
                 : now().isBefore(start) ? "NOT_STARTED" : now().isBefore(end) ? "IN_PROGRESS" : "ENDED";
         return new Rule(code, text(row.get("kind")), number(row.get("revision")).longValue(), phase, start, end,

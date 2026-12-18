@@ -43,8 +43,7 @@ class H4EventRulesTest {
                 .isInstanceOf(ffdd.opsconsole.shared.exception.BizException.class).hasMessage("COVERAGE_REDLINE");
         assertThat(mockingDetails(db).getInvocations()).noneMatch(call->call.getMethod().getName().equals("write"));
     }
-    @Test void requiresExactReinvestActionAndUniqueRegionMembership(){
-        assertThat(missing("evt-reinvest-bonus",Map.of("thresholdUsdt",100,"ticketsPerThreshold",2,"ticketBudget",10),start,end)).contains("action");
+    @Test void requiresUniqueRegionMembership(){
         var regional=Map.<String,Object>of("poolUsdt",100,"metric","PAID_ORDER_USDT","allocation","PROPORTIONAL_VOLUME",
                 "regions",List.of(Map.of("name","SEA","countries",List.of("VN")),Map.of("name","OTHER","countries",List.of("VN"))));
         assertThat(missing("evt-regional-pk",regional,start,end)).contains("regions.countries");

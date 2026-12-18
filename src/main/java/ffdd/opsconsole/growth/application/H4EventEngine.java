@@ -34,17 +34,18 @@ public class H4EventEngine {
     @lombok.NonNull
     private final TestCloudActivationAdmission testCloudAdmission;
 
-    public boolean managed(String code){return policies.find(code,false)!=null;}
-    public boolean enabled(String code){var row=policies.find(code,false);return row==null||number(row.get("enabled")).intValue()==1&&newParticipationOpen(row,false);}
-    private boolean newParticipationOpen(Map<String,Object> rule,boolean lock){
-        return !"evt-reinvest-bonus".equals(rule.get("event_code"))||commerce.reinvestParticipationOpen(lock);
+    public boolean managed(String code){return isRetiredEvent(code)||policies.find(code,false)!=null;}
+    public boolean enabled(String code){
+        if(isRetiredEvent(code))return false;
+        var row=policies.find(code,false);
+        return row==null||number(row.get("enabled")).intValue()==1;
     }
     private Map<String,Object> user(Long id,boolean lock){
         var user=db.row("SELECT *,TIMESTAMPDIFF(SECOND,created_at,NOW()) account_age_seconds FROM nx_user WHERE id=? AND status='ACTIVE' AND sandbox=0 AND is_deleted=0"+(lock?" FOR UPDATE":""),id);
         if(user==null)throw new BizException(403,"USER_NOT_FOUND_OR_INACTIVE");return user;
     }
     private String phase(Map<String,Object> rule){
-        if(number(rule.get("enabled")).intValue()!=1)return "DISABLED";
+        if(isRetiredEvent(text(rule.get("event_code")))||number(rule.get("enabled")).intValue()!=1)return "DISABLED";
         LocalDateTime now=LocalDateTime.now(ZoneOffset.UTC),start=date(rule.get("starts_at")),end=date(rule.get("ends_at"));
         if(start==null||end==null)return "DISABLED";
         if(now.isBefore(start))return "NOT_STARTED";
@@ -61,6 +62,7 @@ public class H4EventEngine {
     public List<Map<String,Object>> project(Long id,List<Map<String,Object>> rows,String locale){
         List<Map<String,Object>> projected=new ArrayList<>();
         for(var row:rows){String code=text(row.get("eventCode"));var rule=policies.find(code,false);
+            if(isRetiredEvent(code))continue;
             if(rule==null){projected.add(legacyRewardDisplay(row));continue;}
             var value=project(id,row,rule,locale);
             if(!enabled(code)&&!Set.of("JOINED","CLAIMABLE","CLAIMED").contains(text(value.get("userStatus"))))continue;
@@ -89,7 +91,7 @@ public class H4EventEngine {
         row.put("state",Set.of("ENDED","DISABLED").contains(phase)?"ended":"IN_PROGRESS".equals(phase)?"ongoing":"upcoming");
         var r=policies.rules(rule);var progress=progress(id,rule,r,source);
         row.put("progressValue",progress.getOrDefault("current",0));row.put("targetValue",progress.getOrDefault("target",1));
-        boolean trackable=Set.of("referral","onboarding","regional").contains(text(rule.get("kind")))||"evt-reinvest-bonus".equals(code);
+        boolean trackable=Set.of("referral","onboarding","regional").contains(text(rule.get("kind")));
         row.put("trackable",trackable);
         String kind=text(rule.get("kind"));
         if(!usesAuthoredRewardName(kind,true,null,null)){
@@ -100,7 +102,6 @@ public class H4EventEngine {
         boolean claimed=db.row("SELECT 1 FROM nx_growth_event_claim WHERE event_code=? AND user_id=? AND claim_key='ONCE' AND status='CLAIMED'",code,id)!=null;
         Object previousStatus="CLAIMABLE".equals(source.get("userStatus"))?"JOINED":source.get("userStatus");
         row.put("userStatus",claimed?"CLAIMED":trackable&&Boolean.TRUE.equals(progress.get("eligible"))?"CLAIMABLE":previousStatus);
-        if(!newParticipationOpen(rule,false)){row.put("state","ended");row.put("href","");}
         row.put("startsAt",date(rule.get("starts_at"))==null?null:date(rule.get("starts_at")).toInstant(ZoneOffset.UTC).toString());
         row.put("endsAt",date(rule.get("ends_at"))==null?null:date(rule.get("ends_at")).toInstant(ZoneOffset.UTC).toString());
         return row;
@@ -109,8 +110,8 @@ public class H4EventEngine {
         user(id,false);var rule=policies.find(code,false);
         locale = InterfaceLanguages.baseCode(locale);
         var source=events.eventState(id,locale).stream().filter(e->code.equals(e.get("eventCode"))).findFirst().orElse(null);
-        boolean deleted=source==null;
-        if(deleted)source=events.deletedEventState(id,locale,code).stream().findFirst().orElse(null);
+        boolean deleted=source==null||isRetiredEvent(code);
+        if(source==null)source=events.deletedEventState(id,locale,code).stream().findFirst().orElse(null);
         if(source==null)throw new BizException(404,"EVENT_NOT_FOUND");
         if(deleted){source=new LinkedHashMap<>(source);source.put("deleted",true);source.put("href","");}
         if(deleted&&rule==null&&!Set.of("JOINED","CLAIMABLE","CLAIMED").contains(text(source.get("userStatus"))))throw new BizException(404,"EVENT_NOT_FOUND");
@@ -143,14 +144,12 @@ public class H4EventEngine {
         String reason="CLAIMED".equals(status)?"CLAIMED":!"IN_PROGRESS".equals(phase)?phase:Boolean.TRUE.equals(progress.get("eligible"))?"READY":"IN_PROGRESS";
         Map<String,Object> publicRules=new LinkedHashMap<>(r);
         List.of("budgetNex","poolUsdt","deviceBudget","ticketBudget").forEach(k->{if(!"poolUsdt".equals(k))publicRules.remove(k);});
-        boolean participationOpen=newParticipationOpen(rule,false);
-        boolean canParticipate=!deleted&&"IN_PROGRESS".equals(phase)&&participationOpen;
+        boolean canParticipate=!deleted&&"IN_PROGRESS".equals(phase);
         if("onboarding".equals(rule.get("kind")))canParticipate=canParticipate&&number(user(id,false).get("account_age_seconds")).longValue()<number(r.get("windowDays")).longValue()*86400;
         if("regional".equals(rule.get("kind")))canParticipate=canParticipate&&regionFor(user(id,false),r)!=null;
         if("evt-black-friday".equals(code))canParticipate=canParticipate&&Boolean.TRUE.equals(progress.get("eligible"));
         if("IN_PROGRESS".equals(phase)&&!canParticipate)reason="NOT_ELIGIBLE";
         if("evt-black-friday".equals(code)&&"IN_PROGRESS".equals(phase))reason=text(progress.getOrDefault("eligibilityReason",reason));
-        if(!participationOpen)reason="DISABLED";
         if("CLAIMABLE".equals(status)){canParticipate=true;reason="READY";}
         return ApiResult.ok(values("event",event,"rules",publicRules,"enabled",!deleted&&enabled(code),"eligible",canParticipate,"eligibilityReason",reason,
                 "progressValue",progress.getOrDefault("current",0),"targetValue",progress.getOrDefault("target",1),"rewards",rewards(r),"voucher",progress.get("voucher"),
@@ -160,7 +159,6 @@ public class H4EventEngine {
     }
     @Transactional(rollbackFor=Exception.class)
     public ApiResult<Map<String,Object>> remind(Long id,String code){
-        if("evt-reinvest-bonus".equals(code)&&!commerce.reinvestParticipationOpen(true))throw new BizException(409,"EVENT_REMINDER_NOT_AVAILABLE");
         user(id,true);var rule=policies.find(code,true);
         if(rule==null||!"NOT_STARTED".equals(phase(rule)))throw new BizException(409,"EVENT_REMINDER_NOT_AVAILABLE");
         db.write("INSERT IGNORE INTO nx_growth_event_reminder(event_code,user_id) VALUES(?,?)",code,id);
@@ -192,7 +190,6 @@ public class H4EventEngine {
 
     @Transactional(rollbackFor=Exception.class)
     public void notifyReminder(Long id,String code){
-        if("evt-reinvest-bonus".equals(code)&&!commerce.reinvestParticipationOpen(true))return;
         user(id,true);var rule=policies.find(code,true);
         if(rule==null||!"IN_PROGRESS".equals(phase(rule)))return;
         var reminder=db.row("SELECT notified_at FROM nx_growth_event_reminder WHERE event_code=? AND user_id=? FOR UPDATE",code,id);
@@ -221,7 +218,7 @@ public class H4EventEngine {
             Object target=r.getOrDefault("targetInvites",r.getOrDefault("minRank",1));
             return values("current",target,"target",target,"eligible",true,"claimKeys",List.of("ONCE"));
         }
-        if(Set.of("referral","discount","seasonal").contains(text(rule.get("kind")))||"evt-reinvest-bonus".equals(code))
+        if(Set.of("referral","discount","seasonal").contains(text(rule.get("kind"))))
             return commerce.progress(id,code,r,effectiveStart(rule),effectiveEnd(rule));
         if("onboarding".equals(rule.get("kind"))){
             var account=user(id,false);int rank=number(text(account.get("v_rank")).replace("V","")).intValue();
@@ -244,7 +241,6 @@ public class H4EventEngine {
         if(number(r.get("streakSavers")).signum()>0)result.add(values("type","STREAK_SAVER","amount",0,"quantity",r.get("streakSavers")));
         if(r.containsKey("giftProductNo"))result.add(values("type","DEVICE","amount",0,"productNo",r.get("giftProductNo"),"quantity",r.get("giftQuantity")));
         if(number(r.get("poolUsdt")).signum()>0)result.add(values("type","USDT","amount",r.get("poolUsdt"),"pool",true));
-        if(number(r.get("ticketsPerThreshold")).signum()>0)result.add(values("type","GENESIS_TICKET","amount",0,"quantity",r.get("ticketsPerThreshold")));
         if(number(r.get("extraGenesisTickets")).signum()>0)result.add(values("type","GENESIS_TICKET","amount",0,"quantity",r.get("extraGenesisTickets")));
         return result;
     }
@@ -260,7 +256,6 @@ public class H4EventEngine {
     }
     @Transactional(rollbackFor=Exception.class)
     public ApiResult<Map<String,Object>> join(Long id,String code){
-        if("evt-reinvest-bonus".equals(code)&&!commerce.reinvestParticipationOpen(true))throw new BizException(409,"EVENT_NOT_OPEN");
         user(id,true);var rule=policies.find(code,true);if(rule==null||!"IN_PROGRESS".equals(phase(rule)))throw new BizException(409,"EVENT_NOT_OPEN");
         if("regional".equals(rule.get("kind"))){
             var account=user(id,false);String region=regionFor(account,policies.rules(rule));
@@ -283,7 +278,6 @@ public class H4EventEngine {
         var r=policies.rules(rule);var progress=progress(id,rule,r);
         if(!Boolean.TRUE.equals(progress.get("eligible")))throw new BizException(409,"EVENT_NOT_CLAIMABLE");
         String claimKey="ONCE";
-        if("evt-reinvest-bonus".equals(code))claimKey=text(((List<?>)progress.get("claimKeys")).get(0));
         var previous=db.row("SELECT status,reward_json FROM nx_growth_event_claim WHERE event_code=? AND user_id=? AND claim_key=?",code,id,claimKey);
         if(previous!=null&&"CLAIMED".equals(previous.get("status")))throw new BizException(409,"EVENT_ALREADY_CLAIMED");
         Map<String,Object> receipt;
@@ -294,11 +288,10 @@ public class H4EventEngine {
             db.write("INSERT IGNORE INTO nx_user_streak(user_id,current_streak,longest_streak,streak_savers,created_at,updated_at,is_deleted) VALUES(?,0,0,0,NOW(),NOW(),0)",id);
             db.write("UPDATE nx_user_streak SET streak_savers=streak_savers+?,updated_at=NOW() WHERE user_id=? AND is_deleted=0",savers,id);
             receipt=values("rewardType","UVT","rewardAmount",amount,"streakSavers",savers);
-        }else{
-            receipt="referral".equals(rule.get("kind"))?commerce.awardQualifiedReferral(id,code,r):commerce.awardReinvestTickets(id,code,r,effectiveStart(rule),effectiveEnd(rule),claimKey);
-            boolean device="DEVICE".equals(receipt.get("rewardType"));
-            spend(rule,device?"devices":"tickets",number(receipt.get("quantity")),number(r.get(device?"deviceBudget":"ticketBudget")));
-        }
+        }else if("referral".equals(rule.get("kind"))){
+            receipt=commerce.awardQualifiedReferral(id,code,r);
+            spend(rule,"devices",number(receipt.get("quantity")),number(r.get("deviceBudget")));
+        }else throw new BizException(409,"EVENT_NOT_CLAIMABLE");
         db.write("INSERT INTO nx_growth_event_claim(event_code,user_id,claim_key,status,reward_json) VALUES(?,?,?,'CLAIMED',?) ON DUPLICATE KEY UPDATE status='CLAIMED',reward_json=VALUES(reward_json)",code,id,claimKey,policies.encode(receipt));
         awardAudit(id,code,claimKey,receipt);
         return ApiResult.ok(values("eventId",code,"rewardType",receipt.get("rewardType"),"rewardAmount",receipt.getOrDefault("rewardAmount",receipt.getOrDefault("quantity",0)),"receipt",receipt,"badgeCode",null));
@@ -315,24 +308,21 @@ public class H4EventEngine {
         return total;
     }
     @Transactional(rollbackFor=Exception.class)
-    public void purchaseCompleted(Long id,String orderNo){automaticTickets(id,orderNo,true);}
-    @Transactional(rollbackFor=Exception.class)
-    public void reinvestCompleted(Long id,String positionNo){automaticTickets(id,positionNo,false);}
-    private void automaticTickets(Long id,String factKey,boolean purchase){
+    public void purchaseCompleted(Long id,String orderNo){
         user(id,true);
         var candidates=db.rows("SELECT event_code FROM nx_growth_event_rule WHERE activated_at IS NOT NULL AND "+
-                (purchase?"kind IN ('discount','seasonal')":"event_code='evt-reinvest-bonus'")+" ORDER BY event_code");
+                "kind IN ('discount','seasonal') ORDER BY event_code");
         for(var candidate:candidates){
             String code=text(candidate.get("event_code"));var rule=policies.find(code,true);var r=policies.rules(rule);
-            if(purchase&&number(r.get("extraGenesisTickets")).signum()<=0)continue;
-            if(db.row("SELECT 1 FROM nx_growth_event_claim WHERE event_code=? AND user_id=? AND claim_key=?",code,id,factKey)!=null)continue;
+            if(number(r.get("extraGenesisTickets")).signum()<=0)continue;
+            if(db.row("SELECT 1 FROM nx_growth_event_claim WHERE event_code=? AND user_id=? AND claim_key=?",code,id,orderNo)!=null)continue;
             LocalDateTime start=date(rule.get("starts_at")),activated=date(rule.get("activated_at")),end=date(rule.get("ends_at")),disabled=date(rule.get("disabled_at"));
             if(activated.isAfter(start))start=activated;if(disabled!=null&&disabled.isBefore(end))end=disabled;
-            var receipt=purchase?commerce.awardPurchaseTickets(id,code,r,start,end,factKey):commerce.awardReinvestTickets(id,code,r,start,end,factKey);
+            var receipt=commerce.awardPurchaseTickets(id,code,r,start,end,orderNo);
             if(receipt==null||receipt.isEmpty())continue;
             spend(rule,"tickets",number(receipt.get("quantity")),number(r.get("ticketBudget")));
-            db.write("INSERT INTO nx_growth_event_claim(event_code,user_id,claim_key,status,reward_json) VALUES(?,?,?,'CLAIMED',?)",code,id,factKey,policies.encode(receipt));
-            awardAudit(id,code,factKey,receipt);
+            db.write("INSERT INTO nx_growth_event_claim(event_code,user_id,claim_key,status,reward_json) VALUES(?,?,?,'CLAIMED',?)",code,id,orderNo,policies.encode(receipt));
+            awardAudit(id,code,orderNo,receipt);
         }
     }
     private void spend(Map<String,Object> rule,String asset,BigDecimal amount,BigDecimal cap){

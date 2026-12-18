@@ -33,7 +33,7 @@ public class H4EventRuleService {
     @Autowired @Lazy
     private PlatformExperienceConfigService experience;
     public static final Set<String> CODES=Set.of("evt-pro-upgrade-7d","evt-refer-5-get-pro",
-            "evt-weekend-double-nex","evt-regional-pk","evt-spring-spin","evt-reinvest-bonus",
+            "evt-weekend-double-nex","evt-regional-pk","evt-spring-spin",
             "evt-onboarding-7d","evt-black-friday","evt-anniversary-spin");
 
     public static final Set<String> KINDS=Set.of("discount","referral","wheel","regional","boost","seasonal","onboarding");
@@ -41,6 +41,11 @@ public class H4EventRuleService {
     static final List<String> REQUIRED_EVENT_FIELDS=List.of("name","description","rewardName");
     private static final List<String> BASE_LANGUAGES=List.of("en","zh","vi");
     static final String LOCALIZED_CONTENT_KEY="growth.content.localized";
+
+    // Old databases may still mark this rule enabled. Keep its identity for history only.
+    static boolean isRetiredEvent(String code) {
+        return "evt-reinvest-bonus".equalsIgnoreCase(code);
+    }
 
     public Map<String,Object> find(String code,boolean lock) {
         return db.row("SELECT * FROM nx_growth_event_rule WHERE kind IN "+ACTIVE_KINDS_SQL+" AND event_code=?"+(lock?" FOR UPDATE":""),code);
@@ -350,7 +355,6 @@ public class H4EventRuleService {
                 try{ZoneId.of(text(r.get("timeZone")));}catch(Exception ex){missing.add("timeZone");}
                 if(!(r.get("weekdays") instanceof List<?> days)||days.isEmpty()||days.stream().anyMatch(d->number(d).intValue()<1||number(d).intValue()>7))missing.add("weekdays");
             }
-            case "evt-reinvest-bonus" -> positive(r,missing,"thresholdUsdt","ticketsPerThreshold","ticketBudget");
             case "evt-pro-upgrade-7d" -> {required(r,missing,"promotionActivityId");if(number(r.get("extraGenesisTickets")).signum()>0)positive(r,missing,"ticketBudget");}
             case "evt-black-friday" -> {
                 required(r,missing,"voucherId");
@@ -360,14 +364,12 @@ public class H4EventRuleService {
             case "evt-anniversary-spin" -> {if(end==null||end.isAfter(LocalDateTime.now(ZoneOffset.UTC)))missing.add("endsAt");}
             default -> missing.add("eventCode");
         }
-        for(String key:List.of("targetInvites","windowDays","giftQuantity","deviceBudget","minRank","streakSavers","ticketsPerThreshold","ticketBudget","extraGenesisTickets"))
+        for(String key:List.of("targetInvites","windowDays","giftQuantity","deviceBudget","minRank","streakSavers","ticketBudget","extraGenesisTickets"))
             if(r.containsKey(key)&&number(r.get(key)).stripTrailingZeros().scale()>0)missing.add(key);
-        if("evt-reinvest-bonus".equals(code)&&!"REINVEST_TICKETS".equals(r.get("action")))missing.add("action");
         if(number(r.get("giftQuantity")).compareTo(BigDecimal.valueOf(100))>0)missing.add("giftQuantity");
-        for(String key:List.of("ticketsPerThreshold","extraGenesisTickets"))
-            if(number(r.get(key)).compareTo(BigDecimal.valueOf(1000000))>0)missing.add(key);
+        if(number(r.get("extraGenesisTickets")).compareTo(BigDecimal.valueOf(1000000))>0)missing.add("extraGenesisTickets");
         for(String key:List.of("rewardNex","poolUsdt","budgetNex"))if(number(r.get(key)).scale()>6)missing.add(key);
-        for(String key:List.of("targetInvites","windowDays","giftQuantity","deviceBudget","minRank","streakSavers","ticketsPerThreshold","ticketBudget","extraGenesisTickets"))
+        for(String key:List.of("targetInvites","windowDays","giftQuantity","deviceBudget","minRank","streakSavers","ticketBudget","extraGenesisTickets"))
             if(number(r.get(key)).compareTo(BigDecimal.valueOf(Integer.MAX_VALUE))>0||number(r.get(key)).signum()<0)missing.add(key);
         return missing.stream().distinct().toList();
     }

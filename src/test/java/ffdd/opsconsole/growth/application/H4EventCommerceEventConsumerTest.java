@@ -23,12 +23,10 @@ class H4EventCommerceEventConsumerTest {
     }
 
     @Test
-    void canonicalPaidOrderAndReinvestmentReachTheirOwnTransactions() {
+    void canonicalPaidOrderReachesPurchaseTransaction() {
         consumer.onOutboxMessage(event("checkout.completed", "ORDER"));
         verify(engine).purchaseCompleted(7L, "ORDER-1");
-        consumer.onOutboxMessage(event("wallet.reinvest", "REPURCHASE_ORDER"));
-        verify(engine).reinvestCompleted(7L, "ORDER-1");
-        verify(deliveries, times(2)).markSuccess(H4EventCommerceEventConsumer.GROUP, "EVT-1", 1);
+        verify(deliveries).markSuccess(H4EventCommerceEventConsumer.GROUP, "EVT-1", 1);
     }
 
     @Test
