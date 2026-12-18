@@ -268,16 +268,19 @@ public class SupportPerformanceCache {
         try {
             snapshot = snapshot.published(Instant.now());
             var publication = new DaySnapshot(snapshot, evidence);
-            String payload = json.writeValueAsString(publication);
             var calendar = BusinessCalendar.legacy();
             var sampleDay = calendar.dateAt(snapshot.asOf());
+            var parts = new SupportSnapshotShards.Parts(redis, SNAPSHOT_KEY, sampleDay.toString());
+            try (parts) {
+                json.writeValue(parts, publication);
+            }
             String day = DAY_PREFIX + sampleDay;
             var month = snapshot.months().isEmpty() ? null : snapshot.months().get(snapshot.months().size() - 1);
             var booked = snapshot.booked();
             boolean sameDay = month != null && calendar.dateAt(snapshot.publishedAt()).equals(sampleDay);
             String revision = cutoffMicros(snapshot.asOf());
             boolean published = SupportSnapshotShards.publish(redis, LOCK_KEY, SNAPSHOT_KEY, CUTOFF_KEY, token,
-                    revision, payload, sampleDay.toString(), FAILED_KEY, Map.of(
+                    revision, parts, FAILED_KEY, Map.of(
                     day + ":customers", sameDay, day + ":netContribution", sameDay && booked != null
                             && booked.amountCoverage(month.from(), month.to()) == SupportPerformance.Coverage.COMPLETE,
                     day + ":firstPayment", sameDay && booked != null));

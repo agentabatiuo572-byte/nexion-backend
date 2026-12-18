@@ -25,6 +25,12 @@ public final class LegacyUvtProof {
         return copy;
     }
 
+    /** Mutates a freshly parsed, unshared read view. Never pass a retained proof or a cached tree. */
+    public static JsonNode projectFreshInPlace(JsonNode fresh) {
+        project(fresh);
+        return fresh;
+    }
+
     private static void project(JsonNode node) {
         if (node instanceof ObjectNode object) {
             object.properties().forEach(field -> {
