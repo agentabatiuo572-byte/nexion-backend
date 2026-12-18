@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class SupportDirectReferralReadService implements SupportDirectReferralReadFacade {
     private static final int SETTLEMENT_BATCH_SIZE = 128;
+    private static final java.util.regex.Pattern DIRECT_NUMBER = java.util.regex.Pattern.compile("DR-[0-9A-F]{32}");
     private final SupportDirectReferralReadMapper mapper;
     @Override public List<Source> readByCustomers(Collection<Long> ids) {
         if(ids==null)throw new IllegalArgumentException("Invalid Direct recovery scope");
@@ -74,7 +75,12 @@ public class SupportDirectReferralReadService implements SupportDirectReferralRe
         var orders = List.copyOf(orderNos);
         var roots = byLookup(orders, orders.isEmpty() ? List.of() : mapper.ordersBatch(orders));
         var entries = byLookup(numbers, mapper.entriesBatch(numbers));
-        var ledgers = byLookup(numbers, mapper.ledgersBatch(numbers));
+        boolean disjoint = new HashSet<>(numbers).size() == numbers.size()
+                && numbers.stream().allMatch(no -> no != null && DIRECT_NUMBER.matcher(no).matches());
+        var ledgers = byLookup(numbers, disjoint
+                ? mapper.disjointLedgers(numbers.stream().map(no -> new SupportDirectReferralReadMapper.LedgerKeys(
+                        no+"-RELEASE", no+"-REVERSE", no+"-RECOVER-%")).toList())
+                : mapper.ledgersBatch(numbers));
         for (int i = 0; i < batch.size(); i++) {
             String no = numbers.get(i);
             var subject = new LinkedHashMap<>(batch.get(i));
