@@ -318,6 +318,27 @@ public class OpsDeviceController {
         return deviceService.deleteTask(taskId, idempotencyKey, request);
     }
 
+    @GetMapping("/orders/counts")
+    @PreAuthorize("hasAuthority('device_e4_read')")
+    @CustomerPhoneView(value = {}, search = CustomerPhoneView.Search.CUSTOMER)
+    @org.springframework.transaction.annotation.Transactional
+    public ApiResult<Map<String, Object>> orderCounts(
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) Long userId,
+            @RequestParam(required = false) String createdFrom,
+            @RequestParam(required = false) String createdTo,
+            @RequestParam(required = false) String supportAdminId,
+            @RequestParam(defaultValue = "false") boolean includeRobots) {
+        var asOf = java.time.Instant.now().toString();
+        var counts = deviceService.orderCounts(keyword, userId, createdFrom, createdTo, supportAdminId);
+        if (includeRobots && robotReads != null) {
+            robotReads.orderCounts(keyword, userId, createdFrom, createdTo, supportAdminId)
+                    .forEach((state, quantity) -> counts.merge(state, quantity, Long::sum));
+        }
+        long total = counts.values().stream().mapToLong(Long::longValue).sum();
+        return ApiResult.ok(Map.of("asOf", asOf, "counts", counts, "total", total));
+    }
+
     @GetMapping("/orders")
     @PreAuthorize("hasAuthority('device_e4_read')")
     @CustomerPhoneView(value = "records.*:userNo", search = CustomerPhoneView.Search.CUSTOMER)

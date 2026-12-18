@@ -19,6 +19,27 @@ public class MybatisWithdrawalOrderRepository implements WithdrawalOrderReposito
     private final WithdrawalOrderMapper mapper;
 
     @Override
+    public PageResult<WithdrawalOrderView> pageStatuses(Filters filters, List<String> statuses,
+            boolean includeLateConflicts, String sortBy, String sortDirection, int pageNum, int pageSize) {
+        long total = mapper.countPage(null, filters.userId(), filters.keyword(), filters.minAmount(), filters.maxAmount(),
+                filters.minRiskScore(), filters.ipSegment(), filters.createdAtFrom(), filters.createdAtToExclusive(),
+                filters.scope(), filters.advisorAdminId(), filters.lateConflictNeedsReview(), filters.chain(),
+                statuses, includeLateConflicts);
+        int offset = (pageNum-1)*pageSize;
+        List<WithdrawalOrderView> records = offset>=total ? List.of() : mapper.page(null, filters.userId(),
+                filters.keyword(), filters.minAmount(), filters.maxAmount(), filters.minRiskScore(), filters.ipSegment(),
+                sortBy, sortDirection, pageSize, offset, filters.createdAtFrom(), filters.createdAtToExclusive(),
+                filters.scope(), filters.advisorAdminId(), filters.lateConflictNeedsReview(), filters.chain(),
+                statuses, includeLateConflicts);
+        return new PageResult<>(total,pageNum,pageSize,records);
+    }
+
+    @Override
+    public List<StatusCount> statusCounts(Filters filters) {
+        return mapper.statusCounts(filters);
+    }
+
+    @Override
     public PageResult<WithdrawalOrderView> page(
             String status,
             Long userId,

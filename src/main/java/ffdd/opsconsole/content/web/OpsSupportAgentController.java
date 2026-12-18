@@ -58,6 +58,19 @@ public class OpsSupportAgentController {
         return supportAgentService.overview();
     }
 
+    @PreAuthorize("hasAuthority('service_m1_read')")
+    @GetMapping(params="pageSize")
+    public ApiResult<OpsSupportAgentService.RosterPage> roster(@RequestParam(defaultValue="1") long pageNum,
+            @RequestParam int pageSize) {
+        return supportAgentService.roster(pageNum,pageSize);
+    }
+
+    @PreAuthorize("hasAuthority('service_m1_read')")
+    @GetMapping(params={"pageNum","!pageSize"})
+    public ApiResult<OpsSupportAgentService.RosterPage> roster(@RequestParam long pageNum) {
+        return supportAgentService.roster(pageNum,20);
+    }
+
     // 坐席分页列表 — M1 客服总览 读
     @PreAuthorize("hasAuthority('service_m1_read')")
     @GetMapping("/page")

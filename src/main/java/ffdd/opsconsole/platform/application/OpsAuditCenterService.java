@@ -9,6 +9,7 @@ import ffdd.opsconsole.content.domain.TrustDisclosureRepository;
 import ffdd.opsconsole.content.application.OpsI18nLearningService.CourseRewardReview;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -36,6 +37,7 @@ import ffdd.opsconsole.platform.dto.AuditCenterOverview.V8PromotionSnapshot;
 import ffdd.opsconsole.platform.dto.AuditMechanismParamUpdateRequest;
 import ffdd.opsconsole.platform.dto.AuditOperationDecisionRequest;
 import ffdd.opsconsole.platform.dto.AuditOperationProposalRequest;
+import ffdd.opsconsole.platform.dto.AuditOperationReads;
 import ffdd.opsconsole.platform.dto.AuditOperationWithdrawRequest;
 import ffdd.opsconsole.platform.infrastructure.AuditConfirmCategoryEntity;
 import ffdd.opsconsole.platform.infrastructure.AuditObjectLockEntity;
@@ -46,6 +48,7 @@ import ffdd.opsconsole.platform.mapper.AuditObjectLockMapper;
 import ffdd.opsconsole.platform.mapper.AuditOperationHistoryMapper;
 import ffdd.opsconsole.platform.mapper.AuditOperationTicketMapper;
 import ffdd.opsconsole.shared.api.ApiResult;
+import ffdd.opsconsole.shared.api.PageResult;
 import ffdd.opsconsole.shared.audit.AuditLogQueryRequest;
 import ffdd.opsconsole.shared.audit.AuditLogRecord;
 import ffdd.opsconsole.shared.audit.AuditLogService;
@@ -310,6 +313,180 @@ public class OpsAuditCenterService {
                 logs,
                 todaySummary,
                 filteredTopActions(aggregates)));
+    }
+
+    @Transactional(readOnly = true)
+    public ApiResult<AuditOperationReads.PendingSummary> pendingSummary(AuditLogQueryRequest request) {
+        var filter = accessPolicy.constrain(request);
+        boolean ownOnly = accessPolicy.current().ownActorOnly();
+        var pending = operationIndex(filter, ownOnly, STATUS_PENDING, null, null, true);
+        int sosCount = (int) pending.stream().filter(row -> isTrue(row.getSos())).count();
+        var visible = operationPage(pending, 0, 20, filter, ownOnly);
+        var names = objectDisplayNames(visible.stream().map(ViewerTicket::row).toList());
+        Long viewer = A2ReplayContext.authenticatedAdminId();
+        var items = visible.stream().map(ticket -> {
+            var row = ticket.row();
+            var command = deserializeCommand(row.getCommandJson());
+            return new AuditOperationReads.PendingItem(row.getOperationId(), row.getAction(), row.getObjectText(),
+                    objectDisplayName(row, command, names), row.getOperatorName(), row.getOperatorRole(), row.getOperationType(),
+                    !isRoleGrantsCommand(command) && isTrue(row.getAmplifies()), isTrue(row.getSos()),
+                    row.getCreatedAt() == null ? row.getTimeLabel() : row.getCreatedAt().format(ISO), ticket.mine(),
+                    roleGateText(row.getRoleGate(), command), STATUS_PENDING, ticketMetadata(row, command).operationCode(),
+                    ruleTaskAction(command), retiredOperation(command),
+                    approvalQualificationForViewer(row, command, ticket.makerId(), viewer).getCode() == 0,
+                    decisionQualification(row, command, ticket.makerId(), viewer, false).getCode() == 0);
+        }).toList();
+        return ApiResult.ok(new AuditOperationReads.PendingSummary(pending.size(), sosCount, Instant.now().toString(), items));
+    }
+
+    @Transactional(readOnly = true)
+    public ApiResult<PageResult<AuditOperationTicket>> operations(AuditLogQueryRequest request, String status,
+            String operationCode, String objectId, int pageNum, int pageSize) {
+        String state = StringUtils.hasText(status) ? status.trim().toLowerCase(Locale.ROOT) : null;
+        if ("all".equals(state)) state = null;
+        if (state != null && !STATUS_PENDING.equals(state) && !TERMINAL_STATUSES.contains(state)) {
+            return ApiResult.fail(422, "A2_OPERATION_STATUS_INVALID");
+        }
+        int number = Math.max(1, pageNum);
+        int size = pageSize < 1 ? 20 : Math.min(100, pageSize);
+        var filter = accessPolicy.constrain(request);
+        boolean ownOnly = accessPolicy.current().ownActorOnly();
+        var index = operationIndex(filter, ownOnly, state, operationCode, objectId, true);
+        var visible = operationPage(index, (number - 1L) * size, size, filter, ownOnly);
+        var names = objectDisplayNames(visible.stream().map(ViewerTicket::row).toList());
+        var records = visible.stream().map(ticket -> toTicket(ticket.row(), ticket.mine(), ticket.makerId(), names)).toList();
+        return ApiResult.ok(new PageResult<>(index.size(), number, size, records));
+    }
+
+    // Resolve the same domains, legacy maker evidence and SOS priority before counting or slicing.
+    // Most reads need neither command snapshots nor any before/after payload to select the page.
+    private List<AuditOperationTicketEntity> operationIndex(AuditLogQueryRequest filter, boolean ownOnly,
+            String state, String operationCode, String objectId, boolean queue) {
+        String code = StringUtils.hasText(operationCode) ? operationCode.trim() : null;
+        String target = StringUtils.hasText(objectId) ? objectId.trim() : null;
+        String command = ownOnly || code != null ? "command_json"
+                : queue ? "IF(sos = 1, command_json, NULL) AS command_json" : "NULL AS command_json";
+        var query = new QueryWrapper<AuditOperationTicketEntity>()
+                .select("id", "operation_id", "status", "operation_type", "sos", "source_domain",
+                        "action", "object_text", "operator_name", "created_at", command)
+                .eq("is_deleted", 0).eq(target != null, "object_text", target);
+        // Legacy blank or unrecognised statuses are pending in the full overview.
+        if (STATUS_PENDING.equals(state)) query.notIn("status", TERMINAL_STATUSES);
+        else if (state != null) query.eq("LOWER(TRIM(status))", state);
+        if (code != null) query.apply("CASE WHEN JSON_VALID(command_json) THEN "
+                + "LOWER(JSON_UNQUOTE(JSON_EXTRACT(command_json, '$.op'))) = LOWER({0}) ELSE FALSE END", code);
+        if (queue) query.orderByDesc("created_at", "id");
+        var rows = ticketMapper.selectList(query).stream()
+                .filter(row -> matches(row, filter, ownOnly))
+                .filter(row -> target == null || target.equals(row.getObjectText()))
+                .filter(row -> state == null || state.equals(status(row.getStatus()))).toList();
+        if (ownOnly) rows = visibleTickets(rows, true).stream().map(ViewerTicket::row).toList();
+        if (!queue) return rows;
+        var urgent = new java.util.ArrayList<AuditOperationTicketEntity>();
+        var normal = new java.util.ArrayList<AuditOperationTicketEntity>();
+        for (var row : rows) {
+            boolean sos = isTrue(row.getSos()) && STATUS_PENDING.equals(status(row.getStatus()));
+            String op = code != null || sos
+                    ? ticketMetadata(row, deserializeCommand(row.getCommandJson())).operationCode() : null;
+            if (code != null && !code.equals(op)) continue;
+            if (sos && OpsKillSwitchService.RESTORE_OPERATION.equals(op)) urgent.add(row);
+            else normal.add(row);
+        }
+        if (urgent.isEmpty()) return normal;
+        urgent.addAll(normal);
+        return urgent;
+    }
+
+    private List<ViewerTicket> operationPage(List<AuditOperationTicketEntity> index, long offset, int size,
+            AuditLogQueryRequest filter, boolean ownOnly) {
+        if (offset >= index.size()) return List.of();
+        var ids = index.subList((int) offset, (int) Math.min(index.size(), offset + size))
+                .stream().map(AuditOperationTicketEntity::getId).toList();
+        var byId = ticketMapper.selectList(new LambdaQueryWrapper<AuditOperationTicketEntity>()
+                        .eq(AuditOperationTicketEntity::getIsDeleted, 0)
+                        .in(AuditOperationTicketEntity::getId, ids))
+                .stream().filter(row -> matches(row, filter, ownOnly))
+                .collect(Collectors.toMap(AuditOperationTicketEntity::getId, row -> row));
+        return visibleTickets(ids.stream().map(byId::get).filter(Objects::nonNull).toList(), ownOnly);
+    }
+
+    @Transactional(readOnly = true)
+    public ApiResult<AuditOperationReads.Detail> operation(String operationId) {
+        var filter = accessPolicy.constrain(new AuditLogQueryRequest());
+        boolean ownOnly = accessPolicy.current().ownActorOnly();
+        var row = accessPolicy.operationForAccess(operationId);
+        if (row == null || !matches(row, filter, ownOnly)) return ApiResult.fail(404, "A2_OPERATION_NOT_FOUND");
+        var visible = visibleTickets(List.of(row), ownOnly);
+        if (visible.isEmpty()) return ApiResult.fail(404, "A2_OPERATION_NOT_FOUND");
+        var viewer = visible.get(0);
+        var ticket = toTicket(row, viewer.mine(), viewer.makerId(), objectDisplayNames(List.of(row)));
+        return ApiResult.ok(new AuditOperationReads.Detail(ticket, operationHistory(row, ticket)));
+    }
+
+    // Match history()'s terminal-ticket precedence without loading unrelated history or decision actors.
+    private List<AuditOperationHistory> operationHistory(AuditOperationTicketEntity row, AuditOperationTicket ticket) {
+        boolean terminal = TERMINAL_STATUSES.contains(ticket.status());
+        var actors = terminal ? decisionActors(List.of(row)) : Map.<String, DecisionActor>of();
+        String action = ticket.action();
+        String state = ticket.status();
+        String time;
+        String note;
+        if (terminal) {
+            time = (row.getDecidedAt() == null ? LocalDateTime.now() : row.getDecidedAt()).format(ISO);
+            note = "原因:" + (StringUtils.hasText(row.getDecisionReason()) ? row.getDecisionReason() : row.getReason())
+                    + (ticket.approvalFailureReason() == null ? "" : " · 复核失败:" + ticket.approvalFailureReason());
+        } else {
+            var history = historyMapper.selectOne(new LambdaQueryWrapper<AuditOperationHistoryEntity>()
+                    .eq(AuditOperationHistoryEntity::getIsDeleted, 0)
+                    .eq(AuditOperationHistoryEntity::getOperationId, ticket.id())
+                    .orderByDesc(AuditOperationHistoryEntity::getId).last("LIMIT 1"));
+            if (history == null || !ticket.id().equals(history.getOperationId())) return List.of();
+            action = history.getAction();
+            state = status(history.getStatus());
+            time = history.getCreatedAt() == null ? history.getTimeLabel() : history.getCreatedAt().format(ISO);
+            note = history.getNote();
+        }
+        return List.of(new AuditOperationHistory(ticket.id(), action, ticket.ruleTaskAction(), state,
+                executionChain(ticket.id(), ticket.operator(), state, actors), time, note, ticket.operationCode(),
+                ticket.sponsorChangeSnapshot(), ticket.sponsorChangeResult(), ticket.staleReasons()));
+    }
+
+    @Transactional(readOnly = true)
+    public ApiResult<AuditOperationReads.OverviewSummary> overviewSummary(AuditLogQueryRequest request) {
+        var filter = accessPolicy.constrain(request);
+        ensureSeedData();
+        var rows = operationIndex(filter, accessPolicy.current().ownActorOnly(), null, null, null, false);
+        var pending = rows.stream().filter(row -> STATUS_PENDING.equals(status(row.getStatus())))
+                .map(AuditOperationTicketEntity::getOperationId).toList();
+        // Terminal tickets already supply their outcome. Only non-terminal tickets can need legacy history.
+        Map<String, String> fallback = pending.isEmpty() ? Map.of() : historyMapper.selectList(
+                        new LambdaQueryWrapper<AuditOperationHistoryEntity>()
+                                .select(AuditOperationHistoryEntity::getOperationId, AuditOperationHistoryEntity::getStatus)
+                                .eq(AuditOperationHistoryEntity::getIsDeleted, 0)
+                                .in(AuditOperationHistoryEntity::getOperationId, pending)
+                                .orderByDesc(AuditOperationHistoryEntity::getId))
+                .stream().collect(Collectors.toMap(AuditOperationHistoryEntity::getOperationId,
+                        row -> status(row.getStatus()), (latest, older) -> latest));
+        int fund = 0, sos = 0, approved = 0, rejected = 0, expired = 0, withdrawn = 0;
+        for (var row : rows) {
+            String state = status(row.getStatus());
+            if (STATUS_PENDING.equals(state)) {
+                if ("fund".equals(row.getOperationType())) fund++;
+                if (isTrue(row.getSos())) sos++;
+                state = fallback.getOrDefault(row.getOperationId(), STATUS_PENDING);
+            }
+            switch (state) {
+                case STATUS_APPROVED -> approved++;
+                case STATUS_REJECTED -> rejected++;
+                case "expired" -> expired++;
+                case "withdrawn" -> withdrawn++;
+            }
+        }
+        var todayFilter = calendarTodayFilter(filter);
+        var today = filteredSummary(todayFilter, auditLogService.aggregate(todayFilter));
+        var stats = new AuditOperationStats(pending.size(), fund, sos, today.getTotal(), approved, rejected, expired, withdrawn);
+        return ApiResult.ok(new AuditOperationReads.OverviewSummary(stats,
+                mechanismParams(loadConfigMap(List.of(GROUP_A2))), confirmCategories(), today));
     }
 
     public record VisibleFinanceProposal(String operationId, AuditReplayCommand command, JsonNode withdrawalConfigChanges) {}

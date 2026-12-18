@@ -195,6 +195,59 @@ public class OpsFinanceController {
                 "redirect", "/api/admin/withdraw/limits"));
     }
 
+    @GetMapping("/withdrawals/counts")
+    @PreAuthorize("hasAuthority('finance_d2_read')")
+    @CustomerPhoneView(value = {}, search = CustomerPhoneView.Search.CUSTOMER)
+    public ApiResult<Map<String,Object>> withdrawalCounts(
+            @RequestParam(required = false) Long userId,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) BigDecimal minAmount,
+            @RequestParam(required = false) BigDecimal maxAmount,
+            @RequestParam(required = false) Integer minRiskScore,
+            @RequestParam(required = false) String ipSegment,
+            @RequestParam(required = false) String createdFrom,
+            @RequestParam(required = false) String createdTo,
+            @RequestParam(required = false) String supportAdminId,
+            @RequestParam(defaultValue = "false") boolean lateConflictNeedsReview,
+            @RequestParam(required = false) String chain) {
+        var scope = supportOwnership.currentCustomerOrderScope();
+        var advisor = supportOwnership.customerOrderAdvisorFilter(scope, supportAdminId);
+        return ApiResult.ok(financeService.withdrawalCounts(new WithdrawalQueryRequest(
+                null, userId, keyword, null, null, minAmount, maxAmount, minRiskScore,
+                ipSegment, null, null, createdFrom, createdTo, lateConflictNeedsReview, chain), scope, advisor));
+    }
+
+    @GetMapping(value = "/withdrawals", params = "statuses")
+    @PreAuthorize("hasAuthority('finance_d2_read')")
+    @CustomerPhoneView(value = "records.*:userId", search = CustomerPhoneView.Search.CUSTOMER)
+    public ApiResult<PageResult<WithdrawalReviewView>> withdrawalsByStatuses(
+            @RequestParam java.util.List<String> statuses,
+            @RequestParam(defaultValue = "false") boolean includeLateConflicts,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) Long userId,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) Integer pageNum,
+            @RequestParam(required = false) Integer pageSize,
+            @RequestParam(required = false) BigDecimal minAmount,
+            @RequestParam(required = false) BigDecimal maxAmount,
+            @RequestParam(required = false) Integer minRiskScore,
+            @RequestParam(required = false) String ipSegment,
+            @RequestParam(required = false) String sortBy,
+            @RequestParam(required = false) String sortDirection,
+            @RequestParam(required = false) String createdFrom,
+            @RequestParam(required = false) String createdTo,
+            @RequestParam(required = false) String supportAdminId,
+            @RequestParam(defaultValue = "false") boolean lateConflictNeedsReview,
+            @RequestParam(required = false) String chain) {
+        var scope = supportOwnership.currentCustomerOrderScope();
+        var advisor = supportOwnership.customerOrderAdvisorFilter(scope, supportAdminId);
+        var result = financeService.withdrawalsForReview(new WithdrawalQueryRequest(
+                status, userId, keyword, pageNum, pageSize, minAmount, maxAmount, minRiskScore,
+                ipSegment, sortBy, sortDirection, createdFrom, createdTo, lateConflictNeedsReview, chain),
+                scope, advisor, statuses, includeLateConflicts);
+        return result.getCode() == 0 ? ApiResult.ok(d1Customers.withdrawals(result.getData())) : result;
+    }
+
     @GetMapping("/withdrawals")
     @PreAuthorize("hasAuthority('finance_d2_read')")
     @CustomerPhoneView(value = "records.*:userId", search = CustomerPhoneView.Search.CUSTOMER)

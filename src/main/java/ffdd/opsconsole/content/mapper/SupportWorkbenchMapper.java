@@ -130,6 +130,10 @@ public interface SupportWorkbenchMapper extends BaseMapper<SupportAgentAssignmen
     @Select("<script>" + PROJECTION + OVERVIEW + "</script>")
     Map<String,Object> overview(Map<String,Object> query);
 
+    // ALL applies only the keyword. Keep the same facts, availability windows and TODO union as the list.
+    @Select("<script>" + PROJECTION + OVERVIEW + FILTER + "</script>")
+    Map<String,Object> customerCounts(Map<String,Object> query);
+
     @Select("<script>" + PROJECTION + "SELECT COUNT(*) FROM customers " + FILTER + "</script>")
     long count(Map<String,Object> query);
 

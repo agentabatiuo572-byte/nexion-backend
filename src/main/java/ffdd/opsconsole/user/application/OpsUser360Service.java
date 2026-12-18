@@ -169,6 +169,11 @@ public class OpsUser360Service {
         return teamDetail(userId, supportEntry, listing, null);
     }
 
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public ApiResult<Map<String, Object>> supportLedgerDetail(Long userId, TeamListing listing, LedgerRequest ledger) {
+        return teamDetail(userId, true, listing, ledger);
+    }
+
     private ApiResult<Map<String, Object>> teamDetail(Long userId, boolean supportEntry, TeamListing listing,
                                                        LedgerRequest ledgerRequest) {
         if (userId == null || userId <= 0) {

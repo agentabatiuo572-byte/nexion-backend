@@ -8,6 +8,20 @@ import java.util.List;
 import java.util.Optional;
 
 public interface WithdrawalOrderRepository {
+    record Filters(Long userId, String keyword, BigDecimal minAmount, BigDecimal maxAmount, Integer minRiskScore,
+                   String ipSegment, LocalDateTime createdAtFrom, LocalDateTime createdAtToExclusive,
+                   ReadScope scope, Long advisorAdminId, boolean lateConflictNeedsReview, String chain) {}
+    record StatusCount(String status, long quantity, long lateConflicts) {}
+
+    default PageResult<WithdrawalOrderView> pageStatuses(Filters filters, List<String> statuses,
+            boolean includeLateConflicts, String sortBy, String sortDirection, int pageNum, int pageSize) {
+        throw new UnsupportedOperationException("Withdrawal status groups require scoped repository support");
+    }
+
+    default List<StatusCount> statusCounts(Filters filters) {
+        throw new UnsupportedOperationException("Withdrawal counts require scoped repository support");
+    }
+
     PageResult<WithdrawalOrderView> page(
             String status,
             Long userId,

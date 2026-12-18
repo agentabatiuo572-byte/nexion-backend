@@ -742,46 +742,27 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
 
     ApiResult<PageResult<WithdrawalOrderView>> withdrawals(WithdrawalQueryRequest request,
             ReadScope scope, Long advisorAdminId) {
-        LocalDate createdFrom = parseWithdrawalDate(request == null ? null : request.createdFrom());
-        LocalDate createdTo = parseWithdrawalDate(request == null ? null : request.createdTo());
-        if (createdFrom != null && createdTo != null && createdFrom.isAfter(createdTo)) {
-            throw new BizException(400, "WITHDRAWAL_DATE_RANGE_INVALID");
-        }
-        LocalDateTime createdAtFrom = createdFrom == null ? null : WithdrawalDayWindow.storageStart(createdFrom);
-        LocalDateTime createdAtToExclusive = createdTo == null ? null : WithdrawalDayWindow.storageStart(createdTo.plusDays(1));
+        return ApiResult.ok(withdrawalPage(request,scope,advisorAdminId,null,false));
+    }
+
+    private PageResult<WithdrawalOrderView> withdrawalPage(WithdrawalQueryRequest request, ReadScope scope,
+            Long advisorAdminId, List<String> statuses, boolean includeLateConflicts) {
+        if (request==null) request=new WithdrawalQueryRequest(null,null,null,null,null);
+        var filters=withdrawalFilters(request,scope,advisorAdminId);
         ensureD2FallbackSeedData();
-        int pageNum = clamp(request == null || request.pageNum() == null ? 1 : request.pageNum(), 1, 10_000);
-        int pageSize = clamp(request == null || request.pageSize() == null ? 20 : request.pageSize(), 1, 100);
-        String status = request == null ? null : trimToNull(request.status());
-        if (status != null) {
-            status = D2WithdrawalStateMachine.canonical(status);
+        int pageNum = clamp(request.pageNum() == null ? 1 : request.pageNum(), 1, 10_000);
+        int pageSize = clamp(request.pageSize() == null ? 20 : request.pageSize(), 1, 100);
+        String status = trimToNull(request.status());
+        if (status != null) status = D2WithdrawalStateMachine.canonical(status);
+        String sortBy = !D2_SORT_FIELDS.contains(trimToEmpty(request.sortBy())) ? "createdAt" : request.sortBy().trim();
+        String sortDirection = "asc".equalsIgnoreCase(request.sortDirection()) ? "asc" : "desc";
+        if (statuses != null) {
+            return withdrawalRepository.pageStatuses(filters,statuses,includeLateConflicts,sortBy,sortDirection,pageNum,pageSize);
         }
-        String keyword = request == null ? null : trimToNull(request.keyword());
-        Long userId = request == null ? null : request.userId();
-        BigDecimal minAmount = request == null || request.minAmount() == null || request.minAmount().compareTo(BigDecimal.ZERO) < 0
-                ? null
-                : request.minAmount();
-        BigDecimal maxAmount = request == null || request.maxAmount() == null || request.maxAmount().compareTo(BigDecimal.ZERO) < 0
-                ? null
-                : request.maxAmount();
-        if (minAmount != null && maxAmount != null && minAmount.compareTo(maxAmount) > 0) {
-            BigDecimal originalMin = minAmount;
-            minAmount = maxAmount;
-            maxAmount = originalMin;
-        }
-        Integer minRiskScore = request == null || request.minRiskScore() == null
-                ? null
-                : clamp(request.minRiskScore(), 0, 100);
-        String ipSegment = request == null ? null : normalizeIpSegment(request.ipSegment());
-        String sortBy = request == null || !D2_SORT_FIELDS.contains(trimToEmpty(request.sortBy()))
-                ? "createdAt" : request.sortBy().trim();
-        String sortDirection = "asc".equalsIgnoreCase(request == null ? null : request.sortDirection())
-                ? "asc" : "desc";
-        String chain = request == null ? null : trimToNull(request.chain());
-        return ApiResult.ok(withdrawalRepository.page(
-                status, userId, keyword, minAmount, maxAmount, minRiskScore,
-                ipSegment, sortBy, sortDirection, pageNum, pageSize, createdAtFrom, createdAtToExclusive, scope, advisorAdminId,
-                request != null && request.lateConflictNeedsReview(), chain == null ? null : chain.toUpperCase(Locale.ROOT)));
+        return withdrawalRepository.page(status,filters.userId(),filters.keyword(),filters.minAmount(),
+                filters.maxAmount(),filters.minRiskScore(),filters.ipSegment(),sortBy,sortDirection,pageNum,pageSize,
+                filters.createdAtFrom(),filters.createdAtToExclusive(),scope,advisorAdminId,
+                filters.lateConflictNeedsReview(),filters.chain());
     }
 
     @Transactional(readOnly = true)
@@ -796,6 +777,71 @@ public class OpsFinanceService implements ffdd.opsconsole.platform.domain.AuditR
         BigDecimal threshold = readReviewThreshold();
         return ApiResult.ok(new PageResult<>(page.getTotal(), page.getPageNum(), page.getPageSize(),
                 withdrawalReviewViews(page.getRecords(), threshold)));
+    }
+
+    @Transactional(readOnly = true)
+    public ApiResult<PageResult<WithdrawalReviewView>> withdrawalsForReview(WithdrawalQueryRequest request,
+            ReadScope scope, Long advisorAdminId, List<String> statuses, boolean includeLateConflicts) {
+        if (trimToNull(request.status()) != null || (includeLateConflicts && request.lateConflictNeedsReview())) {
+            throw new BizException(400,"WITHDRAWAL_STATUS_FILTER_CONFLICT");
+        }
+        var states = statuses.stream().flatMap(value -> java.util.Arrays.stream(value.split(",",-1)))
+                .map(D2WithdrawalStateMachine::canonical).distinct().toList();
+        if (states.isEmpty() || states.stream().anyMatch(state -> !D2_TODO.contains(state) && !D2_SYSTEM.contains(state)
+                && !"CONFIRMED".equals(state) && !"REFUNDED".equals(state))) {
+            throw new BizException(400,"WITHDRAWAL_STATUSES_INVALID");
+        }
+        var page = withdrawalPage(request,scope,advisorAdminId,states,includeLateConflicts);
+        return ApiResult.ok(new PageResult<>(page.getTotal(),page.getPageNum(),page.getPageSize(),
+                withdrawalReviewViews(page.getRecords(),readReviewThreshold())));
+    }
+
+    private static final List<String> D2_TODO = List.of(
+            "REVIEW_PENDING","FROZEN","REVIEW_REJECTED","ADDRESS_INVALID","TX_FAILED","TX_ORPHANED");
+    private static final List<String> D2_SYSTEM = List.of(
+            "SUBMITTED","EXTENDED_HOLD","REVIEW_PASSED","PROCESSING","SENT");
+
+    @Transactional(readOnly = true)
+    public Map<String,Object> withdrawalCounts(WithdrawalQueryRequest request, ReadScope scope, Long advisorAdminId) {
+        var filters = withdrawalFilters(request,scope,advisorAdminId);
+        var counts = new LinkedHashMap<String,Long>();
+        D2_TODO.forEach(key -> counts.put(key,0L));
+        D2_SYSTEM.forEach(key -> counts.put(key,0L));
+        counts.put("CONFIRMED",0L);
+        counts.put("REFUNDED",0L);
+        long total = 0, conflicts = 0;
+        var asOf = clock.instant().toString();
+        for (var group : withdrawalRepository.statusCounts(filters)) {
+            counts.merge(D2WithdrawalStateMachine.canonical(group.status()),group.quantity(),Long::sum);
+            total += group.quantity();
+            conflicts += group.lateConflicts();
+        }
+        return Map.of("asOf",asOf,"total",total,"counts",counts,"lateConflictCount",conflicts,
+                "todoTotal",conflicts+D2_TODO.stream().mapToLong(counts::get).sum(),
+                "systemProcessingTotal",D2_SYSTEM.stream().mapToLong(counts::get).sum());
+    }
+
+    private WithdrawalOrderRepository.Filters withdrawalFilters(WithdrawalQueryRequest request,
+            ReadScope scope, Long advisorAdminId) {
+        LocalDate from = parseWithdrawalDate(request.createdFrom());
+        LocalDate to = parseWithdrawalDate(request.createdTo());
+        if (from != null && to != null && from.isAfter(to)) {
+            throw new BizException(400, "WITHDRAWAL_DATE_RANGE_INVALID");
+        }
+        BigDecimal min = request.minAmount(), max = request.maxAmount();
+        if (min != null && min.signum() < 0) min = null;
+        if (max != null && max.signum() < 0) max = null;
+        if (min != null && max != null && min.compareTo(max) > 0) {
+            var originalMin = min;
+            min = max;
+            max = originalMin;
+        }
+        String chain = trimToNull(request.chain());
+        return new WithdrawalOrderRepository.Filters(request.userId(),trimToNull(request.keyword()),min,max,
+                request.minRiskScore()==null?null:clamp(request.minRiskScore(),0,100), trimToNull(normalizeIpSegment(request.ipSegment())),
+                from==null?null:WithdrawalDayWindow.storageStart(from),
+                to==null?null:WithdrawalDayWindow.storageStart(to.plusDays(1)),scope,advisorAdminId,
+                request.lateConflictNeedsReview(),chain==null?null:chain.toUpperCase(Locale.ROOT));
     }
 
     private static LocalDate parseWithdrawalDate(String value) {

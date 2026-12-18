@@ -140,6 +140,15 @@ public class SupportWorkbenchController {
                 ffdd.opsconsole.shared.config.BusinessCalendar.legacy(),java.time.Instant.now(),24)));
     }
 
+    @GetMapping("/customers/counts")
+    @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
+    public ApiResult<Map<String,Object>> customerCounts(@RequestParam(required=false) ReadMode mode,
+            @RequestParam(required=false) Long groupId, @RequestParam(required=false) Long agentId,
+            @RequestParam(required=false) String keyword) {
+        productionPathGuard.requireOpsWriteAllowed();
+        return ApiResult.ok(workbench.customerCounts(mode,groupId,agentId,keyword,robotSupport.getIfAvailable()));
+    }
+
     @GetMapping("/customers")
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
     public ApiResult<Map<String,Object>> customers(@RequestParam(required=false) Long agentId,
@@ -229,6 +238,47 @@ public class SupportWorkbenchController {
         ownership.requireRead(customerId);
         return user360.detail(customerId, true);
     }
+
+    @GetMapping(value = "/customers/{customerId}/full-profile", params = "ledgerView")
+    @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
+    @CustomerPhoneView(value = "profile:id", profileOnly = true)
+    public ApiResult<Map<String,Object>> ledgerProfile(@PathVariable Long customerId,
+            @RequestParam String ledgerView, @RequestParam(required=false) Long throughId,
+            @RequestParam(required=false) Integer pageNum, @RequestParam(required=false) Integer pageSize,
+            HttpServletResponse response) {
+        return readLedgerProfile(customerId, ledgerView, throughId, pageNum, pageSize, null, null, response);
+    }
+
+    @GetMapping(value = "/customers/{customerId}/full-profile/team-stats", params = "ledgerView")
+    @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
+    @CustomerPhoneView(value = "profile:id", profileOnly = true)
+    public ApiResult<Map<String,Object>> teamLedgerProfile(@PathVariable Long customerId,
+            @RequestParam String ledgerView, @RequestParam(required=false) Long throughId,
+            @RequestParam(required=false) Integer pageNum, @RequestParam(required=false) Integer pageSize,
+            @RequestParam(required=false) String expectedTeamVersion, @RequestParam MultiValueMap<String,String> parameters,
+            HttpServletResponse response) {
+        return readLedgerProfile(customerId, ledgerView, throughId, pageNum, pageSize, expectedTeamVersion, parameters, response);
+    }
+
+    private ApiResult<Map<String,Object>> readLedgerProfile(Long customerId, String ledgerView, Long throughId,
+            Integer pageNum, Integer pageSize, String expectedTeamVersion, MultiValueMap<String,String> teamParameters,
+            HttpServletResponse response) {
+        productionPathGuard.requireOpsWriteAllowed();
+        response.setHeader("Cache-Control", "no-store");
+        SupportWorkbenchService.requireSafeId(customerId);
+        var ledger = new OpsUser360Service.LedgerRequest(ledgerView, throughId, pageNum, pageSize);
+        if (isRobotCustomer(customerId)) {
+            var profile = robotSupport.getObject().fullProfile(customerId);
+            if (ledger.page()) throw new BizException(404, "SUPPORT_CUSTOMER_NOT_FOUND");
+            return ApiResult.ok(profile);
+        }
+        ownership.requireRead(customerId);
+        var listing = teamParameters == null ? null : TeamListing.open(teamStatistics,
+                SupportOwnershipService.hasAuthority("service_customer_team_read"), null, null, expectedTeamVersion,
+                SupportCustomerSelection.flag(teamParameters, "includeTeamGrowth"), null, null);
+        return user360.supportLedgerDetail(customerId, listing, ledger);
+    }
+
     @GetMapping("/customers/{customerId}/invitees")
     @PreAuthorize("hasAnyAuthority('service_m1_read','service_m3_read')")
     public ApiResult<Map<String,Object>> invitees(@PathVariable Long customerId,

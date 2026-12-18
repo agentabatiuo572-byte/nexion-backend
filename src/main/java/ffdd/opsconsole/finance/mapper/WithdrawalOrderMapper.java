@@ -4,6 +4,7 @@ import ffdd.opsconsole.shared.customer.CustomerPhoneSql;
 import ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.finance.domain.WithdrawalOrderView;
+import ffdd.opsconsole.finance.domain.WithdrawalOrderRepository;
 import ffdd.opsconsole.finance.infrastructure.WithdrawalOrderEntity;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -93,6 +94,69 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
             """)
     long countD2ActionableWithdrawals();
 
+    String D2_REVIEW_REQUIRED = """
+            late.kind='PAID' AND NOT EXISTS (
+                SELECT 1 FROM nx_d2_late_conflict_review r
+                 WHERE r.withdrawal_no=w.withdrawal_no AND r.conflict_ref=late.ref)
+            """;
+    String D2_SCOPED_FILTERS = """
+             <if test='userId != null'>AND w.user_id = #{userId}</if>
+             <if test='createdAtFrom != null'>AND w.created_at &gt;= #{createdAtFrom}</if>
+             <if test='createdAtToExclusive != null'>AND w.created_at &lt; #{createdAtToExclusive}</if>
+             <if test='minAmount != null'>AND w.amount &gt;= #{minAmount}</if>
+             <if test='maxAmount != null'>AND w.amount &lt;= #{maxAmount}</if>
+             <if test='minRiskScore != null'>
+               AND COALESCE(w.d2_k4_risk_score, k4o.override_score, k4.model_score) &gt;= #{minRiskScore}
+             </if>
+            """ + D2_KEYWORD_FILTER
+            + FinanceCustomerOrderSql.START + "w.user_id" + FinanceCustomerOrderSql.END
+            + CustomerPhoneSql.FILTER_START + "w.user_id" + CustomerPhoneSql.FILTER_END + """
+             <if test='ipSegment != null and ipSegment != ""'>
+               AND EXISTS (SELECT 1 FROM nx_user_session ips WHERE ips.user_id=w.user_id AND ips.is_deleted=0
+                    AND ips.client_ip LIKE CONCAT(#{ipSegment}, '%'))
+             </if>
+            """;
+
+    @Select("""
+            <script>
+            SELECT w.status, COUNT(DISTINCT w.id) quantity, COUNT(DISTINCT CASE WHEN
+            """ + D2_REVIEW_REQUIRED + """
+                   THEN w.id END) lateConflicts
+              FROM nx_withdrawal_order w
+              <if test='keyword != null and keyword != ""'>
+                LEFT JOIN nx_user u ON u.id=w.user_id AND u.is_deleted=0
+                LEFT JOIN nx_risk_decision rd ON rd.id=w.risk_decision_id AND rd.is_deleted=0
+            """ + D2_RISK_HIT_JOIN + """
+              </if>
+              <if test='minRiskScore != null'>
+                LEFT JOIN nx_admin_risk_score_user k4
+                  ON k4.user_no=CONCAT('U', LPAD(w.user_id, GREATEST(8, CHAR_LENGTH(CAST(w.user_id AS CHAR))), '0'))
+                 AND k4.is_deleted=0 AND k4.as_of >= DATE_SUB(NOW(), INTERVAL 1 DAY)
+                LEFT JOIN nx_admin_risk_score_override k4o ON k4o.user_no=k4.user_no AND k4o.active=1 AND k4o.is_deleted=0
+              </if>
+            """ + D2LateConflictMapper.LATEST_EVIDENCE + " WHERE w.is_deleted=0 "
+            + D2LateConflictMapper.PAGE_FILTER + D2_SCOPED_FILTERS + " GROUP BY w.status </script>")
+    List<WithdrawalOrderRepository.StatusCount> statusCounts(WithdrawalOrderRepository.Filters filters);
+
+    String D2_LIST_CRITERIA = D2LateConflictMapper.FILTER_JOIN
+            + "<if test='includeLateConflicts and !lateConflictNeedsReview'>" + D2LateConflictMapper.LATEST_EVIDENCE + "</if>"
+            + " WHERE w.is_deleted=0 " + D2LateConflictMapper.PAGE_FILTER + D2_SCOPED_FILTERS + """
+             <if test='statuses != null or (status != null and status != "")'>
+               AND ((CASE w.status
+                 WHEN 'PENDING' THEN 'SUBMITTED' WHEN 'REVIEWING' THEN 'REVIEW_PENDING'
+                 WHEN 'DELAYED' THEN 'EXTENDED_HOLD' WHEN 'PENDING_CHAIN' THEN 'REVIEW_PASSED'
+                 WHEN 'CHAIN_SUBMITTED' THEN 'SENT' WHEN 'SUCCESS' THEN 'CONFIRMED'
+                 WHEN 'REJECTED' THEN 'REVIEW_REJECTED' WHEN 'FAILED' THEN 'TX_FAILED'
+                 WHEN 'DEAD' THEN 'TX_ORPHANED' ELSE w.status END)
+                 <choose><when test='statuses != null'>
+                   IN <foreach collection='statuses' item='state' open='(' separator=',' close=')'>#{state}</foreach>
+                 </when><otherwise>= #{status}</otherwise></choose>
+                 <if test='includeLateConflicts'>OR (
+            """ + D2_REVIEW_REQUIRED + """
+                 )</if>)
+             </if>
+            """;
+
     @Select("""
             <script>
             SELECT COUNT(DISTINCT w.id)
@@ -107,41 +171,7 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                 ON k4m.state = 'active' AND k4m.is_deleted = 0
                AND k4.model_version = CONCAT('k4-v', k4m.model_version)
               LEFT JOIN nx_admin_risk_score_override k4o ON k4o.user_no = k4.user_no AND k4o.active = 1 AND k4o.is_deleted = 0
-            """ + D2_RISK_HIT_JOIN + D2LateConflictMapper.FILTER_JOIN + """
-             WHERE w.is_deleted = 0
-            """ + D2LateConflictMapper.PAGE_FILTER + """
-             <if test='status != null and status != ""'>
-               AND (CASE w.status
-                 WHEN 'PENDING' THEN 'SUBMITTED'
-                 WHEN 'REVIEWING' THEN 'REVIEW_PENDING'
-                 WHEN 'DELAYED' THEN 'EXTENDED_HOLD'
-                 WHEN 'PENDING_CHAIN' THEN 'REVIEW_PASSED'
-                 WHEN 'CHAIN_SUBMITTED' THEN 'SENT'
-                 WHEN 'SUCCESS' THEN 'CONFIRMED'
-                 WHEN 'REJECTED' THEN 'REVIEW_REJECTED'
-                 WHEN 'FAILED' THEN 'TX_FAILED'
-                 WHEN 'DEAD' THEN 'TX_ORPHANED'
-                 ELSE w.status END) = #{status}
-             </if>
-             <if test='userId != null'>AND w.user_id = #{userId}</if>
-             <if test='createdAtFrom != null'>AND w.created_at &gt;= #{createdAtFrom}</if>
-             <if test='createdAtToExclusive != null'>AND w.created_at &lt; #{createdAtToExclusive}</if>
-             <if test='minAmount != null'>AND w.amount &gt;= #{minAmount}</if>
-             <if test='maxAmount != null'>AND w.amount &lt;= #{maxAmount}</if>
-             <if test='minRiskScore != null'>
-               AND COALESCE(w.d2_k4_risk_score, k4o.override_score, k4.model_score) &gt;= #{minRiskScore}
-             </if>
-            """ + D2_KEYWORD_FILTER
-            + FinanceCustomerOrderSql.START + "w.user_id" + FinanceCustomerOrderSql.END + CustomerPhoneSql.FILTER_START + "w.user_id" + CustomerPhoneSql.FILTER_END + """
-             <if test='ipSegment != null and ipSegment != ""'>
-               AND EXISTS (
-                 SELECT 1 FROM nx_user_session ips
-                  WHERE ips.user_id=w.user_id AND ips.is_deleted=0
-                    AND ips.client_ip LIKE CONCAT(#{ipSegment}, '%')
-               )
-             </if>
-            </script>
-            """)
+            """ + D2_RISK_HIT_JOIN + D2_LIST_CRITERIA + "</script>")
     long countPage(@Param("status") String status, @Param("userId") Long userId,
                    @Param("keyword") String keyword, @Param("minAmount") BigDecimal minAmount,
                    @Param("maxAmount") BigDecimal maxAmount,
@@ -150,7 +180,15 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                    @Param("createdAtFrom") LocalDateTime createdAtFrom,
                    @Param("createdAtToExclusive") LocalDateTime createdAtToExclusive,
             @Param("scope") ReadScope scope, @Param("advisorAdminId") Long advisorAdminId,
-            @Param("lateConflictNeedsReview") boolean lateConflictNeedsReview, @Param("chain") String chain);
+            @Param("lateConflictNeedsReview") boolean lateConflictNeedsReview, @Param("chain") String chain,
+            @Param("statuses") List<String> statuses, @Param("includeLateConflicts") boolean includeLateConflicts);
+
+    default long countPage(String status, Long userId, String keyword, BigDecimal minAmount, BigDecimal maxAmount,
+            Integer minRiskScore, String ipSegment, LocalDateTime createdAtFrom, LocalDateTime createdAtToExclusive,
+            ReadScope scope, Long advisorAdminId, boolean lateConflictNeedsReview, String chain) {
+        return countPage(status,userId,keyword,minAmount,maxAmount,minRiskScore,ipSegment,createdAtFrom,
+                createdAtToExclusive,scope,advisorAdminId,lateConflictNeedsReview,chain,null,false);
+    }
 
     default long countPage(String status, Long userId,
                    String keyword, BigDecimal minAmount,
@@ -300,30 +338,7 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                 ON k4m.state = 'active' AND k4m.is_deleted = 0
                AND k4.model_version = CONCAT('k4-v', k4m.model_version)
               LEFT JOIN nx_admin_risk_score_override k4o ON k4o.user_no = k4.user_no AND k4o.active = 1 AND k4o.is_deleted = 0
-            """ + D2_RISK_HIT_JOIN + D2_AUDIT_TRAIL_JOIN + D2LateConflictMapper.FILTER_JOIN + """
-             WHERE w.is_deleted = 0
-            """ + D2LateConflictMapper.PAGE_FILTER + """
-             <if test='status != null and status != ""'>
-               AND (CASE w.status
-                 WHEN 'PENDING' THEN 'SUBMITTED' WHEN 'REVIEWING' THEN 'REVIEW_PENDING'
-                 WHEN 'DELAYED' THEN 'EXTENDED_HOLD' WHEN 'PENDING_CHAIN' THEN 'REVIEW_PASSED'
-                 WHEN 'CHAIN_SUBMITTED' THEN 'SENT' WHEN 'SUCCESS' THEN 'CONFIRMED'
-                 WHEN 'REJECTED' THEN 'REVIEW_REJECTED' WHEN 'FAILED' THEN 'TX_FAILED'
-                 WHEN 'DEAD' THEN 'TX_ORPHANED' ELSE w.status END) = #{status}
-             </if>
-             <if test='userId != null'>AND w.user_id = #{userId}</if>
-             <if test='createdAtFrom != null'>AND w.created_at &gt;= #{createdAtFrom}</if>
-             <if test='createdAtToExclusive != null'>AND w.created_at &lt; #{createdAtToExclusive}</if>
-             <if test='minAmount != null'>AND w.amount &gt;= #{minAmount}</if>
-             <if test='maxAmount != null'>AND w.amount &lt;= #{maxAmount}</if>
-             <if test='minRiskScore != null'>
-               AND COALESCE(w.d2_k4_risk_score, k4o.override_score, k4.model_score) &gt;= #{minRiskScore}
-             </if>
-            """ + D2_KEYWORD_FILTER
-            + FinanceCustomerOrderSql.START + "w.user_id" + FinanceCustomerOrderSql.END + CustomerPhoneSql.FILTER_START + "w.user_id" + CustomerPhoneSql.FILTER_END + """
-             <if test='ipSegment != null and ipSegment != ""'>
-               AND EXISTS (SELECT 1 FROM nx_user_session ips WHERE ips.user_id=w.user_id AND ips.is_deleted=0 AND ips.client_ip LIKE CONCAT(#{ipSegment}, '%'))
-             </if>
+            """ + D2_RISK_HIT_JOIN + D2_AUDIT_TRAIL_JOIN + D2_LIST_CRITERIA + """
              ORDER BY
              <choose>
                <when test='sortBy == "amount"'>w.amount</when>
@@ -352,7 +367,16 @@ public interface WithdrawalOrderMapper extends BaseMapper<WithdrawalOrderEntity>
                                    @Param("createdAtFrom") LocalDateTime createdAtFrom,
                                    @Param("createdAtToExclusive") LocalDateTime createdAtToExclusive,
             @Param("scope") ReadScope scope, @Param("advisorAdminId") Long advisorAdminId,
-            @Param("lateConflictNeedsReview") boolean lateConflictNeedsReview, @Param("chain") String chain);
+            @Param("lateConflictNeedsReview") boolean lateConflictNeedsReview, @Param("chain") String chain,
+            @Param("statuses") List<String> statuses, @Param("includeLateConflicts") boolean includeLateConflicts);
+
+    default List<WithdrawalOrderView> page(String status, Long userId, String keyword, BigDecimal minAmount,
+            BigDecimal maxAmount, Integer minRiskScore, String ipSegment, String sortBy, String sortDirection,
+            int pageSize, int offset, LocalDateTime createdAtFrom, LocalDateTime createdAtToExclusive,
+            ReadScope scope, Long advisorAdminId, boolean lateConflictNeedsReview, String chain) {
+        return page(status,userId,keyword,minAmount,maxAmount,minRiskScore,ipSegment,sortBy,sortDirection,pageSize,
+                offset,createdAtFrom,createdAtToExclusive,scope,advisorAdminId,lateConflictNeedsReview,chain,null,false);
+    }
 
     default List<WithdrawalOrderView> page(String status, Long userId,
                                    String keyword, BigDecimal minAmount,

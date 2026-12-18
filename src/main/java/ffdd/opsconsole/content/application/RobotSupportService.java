@@ -184,6 +184,15 @@ public class RobotSupportService {
                 Boolean.class, row.id(), id);
     }
 
+    public List<ContentConversationView> inboxRows(List<Long> ids) {
+        if (ids.isEmpty()) return List.of();
+        String slots = String.join(",", Collections.nCopies(ids.size(), "?"));
+        var args = new ArrayList<>(ids);
+        args.add(ownership.actorId());
+        return db.query(SELECT + " WHERE c.id IN (" + slots + ") AND r.enabled=1 AND r.support_agent_id=?",
+                this::row, args.toArray()).stream().map(r->view(r,false)).toList();
+    }
+
     public PageResult<ContentConversationView> inbox(ConversationQueryRequest q,
             PageResult<ContentConversationView> real, java.util.function.LongFunction<PageResult<ContentConversationView>> realPage) {
         long actor = ownership.actorId();
@@ -358,6 +367,20 @@ public class RobotSupportService {
         return map("robot", true, "profile", map("id", row.user(), "userId", row.user(),
                 "userNo", "U" + row.user(), "nickname", row.nickname(), "vRank", row.rank(), "robot", true,
                 "registeredAt", row.registeredAt().toString()));
+    }
+
+    public long customerCount(Long agentId, String keyword, ReadMode mode, Long groupId) {
+        if (!applicable(mode, groupId)) return 0;
+        long actor = ownership.actorId();
+        if (agentId != null && agentId != actor) return 0;
+        if (keyword == null || keyword.isBlank()) {
+            return db.queryForObject("""
+                    SELECT COUNT(*) FROM nx_robot_account r JOIN nx_admin a ON a.id=r.support_agent_id
+                    WHERE r.enabled=1 AND r.support_agent_id=?
+                    """, Long.class, actor);
+        }
+        return db.query(SELECT + " WHERE r.enabled=1 AND r.support_agent_id=?", this::row, actor)
+                .stream().filter(row -> matches(row, keyword)).count();
     }
 
     public void appendCustomersLast(Map<String, Object> result, Long agentId, String filter, String keyword,

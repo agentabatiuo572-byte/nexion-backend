@@ -6,6 +6,7 @@ import ffdd.opsconsole.shared.canonical.mapper.TrialConversionReadSql;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import ffdd.opsconsole.content.mapper.SupportBindingMapper;
+import ffdd.opsconsole.device.domain.DeviceCatalogRepository.OrderStateCount;
 import ffdd.opsconsole.device.domain.DeviceGenerationGateView;
 import ffdd.opsconsole.device.domain.DeviceOrderFacts;
 import ffdd.opsconsole.device.domain.DeviceOrderDetailView.OrderDevice;
@@ -1601,6 +1602,14 @@ public interface DeviceCatalogMapper extends BaseMapper<DeviceSkuEntity> {
                )
              </if>
             """;
+
+    @Select("<script><bind name='state' value='null'/>SELECT " + ORDER_STATE_SQL
+            + " AS state_key, COUNT(*) AS quantity FROM nx_order o WHERE o.is_deleted=0 "
+            + ORDER_LIST_FILTERS + CustomerPhoneSql.FILTER_START + "o.user_id" + CustomerPhoneSql.FILTER_END
+            + " GROUP BY state_key</script>")
+    List<OrderStateCount> orderCounts(@Param("keyword") String keyword, @Param("userId") Long userId,
+            @Param("scope") ffdd.opsconsole.content.domain.SupportGroupFacts.ReadScope scope,
+            @Param("advisorAdminId") Long advisorAdminId, @Param("window") BusinessDateWindow window);
 
     @Select("<script>SELECT COUNT(*) FROM nx_order o WHERE o.is_deleted=0 " + ORDER_LIST_FILTERS + CustomerPhoneSql.FILTER_START + "o.user_id" + CustomerPhoneSql.FILTER_END + "</script>")
     long countOrders(@Param("state") String state, @Param("keyword") String keyword, @Param("userId") Long userId,

@@ -88,6 +88,23 @@ public class OpsSupportAgentService {
                 List.of("nx_admin", "nx_support_agent_profile", "nx_support_agent_user_assignment")));
     }
 
+    public record RosterPage(long total, long pageNum, int pageSize, List<SupportAgentProfileView> agents,
+                             List<Map<String,Object>> transferTargets) {}
+
+    @Transactional
+    public ApiResult<RosterPage> roster(long pageNum, int pageSize) {
+        SupportWorkbenchService.validatePage(pageNum,pageSize);
+        ReadScope scope=ownership.defaultQueryScope(null,null);
+        repository.ensureSchema();
+        var operators=repository.scopedSupportOperators(scope);
+        long total=repository.countSupportOperators(operators);
+        long offset=(pageNum-1)*pageSize;
+        // Keep assignedUserCount on each agent. The legacy overview and /page provide assignment details.
+        List<SupportAgentProfileView> agents=offset>=total ? List.of()
+                : pageProfileViews(repository.pageSupportOperators(operators,pageSize,offset),scope);
+        return ApiResult.ok(new RosterPage(total,pageNum,pageSize,agents,transferTargets(agents)));
+    }
+
     @Transactional
     public ApiResult<SupportAgentPageView> agents(SupportAgentQueryRequest request) {
         ReadScope scope=ownership.defaultQueryScope(request==null?null:request.groupId(),null);
