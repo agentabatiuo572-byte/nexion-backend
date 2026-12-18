@@ -226,31 +226,35 @@ public class SupportPerformanceCache {
             String suffix = key.substring(CURRENT.length());
             Decoded previous = memo.get();
             String payload = null, revisionKey = null, version = null, fallbackPrefix = null;
-            // Yesterday's boards can remain on v8 all day. Memoize their shard revisions too.
-            for (String prefix : List.of(CURRENT, V8)) {
+            List<String> legacyKeys = null;
+            for (String prefix : List.of(CURRENT, V8, PREFIX + "v7:", PREFIX + "v6:")) {
                 key = prefix + suffix;
                 revisionKey = current ? prefix + "cutoff" : null;
-                version = SupportSnapshotShards.version(redis, key, revisionKey);
+                boolean sharded = CURRENT.equals(prefix) || V8.equals(prefix);
+                if (sharded) {
+                    version = SupportSnapshotShards.version(redis, key, revisionKey);
+                } else {
+                    // v7 and v6 stored each board in one value. Only the current snapshot has a cutoff.
+                    legacyKeys = current ? List.of(revisionKey, key) : List.of(key);
+                    version = SupportSnapshotRedis.version(redis, legacyKeys);
+                }
                 if (previous != null && previous.key().equals(key) && previous.revision().matches(version)) {
                     return previous.publication();
                 }
-                payload = SupportSnapshotShards.read(redis, key, revisionKey, prefix + "snapshot");
+                payload = sharded ? SupportSnapshotShards.read(redis, key, revisionKey, prefix + "snapshot")
+                        : redis.opsForValue().get(key);
                 if (payload != null) {
-                    if (V8.equals(prefix)) fallbackPrefix = V8;
+                    if (!CURRENT.equals(prefix)) fallbackPrefix = prefix;
                     break;
                 }
-            }
-            if (payload == null) {
-                fallbackPrefix = PREFIX + "v7:";
-                payload = redis.opsForValue().get(fallbackPrefix + suffix);
-                if (payload == null) payload = redis.opsForValue().get(PREFIX + "v6:" + suffix);
-                version = null;
             }
             if (payload == null) return null;
             var publication = previous != null && payload.equals(previous.payload())
                     ? previous.publication() : json.readValue(payload, DaySnapshot.class);
             if (current && publication.snapshot().asOf().isAfter(Instant.now().plusSeconds(5))) throw invalid();
-            if (version == null || version.equals(SupportSnapshotShards.version(redis, key, revisionKey))) {
+            if (version == null || version.equals(legacyKeys == null
+                    ? SupportSnapshotShards.version(redis, key, revisionKey)
+                    : SupportSnapshotRedis.version(redis, legacyKeys))) {
                 memo.set(new Decoded(key, new SupportSnapshotRedis.Revision(version),
                         version == null ? payload : null, publication, fallbackPrefix));
             }
