@@ -2382,6 +2382,10 @@ public class OpsAuditCenterService {
             String skuId = resultSkuId(ticket, command);
             if (skuId != null) detail.put(RESULT_SKU_ID, skuId);
         }
+        if (AuditReplayBusinessPermissionGuard.isE3Config(command)) {
+            detail.put("domain", "E");
+            return detail;
+        }
         detail.put("domain", TreasuryThresholdApproval.supports(command) || E2TaskPricingApproval.supports(command)
                 || AuditReplayBusinessPermissionGuard.isE5Restore(command)
                 || LearningCourseActivationApproval.supports(command) || OpsI18nLearningService.isCourseRewardAdjustment(command)
