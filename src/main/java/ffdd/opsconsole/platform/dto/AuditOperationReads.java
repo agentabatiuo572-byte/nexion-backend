@@ -19,6 +19,14 @@ public final class AuditOperationReads {
 
     public record PendingSummary(int total, int sosCount, String asOf, List<PendingItem> items) {}
 
+    public record Bell(int total, @JsonInclude(JsonInclude.Include.ALWAYS) AuditOperationTicket oldest) {}
+
+    public record PendingPage(int total, int pageNum, int pageSize, List<AuditOperationTicket> records,
+                              int pendingCount, int mineCount, int sosCount, int fundCount) {}
+
+    public record HistoryPage(int total, int pageNum, int pageSize, List<AuditOperationTicket> records,
+                              List<AuditOperationHistory> operationHistory) {}
+
     public record PendingItem(String id, String action, String obj, String objDisplayName, String operator,
                               String operatorRole, String type, boolean amplifies, boolean sos, String ts,
                               boolean mine, String roleGate, String status, String operationCode, String ruleTaskAction,
