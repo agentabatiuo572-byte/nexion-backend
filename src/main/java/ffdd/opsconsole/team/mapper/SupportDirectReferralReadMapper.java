@@ -35,6 +35,16 @@ public interface SupportDirectReferralReadMapper {
             + "OR biz_no LIKE CONCAT(#{no},'-RECOVER-%')" + BATCH_END)
     List<Map<String,Object>> ledgersBatch(@Param("numbers") List<String> numbers);
 
+    record LedgerKeys(String release, String reversal, String recovery) {}
+
+    // Only fixed-width, distinct DR numbers have disjoint recovery prefixes.
+    String LEDGER_MATCH = "(biz_no IN (#{key.release},#{key.reversal}) OR biz_no LIKE #{key.recovery})";
+    @Select("<script>SELECT CAST(CASE "
+            + "<foreach collection='keys' item='key' index='slot'> WHEN " + LEDGER_MATCH + " THEN #{slot} </foreach>"
+            + " END AS SIGNED) lookupOrdinal, " + LEDGER_COLUMNS + "WHERE "
+            + "<foreach collection='keys' item='key' separator=' OR '>" + LEDGER_MATCH + "</foreach></script>")
+    List<Map<String,Object>> disjointLedgers(@Param("keys") List<LedgerKeys> keys);
+
     @Select("<script>"+SETTLEMENT+"WHERE s.beneficiary_user_id IN <foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach> ORDER BY s.id</script>")
     List<Map<String,Object>> settlementsByCustomers(@Param("ids") Collection<Long> ids);
     @Select("<script>"+SETTLEMENT+"WHERE s.settlement_no IN <foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach> ORDER BY s.id</script>")

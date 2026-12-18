@@ -8,6 +8,7 @@ import java.nio.CharBuffer;
 import java.nio.charset.CharsetEncoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.*;
@@ -35,6 +36,28 @@ final class SupportSnapshotShards {
         if ARGV[1] == 'version' then return revision end
         return manifest
         """, String.class);
+
+    // Large, complete analytics replacements can be filled off to the side, without
+    // blocking session reads for the entire upload. An abandoned hash expires.
+    private static final DefaultRedisScript<Long> STAGE_ANALYTICS = new DefaultRedisScript<>("""
+        if redis.call('GET',KEYS[1]) ~= ARGV[1] then return 0 end
+        redis.call('HSET',KEYS[2],unpack(ARGV,2))
+        redis.call('EXPIRE',KEYS[2],120)
+        return 1
+        """, Long.class);
+    private static final DefaultRedisScript<Long> SWITCH_ANALYTICS = new DefaultRedisScript<>("""
+        if redis.call('GET',KEYS[1]) ~= ARGV[1] then return 0 end
+        local fields = string.match(ARGV[3],'^[^|]+|[^|]+|(.+)$')
+        for id in string.gmatch(fields,'[^,]+') do
+            if redis.call('HEXISTS',KEYS[5],id) == 0 then return -1 end
+        end
+        redis.call('RENAME',KEYS[5],KEYS[4])
+        redis.call('PERSIST',KEYS[4])
+        redis.call('SET',KEYS[2],ARGV[3])
+        redis.call('SET',KEYS[3],ARGV[2])
+        redis.call('DEL',KEYS[1])
+        return 1
+        """, Long.class);
 
     // One script protects the previous generation from a lost lease, stale cutoff or incomplete set.
     // Three day pointers can refer to different captures. Keep the union of their live fields.
@@ -125,13 +148,17 @@ final class SupportSnapshotShards {
             var text=new StringBuilder();
             String repeated=null;
             var hash=sha256();
+            var chunk=new ByteArrayOutputStream(128*1024);
+            byte[] buffer=new byte[16384];
             for (int i=0;i<ids.size();i++) {
                 if (values.get(i)==null) throw new IOException("SUPPORT_SNAPSHOT_PART_MISSING");
-                try (var gzip=new GZIPInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(values.get(i))))) {
-                    byte[] chunk=gzip.readAllBytes();
-                    if (!HexFormat.of().formatHex(hash.digest(chunk)).equals(ids.get(i)))
+                try (var input=new DigestInputStream(new GZIPInputStream(
+                        new ByteArrayInputStream(Base64.getDecoder().decode(values.get(i)))),hash)) {
+                    chunk.reset();
+                    for (int n;(n=input.read(buffer))!=-1;) chunk.write(buffer,0,n);
+                    if (!HexFormat.of().formatHex(hash.digest()).equals(ids.get(i)))
                         throw new IOException("SUPPORT_SNAPSHOT_DIGEST_INVALID");
-                    String part=new String(chunk,StandardCharsets.UTF_8);
+                    String part=chunk.toString(StandardCharsets.UTF_8);
                     if (i==0 && part.startsWith(EVALUATED)) {
                         int newline=part.indexOf('\n');
                         repeated=part.substring(0,newline);
@@ -170,7 +197,7 @@ final class SupportSnapshotShards {
         private final CharsetEncoder encoder=StandardCharsets.UTF_8.newEncoder()
                 .onMalformedInput(CodingErrorAction.REPLACE);
         private final ByteBuffer raw=ByteBuffer.allocate(3*LIMIT+256);
-        private int bytes,written;
+        private int bytes,written,partCount;
         private char[] window;
         private int count;
 
@@ -266,6 +293,7 @@ final class SupportSnapshotShards {
                 hash.update(raw.array(),0,length);
                 String id=HexFormat.of().formatHex(hash.digest());
                 ids.add(id);
+                partCount++;
                 if (!stored.add(id)) continue;
                 var data=new ByteArrayOutputStream();
                 try (var gzip=new GZIPOutputStream(data)) {gzip.write(raw.array(),0,length);}
@@ -290,13 +318,27 @@ final class SupportSnapshotShards {
                 keys.add(board+MANIFEST);
             });
         }
-        args.add(parts.damaged.toString());
-        args.addAll(parts.changed);
         boolean performance=failureKey!=null;
         if (performance) checkMemory(redis);
         Long outcome;
         try {
-            outcome=redis.execute(PUBLISH,keys,args.toArray());
+            if (!performance && parts.written>=2*1024*1024 && parts.changed.size()==2*parts.partCount) {
+                String staging=parts.chunks+":staging:"+token;
+                var uploadKeys=List.of(lock,staging);
+                for (int i=0;i<parts.changed.size();i+=128) {
+                    var batch=new ArrayList<String>(129);
+                    batch.add(token);
+                    batch.addAll(parts.changed.subList(i,Math.min(i+128,parts.changed.size())));
+                    if (!Long.valueOf(1).equals(redis.execute(STAGE_ANALYTICS,uploadKeys,batch.toArray())))
+                        return false;
+                }
+                keys.add(staging);
+                outcome=redis.execute(SWITCH_ANALYTICS,keys,args.get(0),args.get(1),args.get(2));
+            } else {
+                args.add(parts.damaged.toString());
+                args.addAll(parts.changed);
+                outcome=redis.execute(PUBLISH,keys,args.toArray());
+            }
         } finally {
             if (performance) checkMemory(redis);
         }
