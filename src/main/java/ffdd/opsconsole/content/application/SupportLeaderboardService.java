@@ -85,10 +85,8 @@ public class SupportLeaderboardService {
             Resolved resolved=resolve(raw,initial); Row row=SupportLeaderboard.publicSummary(resolved.publication().snapshot(),agentId,resolved.query().expectedVersion());
             reauthorize(initial);
             if(row.avatarUrl()==null) throw new BizException(404,"AVATAR_NOT_FOUND");
-            String expected="/api/admin/content/support-workbench/leaderboard/"+agentId+"/avatar?assetVersion=";
-            if(!row.avatarUrl().startsWith(expected) || !row.avatarUrl().substring(expected.length()).matches("[1-9][0-9]*")) throw unavailable();
-            long assetVersion;try {assetVersion=Long.parseLong(row.avatarUrl().substring(expected.length()));}
-            catch(NumberFormatException ex){throw unavailable();}
+            Long assetVersion=snapshotAvatarVersion(row);
+            if(assetVersion==null) throw unavailable();
             AssetReference current=authorization.avatarReference(agentId);
             reauthorize(initial);
             if(current==null || current.assetId()==null)throw new BizException(404,"AVATAR_NOT_FOUND");
@@ -209,6 +207,21 @@ public class SupportLeaderboardService {
         if(a.scopes().containsKey(Scope.managedGroups))options.add(map("scope","managedGroups","groups",a.managed().stream().map(g->map("id",g.id().toString(),"name",g.name())).toList()));
         return options;
     }
+    // Read the version pinned to the published picture, never the account's newer live version.
+    private static Long snapshotAvatarVersion(Row row) {
+        String prefix="/api/admin/content/support-workbench/leaderboard/"+row.agentId()+"/avatar?assetVersion=";
+        if(row.avatarUrl()==null || !row.avatarUrl().startsWith(prefix)) return null;
+        String value=row.avatarUrl().substring(prefix.length());
+        if(!value.matches("[1-9][0-9]*")) return null;
+        try {return Long.valueOf(value);}
+        catch(NumberFormatException overflow){return null;}
+    }
+
+    static void putAvatarVersion(Map<String,Object> row,Long version) {
+        // Older snapshots without a usable JS integer keep the board-version cache key.
+        if(version!=null && version>=0 && version<=9_007_199_254_740_991L) row.put("avatarVersion",version);
+    }
+
     private Map<String,Object> row(Row r,Resolved resolved,long actor) {
         Movement m=r.movement();
         Normalized q=resolved.query();
@@ -219,6 +232,7 @@ public class SupportLeaderboardService {
                 "currency",ffdd.opsconsole.common.domain.LegacyUvtProof.currency(r.amount().currency()),"month",r.amount().month().toString(),"kind",r.amount().kind().name(),"coverage",r.amount().coverage().name(),"reason",r.amount().reason().name()),
             "movement",map("kind",m.kind().name(),"places",m.places(),"previousRank",m.previousRank(),"baselineAt",m.baselineAt()==null?null:m.baselineAt().toString(),
                 "baselineVersion",m.baselineVersion(),"reason",m.reason().name()),"canViewCustomers",ownership.canReadAgent(actor,r.agentId()));
+        putAvatarVersion(result,snapshotAvatarVersion(r));
         var agentAccount=resolved.agentAccounts().get(r.agentId());
         result.put("alias",resolved.agentAliases().get(r.agentId()));
         if (agentAccount!=null) result.put("agentAccount",agentAccount);
