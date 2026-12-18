@@ -75,6 +75,9 @@ public class CregisProperties {
     /** Read-only archive for historical BEP20 receipt and sender code checks in refunds. */
     @ToString.Exclude
     private String bscRefundArchiveRpcUrl = "";
+    /** Optional log archive for completed BEP20 purchase scans only. */
+    @ToString.Exclude
+    private String bscPurchaseHistoryRpcUrl = "";
     /** Independent read-only Ethereum mainnet endpoint. No BSC fallback is permitted. */
     @ToString.Exclude
     private String ethereumRpcUrl = "";

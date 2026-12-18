@@ -1503,9 +1503,15 @@ public class PurchasePaymentService {
         long from=number(row.get("scan_block")),head=chain.finalizedHeight(network,Math.max(15,cr.confirmations(network)));
         if(head<from)return;
         // One contiguous range per order. Only finished BEP20 purchases use the larger background window.
-        int blocks = bep20History ? Math.min(chain.bep20ScanWindow(), 2_000) : Math.min(cr.getChainScanBlocks(), 400);
+        boolean finishedBep20 = bep20History && network == CregisNetwork.BEP20
+                && Set.of("DELIVERED","REFUNDED","EXPIRED").contains(text(row.get("status")));
+        int blocks = bep20History ? Math.min(finishedBep20 ? chain.bep20PurchaseWindow() : chain.bep20ScanWindow(), 2_000)
+                : Math.min(cr.getChainScanBlocks(), 400);
         long to = Math.min(head, from + blocks - 1);
-        for(var incoming:chain.scan(network,from,to,List.of(address))){
+        var transfers = finishedBep20
+                ? chain.scanBep20PurchaseHistory(from,to,address)
+                : chain.scan(network,from,to,List.of(address));
+        for(var incoming:transfers){
             if (!network.addressEquals(address, incoming.address())) {
                 deposits.blockAddressIntegrity(cr.getProjectId(), "CREGIS_DIRECT_SCAN_MISMATCH", network + "/" + address);
                 throw new IllegalStateException("CREGIS_DIRECT_SCAN_MISMATCH");

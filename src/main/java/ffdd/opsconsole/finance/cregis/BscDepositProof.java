@@ -58,6 +58,7 @@ public final class BscDepositProof {
     private final AtomicInteger bep20DepositReads = new AtomicInteger();
     private record Bep20Range(int blocks, long until) { }
     private volatile Bep20Range bep20Range;
+    private volatile Bep20Range purchaseRange;
     private volatile long erc20HistoryResume = System.nanoTime();
     private int erc20BackoffSeconds;
     private final Map<HistoryKey, HistoryProgress> historyProgress = java.util.Collections.synchronizedMap(
@@ -238,8 +239,22 @@ public final class BscDepositProof {
         return (int) Math.min(properties.getChainScanBlocks(), 4L * bep20LogSpan());
     }
 
+    public int bep20PurchaseWindow() {
+        if (properties.getBscPurchaseHistoryRpcUrl().isBlank()) return bep20ScanWindow();
+        var hint=purchaseRange;
+        return hint!=null && hint.until()>System.nanoTime() ? Math.min(hint.blocks(),bep20LogSpan()) : bep20LogSpan();
+    }
+
     /** Return the entire requested batch or fail before the caller advances its cursor. */
     public List<Observation> scan(CregisNetwork network,long from, long to, List<String> addresses) {
+        return scan(network,from,to,addresses,false);
+    }
+
+    public List<Observation> scanBep20PurchaseHistory(long from,long to,String address) {
+        return scan(CregisNetwork.BEP20,from,to,List.of(address),!properties.getBscPurchaseHistoryRpcUrl().isBlank());
+    }
+
+    private List<Observation> scan(CregisNetwork network,long from,long to,List<String> addresses,boolean purchaseHistory) {
         if(network==CregisNetwork.TRC20)return tron.scan(from,to,addresses);
         if (from < 0 || to < from || to - from >= properties.getChainScanBlocks() || addresses == null
                 || addresses.isEmpty() || addresses.size() > 60) throw invalid();
@@ -248,18 +263,24 @@ public final class BscDepositProof {
         long deadline = bep20 ? System.nanoTime() + 2 * RPC_TIMEOUT_NANOS : 0;
         validateNetwork(network,deadline);
         if (!bep20) deadline = System.nanoTime() + 2 * RPC_TIMEOUT_NANOS;
-        int span = bep20 ? bep20LogSpan() : ERC20_LOG_BLOCKS;
+        int span = purchaseHistory ? (int)(to-from+1) : bep20 ? bep20LogSpan() : ERC20_LOG_BLOCKS;
         var batchRequests = bep20 ? new AtomicInteger() : null;
         List<Observation> found = new ArrayList<>();
         while (true) {
             long end = from + Math.min(to - from, span - 1L);
             try {
-                found.addAll(scanEvm(network,from,end,addresses,deadline,false,batchRequests));
+                found.addAll(scanEvm(network,from,end,addresses,deadline,false,batchRequests,purchaseHistory));
                 if (end == to) return bep20 ? List.copyOf(found) : found;
                 from = end + 1;
             } catch (LogRangeRejected rejected) {
                 if (from == end) throw new IllegalStateException("CREGIS_BSC_PROOF_UNAVAILABLE",rejected);
                 span = (int) ((end - from + 1) / 2);
+                if (purchaseHistory) {
+                    // Multiple pruned segments could exhaust the batch's seven log requests.
+                    // Retry a shorter complete window next round without changing live deposits.
+                    purchaseRange=new Bep20Range(span,System.nanoTime()+TimeUnit.MINUTES.toNanos(30));
+                    throw new IllegalStateException("CREGIS_BSC_PROOF_UNAVAILABLE",rejected);
+                }
                 // Don't let a single dense block exhaust the next 400-block live order's budget.
                 if (bep20) bep20Range = new Bep20Range(Math.max(100,span), System.nanoTime() + TimeUnit.MINUTES.toNanos(5));
             }
@@ -413,7 +434,7 @@ public final class BscDepositProof {
                 } else if (next <= head.number()) {
                     long end = Math.min(next + span - 1,head.number());
                     try {
-                        if (!scanEvm(network,next,end,recipients,scanDeadline,true,null).isEmpty()) {
+                        if (!scanEvm(network,next,end,recipients,scanDeadline,true,null,false).isEmpty()) {
                             if (useArchive) verifyHistoryAnchor(network,head,deadline);
                             historyProgress.remove(key);
                             return false;
@@ -457,8 +478,47 @@ public final class BscDepositProof {
         return block;
     }
 
+    private static final class PrunedPurchaseLogs extends IllegalStateException {
+        PrunedPurchaseLogs() { super("CREGIS_BSC_PROOF_UNAVAILABLE"); }
+    }
+
+    private String purchaseBlockHash(String url,String node,long height,long deadline) {
+        JsonNode block=call(CregisNetwork.BEP20,url,node,"eth_getBlockByNumber",
+                "[\"" + hex(height) + "\",false]",deadline);
+        if (!block.isObject() || hexLong(block.path("number").asText())!=height) throw invalid();
+        return hash(block.path("hash").asText());
+    }
+
+    // Dust and precision checks can have effects before the normal purchase proof check.
+    // Require an independent, matching primary receipt for every archived observation.
+    private void verifyArchivedLog(String primary,JsonNode event,long height,long index,long deadline) {
+        if (bep20BackgroundShouldYield()) throw new IllegalStateException("CREGIS_BSC_PROOF_UNAVAILABLE");
+        String tx=hash(event.path("transactionHash").asText());
+        String block=purchaseBlockHash(primary,"primary",height,deadline);
+        if (!block.equals(hash(event.path("blockHash").asText()))) throw invalid();
+        JsonNode receipt=call(CregisNetwork.BEP20,primary,"primary","eth_getTransactionReceipt","[\""+tx+"\"]",deadline);
+        if (!receipt.isObject()) throw new IllegalStateException("CREGIS_BSC_PROOF_UNAVAILABLE");
+        if (hexLong(receipt.path("status").asText())!=1 || !tx.equals(hash(receipt.path("transactionHash").asText()))
+                || hexLong(receipt.path("blockNumber").asText())!=height
+                || !block.equals(hash(receipt.path("blockHash").asText())) || !receipt.path("logs").isArray()) throw invalid();
+        boolean matched=false;
+        for (JsonNode entry : receipt.path("logs")) {
+            if (hexLong(entry.path("logIndex").asText())!=index) continue;
+            if (matched || entry.path("removed").asBoolean(false) || entry.path("topics").size()!=3
+                    || !tx.equals(hash(entry.path("transactionHash").asText()))
+                    || hexLong(entry.path("blockNumber").asText())!=height
+                    || !block.equals(hash(entry.path("blockHash").asText()))
+                    || !event.path("address").asText().equalsIgnoreCase(entry.path("address").asText())
+                    || !event.path("data").asText().equalsIgnoreCase(entry.path("data").asText())) throw invalid();
+            for (int i=0;i<3;i++)
+                if (!event.path("topics").path(i).asText().equalsIgnoreCase(entry.path("topics").path(i).asText())) throw invalid();
+            matched=true;
+        }
+        if (!matched) throw invalid();
+    }
+
     private List<Observation> scanEvm(CregisNetwork network,long from,long to,List<String> addresses,long deadline,
-                                      boolean historyOnly,AtomicInteger batchRequests) {
+                                      boolean historyOnly,AtomicInteger batchRequests,boolean purchaseHistory) {
         StringBuilder recipients = new StringBuilder();
         for (String address : addresses) {
             if (address == null || !address.matches("(?i)0x[0-9a-f]{40}")) throw invalid();
@@ -470,8 +530,26 @@ public final class BscDepositProof {
                 + "\",\"address\":\"" + network.tokenId()
                 + "\",\"topics\":[\"" + TRANSFER_TOPIC + "\",null,[" + recipients + "]]}]";
         var query = new BlockQuery(from,to,addresses.size(),false,batchRequests);
-        JsonNode logs = historyOnly ? callHistory(network,"eth_getLogs",params,deadline,query)
-                : call(network,properties.rpcUrl(network),"primary","eth_getLogs",params,deadline,2,query);
+        JsonNode logs;
+        boolean archived=false;
+        String primary=properties.rpcUrl(network);
+        try {
+            logs = historyOnly ? callHistory(network,"eth_getLogs",params,deadline,query)
+                    : call(network,primary,purchaseHistory ? "purchase-primary" : "primary","eth_getLogs",params,deadline,2,query);
+        } catch (PrunedPurchaseLogs pruned) {
+            String archive=properties.getBscPurchaseHistoryRpcUrl();
+            if (bep20BackgroundShouldYield() || archive.equals(primary)) throw pruned;
+            if (hexLong(call(network,archive,"purchase-archive","eth_chainId","[]",deadline).asText())
+                    !=hexLong(network.rpcChainId())) throw invalid();
+            // Even an empty result must cover the same canonical range on both nodes.
+            for (long height : from==to ? new long[]{from} : new long[]{from,to}) {
+                if (!purchaseBlockHash(primary,"primary",height,deadline)
+                        .equals(purchaseBlockHash(archive,"purchase-archive",height,deadline))) throw invalid();
+            }
+            if (bep20BackgroundShouldYield()) throw pruned;
+            logs=call(network,archive,"purchase-archive","eth_getLogs",params,deadline,1,query);
+            archived=true;
+        }
         if (!logs.isArray()) throw invalid();
         List<Observation> found = new ArrayList<>();
         for (JsonNode log : logs) {
@@ -491,6 +569,7 @@ public final class BscDepositProof {
             long index = hexLong(log.path("logIndex").asText());
             long height = hexLong(log.path("blockNumber").asText());
             if (index > Integer.MAX_VALUE || height < from || height > to) throw invalid();
+            if (archived) verifyArchivedLog(primary,log,height,index,deadline);
             if (historyOnly && !hash(log.path("blockHash").asText())
                     .equals(hash(historyBlock(network,height,deadline).path("hash").asText()))) throw invalid();
             found.add(new Observation(hash(log.path("transactionHash").asText()), (int) index,
@@ -498,6 +577,7 @@ public final class BscDepositProof {
                     new BigDecimal(new BigInteger(data.substring(2), 16), network.decimals()).stripTrailingZeros(), height));
             if (historyOnly) break;
         }
+        if (archived) log.info("BEP20 purchase archive verified from={} to={} events={}",from,to,found.size());
         return List.copyOf(found);
     }
 
@@ -872,6 +952,11 @@ public final class BscDepositProof {
             } finally {
                 if (priority) erc20PriorityReads.decrementAndGet();
             }
+        }
+        if ("purchase-primary".equals(node) && "eth_getLogs".equals(method)
+                && "HISTORY_UNAVAILABLE".equals(lastStage) && Integer.valueOf(4444).equals(rpcCode)) {
+            log.info("BEP20 purchase logs pruned rpcCode=4444 query={}",query);
+            throw new PrunedPurchaseLogs();
         }
         log.warn("BSC RPC read unavailable method={} cause={} traceId={} network={} node={} stage={} httpStatus={} attempts={} elapsedMs={}{}",
                 method,lastCause,traceId,network,node,lastStage,lastStatus,attemptsMade,elapsedMs(started),
