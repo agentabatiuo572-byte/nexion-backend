@@ -25,6 +25,11 @@ public class SupportDeviceReadService implements SupportDeviceReadFacade {
     private final SupportDeviceReadMapper mapper;
     private final ffdd.opsconsole.device.mapper.SimulatedTaskMapper simulatedTasks;
 
+    @Override public List<Display> readDisplay(List<DisplayKey> page) {
+        if (page.size() > 100) throw new IllegalArgumentException("INVALID_SUPPORT_DEVICE_SCOPE");
+        return page.isEmpty() ? List.of() : mapper.deviceDisplay(page);
+    }
+
     @Override public FundEarnings readFundEarnings(Collection<Long> ids) {
         if(ids==null||ids.size()>4096||ids.stream().anyMatch(id->id==null||id<=0))throw new IllegalArgumentException("INVALID_SUPPORT_DEVICE_SCOPE");
         var scope=List.copyOf(new TreeSet<>(ids));if(scope.isEmpty())return new FundEarnings(List.of(),List.of(),List.of(),List.of());

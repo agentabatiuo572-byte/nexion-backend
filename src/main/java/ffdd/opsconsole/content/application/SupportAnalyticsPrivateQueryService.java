@@ -9,6 +9,7 @@ import ffdd.opsconsole.content.dto.SupportAnalyticsQueryRequest.*;
 import ffdd.opsconsole.content.mapper.SupportAnalyticsMapper;
 import ffdd.opsconsole.content.mapper.SupportAnalyticsMapper.*;
 import ffdd.opsconsole.device.facade.SupportDeviceReadFacade.DeviceEvidence;
+import ffdd.opsconsole.device.facade.SupportDeviceReadFacade.DisplayKey;
 import ffdd.opsconsole.finance.facade.SupportPaymentFacts;
 import ffdd.opsconsole.finance.facade.SupportFundsReadFacade;
 import ffdd.opsconsole.platform.application.AdminObjectDisplayNameService;
@@ -169,6 +170,10 @@ public class SupportAnalyticsPrivateQueryService {
         // The inviter batch read only covers the rows that are actually returned; filtering,
         // ordering and paging stay ahead of it and an empty page issues no query.
         var pageRows=pageInviters(rows.subList(start,end),q.view(),customers,sources);
+        // Enrich only the authorized page. Never attach the new owner's metadata to a stale cached holding.
+        boolean includeDisplay = q.view()==View.DEVICES && raw.containsKey("deviceDisplay");
+        var displays = includeDisplay ? stats.pageDeviceDisplay(pageRows.stream()
+                .map(row -> new DisplayKey(row.id(),Long.parseLong((String)row.body().get("customerId")))).toList()) : null;
         final Map<Long,Map<String,Object>> deviceCounts;
         if (options.deviceCounts() && !pageRows.isEmpty()) {
             var ids = pageRows.stream().map(Row::id).collect(java.util.stream.Collectors.toSet());
@@ -191,6 +196,14 @@ public class SupportAnalyticsPrivateQueryService {
             "pageNum",q.pageNum(),"pageSize",q.pageSize(),"total",version.status()==SupportAnalyticsQueryVersion.Status.READY?(long)rows.size():null,"observedTotal",(long)rows.size(),"records",pageRows.stream().map(row->{
                     var body=pageBody(row,teams);
                     if (options.deviceCounts()) body.put("deviceCounts",deviceCounts.get(row.id()));
+                    if (includeDisplay) {
+                        var display = displays.get(row.id());
+                        boolean matches = display != null && Long.toString(display.customerId()).equals(body.get("customerId"));
+                        body.put("deviceName",matches?display.deviceName():null);
+                        body.put("displayType",matches?display.displayType():body.get("deviceType"));
+                        body.put("sourceChannel",matches?display.sourceChannel():null);
+                        body.put("lifecycleStatus",matches?display.lifecycleStatus():null);
+                    }
                     return body;
                 }).toList(),
             "versionState",version.status().name(),"queryVersion",version.value(),"canContinue",version.status()==SupportAnalyticsQueryVersion.Status.READY && end<rows.size(),

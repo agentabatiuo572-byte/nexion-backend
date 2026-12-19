@@ -126,6 +126,11 @@ public class SupportAnalyticsService {
         return SupportAnalyticsPrivateQueryService.customerStatistics(result.currentCustomers().get(0));
     }
     NetSnapshot cachedNetForCustomer(long customerId){return factSampler.current().contributions(List.of(customerId));}
+    Map<Long,SupportDeviceReadFacade.Display> pageDeviceDisplay(List<SupportDeviceReadFacade.DisplayKey> page) {
+        return devices.readDisplay(page).stream().collect(java.util.stream.Collectors.toMap(
+                SupportDeviceReadFacade.Display::deviceId, row -> row));
+    }
+
     SupportDeviceReadFacade.Snapshot cachedPageDevices(Set<Long> ids) {
         var compiled = factSampler.current().compiled();
         var ready = compiled.customers().getOrDefault("HISTORY:*",List.of()).stream()
