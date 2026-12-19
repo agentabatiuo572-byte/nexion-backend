@@ -40,6 +40,7 @@ final class SupportSamplingSource {
     }
 
     Batch read(Instant asOf,Runnable onBatch,boolean reconcile,SupportPerformanceSampler performance) {
+        long started=System.nanoTime();
         var previous=latest;
         var subjects=mapper.productionDirectory();
         var ids=subjects.stream().map(SourceRevision::customerId).toList();
@@ -79,6 +80,7 @@ final class SupportSamplingSource {
         var retained=new HashSet<>(ids);
         retained.removeAll(changed);
         var old=previous==null?null:previous.facts();
+        long paymentStart=System.nanoTime();
         Snapshot payment;
         if (ids.isEmpty()) {
             payment=new Snapshot(List.of(),List.of(),List.of(),SupportAnalyticsQueryRequest.BUSINESS_ZONE.getId(),asOf);
@@ -100,6 +102,7 @@ final class SupportSamplingSource {
             }
         }
         onBatch.run();
+        long prepareStart=System.nanoTime();
         var capture=performance==null?null:performance.prepare(asOf,ids,payment);
         var cashScope=capture==null?null:capture.cashScope();
         if (cashScope!=null && !retained.isEmpty()) {
@@ -111,8 +114,10 @@ final class SupportSamplingSource {
             }
         }
         var roots=new TreeSet<>(changed);
+        long fundsStart=System.nanoTime();
         NetSnapshot net=roots.isEmpty()?new NetSnapshot(List.of(),List.of(),List.of()):
                 cashScope==null?funds.readNetContributions(roots,onBatch):funds.readNetContributions(roots,onBatch,cashScope);
+        long fundsEnd=System.nanoTime();
         if (!retained.isEmpty()) {
             var prior=old.contributions();
             if (roots.isEmpty() && ids.equals(old.subjects())) net=prior;
@@ -139,8 +144,11 @@ final class SupportSamplingSource {
                                 .equals(observations(cash.references(),audit,WithdrawalReference::customerId)));
             if (mismatch) LOG.warn("Support reconciliation replaced differing evidence checked={} through={}",audit.size(),cursor);
         }
-        LOG.info("Support source sampling statistics={} subjects={} retained={} refreshed={} audited={} through={}",
-                reconcile,ids.size(),retained.size(),changed.size(),audit.size(),cursor);
+        LOG.info("Support source sampling statistics={} subjects={} retained={} refreshed={} audited={} through={} " +
+                        "hasCheckpoint={} directoryMs={} paymentsMs={} prepareMs={} fundsMs={} durationMs={}",
+                reconcile,ids.size(),retained.size(),changed.size(),audit.size(),cursor,previous!=null,
+                (paymentStart-started)/1_000_000,(prepareStart-paymentStart)/1_000_000,
+                (fundsStart-prepareStart)/1_000_000,(fundsEnd-fundsStart)/1_000_000,(System.nanoTime()-started)/1_000_000);
         return new Batch(raw,capture,directory,changed,cursor,old==null?null:old.compiled());
     }
 

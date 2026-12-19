@@ -65,7 +65,7 @@ public class SupportPaymentSourceService implements FinanceSupportPaymentFactsFa
                 purchases.add(new BookedPurchase(row.orderId(), new ffdd.opsconsole.finance.facade.SupportDirectPurchaseFactsFacade.Fact(
                         row.intentNo(), row.customerId(), row.orderNo(), row.purchaseKind(), row.paymentMethod(),
                         row.providerReference(), row.paidAt() == null ? null : row.paidAt().atZone(zone).toInstant(),
-                        row.amount(), null, null, null, null, null, row.paidVnd()), row.deliveredTrial()));
+                        row.amount(), null, null, null, null, null, row.paidVnd()), row.deliveredTrial(), row.deliveredDirect()));
             }
             for (var row : mapper.bookedCorrections(batch, first, last)) {
                 corrections.add(new ffdd.opsconsole.finance.facade.SupportFundsReadFacade.ConfirmedDepositCorrection(

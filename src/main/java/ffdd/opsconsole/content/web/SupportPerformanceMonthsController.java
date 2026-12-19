@@ -3,6 +3,10 @@ package ffdd.opsconsole.content.web;
 import ffdd.opsconsole.common.api.OpsAdminApi;
 import ffdd.opsconsole.content.application.ProductionSupportPathGuard;
 import ffdd.opsconsole.content.application.SupportPerformanceCache;
+import ffdd.opsconsole.content.application.SupportPerformanceReviewService;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import ffdd.opsconsole.content.domain.SupportPerformance;
 import ffdd.opsconsole.content.domain.SupportPerformance.Generation;
 import ffdd.opsconsole.content.domain.SupportPerformance.Reason;
@@ -25,7 +29,11 @@ public class SupportPerformanceMonthsController {
     private final ProductionSupportPathGuard productionPathGuard;
     private final SupportPerformanceCache cache;
 
-    public SupportPerformanceMonthsController(ProductionSupportPathGuard productionPathGuard, SupportPerformanceCache cache) {
+    private final SupportPerformanceReviewService reviews;
+
+    public SupportPerformanceMonthsController(ProductionSupportPathGuard productionPathGuard, SupportPerformanceCache cache,
+            SupportPerformanceReviewService reviews) {
+        this.reviews = reviews;
         this.productionPathGuard = productionPathGuard;
         this.cache = cache;
     }
@@ -79,9 +87,20 @@ public class SupportPerformanceMonthsController {
                         snapshot.sourceVersion(), month.from().toString(), month.to().toString(), month.channels(),
                         SupportPerformance.digest(snapshot.firstPayments().stream()
                                 .filter(payment -> month.contains(payment.at())).toList().toString()),
-                        month.firstHistoryComplete())).toList()).orElseGet(List::of));
+                        month.firstHistoryComplete(), cache.pendingReview(snapshot, month.month()))).toList()).orElseGet(List::of));
     }
 
     public record CoverageEvidence(String month, String sourceVersion, String from, String to,
-            Map<String, SupportPerformance.ChannelCoverage> channels, String firstPaymentDigest, boolean firstHistoryComplete) { }
+            Map<String, SupportPerformance.ChannelCoverage> channels, String firstPaymentDigest, boolean firstHistoryComplete,
+            java.util.Set<String> pendingFinanceReview) { }
+
+    @PostMapping("/analytics/channel-reviews")
+    @PreAuthorize("@superAdminAuthorization.isSuperAdmin(authentication) and hasAuthority('service_m1_read') "
+            + "and hasAuthority('service_m1_write') and hasAuthority('finance_d1_reconcile') "
+            + "and hasAuthority('finance_d2_withdrawal_approve')")
+    public ApiResult<SupportPerformanceReviewService.Receipt> review(
+            @RequestHeader("Idempotency-Key") String key, @RequestBody SupportPerformanceReviewService.Review request) {
+        productionPathGuard.requireOpsWriteAllowed();
+        return ApiResult.ok(reviews.review(key, request));
+    }
 }

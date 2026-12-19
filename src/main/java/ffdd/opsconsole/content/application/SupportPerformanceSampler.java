@@ -86,14 +86,20 @@ public class SupportPerformanceSampler {
         try {
             var directory = capture.directory;
             var historyReader = cache.historyReader(history, directory.asOf());
-            var attributions = SupportPerformanceDepositAttribution.resolve(source, capture.deposits, capture.depositCorrections);
+            var queues = history.initialQueues().stream().collect(java.util.stream.Collectors.toUnmodifiableMap(
+                    SupportPerformanceHistoryMapper.InitialQueue::customerId, row -> row));
+            var attributions = SupportPerformanceDepositAttribution.resolve(source, capture.deposits, capture.depositCorrections, queues);
             var chainTopups = paymentsEvidence.chainTopupEvidence(source.payments().facts().stream()
                     .filter(fact -> attributions.verifiedOriginals().containsKey(fact.factId())).toList());
             var events = SupportPerformanceAggregation.events(source.payments(), capture.deposits,
                     capture.depositCorrections, capture.withdrawals, capture.withdrawalReferences, capture.purchases.facts(),
                     capture.purchases.refunds(), capture.references, directory.historyStart(), directory.asOf(), attributions, historyReader, chainTopups);
-            var firstSource = firstPayments.select(source.payments(), capture.purchases, directory.asOf());
-            var first = SupportPerformanceAggregation.firstPayments(firstSource, historyReader);
+            var proof = firstHistoryProof(capture, source);
+            var firstSource = firstPayments.select(proof.overview(), capture.purchases, directory.asOf());
+            // M6 compares the booked first payment with the original, pre-recovery observations.
+            var legacyFirst = proof.restored().isEmpty() ? firstSource
+                    : firstPayments.select(payments, capture.purchases, directory.asOf());
+            var first = SupportPerformanceAggregation.firstPayments(firstSource, historyReader, queues);
             var bindings = history.bindingHistory(LocalDateTime.ofInstant(directory.asOf(), ZoneOffset.UTC)).stream()
                     .map(row -> new SupportPerformance.Binding(row.customerId(), new SupportPerformance.EventAttribution(
                             row.groupId() == null ? SupportPerformance.AttributionState.AGENT_WITHOUT_GROUP
@@ -102,22 +108,28 @@ public class SupportPerformanceSampler {
                             row.endsAt() == null ? null : row.endsAt().toInstant(ZoneOffset.UTC), row.source())).toList();
             var reviews = history.channelReviews(LocalDateTime.ofInstant(directory.asOf(), ZoneOffset.UTC));
             var verifiedFirstCustomers = firstSource.coveredCustomers();
-            var unverifiedFirstBirth = reviews.stream().anyMatch(review -> "FIRST_PAYMENT_HISTORY".equals(review.channel()))
-                    ? earliestUnverifiedBirth(source.subjects(), verifiedFirstCustomers) : null;
+            var unverifiedFirstBirth = earliestUnverifiedBirth(source.subjects(), verifiedFirstCustomers);
+            var eligible = new java.util.HashMap<String, java.util.Set<String>>();
+            boolean unmatchedDeposit = payments.customerCoverage().stream().anyMatch(row ->
+                    (row.source() == SupportPaymentFacts.Source.DEPOSIT_ORDER || row.source() == SupportPaymentFacts.Source.VIETQR
+                            || row.source() == SupportPaymentFacts.Source.HDPAY)
+                    && row.reasons().contains("MISSING_AUTHORITATIVE_SOURCE"));
             var eventsByMonth = events.stream().collect(java.util.stream.Collectors.groupingBy(event ->
                     ffdd.opsconsole.shared.config.BusinessCalendar.legacy().month(event.effectiveAt()).toString()));
             var months = new ArrayList<SupportPerformance.Month>();
             var subtotals = new ArrayList<SupportPerformance.MonthlySubtotal>();
             for (var month : directory.months()) {
                 var monthEvents = eventsByMonth.getOrDefault(month.month(), List.of());
-                months.add(coverage(month, monthEvents, first, reviews, capture, unverifiedFirstBirth));
+                var ready = new java.util.HashSet<String>();
+                months.add(coverage(month, monthEvents, first, reviews, capture, unverifiedFirstBirth, ready, payments.issues(), unmatchedDeposit));
+                eligible.put(month.month(), java.util.Set.copyOf(ready));
                 subtotals.addAll(cache.monthlySubtotals(month, monthEvents));
             }
             var snapshot = new SupportPerformance.Snapshot(directory.definitionVersion(), directory.sourceVersion(),
                     directory.historyStart(), directory.asOf(), SupportPerformance.Generation.READY, months, events,
                     capture.purchases.issues(), subtotals, bindings, first, verifiedFirstCustomers, null,
-                    bookedPerformance(capture, source, firstSource, historyReader));
-            return new SupportPerformanceCache.DaySnapshot(snapshot, SupportPerformanceCache.RankEvidence.capture(leaderboard));
+                    bookedPerformance(capture, source, legacyFirst, proof, historyReader));
+            return new SupportPerformanceCache.DaySnapshot(snapshot, SupportPerformanceCache.RankEvidence.capture(leaderboard), java.util.Map.copyOf(eligible));
         } catch (RuntimeException failure) {
             cache.markRefreshFailed(capture.directory.asOf());
             log.warn("Support performance v2 generation failed type={}", failure.getClass().getSimpleName());
@@ -126,12 +138,12 @@ public class SupportPerformanceSampler {
     }
 
     private SupportPerformance.BookedPerformance bookedPerformance(Capture capture, SupportAnalyticsFactSnapshot source,
-            SupportPerformanceFirstPaymentService.Snapshot legacyFirst,
+            SupportPerformanceFirstPaymentService.Snapshot legacyFirst, FirstHistoryProof proof,
             java.util.function.Function<List<SupportPerformanceHistoryMapper.Point>,
                     java.util.Map<String, List<SupportPerformanceHistoryMapper.Evidence>>> historyReader) {
         var payments = source.payments();
         var directory = capture.directory;
-        var booked = paymentsEvidence.readBookedPayments(source.subjects(), directory.historyStart(), directory.asOf());
+        var booked = proof.booked();
         var zone = ZoneId.of(payments.businessZone());
         var settled = new java.util.LinkedHashMap<String, SupportPaymentFacts.Fact>();
         payments.facts().forEach(fact -> settled.put(fact.factId(), fact));
@@ -147,26 +159,8 @@ public class SupportPerformanceSampler {
                     null, SupportPaymentFacts.Status.UNKNOWN));
         }
         var bookedFacts = List.copyOf(settled.values());
-        var directOrders = booked.purchases().stream().collect(java.util.stream.Collectors.toMap(
-                purchase -> "nx_order:" + purchase.orderId(), purchase -> purchase, (first, second) -> first));
-        var provedTrials = capture.purchases.facts().stream().filter(p -> "TRIAL_CONVERT".equals(p.purchaseKind()))
-                .collect(java.util.stream.Collectors.toMap(SupportDirectPurchaseFactsFacade.Fact::orderNo, p -> p));
-        var restored = restoredTrials(payments, directOrders, provedTrials);
-        // Resolve a reason only if every affected order has proof, including mixed wallet/direct histories.
-        record Gap(Long customer, String reason) { }
-        var resolved = new java.util.HashMap<Gap, Boolean>();
-        for (var issue : payments.issues()) {
-            if (!isTrialGap(issue.reason())) continue;
-            resolved.merge(new Gap(issue.customerId(), issue.reason()), issue.customerId() != null
-                    && covered(issue, directOrders, provedTrials, restored), Boolean::logicalAnd);
-        }
-        var firstHistory = payments.firstHistory().stream().map(customer -> {
-            var reasons = customer.reasons().stream().filter(reason -> resolved.containsKey(new Gap(null, reason))
-                    || !resolved.getOrDefault(new Gap(customer.customerId(), reason), false)).toList();
-            if (reasons.size() == customer.reasons().size()) return customer;
-            return new SupportPaymentFacts.FirstHistory(customer.customerId(),
-                    reasons.isEmpty() ? SupportPaymentFacts.Status.READY : SupportPaymentFacts.Status.UNKNOWN, reasons);
-        }).toList();
+        var restored = proof.restored();
+        var firstHistory = proof.bookedHistory();
         var observedPayments = new SupportPaymentFacts.Snapshot(bookedFacts, payments.issues(), payments.coverage(),
                 payments.businessZone(), payments.evaluatedAt(), firstHistory, payments.customerCoverage(), payments.excludedRows());
         var deposits = bookedFacts.stream().filter(fact -> fact.kind() == SupportPaymentFacts.Kind.DEPOSIT
@@ -243,6 +237,90 @@ public class SupportPerformanceSampler {
                 bookedFirstEvidence, bookedFirstSource.activity(), incompleteAmountsAt, unknownAmountTime);
     }
 
+    private record FirstHistoryProof(FinanceSupportPaymentFactsFacade.BookedPayments booked,
+            List<SupportPaymentFacts.FirstHistory> bookedHistory, java.util.Map<String, SupportPaymentFacts.Fact> restored,
+            SupportPaymentFacts.Snapshot overview) { }
+
+    private FirstHistoryProof firstHistoryProof(Capture capture, SupportAnalyticsFactSnapshot source) {
+        var payments = source.payments();
+        var directory = capture.directory;
+        var booked = paymentsEvidence.readBookedPayments(source.subjects(), directory.historyStart(), directory.asOf());
+        var directOrders = new java.util.HashMap<String, FinanceSupportPaymentFactsFacade.BookedPurchase>();
+        var duplicates = new java.util.HashSet<String>();
+        for (var purchase : booked.purchases()) {
+            var id = "nx_order:" + purchase.orderId();
+            if (directOrders.putIfAbsent(id, purchase) != null) duplicates.add(id);
+        }
+        var provedTrials = capture.purchases.facts().stream().filter(p -> "TRIAL_CONVERT".equals(p.purchaseKind()))
+                .collect(java.util.stream.Collectors.toMap(SupportDirectPurchaseFactsFacade.Fact::orderNo, p -> p));
+        var restored = restoredTrials(payments, directOrders, provedTrials);
+        var directProofs = capture.purchases.facts().stream().collect(java.util.stream.Collectors.groupingBy(
+                SupportDirectPurchaseFactsFacade.Fact::orderNo));
+        // Resolve a reason only if every affected order has proof, including mixed wallet/direct histories.
+        record Gap(Long customer, String reason) { }
+        var resolved = new java.util.HashMap<Gap, Boolean>();
+        var unverified = new java.util.HashSet<Long>();
+        for (var issue : payments.issues()) {
+            if (!isTrialGap(issue.reason())) continue;
+            boolean matched = issue.customerId() != null && covered(issue, directOrders, provedTrials, restored);
+            resolved.merge(new Gap(issue.customerId(), issue.reason()), matched, Boolean::logicalAnd);
+            if (!matched) continue;
+            // M1 cannot substitute a booked payment for an independently verified direct purchase.
+            if ("BROKEN_SOURCE_LINK".equals(issue.reason())) {
+                if (directProofs.containsKey(restored.get(issue.sourceId()).orderNo())) unverified.add(issue.customerId());
+            } else {
+                var original = directOrders.get(issue.sourceId());
+                var order = original.payment();
+                var proofs = directProofs.getOrDefault(order.orderNo(), List.of());
+                boolean sameKind = switch (issue.source()) {
+                    case WALLET_ORDER -> "ORDER_PAY".equals(order.purchaseKind());
+                    case TRADE_IN -> "TRADE_IN".equals(order.purchaseKind()) || "CAPACITY_REPLACE".equals(order.purchaseKind());
+                    case CAPACITY_KEEP -> "CAPACITY_KEEP".equals(order.purchaseKind());
+                    case TRIAL_CONVERT -> "TRIAL_CONVERT".equals(order.purchaseKind());
+                    default -> false;
+                };
+                if (issue.source() != SupportPaymentFacts.Source.TRIAL_CONVERT && !original.deliveredDirect()
+                        || duplicates.contains(issue.sourceId()) || proofs.size() != 1 || !sameKind
+                        || !order.purchaseKind().equals(proofs.get(0).purchaseKind()) || !samePurchase(order, proofs.get(0))) {
+                    unverified.add(issue.customerId());
+                }
+            }
+        }
+        if (!restored.isEmpty()) {
+            for (var fact : payments.facts()) {
+                var wallet = restored.get(fact.factId());
+                if (wallet != null) unverified.add(wallet.customerId());
+            }
+        }
+        var firstHistory = new ArrayList<SupportPaymentFacts.FirstHistory>(payments.firstHistory().size());
+        var overviewHistory = new ArrayList<SupportPaymentFacts.FirstHistory>(payments.firstHistory().size());
+        var recovered = new java.util.HashSet<Long>();
+        for (var customer : payments.firstHistory()) {
+            var reasons = customer.reasons().stream().filter(reason -> resolved.containsKey(new Gap(null, reason))
+                    || !resolved.getOrDefault(new Gap(customer.customerId(), reason), false)).toList();
+            var row = reasons.size() == customer.reasons().size() ? customer
+                    : new SupportPaymentFacts.FirstHistory(customer.customerId(),
+                            reasons.isEmpty() ? SupportPaymentFacts.Status.READY : SupportPaymentFacts.Status.UNKNOWN, reasons);
+            firstHistory.add(row);
+            boolean verified = customer.status() == SupportPaymentFacts.Status.UNKNOWN
+                    && row.status() == SupportPaymentFacts.Status.READY && !unverified.contains(customer.customerId());
+            if (verified) recovered.add(customer.customerId());
+            overviewHistory.add(verified ? row : customer);
+        }
+        if (recovered.isEmpty()) return new FirstHistoryProof(booked, firstHistory, restored, payments);
+        // Restore only the original payer's wallet conversion for lifetime ordering, never as an inflow.
+        var facts = payments.facts();
+        if (!restored.isEmpty()) {
+            facts = new ArrayList<>(facts);
+            for (var fact : restored.values()) {
+                if (recovered.contains(fact.customerId())) facts.add(fact);
+            }
+        }
+        var overview = new SupportPaymentFacts.Snapshot(facts, payments.issues(), payments.coverage(),
+                payments.businessZone(), payments.evaluatedAt(), overviewHistory, payments.customerCoverage(), payments.excludedRows());
+        return new FirstHistoryProof(booked, firstHistory, restored, overview);
+    }
+
     private static boolean sourceFailed(SupportPaymentFacts.Snapshot payments) {
         return payments.issues().stream().anyMatch(issue -> issue.reason().endsWith("SOURCE_READ_FAILED"))
                 || payments.firstHistory().stream().flatMap(customer -> customer.reasons().stream())
@@ -274,8 +352,13 @@ public class SupportPerformanceSampler {
         }
         var booked = order.payment();
         var proved = provedTrials.get(booked.orderNo());
-        return order.deliveredTrial() && proved != null && booked.customerId() == proved.customerId()
-                && booked.intentNo().equals(proved.intentNo()) && booked.paymentMethod().equals(proved.paymentMethod())
+        return order.deliveredTrial() && proved != null && samePurchase(booked, proved);
+    }
+
+    private static boolean samePurchase(SupportDirectPurchaseFactsFacade.Fact booked,
+            SupportDirectPurchaseFactsFacade.Fact proved) {
+        return booked.customerId() == proved.customerId() && booked.intentNo().equals(proved.intentNo())
+                && booked.paymentMethod().equals(proved.paymentMethod())
                 && booked.businessAmountUsdt().compareTo(proved.businessAmountUsdt()) == 0
                 && proved.paidAt().equals(booked.paidAt());
     }
@@ -320,11 +403,19 @@ public class SupportPerformanceSampler {
 
     private static SupportPerformance.Month coverage(SupportPerformance.Month month, List<SupportPerformance.Event> events,
             List<SupportPerformance.FirstPayment> first,
-            List<SupportPerformanceHistoryMapper.ChannelReview> reviews, Capture capture, Instant unverifiedFirstBirth) {
+            List<SupportPerformanceHistoryMapper.ChannelReview> reviews, Capture capture, Instant unverifiedFirstBirth,
+            java.util.Set<String> eligible, List<SupportPaymentFacts.Issue> paymentIssues, boolean unmatchedDeposit) {
         var channels = new java.util.LinkedHashMap<String, SupportPerformance.ChannelCoverage>();
         var options = new ArrayList<>(SupportPerformance.INFLOW_CHANNELS);
         options.addAll(SupportPerformance.WITHDRAWAL_CHANNELS);
         var monthReasons = EnumSet.noneOf(SupportPerformance.Reason.class);
+        var existing = reviews.stream().filter(review -> month.month().equals(review.month())
+                && month.to().equals(review.toUtc().toInstant(ZoneOffset.UTC)))
+                .map(SupportPerformanceHistoryMapper.ChannelReview::channel).collect(java.util.stream.Collectors.toSet());
+        var correctionIds = events.stream().filter(event -> event.kind() == SupportPerformance.Kind.CORRECTION)
+                .map(SupportPerformance.Event::id).collect(java.util.stream.Collectors.toSet());
+        boolean missingCorrection = capture.depositCorrections.stream().anyMatch(correction ->
+                month.contains(correction.effectiveAt()) && !correctionIds.contains("CORRECTION:" + correction.operationNo()));
         for (String channel : options) {
             boolean withdrawal = SupportPerformance.WITHDRAWAL_CHANNELS.contains(channel);
             var verified = events.stream().filter(event -> channel.equals(event.channel())
@@ -343,7 +434,11 @@ public class SupportPerformanceSampler {
             if ("CHAIN_TOPUP".equals(channel) || "VN_BANK_TOPUP".equals(channel)) {
                 var published = verified.stream().filter(event -> event.kind() == SupportPerformance.Kind.INFLOW)
                         .map(SupportPerformance.Event::id).collect(java.util.stream.Collectors.toSet());
-                if (capture.deposits.stream().anyMatch(deposit -> month.contains(deposit.creditedAt())
+                // A rejected source has no reliable payment date. Do not certify an empty range for its channel.
+                boolean rejected = paymentIssues.stream().anyMatch(issue -> "CHAIN_TOPUP".equals(channel)
+                        ? issue.source() == SupportPaymentFacts.Source.DEPOSIT_ORDER
+                        : issue.source() == SupportPaymentFacts.Source.VIETQR || issue.source() == SupportPaymentFacts.Source.HDPAY);
+                if (unmatchedDeposit || missingCorrection || rejected || capture.deposits.stream().anyMatch(deposit -> month.contains(deposit.creditedAt())
                         && channel.equals(SupportPerformanceAggregation.depositChannel(deposit.source(), deposit.sourceBusinessId()))
                         && !published.contains(deposit.factId()))) {
                     reasons.add(SupportPerformance.Reason.SOURCE_INCOMPLETE);
@@ -374,6 +469,7 @@ public class SupportPerformanceSampler {
                     && channel.equals(review.channel()) && digest.equals(review.evidenceDigest())
                     && month.from().equals(review.fromUtc().toInstant(ZoneOffset.UTC))
                     && month.to().equals(review.toUtc().toInstant(ZoneOffset.UTC)));
+            if (reasons.isEmpty() && !existing.contains(channel)) eligible.add(channel);
             if (!attested) reasons.add(SupportPerformance.Reason.SOURCE_INCOMPLETE);
             var status = reasons.isEmpty() ? SupportPerformance.Coverage.COMPLETE : verified.isEmpty()
                     ? SupportPerformance.Coverage.UNKNOWN : SupportPerformance.Coverage.PARTIAL;
@@ -388,20 +484,27 @@ public class SupportPerformanceSampler {
                 ? SupportPerformance.Coverage.PARTIAL : SupportPerformance.Coverage.UNKNOWN;
         var firstInMonth = first.stream().filter(payment -> month.contains(payment.at())).toList();
         String firstDigest = SupportPerformance.digest(firstInMonth.toString());
-        boolean firstComplete = (unverifiedFirstBirth == null || !unverifiedFirstBirth.isBefore(month.to()))
+        boolean firstReady = (unverifiedFirstBirth == null || !unverifiedFirstBirth.isBefore(month.to()))
                 && firstInMonth.stream().allMatch(payment -> payment.confirmed()
-                        && payment.attribution().state() != SupportPerformance.AttributionState.UNKNOWN)
-                && reviews.stream().anyMatch(review -> "FIRST_PAYMENT_HISTORY".equals(review.channel())
+                        && payment.attribution().state() != SupportPerformance.AttributionState.UNKNOWN);
+        boolean firstComplete = firstReady && reviews.stream().anyMatch(review -> "FIRST_PAYMENT_HISTORY".equals(review.channel())
                         && month.month().equals(review.month()) && firstDigest.equals(review.evidenceDigest())
                         && month.from().equals(review.fromUtc().toInstant(ZoneOffset.UTC))
                         && month.to().equals(review.toUtc().toInstant(ZoneOffset.UTC)));
+        if (firstReady && !existing.contains("FIRST_PAYMENT_HISTORY")) eligible.add("FIRST_PAYMENT_HISTORY");
         return new SupportPerformance.Month(month.month(), month.from(), month.to(), month.businessZone(),
                 status, List.copyOf(monthReasons), channels, firstComplete);
     }
 
     void publish(SupportPerformanceCache.DaySnapshot publication) {
         try {
-            cache.publish(publication.snapshot(), publication.evidence());
+            long begin = System.nanoTime();
+            boolean published = cache.publish(publication.snapshot(), publication.evidence(), publication.eligible());
+            log.info("Support performance publication published={} asOf={} publishMs={} events={} firstReady={} withdrawals={} unsettled={}",
+                    published, publication.snapshot().asOf(), (System.nanoTime() - begin) / 1_000_000,
+                    publication.snapshot().events().size(), publication.snapshot().firstHistoryReady().size(),
+                    publication.snapshot().events().stream().filter(e -> e.kind() == SupportPerformance.Kind.WITHDRAWAL).count(),
+                    publication.snapshot().events().stream().filter(SupportPerformance.Event::settlementUnknown).count());
         } catch (BizException failure) {
             cache.markRefreshFailed(publication.snapshot().asOf());
             log.warn("Support performance v2 publication unavailable reason={}", failure.getMessage());

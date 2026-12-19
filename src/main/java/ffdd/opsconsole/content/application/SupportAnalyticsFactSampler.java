@@ -6,9 +6,11 @@ import ffdd.opsconsole.finance.facade.SupportFundsReadFacade;
 import ffdd.opsconsole.shared.exception.BizException;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -34,6 +36,7 @@ public class SupportAnalyticsFactSampler implements SmartInitializingSingleton {
     private final SupportBackgroundLeaseHeartbeat heartbeats;
     private final ObjectProvider<SupportAnalyticsService> compiler;
     private final SupportPerformanceSampler performance;
+    private final Executor scheduler;
     private final SupportAnalyticsCacheCodec codec=new SupportAnalyticsCacheCodec();
     private final AtomicReference<Decoded> decoded=new AtomicReference<>();
     private final java.util.concurrent.atomic.AtomicBoolean started=new java.util.concurrent.atomic.AtomicBoolean();
@@ -49,13 +52,15 @@ public class SupportAnalyticsFactSampler implements SmartInitializingSingleton {
     public SupportAnalyticsFactSampler(SupportAnalyticsFactMapper mapper,FinanceSupportPaymentFactsFacade payments,
             SupportFundsReadFacade funds,ProductionSupportPathGuard guard,PlatformTransactionManager transactions,
             SupportAnalyticsRedisStore store,ObjectProvider<SupportAnalyticsService> compiler) {
-        this(mapper,payments,funds,guard,transactions,store,compiler,null,null);
+        this(mapper,payments,funds,guard,transactions,store,compiler,null,null,null);
     }
     @org.springframework.beans.factory.annotation.Autowired
     public SupportAnalyticsFactSampler(SupportAnalyticsFactMapper mapper,FinanceSupportPaymentFactsFacade payments,
             SupportFundsReadFacade funds,ProductionSupportPathGuard guard,PlatformTransactionManager transactions,
             SupportAnalyticsRedisStore store,ObjectProvider<SupportAnalyticsService> compiler,
-            SupportBackgroundLeaseHeartbeat heartbeats,SupportPerformanceSampler performance) {
+            SupportBackgroundLeaseHeartbeat heartbeats,SupportPerformanceSampler performance,
+            @Qualifier("supportAnalyticsFactTaskScheduler") Executor scheduler) {
+        this.scheduler=scheduler;
         this.mapper=mapper;this.source=new SupportSamplingSource(mapper,payments,funds);this.guard=guard;this.store=store;this.compiler=compiler;
         this.heartbeats=heartbeats;this.performance=performance;
         reads=new TransactionTemplate(transactions);reads.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -64,11 +69,19 @@ public class SupportAnalyticsFactSampler implements SmartInitializingSingleton {
     @Override public void afterSingletonsInstantiated() {
         if (httpOnly) return;
         if(!backgroundSamplingEnabled || !guard.productionSupportAutomationAllowed())return;
+        // Queue before Spring registers the periodic jobs. Only a successful statistics
+        // publication seeds the in-process checkpoint used by the next leaderboard read.
+        if(scheduler!=null)scheduler.execute(this::initializeCache);
+        else initializeCache();
+    }
+    private void initializeCache() {
+        if(closing)return;
         try {
             boolean ready=false;
             try {current();ready=true;}
             catch(BizException failure){if(!Set.of("SUPPORT_ANALYTICS_CACHE_NOT_READY","SUPPORT_ANALYTICS_CACHE_INVALID").contains(failure.getMessage()))throw failure;}
-            if(!ready)refresh();
+            // Standalone callers without a scheduler only rebuild a missing or invalid cache.
+            if(!ready || scheduler!=null)refresh();
         } catch(RuntimeException failure) {
             LOG.warn("Support analytics startup generation unavailable reason={}; minute retry enabled",failureReason(failure));
         } finally {started.set(true);}
@@ -109,12 +122,16 @@ public class SupportAnalyticsFactSampler implements SmartInitializingSingleton {
                 return new Sampled(batch,compiled,nextPerformance);
             }));
             var next=sampled.legacy();
+            long compiledAt=System.nanoTime();
             lease.renew();
             String json=codec.encode(Objects.requireNonNull(next));
             lease.finish();
             store.renew(token);
             boolean published=store.publish(token,json);
-            LOG.info("Support analytics minute generation published={} subjects={} durationMs={} asOf={}",published,next.subjects().size(),(System.nanoTime()-startedAt)/1_000_000,next.asOf());
+            long publishedAt=System.nanoTime();
+            LOG.info("Support analytics minute generation published={} subjects={} durationMs={} asOf={} readAndCompileMs={} encodeAndPublishMs={}",
+                    published,next.subjects().size(),(publishedAt-startedAt)/1_000_000,next.asOf(),
+                    (compiledAt-startedAt)/1_000_000,(publishedAt-compiledAt)/1_000_000);
             if(published) {
                 source.published(sampled.batch(),next);
                 decoded.set(new Decoded(new SupportSnapshotRedis.Revision(token),null,next));

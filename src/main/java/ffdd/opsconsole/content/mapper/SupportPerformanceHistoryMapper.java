@@ -8,6 +8,50 @@ import org.apache.ibatis.annotations.Select;
 /** Resolves the evidence at each verified financial event, in the sampler's source transaction. */
 @SuppressWarnings("MybatisPlusBaseMapper")
 public interface SupportPerformanceHistoryMapper {
+    // Only an initial queue period backed by a registration and a live pool or a first-assignment audit.
+    // Missing routing in an environment that already had groups is insufficient.
+    record InitialQueue(long customerId, LocalDateTime enteredAt, LocalDateTime assignedAt, LocalDateTime firstGroup) {
+        public boolean contains(java.time.Instant event) {
+            var at = LocalDateTime.ofInstant(event, java.time.ZoneOffset.UTC).withNano(0);
+            return !at.isBefore(enteredAt) && (assignedAt == null || at.plusSeconds(1).compareTo(assignedAt) <= 0)
+                    && (firstGroup == null || at.plusSeconds(1).compareTo(firstGroup) <= 0);
+        }
+    }
+
+    @Select("""
+        WITH group_start AS (
+          SELECT MIN(started) AS first_group FROM (
+            SELECT MIN(created_at) started FROM nx_support_group
+            UNION ALL SELECT MIN(starts_at) FROM nx_support_group_member_history WHERE group_id IS NOT NULL
+            UNION ALL SELECT MIN(starts_at) FROM nx_support_group_owner_history
+            UNION ALL SELECT MIN(starts_at) FROM nx_support_customer_route_history WHERE group_id IS NOT NULL
+          ) group_dates
+        ), first_assignment AS (
+          SELECT user_id,MIN(starts_at) starts_at FROM nx_support_agent_user_assignment GROUP BY user_id
+        )
+        SELECT b.customer_id customerId, GREATEST(b.birth_db_utc,COALESCE(p.entered_at,b.birth_db_utc)) enteredAt,
+               a.starts_at assignedAt, g.first_group firstGroup
+          FROM nx_support_payment_history_birth b CROSS JOIN group_start g
+          LEFT JOIN nx_support_binding_pool p ON p.customer_id=b.customer_id
+          LEFT JOIN first_assignment f ON f.user_id=b.customer_id
+          LEFT JOIN nx_support_agent_user_assignment a ON a.user_id=b.customer_id AND a.starts_at=f.starts_at
+         WHERE b.capture_protocol='support-payment-attribution-v1' AND b.birth_origin='AUTH_NEW_ACCOUNT_REGISTRATION'
+           AND b.sandbox_at_birth=0 AND b.environment_status='PRODUCTION'
+           AND NOT EXISTS(SELECT 1 FROM nx_support_customer_route_history r WHERE r.customer_id=b.customer_id)
+           AND ((f.user_id IS NULL AND p.reason='NO_INVITER' AND p.version>0 AND p.entered_at IS NOT NULL)
+             OR (p.customer_id IS NULL AND a.version>0 AND a.is_deleted=0 AND a.source='MANUAL'
+                 AND NOT EXISTS(SELECT 1 FROM nx_support_agent_user_assignment other_a WHERE other_a.user_id=b.customer_id
+                                AND other_a.starts_at=a.starts_at AND other_a.id<>a.id)
+                 AND 1=(SELECT COUNT(*) FROM nx_audit_log l WHERE l.action='SUPPORT_ASSIGNMENT_CHANGED'
+                       AND l.resource_type='SUPPORT_ASSIGNMENT' AND l.resource_id=CAST(a.user_id AS CHAR)
+                       AND l.is_deleted=0 AND l.result='SUCCESS' AND l.actor_type='ADMIN'
+                       AND l.detail_json->>'$.commandKey'=a.operation_id AND l.detail_json->>'$.before'='UNBOUND'
+                       AND l.detail_json->>'$.after.id'=CAST(a.id AS CHAR)
+                       AND l.detail_json->>'$.after.customerId'=CAST(a.user_id AS CHAR)
+                       AND l.detail_json->>'$.after.agentAdminId'=CAST(a.agent_admin_id AS CHAR))))
+        """)
+    List<InitialQueue> initialQueues();
+
     record Point(String eventId, long customerId, LocalDateTime atUtc) { }
 
     record Evidence(String eventId, Long bindingId, Long agentId, LocalDateTime bindingFrom, LocalDateTime bindingTo,
@@ -124,6 +168,14 @@ public interface SupportPerformanceHistoryMapper {
     List<ChannelReview> channelReviews(@Param("at") LocalDateTime at);
 
     record ChannelReview(String month, String channel, LocalDateTime fromUtc, LocalDateTime toUtc, String evidenceDigest) { }
+
+    @org.apache.ibatis.annotations.Insert("""
+        INSERT INTO nx_support_performance_channel_review
+          (month_key,channel,coverage_from,coverage_to,evidence_digest,evidence_ref,verified_by,verified_at)
+        VALUES (#{row.month},#{row.channel},#{row.fromUtc},#{row.toUtc},#{row.evidenceDigest},
+                #{ref},#{actor},UTC_TIMESTAMP(6))
+        """)
+    int insertReview(@Param("row") ChannelReview row, @Param("ref") String ref, @Param("actor") long actor);
 
     record Supervisor(long groupId, long adminId) { }
 
