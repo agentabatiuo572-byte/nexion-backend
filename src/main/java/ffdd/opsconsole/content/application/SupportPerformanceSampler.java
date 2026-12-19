@@ -110,6 +110,10 @@ public class SupportPerformanceSampler {
             var verifiedFirstCustomers = firstSource.coveredCustomers();
             var unverifiedFirstBirth = earliestUnverifiedBirth(source.subjects(), verifiedFirstCustomers);
             var eligible = new java.util.HashMap<String, java.util.Set<String>>();
+            boolean unmatchedDeposit = payments.customerCoverage().stream().anyMatch(row ->
+                    (row.source() == SupportPaymentFacts.Source.DEPOSIT_ORDER || row.source() == SupportPaymentFacts.Source.VIETQR
+                            || row.source() == SupportPaymentFacts.Source.HDPAY)
+                    && row.reasons().contains("MISSING_AUTHORITATIVE_SOURCE"));
             var eventsByMonth = events.stream().collect(java.util.stream.Collectors.groupingBy(event ->
                     ffdd.opsconsole.shared.config.BusinessCalendar.legacy().month(event.effectiveAt()).toString()));
             var months = new ArrayList<SupportPerformance.Month>();
@@ -117,7 +121,7 @@ public class SupportPerformanceSampler {
             for (var month : directory.months()) {
                 var monthEvents = eventsByMonth.getOrDefault(month.month(), List.of());
                 var ready = new java.util.HashSet<String>();
-                months.add(coverage(month, monthEvents, first, reviews, capture, unverifiedFirstBirth, ready, payments.issues()));
+                months.add(coverage(month, monthEvents, first, reviews, capture, unverifiedFirstBirth, ready, payments.issues(), unmatchedDeposit));
                 eligible.put(month.month(), java.util.Set.copyOf(ready));
                 subtotals.addAll(cache.monthlySubtotals(month, monthEvents));
             }
@@ -400,7 +404,7 @@ public class SupportPerformanceSampler {
     private static SupportPerformance.Month coverage(SupportPerformance.Month month, List<SupportPerformance.Event> events,
             List<SupportPerformance.FirstPayment> first,
             List<SupportPerformanceHistoryMapper.ChannelReview> reviews, Capture capture, Instant unverifiedFirstBirth,
-            java.util.Set<String> eligible, List<SupportPaymentFacts.Issue> paymentIssues) {
+            java.util.Set<String> eligible, List<SupportPaymentFacts.Issue> paymentIssues, boolean unmatchedDeposit) {
         var channels = new java.util.LinkedHashMap<String, SupportPerformance.ChannelCoverage>();
         var options = new ArrayList<>(SupportPerformance.INFLOW_CHANNELS);
         options.addAll(SupportPerformance.WITHDRAWAL_CHANNELS);
@@ -434,7 +438,7 @@ public class SupportPerformanceSampler {
                 boolean rejected = paymentIssues.stream().anyMatch(issue -> "CHAIN_TOPUP".equals(channel)
                         ? issue.source() == SupportPaymentFacts.Source.DEPOSIT_ORDER
                         : issue.source() == SupportPaymentFacts.Source.VIETQR || issue.source() == SupportPaymentFacts.Source.HDPAY);
-                if (missingCorrection || rejected || capture.deposits.stream().anyMatch(deposit -> month.contains(deposit.creditedAt())
+                if (unmatchedDeposit || missingCorrection || rejected || capture.deposits.stream().anyMatch(deposit -> month.contains(deposit.creditedAt())
                         && channel.equals(SupportPerformanceAggregation.depositChannel(deposit.source(), deposit.sourceBusinessId()))
                         && !published.contains(deposit.factId()))) {
                     reasons.add(SupportPerformance.Reason.SOURCE_INCOMPLETE);
