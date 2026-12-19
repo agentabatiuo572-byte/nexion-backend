@@ -20,6 +20,7 @@ import ffdd.opsconsole.user.domain.UserOpsRepository;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.stream.Collectors;
 import org.springframework.dao.DataAccessException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Isolation;
@@ -398,7 +399,8 @@ public class SupportAnalyticsPrivateQueryService {
         Map<Long,RootDisplayRow> display,ffdd.opsconsole.content.domain.SupportRules rules,
         Map<Long,ActivityIdentityRow> activity,Map<Long,TaskRow> tasks,List<PendingReplyRow> pending,
         SupportAnalyticsQueryVersion.ReadState activityRead,SupportAnalyticsQueryVersion.ReadState taskRead,
-        List<CustomerTagRow> tags,SupportFundsReadFacade.Snapshot funds,SupportAnalyticsQueryVersion.ReadState fundsRead) { }
+        Map<Long,List<CustomerTagRow>> tags,Map<Long,List<SupportPaymentFacts.Fact>> purchases,
+        SupportFundsReadFacade.Snapshot funds,SupportAnalyticsQueryVersion.ReadState fundsRead) { }
     private Sources readSources(ReadScope scope,SupportAnalyticsService.QueryCapture c,List<PermissionStamp> grants,List<Long> groups) {
         var compiled=c.sampledFacts==null?null:c.sampledFacts.compiled();
         var roots=new TreeSet<>(c.current.keySet());var groupIds=new TreeSet<>(groups);var peopleIds=new TreeSet<Long>();peopleIds.add(scope.actorId());
@@ -444,13 +446,18 @@ public class SupportAnalyticsPrivateQueryService {
                 taskRead=bound.equals(tasks.keySet())?SupportAnalyticsQueryVersion.ReadState.COMPLETE:SupportAnalyticsQueryVersion.ReadState.UNKNOWN;
             }
         } catch(DataAccessException ex){taskRead=SupportAnalyticsQueryVersion.ReadState.FAILED;}
-        return new Sources(groups,grants,people,roles,quals,groupRows,relations,display,rules,activity,tasks,pending,activityRead,taskRead,tags,fundSnapshot,fundsRead);
+        var tagsByCustomer=tags.stream().collect(Collectors.groupingBy(CustomerTagRow::customerId));
+        var purchases=c.facts.values().stream().filter(f->f.kind()==SupportPaymentFacts.Kind.DEVICE_PURCHASE)
+                .collect(Collectors.groupingBy(SupportPaymentFacts.Fact::customerId));
+        return new Sources(groups,grants,people,roles,quals,groupRows,relations,display,rules,activity,tasks,pending,
+                activityRead,taskRead,tagsByCustomer,purchases,fundSnapshot,fundsRead);
     }
     private static boolean validTaskCoverage(ActivityCoverage coverage){return coverage!=null && coverage.coverageStartAt()!=null && coverage.observedThroughAt()!=null && coverage.evaluatedDbAt()!=null
         && !coverage.coverageStartAt().isAfter(coverage.observedThroughAt()) && !coverage.observedThroughAt().isAfter(coverage.evaluatedDbAt());}
     static SupportFundsReadFacade.Snapshot cachedFunds(SupportFundsReadFacade.Snapshot all,Set<Long> roots){
         var rows=new ArrayList<>(all.wallets().rows().stream().filter(w->roots.contains(w.customerId())).toList());
-        for(long id:roots)if(rows.stream().noneMatch(w->w.customerId()==id))rows.add(new SupportFundsReadFacade.WalletEvidence(id,null,null,null,null,null,SupportFundsReadFacade.EvidenceState.UNKNOWN,List.of(SupportFundsReadFacade.Reason.SOURCE_OBSERVATION_UNVERIFIED)));
+        var observed=rows.stream().map(SupportFundsReadFacade.WalletEvidence::customerId).collect(Collectors.toSet());
+        for(long id:roots)if(!observed.contains(id))rows.add(new SupportFundsReadFacade.WalletEvidence(id,null,null,null,null,null,SupportFundsReadFacade.EvidenceState.UNKNOWN,List.of(SupportFundsReadFacade.Reason.SOURCE_OBSERVATION_UNVERIFIED)));
         var walletReasons=new TreeSet<SupportFundsReadFacade.Reason>();rows.forEach(w->walletReasons.addAll(w.reasons()));
         boolean walletFailed=all.wallets().state()==SupportFundsReadFacade.ReadState.FAILED;
         if(walletFailed)walletReasons.add(SupportFundsReadFacade.Reason.WALLET_READ_FAILED);
@@ -486,18 +493,20 @@ public class SupportAnalyticsPrivateQueryService {
         for(var row:e.result().currentCustomers()){var a=c.activities.get(row.customerId());var identity=s.activity().get(row.customerId());
             if(a!=null && !Objects.equals(a.lastEffectiveAt(),identity==null?null:identity.occurredAt()))throw unavailable();
             activities.add(new SupportAnalyticsQueryVersion.Activity(row.customerId(),identity==null?null:identity.eventId(),identity==null?null:identity.seq(),identity==null?null:identity.sourceRef(),a==null?null:a.lastEffectiveAt(),a==null?"UNKNOWN":a.state().name(),a==null?"UNKNOWN":a.status().name()));}
-        var tasks=s.tasks().values().stream().map(t->new SupportAnalyticsQueryVersion.Task(t.customerId(),nullableBool(t.enabled()),t.preferenceVersion(),t.openCycleId(),t.openCycleId()==null?null:"OPEN",t.executionId(),null,t.lastExecutionAt(),t.lastSucceededAt(),t.nextDueAt(),nullableBool(t.firstContact()),t.contactFactId(),t.pendingConversationNo(),t.pendingThroughMessageId(),null,t.waitingSinceAt(),t.stoppedReason(),nullableBool(t.due()),nullableBool(t.waitingReply()),nullableBool(t.preferencePresent()),t.pendingReplyCount(),t.activityStatus(),t.windowStatus(),s.pending().stream().filter(p->p.customerId().equals(t.customerId())).map(p->new SupportAnalyticsQueryVersion.PendingReply(p.messageId(),p.conversationNo(),p.throughMessageId(),p.createdAt())).toList(),t.preferenceUpdatedAt())).toList();
+        var pending=s.pending().stream().collect(Collectors.groupingBy(PendingReplyRow::customerId));
+        var tasks=s.tasks().values().stream().map(t->new SupportAnalyticsQueryVersion.Task(t.customerId(),nullableBool(t.enabled()),t.preferenceVersion(),t.openCycleId(),t.openCycleId()==null?null:"OPEN",t.executionId(),null,t.lastExecutionAt(),t.lastSucceededAt(),t.nextDueAt(),nullableBool(t.firstContact()),t.contactFactId(),t.pendingConversationNo(),t.pendingThroughMessageId(),null,t.waitingSinceAt(),t.stoppedReason(),nullableBool(t.due()),nullableBool(t.waitingReply()),nullableBool(t.preferencePresent()),t.pendingReplyCount(),t.activityStatus(),t.windowStatus(),
+                pending.getOrDefault(t.customerId(),List.of()).stream().map(p->new SupportAnalyticsQueryVersion.PendingReply(p.messageId(),p.conversationNo(),p.throughMessageId(),p.createdAt())).toList(),t.preferenceUpdatedAt())).toList();
         var window=c.activityWindow;var coverage=c.activityCoverage;
         var ac=coverage==null?null:new SupportAnalyticsQueryVersion.ActivityCoverage(coverage.coverageStartAt(),coverage.observedThroughAt(),window.fromInclusive(),window.throughInclusive());
         return new SupportAnalyticsQueryVersion.Evidence(new SupportAnalyticsQueryVersion.Reads(c.rosterStatus==SupportAnalyticsStats.Status.FAILED?SupportAnalyticsQueryVersion.ReadState.FAILED:v,v,c.snapshot==null?SupportAnalyticsQueryVersion.ReadState.NOT_REQUESTED:v,c.attributionFailed?SupportAnalyticsQueryVersion.ReadState.FAILED:v,v,c.deviceFailed?SupportAnalyticsQueryVersion.ReadState.FAILED:c.unobservedSubjects?SupportAnalyticsQueryVersion.ReadState.UNKNOWN:v,s.activityRead(),s.taskRead()),authority,List.copyOf(c.financialIds),customers,
             c.eventIds.entrySet().stream().map(r->new SupportAnalyticsQueryVersion.EventCandidate(r.getKey(),r.getValue())).toList(),s.rules(),c.snapshot,attributions,first,List.copyOf(c.trees.values()),
-            c.stock==null?List.of():c.stock.devices().stream().map(d->deviceProof(d,c)).toList(),c.stock==null?List.of():c.stock.unknownHoldingDevices().stream().map(d->deviceProof(d,c)).toList(),ac,activities,tasks,List.copyOf(c.legacyIds),c.teamSnapshot,c.teamSnapshot==null?SupportAnalyticsQueryVersion.ReadState.NOT_REQUESTED:v,
+            c.stock==null?List.of():c.stock.devices().stream().map(d->deviceProof(d,c,s)).toList(),c.stock==null?List.of():c.stock.unknownHoldingDevices().stream().map(d->deviceProof(d,c,s)).toList(),ac,activities,tasks,List.copyOf(c.legacyIds),c.teamSnapshot,c.teamSnapshot==null?SupportAnalyticsQueryVersion.ReadState.NOT_REQUESTED:v,
             s.display().values().stream().map(d->new SupportAnalyticsQueryVersion.Profile(d.customerId(),d.sourceUpdatedAt(),d.avatarObjectKey(),d.vRank(),d.userLevel(),
-                s.tags().stream().filter(t->t.customerId().equals(d.customerId())).map(t->new SupportAnalyticsQueryVersion.Tag(t.id(),t.tag(),t.createdAt(),t.updatedAt())).toList())).toList(),v,s.funds(),s.fundsRead(),c.net,SupportAnalyticsService.capturedNetState(c),c.netAttributionProofs);
+                s.tags().getOrDefault(d.customerId(),List.of()).stream().map(t->new SupportAnalyticsQueryVersion.Tag(t.id(),t.tag(),t.createdAt(),t.updatedAt())).toList())).toList(),v,s.funds(),s.fundsRead(),c.net,SupportAnalyticsService.capturedNetState(c),c.netAttributionProofs);
     }
-    private static SupportAnalyticsQueryVersion.Device deviceProof(DeviceEvidence d,SupportAnalyticsService.QueryCapture c) {
+    private static SupportAnalyticsQueryVersion.Device deviceProof(DeviceEvidence d,SupportAnalyticsService.QueryCapture c,Sources s) {
         var purchase=SupportAnalyticsService.productionDevice(d)==1
-            ?c.facts.values().stream().filter(f->SupportAnalyticsService.paidDeviceFact(d,f,c.snapshot)).findFirst().orElse(null):null;
+            ?s.purchases().getOrDefault(d.customerId(),List.of()).stream().filter(f->SupportAnalyticsService.paidDeviceFact(d,f,c.snapshot)).findFirst().orElse(null):null;
         return new SupportAnalyticsQueryVersion.Device(d,null,purchase==null?SupportAnalyticsQueryVersion.Acquisition.UNKNOWN:SupportAnalyticsQueryVersion.Acquisition.PAID_PURCHASE,purchase==null?null:purchase.factId(),purchase==null?List.of("ACQUISITION_NOT_PROVEN"):List.of());
     }
 
@@ -551,7 +560,7 @@ public class SupportAnalyticsPrivateQueryService {
         return out;
     }
     private static Row deviceRow(Normalized q,DeviceEvidence d,SupportAnalyticsStats.Customer c,Sources s,SupportAnalyticsService.QueryCapture capture,boolean unknown) {
-        Object sort=q.sortKey()==Sort.HASHRATE?d.hashrate():customerSort(q,c,s);var proof=deviceProof(d,capture);
+        Object sort=q.sortKey()==Sort.HASHRATE?d.hashrate():customerSort(q,c,s);var proof=deviceProof(d,capture,s);
         return new Row(d.deviceId(),"",sort,map("deviceId",Long.toString(d.deviceId()),"customerId",Long.toString(d.customerId()),"deviceType",d.deviceType(),"hashrate",decimal(d.hashrate()),"holdingStatus",unknown?"UNKNOWN":"AVAILABLE","connectionStatus",d.connectionStatus().name(),"acquisition",proof.acquisition().name(),"activatedAt",time(d.activatedAt()),"deactivatedAt",time(d.deactivatedAt())));
     }
     private static Object customerSort(Normalized q,SupportAnalyticsStats.Customer c,Sources s) {
@@ -580,7 +589,7 @@ public class SupportAnalyticsPrivateQueryService {
         var advisorIdentity=advisor==null || !Integer.valueOf(0).equals(advisor.deleted()) ? null :
                 new AdminIdentities.Identity(advisor.username(),advisorName.isEmpty()?advisor.username():advisorName.trim(),advisor.alias());
         return map("customerId",Long.toString(c.customerId()),"customerNo",d.customerNo(),"nickname",d.nickname(),"avatar",customerAvatarRef(d),"level",level(d),"inviter",inviter(inviter),
-            "customTags",s.tags().stream().filter(tg->tg.customerId().equals(c.customerId())).sorted(Comparator.comparing(CustomerTagRow::id)).map(CustomerTagRow::tag).toList(),
+            "customTags",s.tags().getOrDefault(c.customerId(),List.of()).stream().sorted(Comparator.comparing(CustomerTagRow::id)).map(CustomerTagRow::tag).toList(),
             "systemTags",systemTags(d),"systemTagsStatus","PARTIAL","profileRef","/api/admin/content/support-workbench/customers/"+c.customerId(),
             "registeredAt",time(d.registeredAt()),"assignedAt",utc(d.assignedAt()),"category",c.category().name(),"placement",c.placement().name(),"handoverRequired",c.handoverRequired(),
             "owner",map("agentId",id(c.owner().agentId()),"groupId",id(c.owner().groupId()),"agentName",advisorName,
