@@ -27,7 +27,21 @@ public class SupportFundDirectReferralEvidence {
     private static final Map<String,Set<String>> PAID_ORDER_ADVANCES=Map.of("PAID",Set.of("PROVISIONING","PROVISIONING_FAILED","COMPLETED"),"PROVISIONING",Set.of("PROVISIONING_FAILED","COMPLETED"));
     private static final Set<String> CREDIT_IMMUTABLE=Set.of("id","entryNo","userId","clusterId","sourceType","sourceRef","asset","amount","idempotencyKey","sourceEnvironment","debitBaseline","sourceWalletId","createdAt");
     public record Inputs(List<Source> sources,List<Map<String,Object>> operations,List<Map<String,Object>> parties,
-                         List<Map<String,Object>> legs,List<Map<String,Object>> raw,Map<String,Integer> precisions) {}
+                         List<Map<String,Object>> legs,List<Map<String,Object>> raw,Map<String,Integer> precisions,Index batch) {
+        public Inputs(List<Source> sources,List<Map<String,Object>> operations,List<Map<String,Object>> parties,
+                      List<Map<String,Object>> legs,List<Map<String,Object>> raw,Map<String,Integer> precisions) {
+            this(sources,operations,parties,legs,raw,precisions,null);
+        }
+        // Only the read service has a fixed directory throughout all component checks.
+        Inputs indexed() {
+            var direct=operations.stream().filter(op->"SUPPORT_DIRECT_REFERRAL".equals(op.get("businessType"))).toList();
+            return new Inputs(sources,operations,parties,legs,raw,precisions,new Index(direct,indexParties(this)));
+        }
+        List<Map<String,Object>> directOperations() {
+            return batch==null?operations:batch.direct();
+        }
+    }
+    private record Index(List<Map<String,Object>> direct,Map<Long,List<Map<String,Object>>> parties) {}
     public record Verified(Stamp stamp,List<Point> points,List<Checkpoint> checkpoints,String coveredPhase) {
         public Verified {points=List.copyOf(points);checkpoints=List.copyOf(checkpoints);}
     }
@@ -48,7 +62,7 @@ public class SupportFundDirectReferralEvidence {
         var fingerprints=new HashMap<String,String>();var sourceKeys=new HashSet<String>();
         for(Source current:input.sources())if(component.contains(SupportDirectReferralReadFacade.customer(current))) {
             require(sourceKeys.add(current.key()));validateCurrent(current);
-            var operations=input.operations().stream().filter(o->"SUPPORT_DIRECT_REFERRAL".equals(o.get("businessType"))&&current.key().equals(o.get("sourceKey"))).sorted(Comparator.comparingLong(o->number(o.get("id")))).toList();
+            var operations=input.directOperations().stream().filter(o->"SUPPORT_DIRECT_REFERRAL".equals(o.get("businessType"))&&current.key().equals(o.get("sourceKey"))).sorted(Comparator.comparingLong(o->number(o.get("id")))).toList();
             Source tail=null;var coveredLedgers=new HashSet<Long>();
             for(var op:operations) {
                 var source=codec.readCurrentProof(text(op.get("sourceSnapshotJson")));var proof=codec.readCurrentProof(text(op.get("sourceProofJson")));
@@ -65,7 +79,7 @@ public class SupportFundDirectReferralEvidence {
                 require(tail!=null&&"DIRECT_REFERRAL".equals(entry.get("sourceType"))&&fingerprints.put(text(entry.get("entryNo")),fingerprint(entry,codec,json))==null);
             }
         }
-        for(var op:input.operations())if("SUPPORT_DIRECT_REFERRAL".equals(op.get("businessType"))) {
+        for(var op:input.directOperations())if("SUPPORT_DIRECT_REFERRAL".equals(op.get("businessType"))) {
             var parties=parties(op,partyIndex);if(parties.stream().anyMatch(component::contains))require(parties.size()==1&&component.containsAll(parties)&&sourceKeys.contains(text(op.get("sourceKey"))));
         }
         return new ValidatedReversals(fingerprints);
@@ -80,7 +94,7 @@ public class SupportFundDirectReferralEvidence {
     }
     public void verifyCoverage(Set<Long> component,Inputs input,Set<String> coveredPhases) {
         var partyIndex=indexParties(input);validate(component,input,partyIndex);
-        for(var op:input.operations())if("SUPPORT_DIRECT_REFERRAL".equals(op.get("businessType"))&&parties(op,partyIndex).stream().anyMatch(component::contains))require(coveredPhases.contains(text(op.get("operationKey"))));
+        for(var op:input.directOperations())if("SUPPORT_DIRECT_REFERRAL".equals(op.get("businessType"))&&parties(op,partyIndex).stream().anyMatch(component::contains))require(coveredPhases.contains(text(op.get("operationKey"))));
     }
     private Verified verified(Map<String,Object> op,JsonNode source,JsonNode proof,List<Event> events,Inputs input,Source before,Source after,Set<Long> coveredLedgers) {
         keys(source,Set.of("schemaVersion","before","after","phaseAt"));keys(proof,Set.of("schemaVersion","cashBefore","cashAfter","cashTrace","previousOperationId"));
@@ -245,8 +259,11 @@ public class SupportFundDirectReferralEvidence {
     private void walletRaw(JsonNode wallet,Map<String,Object> raw,String prefix) {for(String k:List.of("id","userId","usdtAvailable","nexAvailable","pendingWithdraw","cregisRiskHeld","version","createdAt","sandbox","isDeleted")){Object actual=raw.get(prefix+Character.toUpperCase(k.charAt(0))+k.substring(1));require(Set.of("sandbox","isDeleted").contains(k)?flagNode(wallet.path(k))==flag(actual):equal(wallet.path(k),actual));}}
     private Cash cash(JsonNode wallet) {return new Cash(amount(wallet.path("usdtAvailable")),amount(wallet.path("nexAvailable")),amount(wallet.path("pendingWithdraw")),amount(wallet.path("cregisRiskHeld")));}
     private List<Event> decode(Map<String,Object> op,Inputs input) {var stored=input.legs().stream().filter(l->number(l.get("operationId"))==number(op.get("id"))).sorted(Comparator.comparing((Map<String,Object> l)->text(l.get("incarnation"))).thenComparingLong(l->number(l.get("revision")))).toList();return codec.decodeReceipt(op,parties(op,input),stored);}
-    private List<Long> parties(Map<String,Object> op,Inputs input) {return input.parties().stream().filter(p->number(p.get("operationId"))==number(op.get("id"))).map(p->number(p.get("customerId"))).sorted().toList();}
-    private Map<Long,List<Map<String,Object>>> indexParties(Inputs input) {
+    private List<Long> parties(Map<String,Object> op,Inputs input) {
+        if(input.batch()!=null)return parties(op,input.batch().parties());
+        return input.parties().stream().filter(p->number(p.get("operationId"))==number(op.get("id"))).map(p->number(p.get("customerId"))).sorted().toList();}
+    private static Map<Long,List<Map<String,Object>>> indexParties(Inputs input) {
+        if(input.batch()!=null)return input.batch().parties();
         if(input.operations().stream().noneMatch(op->"SUPPORT_DIRECT_REFERRAL".equals(op.get("businessType"))))return Map.of();
         var index=new HashMap<Long,List<Map<String,Object>>>();
         for(var row:input.parties())index.computeIfAbsent(number(row.get("operationId")),id->new ArrayList<>()).add(row);

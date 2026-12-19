@@ -51,8 +51,11 @@ public final class SupportFundAllocation {
     /** Exact non-cash holdings; the reader must independently reconcile every returned slot. */
     public Map<Account,BigDecimal> heldBalances() {
         Map<Account,BigDecimal> result=new HashMap<>();
-        balances.forEach((account,lots)->{BigDecimal amount=sum(lots);
-            if(!available(account) && amount.signum()>0)result.put(account,amount);});
+        balances.forEach((account,lots)->{
+            if(available(account))return;
+            BigDecimal amount=sum(lots);
+            if(amount.signum()>0)result.put(account,amount);
+        });
         return Map.copyOf(result);
     }
     public BigDecimal pendingWithdrawal(Account account) {
@@ -82,18 +85,7 @@ public final class SupportFundAllocation {
         next.released = new HashSet<>(released);
         next.contributionBalances = new HashMap<>(contributionBalances);
         next.revokedDeposits = new HashSet<>(revokedDeposits);
-        List<Change> changes = new ArrayList<>();
-        for (Event event : events) {
-            require(event != null, "Missing operation event");
-            Event previous = next.receipts.get(event.id());
-            if (previous != null) {
-                require(previous.equals(event), "Conflicting operation receipt");
-                continue;
-            }
-            validate(event);
-            next.execute(event, changes);
-            next.receipts.put(event.id(), event);
-        }
+        List<Change> changes = next.applyToScratch(events);
         balances = next.balances;
         receipts = next.receipts;
         consumed = next.consumed;
@@ -102,6 +94,24 @@ public final class SupportFundAllocation {
         released = next.released;
         contributionBalances = next.contributionBalances;
         revokedDeposits = next.revokedDeposits;
+        return changes;
+    }
+
+    /** Only for a private copy or an isolated replay. Discard the entire instance on any failure. */
+    List<Change> applyToScratch(List<Event> events) {
+        require(events != null && !events.isEmpty(), "Missing operation events");
+        List<Change> changes = new ArrayList<>();
+        for (Event event : events) {
+            require(event != null, "Missing operation event");
+            Event previous = receipts.get(event.id());
+            if (previous != null) {
+                require(previous.equals(event), "Conflicting operation receipt");
+                continue;
+            }
+            validate(event);
+            execute(event, changes);
+            receipts.put(event.id(), event);
+        }
         return List.copyOf(changes);
     }
 
