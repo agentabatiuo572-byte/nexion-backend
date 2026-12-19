@@ -42,10 +42,11 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 public class SupportFundReadService {
     private static final int MAX_COMPONENT_CUSTOMERS=4096;
     private static final int OPERATION_DIRECTORY_BATCH=256;
-    private static final int OPERATION_JSON_BATCH=32;
+    private static final int OPERATION_JSON_BATCH=128;
     private static final int OPERATION_JSON_CACHE_PAGES=8;
     private static final long OPERATION_JSON_CACHE_BYTES=8L*1024*1024;
     private static final String RAW_SHA=sha("SUPPORT_WALLET_JOURNAL_V1");
+    private static final ObjectMapper PROOF_JSON=new ObjectMapper();
     private static final Set<String> CHAIN_WITHDRAWAL_NETWORKS=Set.of("USDT-BEP20","USDT-ERC20","USDT-TRC20");
     private static final Set<String> WITHDRAWAL_RETURN_STATES=Set.of("FAILED","TX_FAILED","REFUNDED","REVIEW_REJECTED");
     private final SupportFundReadMapper mapper;
@@ -171,7 +172,8 @@ public class SupportFundReadService {
             var ids=List.copyOf(scope);
             final var partyIndex=indexParties(partyRows);
             var components=components(scope,partyRows);
-            var ops=new OperationRows(opIds,components,partyIndex,connection,batchRead).rows;
+            var operations=new OperationRows(opIds,components,partyIndex,connection,batchRead);
+            var ops=operations.rows;
             var legs=new ArrayList<Map<String,Object>>();
             for(int from=0;from<opIds.size();from+=OPERATION_DIRECTORY_BATCH) {
                 var page=mapper.legs(opIds.subList(from,Math.min(from+OPERATION_DIRECTORY_BATCH,opIds.size())));
@@ -231,15 +233,17 @@ public class SupportFundReadService {
             var directSources=direct==null?List.<SupportDirectReferralReadFacade.Source>of():direct.readByCustomers(ids);
             require(directSources!=null,Gap.SOURCE);
             var directInput=new SupportFundDirectReferralEvidence.Inputs(directSources,ops,partyRows,legs,raw,
-                directSources.isEmpty()?Map.of():direct.timePrecisions());
+                directSources.isEmpty()?Map.of():direct.timePrecisions()).indexed();
             require(snapshot()==connection,Gap.READ_FAILED);
             var result=new ArrayList<NetCustomer>();
             var publicOrigins=new ArrayList<ContributionOrigin>();var publicChanges=new ArrayList<ContributionChange>();
             var confirmedWithdrawals=performance==null?null:new ArrayList<ConfirmedWithdrawal>();
             var confirmedCorrections=performance==null?null:new ArrayList<ConfirmedDepositCorrection>();
             var unresolvedWithdrawals=new HashSet<Long>();
+            var journalByComponent=operations.groupJournal(raw);
             // Validate peers internally. Only the caller's roots and their original contributions leave this service.
-            for(var component:components) {
+            for(int group=0;group<components.size();group++) {
+                var component=components.get(group);
                 var componentRoots=roots.stream().filter(component::contains).toList();if(componentRoots.isEmpty())continue;
                 var gaps=new ArrayList<Gap>();var tail=new HashMap<Long,Cash>();var verified=new ArrayList<Operation>();
                 var originFacts=new HashMap<String,String>();var holdings=new ArrayList<Holding>();
@@ -248,10 +252,13 @@ public class SupportFundReadService {
                 var capture=performance==null?null:new PerformanceCapture(performance.from(),performance.to(),
                         componentWithdrawals::add,componentCorrections::add,performance.readFailed());
                 try {
-                    var componentOps=ops.stream().filter(row->parties(number(row,"id"),partyIndex).stream().anyMatch(component::contains)).toList();
-                    var componentRaw=raw.stream().filter(row->component.contains(number(row,"newUserId"))
-                        ||row.get("oldUserId")!=null && component.contains(number(row,"oldUserId"))).toList();
+                    var componentOps=operations.byComponent.get(group);
+                    var componentRaw=journalByComponent!=null?journalByComponent.get(group):
+                        raw.stream().filter(row->component.contains(number(row,"newUserId"))
+                            ||row.get("oldUserId")!=null && component.contains(number(row,"oldUserId"))).toList();
                     var decodedReceipts=validateRaw(component,wallets,componentRaw,componentOps,partyIndex,legIndex,birth,tail);
+                    var journalIndex=journalIndex(componentRaw);
+                    var verifiedDevices=Collections.newSetFromMap(new IdentityHashMap<Map<String,Object>,Boolean>());
                     var trialRefunds=new TrialRefundInputs(paymentHistory,trialRefundOrders,new HashMap<>());
                     SupportFundDirectReferralEvidence.ValidatedReversals directReversals;
                     try {directReversals=directEvidence.validate(component,directInput);}
@@ -302,7 +309,7 @@ public class SupportFundReadService {
                                 var credit=componentOps.stream().filter(op->number(op,"id")==creditId).findFirst().orElseThrow(()->bad(Gap.SOURCE));
                                 var entry=earnings.stream().filter(e->entryNo.equals(e.get("entryNo"))).findFirst().orElseThrow(()->bad(Gap.SOURCE));
                                 require(earningsRecoveries.stream().noneMatch(r->entryNo.equals(r.get("entryNo"))),Gap.SOURCE);
-                                sourcePoints=points(opLegs,proof,componentRaw,events);
+                                sourcePoints=points(opLegs,proof,journalIndex,events);
                                 try {
                                     stamp=B140TestWalletResetEvidence.verify(codec,row,source,proof,events,sourcePoints,reset,
                                             credit,decodedReceipts.get(credit),entry,parties,parties(creditId,partyIndex),legs(creditId,legIndex));
@@ -328,6 +335,7 @@ public class SupportFundReadService {
                                 try {device=deviceEvidence.verify(row,source,proof,events,deviceInput);}
                                 catch(IllegalArgumentException ex){throw bad(Gap.SOURCE);}
                                 require(devicePhases.add(device.coveredPhase()),Gap.SOURCE);
+                                verifiedDevices.add(row);
                                 // Signed zero SIM receipts remain in source coverage without a cash replay movement.
                                 if(Set.of("SUPPORT_DEVICE_EARNING_V2","SUPPORT_DEVICE_EARNING_V3").contains(source.path("schemaVersion").asText())
                                         &&events.isEmpty()&&device.points().isEmpty())continue;
@@ -365,7 +373,7 @@ public class SupportFundReadService {
                         }
                         require(checkpoints.isEmpty() ||opLegs.isEmpty(),Gap.CASH_TRACE);
                         verified.add(new Operation(id,text(row,"operationKey"),parties,events,
-                            sourcePoints!=null?sourcePoints:checkpoints.isEmpty()?points(opLegs,proof,componentRaw,events):List.of(),stamp,checkpoints));
+                            sourcePoints!=null?sourcePoints:checkpoints.isEmpty()?points(opLegs,proof,journalIndex,events):List.of(),stamp,checkpoints));
                     }
                     // Source enumeration is independent of receipt enumeration; zero-cash omissions cannot hide here.
                     if(ops.stream().anyMatch(op->"SUPPORT_CREGIS_REORG".equals(op.get("businessType")))) {
@@ -403,7 +411,8 @@ public class SupportFundReadService {
                         var legacyDeviceInput=computeV2Operations.isEmpty()?deviceInput:
                             new SupportFundDeviceEvidence.Inputs(computeV2.legacySources(component,deviceInput,computeV2Operations),
                                 raw,ops,partyRows,legs,deviceInput.precisions());
-                        deviceEvidence.verifyCoverage(component,legacyDeviceInput,devicePhases);
+                        deviceEvidence.verifyCoverage(component,legacyDeviceInput,devicePhases,
+                            legacyDeviceInput==deviceInput?verifiedDevices:Set.of());
                         holdings.addAll(stakingEvidence.verifyCoverage(component,stakingInput,stakingPhases));
                         commissionEvidence.verifyCoverage(component,commissionInput,commissionPhases);
                         directEvidence.verifyCoverage(component,directInput,directPhases);
@@ -479,6 +488,8 @@ public class SupportFundReadService {
         private final Connection connection;
         private final Runnable batchRead;
         private final List<Map<String,Object>> rows=new ArrayList<>();
+        private final Map<Long,Integer> componentByCustomer=new HashMap<>();
+        private final List<List<Map<String,Object>>> byComponent=new ArrayList<>();
         private int pageStart=-1;
         private List<Map<String,Object>> page=List.of();
         private final LinkedHashMap<Integer,OperationPage> recentPages=new LinkedHashMap<>(8,0.75f,true);
@@ -486,13 +497,17 @@ public class SupportFundReadService {
         private OperationRows(List<Long> ids,List<Set<Long>> components,Map<Long,List<Long>> partyIndex,
                 Connection connection,Runnable batchRead) {
             this.connection=connection;this.batchRead=batchRead;
-            var componentByCustomer=new HashMap<Long,Integer>();
-            for(int component=0;component<components.size();component++)
+            for(int component=0;component<components.size();component++) {
+                byComponent.add(new ArrayList<>());
                 for(long customer:components.get(component))componentByCustomer.put(customer,component);
+            }
             var groupedIds=new TreeMap<Integer,List<Long>>();
-            for(var id:ids) {
+            var groupByRow=new int[ids.size()];
+            for(int i=0;i<ids.size();i++) {
+                var id=ids.get(i);
                 var owners=parties(id,partyIndex);
                 int component=owners.isEmpty()?components.size():componentByCustomer.get(owners.get(0));
+                groupByRow[i]=component;
                 groupedIds.computeIfAbsent(component,key->new ArrayList<>()).add(id);
             }
             jsonIds=new ArrayList<>(ids.size());
@@ -521,9 +536,27 @@ public class SupportFundReadService {
                             return Collections.unmodifiableMap(full(index)).entrySet();
                         }
                     });
+                    // All participants of an operation share one component. Keep directory order, not JSON page order.
+                    int group=groupByRow[index];
+                    if(group<byComponent.size())byComponent.get(group).add(rows.get(index));
                 }
                 batchRead.run();
             }
+        }
+        private List<List<Map<String,Object>>> groupJournal(List<Map<String,Object>> raw) {
+            var groups=new ArrayList<List<Map<String,Object>>>(byComponent.size());
+            for(int i=0;i<byComponent.size();i++)groups.add(new ArrayList<>());
+            for(var row:raw) {
+                Object next=row.get("newUserId"),prior=row.get("oldUserId");
+                // Non-BIGINT or missing IDs must still go through the original per-component
+                // short-circuit and error handling, including old IDs on rows owned by this component.
+                if(!(next instanceof Long) || prior!=null && !(prior instanceof Long))return null;
+                var current=componentByCustomer.get(next);
+                var previous=componentByCustomer.get(prior);
+                if(current!=null)groups.get(current).add(row);
+                if(previous!=null && !previous.equals(current))groups.get(previous).add(row);
+            }
+            return groups;
         }
         private Map<String,Object> full(int index) {
             int position=jsonPositions[index];
@@ -967,7 +1000,7 @@ public class SupportFundReadService {
                     && ("RESERVE".equals(phase) || "PRESENT".equals(proof.path("originalFundEvidence").asText())),Gap.ORIGIN);
             var rows=journal.getOrDefault(legKey(links.get(0)),List.of());
             require(rows.size()==1 && RAW_SHA.equals(rows.get(0).get("protocolSha256")),Gap.RAW_BINDING);
-            var point=points(links,proof,rows,events).get(0);
+            var point=points(links,proof,journalIndex(rows),events).get(0);
             require(point.incarnation().equals(wallet.get("incarnation")) && point.revision()>previous
                     && point.revision()<=number(wallet,"revision") && point.eventIds().equals(events.stream().map(Event::id).toList()),Gap.CASH_TRACE);
             if(point.revision()==number(wallet,"revision"))require(walletEquals(proof.path("cashAfter"),wallet),Gap.CASH_TRACE);
@@ -1302,13 +1335,16 @@ public class SupportFundReadService {
         return new PurchaseRefundEvidence(stamp,new Point(incarnation,revision,owner,before,after,List.of(key)));
     }
 
-    private List<Point> points(List<Map<String,Object>> legs,JsonNode proof,List<Map<String,Object>> raw,List<Event> events) {
+    private static SupportFundEvidenceRows journalIndex(List<Map<String,Object>> rows) {
+        return new SupportFundEvidenceRows(rows,row->new SupportFundEvidenceRows.Revision(text(row,"incarnation"),number(row,"revision")));
+    }
+    private List<Point> points(List<Map<String,Object>> legs,JsonNode proof,SupportFundEvidenceRows raw,List<Event> events) {
         var trace=proof.path("cashTrace");require(trace.isArray() &&trace.size()==legs.size(),Gap.CASH_TRACE);
         var result=new ArrayList<Point>();var seen=new HashSet<String>();Map<String,Object> first=null,last=null;
         for(var item:trace) {
             keys(item,item.has("eventIds")?Set.of("sourceId","eventIds","journal"):Set.of("sourceId","eventId","journal"));
             var snapshot=item.path("journal");String incarnation=snapshot.path("incarnation").asText();long revision=snapshot.path("revision").longValue();
-            var matches=raw.stream().filter(row->incarnation.equals(row.get("incarnation")) &&number(row,"revision")==revision).toList();require(matches.size()==1,Gap.CASH_TRACE);
+            var matches=raw.matching(new SupportFundEvidenceRows.Revision(incarnation,revision));require(matches.size()==1,Gap.CASH_TRACE);
             var row=matches.get(0);require(nodeEquals(snapshot,row) &&seen.add(incarnation+":"+revision)
                 &&legs.stream().anyMatch(leg->incarnation.equals(leg.get("incarnation")) &&number(leg,"revision")==revision),Gap.CASH_TRACE);
             if(first==null)first=row;
@@ -1366,7 +1402,7 @@ public class SupportFundReadService {
     private static boolean zero(SupportFundJournalBindingService.Tuple t) {return t.usdt().signum()==0 &&t.nex().signum()==0 &&t.pending().signum()==0 &&t.risk().signum()==0;}
     private JsonNode tree(Object value) {return codec.canonical(codec.read(encode(value)));}
     private String encode(Object value) {
-        try {return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(normalize(value));}
+        try {return PROOF_JSON.writeValueAsString(normalize(value));}
         catch(com.fasterxml.jackson.core.JsonProcessingException ex) {throw bad(Gap.RECEIPT);}
     }
     private static Object normalize(Object value) {

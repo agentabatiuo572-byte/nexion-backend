@@ -95,8 +95,22 @@ public class SupportFundDeviceEvidence {
         Integer precision=input.precisions().get("nx_compute_receipt.completed_at");require(precision!=null);return new Verified(new Stamp(no,time(originals.receipt.get("completedAt")),DateTimeFormatConfig.BUSINESS_ZONE.getId(),precision),points,no+":CREDIT");
     }
     public void verifyCoverage(Set<Long> component,Inputs input,Set<String> covered){
+        verifyCoverage(component,input,covered,Set.of());
+    }
+    void verifyCoverage(Set<Long> component,Inputs input,Set<String> covered,Set<Map<String,Object>> verified){
         var expected=new HashSet<String>();var receipts=new HashSet<String>();var taskNos=new HashSet<String>();var ledgerIds=new HashSet<Long>();var earningIds=new HashSet<Long>();
-        for(var r:input.sources().receipts())if(component.contains(number(r.get("customerId")))){String no=text(r.get("receiptNo"));require(receipts.add(no)&&expected.add(no+":CREDIT"));var original=source(input.index(),no);require(taskNos.add(text(original.task.get("taskNo"))));for(var l:original.ledgers)require(ledgerIds.add(number(l.get("id"))));for(var e:original.earnings)require(earningIds.add(number(e.get("id"))));var op=one(input.index().operations.matching(key(no)),"operationKey",key(no));verify(op,codec.readCurrentProof(text(op.get("sourceSnapshotJson"))),codec.readCurrentProof(text(op.get("sourceProofJson"))),original.events,input);}
+        for(var r:input.sources().receipts())if(component.contains(number(r.get("customerId")))){
+            String no=text(r.get("receiptNo"));
+            require(receipts.add(no)&&expected.add(no+":CREDIT"));
+            var original=source(input.index(),no);
+            require(taskNos.add(text(original.task.get("taskNo"))));
+            for(var l:original.ledgers)require(ledgerIds.add(number(l.get("id"))));
+            for(var e:original.earnings)require(earningIds.add(number(e.get("id"))));
+            var op=one(input.index().operations.matching(key(no)),"operationKey",key(no));
+            // Identity is scoped to this component and this exact input, never a receipt number alone.
+            if(!verified.contains(op))verify(op,codec.readCurrentProof(text(op.get("sourceSnapshotJson"))),
+                    codec.readCurrentProof(text(op.get("sourceProofJson"))),original.events,input);
+        }
         for(var t:input.sources().tasks())if(component.contains(number(t.get("customerId")))&&"COMPLETED".equals(t.get("status")))require(taskNos.contains(text(t.get("taskNo"))));
         for(var l:input.sources().ledgers())if(component.contains(number(l.get("customerId"))))require(ledgerIds.contains(number(l.get("id"))));
         for(var e:input.sources().earningEvents())if(component.contains(number(e.get("customerId"))))require(earningIds.contains(number(e.get("id"))));

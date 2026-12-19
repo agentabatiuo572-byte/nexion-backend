@@ -146,6 +146,7 @@ public final class SupportFundReplay {
             }
             earlier.add(op.id());
         }
+        // No state escapes verify on an invalid operation. Avoid copying all prior receipts per event.
         var allocation=new SupportFundAllocation();var origins=new LinkedHashMap<String,Origin>();
         var changes=new ArrayList<ConfirmedChange>();var totals=new HashMap<Long,Map<String,BigDecimal>>();
         for(long id:component)totals.put(id,new HashMap<>(Map.of("USDT",BigDecimal.ZERO,"UVT",BigDecimal.ZERO)));
@@ -154,7 +155,7 @@ public final class SupportFundReplay {
             var applied=new HashSet<String>();
             if(!op.checkpoints().isEmpty()) {
                 for(var checkpoint:op.checkpoints())cash(allocation,checkpoint.customerId(),checkpoint.cash());
-                if(!op.events().isEmpty())require(allocation.applyBatch(op.events()).isEmpty(),Gap.CASH_TRACE);
+                if(!op.events().isEmpty())require(allocation.applyToScratch(op.events()).isEmpty(),Gap.CASH_TRACE);
                 for(var checkpoint:op.checkpoints())cash(allocation,checkpoint.customerId(),checkpoint.cash());
             }
             for(int index=0;index<op.points().size();) {
@@ -163,7 +164,7 @@ public final class SupportFundReplay {
                 var simultaneous=op.points().subList(index,end);
                 for(var p:simultaneous)cash(allocation,p.customerId(),p.before());
                 for(String id:point.eventIds())require(applied.add(id),Gap.CASH_TRACE);
-                List<Change> delta=point.eventIds().isEmpty()?List.of():allocation.applyBatch(point.eventIds().stream().map(events::get).toList());
+                List<Change> delta=point.eventIds().isEmpty()?List.of():allocation.applyToScratch(point.eventIds().stream().map(events::get).toList());
                 for(var p:simultaneous)cash(allocation,p.customerId(),p.after());
                 for(var change:delta) {
                     if(change.amount().signum()>0 && !origins.containsKey(change.contributionId())) {
