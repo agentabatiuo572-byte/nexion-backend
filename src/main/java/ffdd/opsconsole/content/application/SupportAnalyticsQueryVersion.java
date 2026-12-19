@@ -22,6 +22,7 @@ import java.time.LocalDateTime;
 import java.util.*;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /** Internal, explicit observation fingerprint. Does not authorize, query a database or retain prior snapshots. */
 public final class SupportAnalyticsQueryVersion {
@@ -174,8 +175,9 @@ public final class SupportAnalyticsQueryVersion {
             if (tree.completeness() != SupportInvitationReadFacade.Completeness.COMPLETE)
                 return new Version(Status.UNKNOWN, null);
         }
+        var candidateIds=new TreeSet<>(input.candidateCustomerIds());
         boolean extraNeeded=query.basis()!=ffdd.opsconsole.content.domain.SupportAnalyticsStats.Basis.CURRENT_ASSET && input.invitations().stream()
-            .flatMap(t->t.descendantCustomerIds().stream()).anyMatch(id->!input.candidateCustomerIds().contains(id));
+            .flatMap(t->t.descendantCustomerIds().stream()).anyMatch(id->!candidateIds.contains(id));
         if(input.descendantFinanceRead()==ReadState.FAILED)return new Version(Status.FAILED,null);
         if(extraNeeded && (input.descendantFinanceRead()!=ReadState.COMPLETE || input.descendantFinance()==null))return new Version(Status.UNKNOWN,null);
         if(input.descendantFinance()!=null) {
@@ -185,11 +187,11 @@ public final class SupportAnalyticsQueryVersion {
             if(input.descendantFinanceRead()!=ReadState.COMPLETE || input.descendantFinance().coverage().stream().anyMatch(c->c.observedStatus()!=SupportPaymentFacts.Status.READY))return new Version(Status.UNKNOWN,null);
             if(input.descendantFinance().issues().stream().anyMatch(i->i.reason()!=null && i.reason().contains("READ_FAILED")))return new Version(Status.FAILED,null);
             if(input.descendantFinance().firstHistory().stream().flatMap(h->h.reasons().stream()).anyMatch(reason->reason.contains("READ_FAILED")))return new Version(Status.FAILED,null);
-            Set<Long> extraIds=new TreeSet<>();input.invitations().forEach(t->extraIds.addAll(t.descendantCustomerIds()));extraIds.removeAll(input.candidateCustomerIds());
+            Set<Long> extraIds=new TreeSet<>();input.invitations().forEach(t->extraIds.addAll(t.descendantCustomerIds()));extraIds.removeAll(candidateIds);
             if(!extraIds.equals(new TreeSet<>(input.descendantFinance().firstHistory().stream().map(SupportPaymentFacts.FirstHistory::customerId).toList())))return new Version(Status.UNKNOWN,null);
             if(input.descendantFinance().facts().stream().anyMatch(f->!extraIds.contains(f.customerId())))throw invalid();
         }
-        if (!covered(input)) return new Version(Status.UNKNOWN, null);
+        if (!covered(input,candidateIds)) return new Version(Status.UNKNOWN, null);
         Set<Long> roots=new TreeSet<>(input.customers().stream().map(Customer::customerId).toList());
         if(input.profilesRead()==ReadState.COMPLETE && (input.profiles()==null || !roots.equals(new TreeSet<>(input.profiles().stream().map(Profile::customerId).toList()))
             || input.profiles().stream().anyMatch(p->p.sourceUpdatedAt()==null || p.tags()==null)))return new Version(Status.UNKNOWN,null);
@@ -372,8 +374,7 @@ public final class SupportAnalyticsQueryVersion {
                     && p.accountStatus() != null && p.accountVersion() != null)
                 && e.activityCoverage().observedThroughAt() != null;
     }
-    private static boolean covered(Evidence e) {
-        Set<Long> ids = new TreeSet<>(e.candidateCustomerIds());
+    private static boolean covered(Evidence e,Set<Long> ids) {
         Set<Long> currentIds = new TreeSet<>(e.customers().stream().map(Customer::customerId).toList());
         Set<Long> represented = new TreeSet<>(currentIds);
         represented.addAll(e.eventCandidates().stream().map(EventCandidate::customerId).toList());
@@ -388,13 +389,21 @@ public final class SupportAnalyticsQueryVersion {
                 || e.authority().relationships().stream().anyMatch(r -> r.version() == null || r.kind() == null || r.state() == null)
                 || e.authority().permissions().stream().anyMatch(p -> p.permissionCode() == null || p.roleStatus() == null || p.permissionStatus() == null)
                 || e.authority().roles().stream().anyMatch(r -> r.roleCode() == null || r.status() == null)) return false;
+        // Existence checks only. The version still encodes every original relationship and payment.
+        record Assignment(Long customerId, Long agentId) { }
+        var assignments = new HashSet<Assignment>();
+        var ownedGroups = new HashSet<Long>();
+        for (var relation : e.authority().relationships()) {
+            if (relation.kind() == RelationKind.ASSIGNMENT)
+                assignments.add(new Assignment(relation.customerId(), relation.agentId()));
+            if (relation.kind() == RelationKind.GROUP_OWNER) ownedGroups.add(relation.groupId());
+        }
+        var groups = e.authority().groups().stream().map(Group::id).collect(Collectors.toSet());
         for (Customer c : e.customers()) {
             if (c.category() == null || c.placement() == null) return false;
             if ("BOUND".equals(c.category()) && c.agentId() == null) return false;
-            if (c.agentId() != null && e.authority().relationships().stream().noneMatch(r -> r.kind() == RelationKind.ASSIGNMENT
-                    && Objects.equals(r.customerId(),c.customerId()) && Objects.equals(r.agentId(),c.agentId()))) return false;
-            if (c.groupId() != null && (e.authority().groups().stream().noneMatch(g -> g.id() == c.groupId())
-                    || e.authority().relationships().stream().noneMatch(r -> r.kind() == RelationKind.GROUP_OWNER && Objects.equals(r.groupId(),c.groupId())))) return false;
+            if (c.agentId() != null && !assignments.contains(new Assignment(c.customerId(), c.agentId()))) return false;
+            if (c.groupId() != null && (!groups.contains(c.groupId()) || !ownedGroups.contains(c.groupId()))) return false;
         }
         if (!ids.equals(new TreeSet<>(e.first().stream().map(First::customerId).toList()))
                 || !currentIds.equals(new TreeSet<>(e.invitations().stream().map(SupportInvitationReadFacade.Invitation::rootCustomerId).toList()))
@@ -404,10 +413,13 @@ public final class SupportAnalyticsQueryVersion {
         if (e.reads().tasks() == ReadState.COMPLETE && (!boundIds.equals(new TreeSet<>(e.tasks().stream().map(Task::customerId).toList()))
                 || e.tasks().stream().anyMatch(t->t.due()==null || t.waitingReply()==null || t.enabled()==null || t.firstContact()==null
                     || t.preferencePresent()==null || t.pendingReplyCount()==null || t.pendingReplies()==null))) return false;
+        Map<Long,List<SupportPaymentFacts.Fact>> factsByCustomer = e.finance() == null ? Map.of()
+                : e.finance().facts().stream().collect(Collectors.groupingBy(SupportPaymentFacts.Fact::customerId));
         for (First first : e.first()) {
             if (first.firstState() == null || first.selectionStatus() == null || first.attributionProof() == null || first.reasons() == null) return false;
-            if ("CONFIRMED".equals(first.firstState()) && (first.canonicalFactId() == null || e.finance().facts().stream()
-                    .noneMatch(f -> f.factId().equals(first.canonicalFactId()) && f.customerId() == first.customerId()))) return false;
+            if ("CONFIRMED".equals(first.firstState()) && (first.canonicalFactId() == null
+                    || factsByCustomer.getOrDefault(first.customerId(),List.of()).stream()
+                    .noneMatch(f -> f.factId().equals(first.canonicalFactId())))) return false;
             if (!Set.of("CONFIRMED", "NONE", "UNKNOWN").contains(first.firstState())) throw invalid();
         }
         if (e.activities().stream().anyMatch(a -> a.windowState() == null || a.coverageState() == null
@@ -422,9 +434,9 @@ public final class SupportAnalyticsQueryVersion {
         List<Device> allDevices = new ArrayList<>(e.devices()); allDevices.addAll(e.unknownHoldingDevices());
         for (Device item : allDevices) {
             if (!currentIds.contains(item.evidence().customerId())) throw invalid();
-            if (item.acquisition() == Acquisition.PAID_PURCHASE && e.finance().facts().stream().noneMatch(f ->
-                    f.kind() == SupportPaymentFacts.Kind.DEVICE_PURCHASE && f.customerId() == item.evidence().customerId()
-                    && f.factId().equals(item.purchaseFactId()))) return false;
+            if (item.acquisition() == Acquisition.PAID_PURCHASE
+                    && factsByCustomer.getOrDefault(item.evidence().customerId(),List.of()).stream()
+                    .noneMatch(f -> f.kind() == SupportPaymentFacts.Kind.DEVICE_PURCHASE && f.factId().equals(item.purchaseFactId()))) return false;
         }
         return true;
     }

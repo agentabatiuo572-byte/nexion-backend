@@ -47,7 +47,9 @@ public record SupportAnalyticsFactSnapshot(Instant asOf,List<Long> subjects,Supp
     NetSnapshot contributions(Collection<Long> requested) {
         var ids=new TreeSet<>(requested);
         var rows=new ArrayList<>(contributions.customers().stream().filter(c->ids.contains(c.customerId())).toList());
-        for(long id:ids)if(rows.stream().noneMatch(c->c.customerId()==id))
+        var observed=new HashSet<Long>();
+        rows.forEach(c->observed.add(c.customerId()));
+        for(long id:ids)if(!observed.contains(id))
             rows.add(new NetCustomer(id,EvidenceState.UNKNOWN,List.of("SOURCE_SNAPSHOT_SUBJECT_NOT_OBSERVED"),null,null));
         return new NetSnapshot(rows,contributions.origins().stream().filter(o->ids.contains(o.customerId())).toList(),
             contributions.changes().stream().filter(c->ids.contains(c.originCustomerId())).toList());

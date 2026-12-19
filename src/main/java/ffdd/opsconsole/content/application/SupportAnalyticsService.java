@@ -723,6 +723,8 @@ public class SupportAnalyticsService {
             perRootNet.put(id,NetRead.observe(proof,raw.asOf()));
         }
         var currentFacts=c.facts.values().stream().collect(Collectors.groupingBy(Fact::customerId));
+        var coverageByCustomer=c.snapshot==null ? Map.<Long,List<SupportPaymentFacts.CustomerCoverage>>of()
+                : c.snapshot.customerCoverage().stream().collect(Collectors.groupingBy(SupportPaymentFacts.CustomerCoverage::customerId));
         var held=c.stock.devices().stream().collect(Collectors.groupingBy(SupportDeviceReadFacade.DeviceEvidence::customerId));
         var unknown=c.stock.unknownHoldingDevices().stream().collect(Collectors.groupingBy(SupportDeviceReadFacade.DeviceEvidence::customerId));
         var priorHeld=prior==null?Map.of():prior.devices().devices().stream()
@@ -761,7 +763,7 @@ public class SupportAnalyticsService {
                 long id=old.customerId();
                 var row=c.current.get(id);
                 var cached=previous.get(id);
-                var metrics=cached==null ? compileMetrics(old,q,c,perRootNet.get(id),currentFacts.getOrDefault(id,List.of()),devicesById.get(id))
+                var metrics=cached==null ? compileMetrics(old,q,c,perRootNet.get(id),currentFacts.getOrDefault(id,List.of()),devicesById.get(id),coverageByCustomer)
                         : new CustomerMetrics(cached.lifetimeBasis(),cached.lifetimeStatus(),cached.lifetime(),
                                 cached.invitations(),devicesById.get(id),c.activities.get(id));
                 return new Customer(id,old.category(),old.placement(),old.handoverRequired(),
@@ -791,9 +793,13 @@ public class SupportAnalyticsService {
             profiles,tags,wallet,rules,identities,tasks,pending);
         return new SupportAnalyticsFactSnapshot(raw.asOf(),raw.subjects(),raw.payments(),raw.contributions(),raw.attributions(),raw.proofs(),0L,compiled);
     }
-    private static CustomerMetrics compileMetrics(Customer old,Query q,QueryCapture c,NetRead net,List<Fact> ownFacts,DeviceSummary stock) {
+    private static CustomerMetrics compileMetrics(Customer old,Query q,QueryCapture c,NetRead net,List<Fact> ownFacts,DeviceSummary stock,
+            Map<Long,List<SupportPaymentFacts.CustomerCoverage>> coverageByCustomer) {
         boolean asset=q.basis()==Basis.CURRENT_ASSET;
-        var money=lifetime(ownFacts,Set.of(old.customerId()),q.currency(),c.snapshot,false,asset);
+        // Only lifetime coverage is local to this customer. Keep global and per-customer issues for the same checks.
+        var proof=asset || c.snapshot==null ? null : new Snapshot(ownFacts,c.snapshot.issues(),c.snapshot.coverage(),
+                c.snapshot.businessZone(),c.snapshot.evaluatedAt(),List.of(),coverageByCustomer.getOrDefault(old.customerId(),List.of()));
+        var money=lifetime(ownFacts,Set.of(old.customerId()),q.currency(),proof,false,asset);
         Status state=asset?Status.UNAVAILABLE:money.stream().anyMatch(x->x.deposits().status()==Status.FAILED||x.purchases().status()==Status.FAILED)?Status.FAILED:
             !money.isEmpty()&&money.stream().allMatch(x->x.deposits().status()==Status.AVAILABLE&&x.purchases().status()==Status.AVAILABLE)?Status.AVAILABLE:
             money.stream().anyMatch(x->Set.of(Status.AVAILABLE,Status.PARTIAL).contains(x.deposits().status())||Set.of(Status.AVAILABLE,Status.PARTIAL).contains(x.purchases().status()))?Status.PARTIAL:Status.UNKNOWN;
@@ -856,12 +862,13 @@ public class SupportAnalyticsService {
         if(tree==null)return new InvitationSummary(new Count(null,null,Status.UNKNOWN),new Count(null,null,Status.UNKNOWN),
                 new Count(null,null,Status.UNKNOWN),new Count(null,null,Status.UNKNOWN),List.of(),Status.UNKNOWN,List.of("INVITATION_SOURCE_UNVERIFIED"));
         Status state=switch(tree.completeness()){case COMPLETE->Status.AVAILABLE;case PARTIAL->Status.PARTIAL;case UNKNOWN->Status.UNKNOWN;case FAILED->Status.FAILED;};
-        var descendants=new HashSet<>(tree.descendantCustomerIds());var rows=facts.stream().filter(f->descendants.contains(f.customerId()) && f.kind()==Kind.DEPOSIT).toList();
+        var descendants=new HashSet<>(tree.descendantCustomerIds());
+        var rows=descendants.isEmpty()?List.<Fact>of():facts.stream().filter(f->descendants.contains(f.customerId()) && f.kind()==Kind.DEPOSIT).toList();
         var currencies=new TreeSet<String>();if(query.currency()!=null)currencies.add(query.currency());else rows.forEach(f->currencies.add(f.currency()));
         var totals=new ArrayList<InvitationCurrencyTotal>();
         var proofs=new ArrayList<SupportPaymentFacts.CustomerCoverage>();var issues=new ArrayList<SupportPaymentFacts.Issue>();
         var coverage=new ArrayList<SupportPaymentFacts.Coverage>();
-        for(var source:Arrays.asList(rootSnapshot,extraSnapshot))if(source!=null) {
+        for(var source:Arrays.asList(rootSnapshot,extraSnapshot))if(source!=null && !descendants.isEmpty() && query.basis()!=Basis.CURRENT_ASSET) {
             var subjects=descendants.stream().filter(id->source==rootSnapshot?rootFinancialIds.contains(id):!rootFinancialIds.contains(id)).collect(java.util.stream.Collectors.toSet());
             proofs.addAll(source.customerCoverage().stream().filter(c->descendants.contains(c.customerId())).toList());
             for(var issue:source.issues()) {
@@ -925,7 +932,11 @@ public class SupportAnalyticsService {
         var partitions=new ArrayList<DevicePartition>();
         for(var state:SupportDeviceReadFacade.ConnectionStatus.values())partitions.add(new DevicePartition("CONNECTION",state.name(),exact(held.values().stream().filter(d->d.connectionStatus()==state).count())));
         // Facts already passed the canonical positive-payment check; history coverage is independent of current acquisition.
-        long paid=held.values().stream().filter(d->facts.stream().anyMatch(f->paidDeviceFact(d,f,snapshot))).count();
+        Map<Long,List<Fact>> purchases=held.isEmpty()?Map.of():facts.stream()
+                .filter(f->f.kind()==Kind.DEVICE_PURCHASE && roots.contains(f.customerId()))
+                .collect(Collectors.groupingBy(Fact::customerId));
+        long paid=held.values().stream().filter(d->purchases.getOrDefault(d.customerId(),List.of()).stream()
+                .anyMatch(f->paidDeviceFact(d,f,snapshot))).count();
         partitions.add(new DevicePartition("ACQUISITION",Acquisition.PAID_PURCHASE.name(),exact(paid)));
         partitions.add(new DevicePartition("ACQUISITION",Acquisition.UNKNOWN.name(),exact(held.size()-paid)));
         long unknownEnvironment=unknown.values().stream().filter(d->productionDevice(d)==0).count();
@@ -1252,7 +1263,12 @@ public class SupportAnalyticsService {
             && (i.source()==null || family(i.source())==kind) && (i.customerId()==null || subjects.contains(i.customerId())));
         if(unavailable || readFailed && rows.isEmpty())return new Money(null,null,null,null,null,Status.FAILED,List.of("SOURCE_READ_FAILED"));
         if(snapshot==null)return new Money(null,null,null,null,null,Status.UNKNOWN,List.of("SOURCE_COVERAGE_UNVERIFIED"));
-        var ready=subjects.stream().filter(id->moneyReady(snapshot,id,kind)).collect(java.util.stream.Collectors.toSet());
+        var sources=Arrays.stream(SupportPaymentFacts.Source.values()).filter(s->family(s)==kind).toList();
+        Map<Long,List<SupportPaymentFacts.CustomerCoverage>> coverage=subjects.isEmpty()?Map.of():snapshot.customerCoverage().stream()
+                .filter(row->family(row.source())==kind && subjects.contains(row.customerId()))
+                .collect(Collectors.groupingBy(SupportPaymentFacts.CustomerCoverage::customerId));
+        var ready=subjects.stream().filter(id->moneyReady(snapshot,id,kind,sources,coverage.getOrDefault(id,List.of())))
+                .collect(Collectors.toSet());
         boolean complete=!subjects.isEmpty() && ready.containsAll(subjects) && !periodGap;
         var proved=rows.stream().filter(f->ready.contains(f.customerId())).toList();
         BigDecimal amount=rows.stream().map(Fact::amount).reduce(BigDecimal.ZERO,BigDecimal::add);
@@ -1265,10 +1281,10 @@ public class SupportAnalyticsService {
         return new Money(observed?amount:null,subtotal?confirmed:null,observed?(long)rows.size():null,subtotal?(long)proved.size():null,
             observed?rows.stream().map(Fact::customerId).distinct().count():null,complete?Status.AVAILABLE:observed || subtotal?Status.PARTIAL:Status.UNKNOWN,reasons);
     }
-    private static boolean moneyReady(Snapshot snapshot,long customer,Kind kind) {
-        var sources=Arrays.stream(SupportPaymentFacts.Source.values()).filter(s->family(s)==kind).toList();
+    private static boolean moneyReady(Snapshot snapshot,long customer,Kind kind,List<SupportPaymentFacts.Source> sources,
+            List<SupportPaymentFacts.CustomerCoverage> coverage) {
         for(var source:sources) {
-            var row=snapshot.customerCoverage().stream().filter(c->c.customerId()==customer && c.source()==source).findFirst().orElse(null);
+            var row=coverage.stream().filter(c->c.source()==source).findFirst().orElse(null);
             if(row==null || row.supportedFrom()==null || row.historyStatus()!=SupportPaymentFacts.Status.READY
                 || row.historicalEnvironmentStatus()!=SupportPaymentFacts.Status.READY
                 || kind==Kind.DEVICE_PURCHASE_REFUND && row.refundStatus()!=SupportPaymentFacts.Status.READY
