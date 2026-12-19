@@ -22,6 +22,7 @@ public interface SupportPaymentFactMapper {
     @Select(SupportPaymentFactSql.HDPAY) List<Map<String,Object>> hdpay(@Param("customerIds") Collection<Long> ids);
     @Select(SupportPaymentFactSql.ORDERS) List<Map<String,Object>> orders(@Param("customerIds") Collection<Long> ids);
     @Select(SupportPaymentFactSql.TRIALS) List<Map<String,Object>> trials(@Param("customerIds") Collection<Long> ids);
+    @Select(SupportPaymentFactSql.PURCHASER_TRIALS) List<Map<String,Object>> purchaserTrials(@Param("customerIds") Collection<Long> ids);
     @Select(SupportPaymentFactSql.REFUNDS) List<Map<String,Object>> refunds(@Param("customerIds") Collection<Long> ids);
     @Select(SupportPaymentFactSql.FREE_TRIALS) List<Map<String,Object>> freeTrials(@Param("customerIds") Collection<Long> ids);
     @Select(SupportPaymentFactSql.UNMATCHED) List<Map<String,Object>> unmatched(@Param("customerIds") Collection<Long> ids);

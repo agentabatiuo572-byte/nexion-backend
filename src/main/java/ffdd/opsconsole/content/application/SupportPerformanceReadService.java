@@ -694,7 +694,8 @@ public class SupportPerformanceReadService {
         historyAgents.addAll(firstOwnership.keySet());
         historyAgents.addAll(memberHistory.keySet());
         historyAgents.addAll(attributed);
-        boolean historicalCandidates = evidence.cutover() != null && !historyStart.isBefore(evidence.cutover())
+        var cutover = qualificationStart(evidence);
+        boolean historicalCandidates = cutover != null && !historyStart.isBefore(cutover)
                 && accountIds.containsAll(windowAgents) && accountIds.containsAll(attributed)
                 && accounts.stream().filter(account -> historyAgents.contains(account.id())
                         || Integer.valueOf(1).equals(account.serviceProfile())).allMatch(account -> {
@@ -710,14 +711,14 @@ public class SupportPerformanceReadService {
                             .min(Comparator.comparing(SupportLeaderboardMapper.QualificationInterval::startsAt)
                                     .thenComparing(SupportLeaderboardMapper.QualificationInterval::version)).orElse(null);
                     if (firstQualification != null && firstQualification.version() == 1
-                            && !firstQualification.startsAt().isBefore(evidence.cutover())
+                            && !firstQualification.startsAt().isBefore(cutover)
                             && firstQualification.startsAt().isAfter(cutoff)
                             && (earliestOwnership == null || !earliestOwnership.isBefore(firstQualification.startsAt()))
                             && accountMemberships.stream().noneMatch(row -> row.startsAt().isBefore(firstQualification.startsAt()))) {
                         return true;
                     }
                     return SupportLeaderboardSourceService.completeHistory(account, accountQualifications, accountMemberships,
-                            provedGroups, historyStart, cutoff, evidence.cutover(), earliestOwnership);
+                            provedGroups, historyStart, cutoff, cutover, earliestOwnership);
                 });
         boolean candidatesComplete = (customersBoard ? knownCurrentBounds : historicalCandidates)
                 && memberships.values().stream().allMatch(rows -> rows.size() == 1
@@ -818,6 +819,12 @@ public class SupportPerformanceReadService {
         return new BoardRows(observed, version, complete, candidatesComplete);
     }
 
+    private static LocalDateTime qualificationStart(SupportPerformanceCache.RankEvidence evidence) {
+        // Only a verified launch roster can substitute for the absent migration marker.
+        if (evidence.cutover() != null || SupportLeaderboardPolicy.PRODUCTION_START == null) return evidence.cutover();
+        return LocalDateTime.ofInstant(SupportLeaderboardPolicy.PRODUCTION_START, ZoneOffset.UTC);
+    }
+
     private static boolean leaderboardActivityScope(EventAttribution attribution, Set<Long> groups) {
         return attribution.agentId() != null && attribution.state() != AttributionState.UNKNOWN
                 && (groups.isEmpty() || attribution.groupId() != null && groups.contains(attribution.groupId()));
@@ -873,9 +880,10 @@ public class SupportPerformanceReadService {
         if (unavailable == null && !priorRanks.keySet().equals(ranks.keySet())) {
             var baselineAt = LocalDateTime.ofInstant(prior.snapshot().asOf(), ZoneOffset.UTC);
             var evaluatedAt = LocalDateTime.ofInstant(snapshot.asOf(), ZoneOffset.UTC);
+            var cutover = query.board() == Board.customers ? evidence.cutover() : qualificationStart(evidence);
             var births = evidence.qualifications().stream().filter(interval -> interval.version() == 1
-                    && "ENABLED".equals(interval.state()) && evidence.cutover() != null
-                    && !interval.startsAt().isBefore(evidence.cutover()) && interval.startsAt().isAfter(baselineAt)
+                    && "ENABLED".equals(interval.state()) && cutover != null
+                    && !interval.startsAt().isBefore(cutover) && interval.startsAt().isAfter(baselineAt)
                     && !interval.startsAt().isAfter(evaluatedAt)).map(SupportLeaderboardMapper.QualificationInterval::agentId)
                     .collect(Collectors.toSet());
             if (!groups.isEmpty() || !ranks.keySet().containsAll(priorRanks.keySet()) || ranks.keySet().stream()

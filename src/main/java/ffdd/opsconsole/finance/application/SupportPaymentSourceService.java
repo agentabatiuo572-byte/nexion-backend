@@ -65,7 +65,7 @@ public class SupportPaymentSourceService implements FinanceSupportPaymentFactsFa
                 purchases.add(new BookedPurchase(row.orderId(), new ffdd.opsconsole.finance.facade.SupportDirectPurchaseFactsFacade.Fact(
                         row.intentNo(), row.customerId(), row.orderNo(), row.purchaseKind(), row.paymentMethod(),
                         row.providerReference(), row.paidAt() == null ? null : row.paidAt().atZone(zone).toInstant(),
-                        row.amount(), null, null, null, null, null, row.paidVnd())));
+                        row.amount(), null, null, null, null, null, row.paidVnd()), row.deliveredTrial()));
             }
             for (var row : mapper.bookedCorrections(batch, first, last)) {
                 corrections.add(new ffdd.opsconsole.finance.facade.SupportFundsReadFacade.ConfirmedDepositCorrection(
@@ -157,6 +157,16 @@ public class SupportPaymentSourceService implements FinanceSupportPaymentFactsFa
     @Override
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ,noRollbackFor=RuntimeException.class)
     public SupportPaymentFacts.Snapshot readHistory(Collection<Long> customers) {
+        return readHistory(customers,false);
+    }
+
+    @Override
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ,noRollbackFor=RuntimeException.class)
+    public SupportPaymentFacts.Snapshot readTrialPurchaserHistory(Collection<Long> customers) {
+        return readHistory(customers,true);
+    }
+
+    private SupportPaymentFacts.Snapshot readHistory(Collection<Long> customers,boolean byPurchaser) {
         if(customers==null || customers.isEmpty() || customers.stream().anyMatch(id -> id==null || id<=0))
             throw new IllegalArgumentException("Explicit positive customer scope required");
         requireHistorySnapshot();
@@ -238,7 +248,8 @@ public class SupportPaymentSourceService implements FinanceSupportPaymentFactsFa
                 var matches=ledgers.getOrDefault(fact.ledgerId(),List.of());
                 String problem=matches.isEmpty()?"MISSING_SETTLEMENT_LEDGER":matches.size()!=1?"SETTLEMENT_MISMATCH":ledgerProblem(matches.get(0),fact);
                 if(problem==null) {
-                    try { problem=historySourceProblem(fact,entry.getKey().sourcePartition(),sourceReads); }
+                    try { problem=historySourceProblem(fact,entry.getKey(),sourceReads,byPurchaser
+                        ? auditsByOrder.getOrDefault(new HistoryOrder(fact.customerId(),fact.orderNo()),List.of()) : List.of()); }
                     catch(DataAccessException ex) { problem="SOURCE_READ_FAILED"; }
                 }
                 if(problem!=null) {
@@ -257,12 +268,12 @@ public class SupportPaymentSourceService implements FinanceSupportPaymentFactsFa
                     }
                     if(birth!=null && lifecycle==null && registration.problems().get(fact.customerId()).isEmpty()
                         && historicalPurchaseProduction(fact,entry.getKey(),
-                            auditsByOrder.getOrDefault(new HistoryOrder(fact.customerId(),fact.orderNo()),List.of())))
+                            auditsByOrder.getOrDefault(new HistoryOrder(fact.customerId(),fact.orderNo()),List.of()),0))
                         production.add(fact.factId());
                 }
             }
         }
-        return history.readWithCapturedHistory(ids,captured(candidates,issues,conflicts,registration,production,refundOrigins));
+        return history.readWithCapturedHistory(ids,captured(candidates,issues,conflicts,registration,production,refundOrigins),byPurchaser);
     }
 
     private record HistoryOrder(long customerId,String orderNo) {}
@@ -295,7 +306,7 @@ public class SupportPaymentSourceService implements FinanceSupportPaymentFactsFa
     }
     // Specific success audits belong to existing production-only writers; H2 additionally persists its environment.
     // Generic NEW_SUCCESS and today's sandbox flag are not environment proof.
-    private boolean historicalPurchaseProduction(Fact fact,Envelope envelope,List<Map<String,Object>> audits) {
+    private boolean historicalPurchaseProduction(Fact fact,Envelope envelope,List<Map<String,Object>> audits,long originalDevice) {
         if(fact.kind()!=Kind.DEVICE_PURCHASE)return false;
         var matches=new HashSet<Long>();
         for(var row:audits) {
@@ -309,13 +320,16 @@ public class SupportPaymentSourceService implements FinanceSupportPaymentFactsFa
                 || at.isAfter(envelope.captureDbUtc().toInstant(ZoneOffset.UTC)))continue;
             try {
                 var detail=json.readTree(text(row,"detail"));
-                if(detail==null || !productionAuditMatches(fact,row,detail))continue;
+                if(detail==null || !productionAuditMatches(fact,row,detail,originalDevice))continue;
                 if(auditNumber(row,"id")>0)matches.add(auditNumber(row,"id"));
             } catch(com.fasterxml.jackson.core.JsonProcessingException ex) { /* Absent/malformed history remains UNKNOWN. */ }
         }
         return matches.size()==1;
     }
     private static boolean productionAuditMatches(Fact fact,Map<String,Object> row,com.fasterxml.jackson.databind.JsonNode detail) {
+        return productionAuditMatches(fact,row,detail,0);
+    }
+    private static boolean productionAuditMatches(Fact fact,Map<String,Object> row,com.fasterxml.jackson.databind.JsonNode detail,long originalDevice) {
         String action=text(row,"action"),path=text(row,"path"),type=text(row,"resourceType");
         if(fact.source()==Source.TRIAL_CONVERT) {
             if(!fact.sourceBusinessId().endsWith(":CHARGE"))return false;
@@ -326,7 +340,9 @@ public class SupportPaymentSourceService implements FinanceSupportPaymentFactsFa
                 && detail.path("runId").isTextual() && detail.path("runId").textValue().isEmpty()
                 && "UVEL_USDT_WALLET".equals(detail.path("paymentRail").asText())
                 && Objects.equals(detail.path("orderNo").asText(),fact.orderNo()) && auditAmount(detail.path("amountUsdt"),fact)
-                && auditNumber(row,"deviceMatched")==1;
+                && (originalDevice==0 ? auditNumber(row,"deviceMatched")==1
+                    : detail.path("deviceId").isIntegralNumber() && detail.path("deviceId").canConvertToLong()
+                        && detail.path("deviceId").longValue()==originalDevice);
         }
         if(!"POST".equals(text(row,"method")) || !Objects.equals(text(row,"bizNo"),fact.orderNo()))return false;
         if(fact.source()==Source.WALLET_ORDER) {
@@ -544,7 +560,8 @@ public class SupportPaymentSourceService implements FinanceSupportPaymentFactsFa
             SupportPaymentSourceMapper.Marker marker,Map<String,Object> ref) {
         refs.computeIfAbsent(marker,ignored -> new LinkedHashSet<>()).add(ref);
     }
-    private String historySourceProblem(Fact f,String partition,HistorySourceReads reads) {
+    private String historySourceProblem(Fact f,Envelope envelope,HistorySourceReads reads,List<Map<String,Object>> purchaserAudits) {
+        String partition=envelope.sourcePartition();
         Source source=f.source();String key=f.sourceBusinessId();
         if(SupportPaymentFacts.genesis(source)) {
             var rows=reads.projections(source,new ProjectionReference(f.customerId(),key));
@@ -628,11 +645,19 @@ public class SupportPaymentSourceService implements FinanceSupportPaymentFactsFa
             if(!"REDEEMED".equals(text(root,"status")) || !amountMatches(root,f)
                 || !Objects.equals(time(root,"successAt"),f.sourceConfirmationAt()) || device==null
                 || number(root,"deviceId")<=0 || number(device,"id")!=number(root,"deviceId")
-                || number(device,"customerId")!=f.customerId() || !Objects.equals(text(device,"orderNo"),f.orderNo()))return "BROKEN_SOURCE_LINK";
+                || !Objects.equals(text(device,"orderNo"),f.orderNo()))return "BROKEN_SOURCE_LINK";
+            // A later holder cannot prove who paid. Use the conversion audit bound to this exact device.
+            boolean changedHolder=number(device,"customerId")!=f.customerId();
+            if(changedHolder && (purchaserAudits.isEmpty() || number(device,"customerId")<=0
+                || number(device,"deleted")!=0 || number(root,"deleted")!=0
+                || !historicalPurchaseProduction(f,envelope,purchaserAudits,number(device,"id"))))
+                return "BROKEN_SOURCE_LINK";
             var orders=reads.roots(Source.WALLET_ORDER,f.orderNo());
             if(orders.isEmpty())return "MISSING_AUTHORITATIVE_SOURCE";
             if(orders.size()!=1)return "CONFLICTING_CAPTURED_SOURCE_PROJECTION";
             var order=orders.get(0);
+            if(changedHolder && (number(order,"deleted")!=0 || !"PAID".equals(text(order,"status"))))
+                return "BROKEN_SOURCE_LINK";
             if(number(order,"customerId")!=f.customerId() || !Objects.equals(text(order,"businessId"),f.orderNo())
                 || !Objects.equals(text(order,"orderNo"),f.orderNo()) || !"TRIAL_CONVERT".equals(text(order,"orderType"))
                 || !Objects.equals(text(order,"orderType"),f.orderType())

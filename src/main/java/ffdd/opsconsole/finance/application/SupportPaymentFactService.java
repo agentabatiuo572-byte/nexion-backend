@@ -57,6 +57,9 @@ public class SupportPaymentFactService {
     }
     // The source facade supplies verified financial data inside its existing RR transaction.
     Snapshot readWithCapturedHistory(Collection<Long> customerIds,CapturedFinancialHistory captured) {
+        return readWithCapturedHistory(customerIds,captured,false);
+    }
+    Snapshot readWithCapturedHistory(Collection<Long> customerIds,CapturedFinancialHistory captured,boolean byPurchaser) {
         if (customerIds == null || customerIds.isEmpty() || customerIds.stream().anyMatch(id -> id == null || id <= 0))
             throw new IllegalArgumentException("Explicit positive customer scope required");
         var ids = List.copyOf(new TreeSet<>(customerIds));
@@ -71,7 +74,7 @@ public class SupportPaymentFactService {
         load(rows, issues, () -> mapper.vietqr(ids), Source.VIETQR);
         load(rows, issues, () -> mapper.hdpay(ids), Source.HDPAY);
         load(rows, issues, () -> mapper.orders(ids), Source.WALLET_ORDER, Source.TRADE_IN, Source.CAPACITY_KEEP);
-        load(rows, issues, () -> mapper.trials(ids), Source.TRIAL_CONVERT);
+        load(rows, issues, () -> byPurchaser ? mapper.purchaserTrials(ids) : mapper.trials(ids), Source.TRIAL_CONVERT);
         load(rows, issues, () -> mapper.refunds(ids), Source.ORDER_REFUND);
         load(rows, issues, () -> mapper.freeTrials(ids), Source.FREE_TRIAL);
         load(rows, issues, () -> mapper.unmatched(ids), Source.UNMATCHED_LEDGER);
