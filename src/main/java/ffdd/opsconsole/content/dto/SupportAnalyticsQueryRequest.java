@@ -41,7 +41,7 @@ public record SupportAnalyticsQueryRequest(String view, String category, String 
         if (parameters.containsKey("mode") && !"PERSONAL".equals(raw(parameters,"mode")))
             invalid("SUPPORT_ANALYTICS_QUERY_INVALID");
         if (parameters.containsKey("deviceDisplay") && (!"1".equals(raw(parameters, "deviceDisplay"))
-                || !"DEVICES".equals(raw(parameters, "view")) || !"CURRENT_ASSET".equals(raw(parameters, "basis"))))
+                || !"DEVICES".equals(raw(parameters, "view"))))
             invalid("SUPPORT_ANALYTICS_QUERY_INVALID");
         String coverage = raw(parameters, "includePlatformCoverage");
         if (coverage != null && !"false".equals(coverage)
