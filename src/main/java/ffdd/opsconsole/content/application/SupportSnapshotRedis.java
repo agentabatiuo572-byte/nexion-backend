@@ -3,6 +3,7 @@ package ffdd.opsconsole.content.application;
 import java.time.Duration;
 import java.util.List;
 import org.springframework.beans.factory.DisposableBean;
+import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -15,9 +16,29 @@ final class SupportSnapshotRedis implements DisposableBean {
     final StringRedisTemplate template;
 
     SupportSnapshotRedis(LettuceConnectionFactory shared) {
-        factory = new LettuceConnectionFactory(shared.getStandaloneConfiguration(), shared.getClientConfiguration());
+        var core = shared.getStandaloneConfiguration();
+        var target = dedicatedEndpoint(core.getHostName(), Integer.toString(core.getPort()));
+        factory = new LettuceConnectionFactory(target == null ? core : target, shared.getClientConfiguration());
         factory.afterPropertiesSet();
         template = new StringRedisTemplate(factory);
+    }
+
+    // Unconfigured deployments keep the original connection until their statistics have been copied.
+    static RedisStandaloneConfiguration dedicatedEndpoint(String coreHost, String corePort) {
+        String host = System.getenv("NEXION_SUPPORT_REDIS_HOST");
+        String port = System.getenv("NEXION_SUPPORT_REDIS_PORT");
+        String password = System.getenv("NEXION_SUPPORT_REDIS_PASSWORD");
+        if (host == null && port == null && password == null) return null;
+        if (host == null || host.isBlank() || port == null || port.isBlank()
+                || password == null || password.isBlank()) {
+            throw new IllegalArgumentException("Incomplete support Redis configuration");
+        }
+        var endpoint = new RedisStandaloneConfiguration(host.trim(), Integer.parseInt(port));
+        if (endpoint.getHostName().equalsIgnoreCase(coreHost) && endpoint.getPort() == Integer.parseInt(corePort)) {
+            throw new IllegalArgumentException("Support statistics require a separate Redis instance");
+        }
+        endpoint.setPassword(password);
+        return endpoint;
     }
 
     @Override public void destroy() { factory.destroy(); }
