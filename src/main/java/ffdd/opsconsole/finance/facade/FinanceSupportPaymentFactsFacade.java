@@ -11,6 +11,10 @@ import java.util.Map;
 
 public interface FinanceSupportPaymentFactsFacade extends DomainFacade {
     SupportPaymentFacts.Snapshot readHistory(Collection<Long> customers);
+    /** Only the booked first-payment sampler can use ownership at conversion. */
+    default SupportPaymentFacts.Snapshot readTrialPurchaserHistory(Collection<Long> customers) {
+        return readHistory(customers);
+    }
     default Map<Long, BigDecimal> bankTopupOriginalAmounts(List<SupportPaymentFacts.Fact> provedFacts) { return Map.of(); }
     default Map<Long, ChainTopupEvidence> chainTopupEvidence(List<SupportPaymentFacts.Fact> provedFacts) { return Map.of(); }
     default List<WalletReference> walletReferences(Collection<Long> customers, Instant from, Instant to) { return List.of(); }
@@ -22,7 +26,7 @@ public interface FinanceSupportPaymentFactsFacade extends DomainFacade {
     record WalletReference(long ledgerId, long customerId, String businessNo, String kind, BigDecimal amount, Instant at) { }
     record BookedDeposit(long ledgerId, long customerId, String businessNo, SupportPaymentFacts.Source source,
                          BigDecimal amount, Instant at) { }
-    record BookedPurchase(long orderId, SupportDirectPurchaseFactsFacade.Fact payment) { }
+    record BookedPurchase(long orderId, SupportDirectPurchaseFactsFacade.Fact payment, boolean deliveredTrial) { }
     record BookedPayments(List<BookedDeposit> deposits, List<BookedPurchase> purchases,
                           List<SupportFundsReadFacade.ConfirmedDepositCorrection> corrections) { }
     default BeforeSource beforeSource(long customer, SupportPaymentFacts.Source source, String stableBusinessKey) {

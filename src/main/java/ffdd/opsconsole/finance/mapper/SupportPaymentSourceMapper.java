@@ -32,13 +32,33 @@ public interface SupportPaymentSourceMapper {
 
     record BookedPurchaseRow(long orderId, String intentNo, long customerId, String orderNo, String purchaseKind,
                              String paymentMethod, String providerReference, LocalDateTime paidAt,
-                             java.math.BigDecimal amount, java.math.BigDecimal paidVnd) { }
+                             java.math.BigDecimal amount, java.math.BigDecimal paidVnd, boolean deliveredTrial) { }
 
     @Select("""
         <script>
         SELECT o.id orderId,i.intent_no intentNo,i.user_id customerId,o.order_no orderNo,i.kind purchaseKind,
                i.payment_method paymentMethod,i.provider_reference providerReference,
-               COALESCE(i.paid_at,o.paid_at,p.paid_at) paidAt,p.amount_usdt amount,i.confirmed_bank_amount_vnd paidVnd
+               COALESCE(i.paid_at,o.paid_at,p.paid_at) paidAt,p.amount_usdt amount,i.confirmed_bank_amount_vnd paidVnd,
+               CASE WHEN i.kind='TRIAL_CONVERT' AND o.order_type='TRIAL_CONVERT'
+                 AND i.status='DELIVERED' AND i.reconciliation_status='CONFIRMED'
+                 AND o.payment_status='PAID' AND o.order_status='COMPLETED' AND o.paid_at IS NOT NULL
+                 AND o.amount_usdt=p.amount_usdt AND p.signature_status='VERIFIED'
+                 AND i.paid_at IS NOT NULL AND p.paid_at IS NOT NULL AND i.confirmed_at IS NOT NULL
+                 AND p.provider=COALESCE(i.bank_provider,i.payment_method) AND p.provider_payment_id=i.provider_reference
+                 AND JSON_UNQUOTE(JSON_EXTRACT(i.receipt_json,'$.orderNo'))=o.order_no
+                 AND (SELECT COUNT(*) FROM nx_user_device d JOIN nx_trial_claim c ON c.user_device_id=d.id
+                       WHERE d.source_order_no=o.order_no AND d.is_deleted=0 AND d.source_channel='TRIAL'
+                         AND d.id=JSON_EXTRACT(i.receipt_json,'$.deviceId')
+                         AND c.claim_no=JSON_UNQUOTE(JSON_EXTRACT(i.receipt_json,'$.claimNo'))
+                         AND d.source_environment='PRODUCTION' AND c.user_id=o.user_id AND c.is_deleted=0
+                         AND c.status='REDEEMED' AND c.settled_at IS NOT NULL
+                         AND c.settlement_amount_usdt=o.amount_usdt
+                         AND ((o.paid_at=i.paid_at AND p.paid_at=TIMESTAMPADD(MICROSECOND,-MICROSECOND(i.paid_at),i.paid_at))
+                              OR (o.paid_at&gt;=i.paid_at AND p.paid_at=c.settled_at
+                                  AND ABS(TIMESTAMPDIFF(MICROSECOND,o.paid_at,c.settled_at))&lt;1000000))
+                         AND NOT EXISTS (SELECT 1 FROM nx_wallet_ledger l
+                                         WHERE l.biz_no=CONCAT(c.claim_no,':CHARGE') AND l.biz_type='TRIAL_CHARGE'))=1
+                 THEN 1 ELSE 0 END deliveredTrial
           FROM nx_purchase_payment_intent i
           JOIN nx_user u ON u.id=i.user_id AND u.sandbox=0
           JOIN nx_order o ON o.payment_no=i.intent_no AND o.user_id=i.user_id AND o.is_deleted=0

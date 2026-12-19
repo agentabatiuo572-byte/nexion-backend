@@ -132,7 +132,7 @@ final class SupportPaymentFactSql {
         AND o.order_type IN ('SINGLE','BUNDLE','TRADE_IN','CAPACITY_KEEP')
         AND (o.paid_at IS NOT NULL OR o.payment_status IN ('PAID','REFUNDED','SUCCESS','CONFIRMED'))</script>
         """;
-    static final String TRIALS = """
+    private static final String TRIAL_SELECT = """
         <script>SELECT 'DEVICE_PURCHASE' kind,'TRIAL_CONVERT' source,CONCAT('nx_order:',o.id) sourceId,
         o.user_id customerId,CONCAT(c.claim_no,':CHARGE') businessId,CONCAT(c.claim_no,':CHARGE') duplicateKey,
         o.order_no orderNo,o.order_type orderType,o.amount_usdt amount,'USDT' currency,
@@ -144,7 +144,8 @@ final class SupportPaymentFactSql {
         l.asset ledgerCurrency,l.amount ledgerAmount,l.direction ledgerDirection,l.status ledgerStatus,l.is_deleted ledgerDeleted,
         l.created_at ledgerRecordedAt,
         CASE WHEN u.sandbox=1 OR d.source_environment IN ('SANDBOX','TEST','SIMULATED','DEVELOPMENT') THEN 1 ELSE 0 END excludedEnvironment
-        FROM nx_order o LEFT JOIN nx_user_device d ON d.source_order_no=o.order_no AND d.user_id=o.user_id
+        FROM nx_order o LEFT JOIN nx_user_device d ON d.source_order_no=o.order_no""";
+    private static final String TRIAL_LINKS = """
         LEFT JOIN nx_trial_claim c ON c.user_device_id=d.id
         LEFT JOIN nx_wallet_ledger l ON l.biz_no=CONCAT(c.claim_no,':CHARGE') AND l.direction='OUT' AND l.asset='USDT'
           AND l.biz_type='TRIAL_CHARGE'
@@ -153,6 +154,8 @@ final class SupportPaymentFactSql {
         """ + USERS + """
         AND (o.paid_at IS NOT NULL OR o.payment_status IN ('PAID','REFUNDED','SUCCESS','CONFIRMED'))</script>
         """;
+    static final String TRIALS = TRIAL_SELECT + " AND d.user_id=o.user_id\n" + TRIAL_LINKS;
+    static final String PURCHASER_TRIALS = TRIAL_SELECT + "\n" + TRIAL_LINKS;
     static final String REFUNDS = """
         <script>SELECT 'DEVICE_PURCHASE_REFUND' kind,'ORDER_REFUND' source,CONCAT('nx_wallet_ledger:',l.id) sourceId,
         l.user_id customerId,l.biz_no businessId,l.biz_no duplicateKey,o.order_no orderNo,o.order_type orderType,
