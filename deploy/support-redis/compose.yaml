@@ -1,0 +1,25 @@
+name: uvel-support-redis
+services:
+  redis:
+    image: ${SUPPORT_REDIS_IMAGE:?Use the pinned Redis image of this environment}
+    restart: unless-stopped
+    user: "999:999"
+    command: ["redis-server", "/etc/redis/redis.conf"]
+    ports:
+      - "127.0.0.1:6380:6379"
+    volumes:
+      - ./redis.conf:/etc/redis/redis.conf:ro
+      - ${SUPPORT_REDIS_DATA:?A dedicated directory is required}:/data
+    mem_limit: 8g
+    memswap_limit: 8g
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(sed -n 's/^requirepass //p' /etc/redis/redis.conf) redis-cli ping | grep -qx PONG"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"

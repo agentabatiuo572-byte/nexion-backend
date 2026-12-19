@@ -165,11 +165,24 @@ public final class LegacyPerformanceDays {
                 throw new IOException("Wrong database or empty inventory");
         }
         String socket = System.getenv("B339_REDIS_SOCKET");
-        var endpoint = socket != null ? RedisURI.Builder.socket(socket)
-                : RedisURI.Builder.redis(System.getenv("NEXION_REDIS_HOST"),
-                        Integer.parseInt(System.getenv("NEXION_REDIS_PORT")))
-                .withPassword(System.getenv("NEXION_REDIS_PASSWORD").toCharArray());
-        var client = RedisClient.create(endpoint.withDatabase(Integer.parseInt(args[1])).build());
+        int database = Integer.parseInt(args[1]);
+        RedisURI.Builder endpoint;
+        if (socket != null) {
+            endpoint = RedisURI.Builder.socket(socket);
+        } else {
+            String host = System.getenv("NEXION_REDIS_HOST");
+            String port = System.getenv("NEXION_REDIS_PORT");
+            var dedicated = SupportSnapshotRedis.dedicatedEndpoint(host, port);
+            if (dedicated == null) {
+                endpoint = RedisURI.Builder.redis(host, Integer.parseInt(port))
+                        .withPassword(System.getenv("NEXION_REDIS_PASSWORD").toCharArray());
+            } else {
+                if (database != dedicated.getDatabase()) throw new IOException("Wrong support Redis database");
+                endpoint = RedisURI.Builder.redis(dedicated.getHostName(), dedicated.getPort())
+                        .withPassword(dedicated.getPassword().get());
+            }
+        }
+        var client = RedisClient.create(endpoint.withDatabase(database).build());
         client.setOptions(ClientOptions.builder().autoReconnect(false).build());
         try (var connection = client.connect(RedisCodec.of(StringCodec.UTF8, ByteArrayCodec.INSTANCE))) {
             var redis = connection.sync();
