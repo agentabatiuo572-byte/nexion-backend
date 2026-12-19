@@ -12,6 +12,12 @@ import java.util.Collections;
 /** Internal current-device evidence; the caller authorizes the complete customer scope and owns its snapshot. */
 public interface SupportDeviceReadFacade extends DomainFacade {
     Snapshot readCurrent(Collection<Long> customerIds);
+
+    record DisplayKey(long deviceId, long customerId) { }
+    record Display(long deviceId, long customerId, String deviceName, String displayType, String sourceChannel,
+                   String lifecycleStatus) { }
+    /** Display metadata only for the authorized device/customer pairs on the current page. */
+    List<Display> readDisplay(List<DisplayKey> page);
     FundEarnings readFundEarnings(Collection<Long> customerIds);
     /** Current settlement evidence only; the caller retains its owning transaction and user lock. */
     FundEarnings readFundEarning(long customerId, String receiptNo);

@@ -1,5 +1,7 @@
 package ffdd.opsconsole.device.mapper;
 
+import ffdd.opsconsole.device.facade.SupportDeviceReadFacade.Display;
+import ffdd.opsconsole.device.facade.SupportDeviceReadFacade.DisplayKey;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -113,6 +115,31 @@ public interface SupportDeviceReadMapper {
         </script>
         """)
     List<Row> readCurrent(@Param("customerIds") List<Long> customerIds);
+
+    @Select("""
+        <script>
+        SELECT d.id deviceId, d.user_id customerId,
+               COALESCE(NULLIF(TRIM(d.name),''),NULLIF(TRIM(p.name),'')) deviceName,
+               CASE WHEN """ + DeviceOpsMapper.PHONE_IDENTITY + """
+                      THEN 'MOBILE'
+                    WHEN d.device_type IN ('SHARE','CLOUD_SHARE') OR d.series_code='CLOUD_SHARE'
+                      OR p.catalog_series_code='CLOUD_SHARE' OR p.product_type IN ('SHARE','CLOUD_SHARE')
+                      OR d.product_code='cloud-share'
+                      OR (d.product_code='e-s1-004' AND d.name='UVEL Cloud Share') THEN 'CLOUD_SHARE'
+                    WHEN d.device_type='SERVER' OR p.product_type='SERVER' THEN 'SERVER'
+                    WHEN d.device_type IN ('DEVICE','BOX') THEN 'DEVICE'
+                    ELSE d.device_type END displayType,
+               d.source_channel sourceChannel,d.status lifecycleStatus
+          FROM nx_user_device d
+          LEFT JOIN nx_product p ON p.id=d.product_id AND p.product_no=d.product_code AND p.is_deleted=0
+         WHERE d.is_deleted=0 AND COALESCE(d.source_channel,'') != 'GIFT_CODE_TRIAL'
+           AND (d.id,d.user_id) IN
+         <foreach collection='page' item='row' open='(' separator=',' close=')'>
+           (#{row.deviceId},#{row.customerId})
+         </foreach>
+        </script>
+        """)
+    List<Display> deviceDisplay(@Param("page") List<DisplayKey> page);
 
     @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
     @Select("SELECT NOW(6)")
