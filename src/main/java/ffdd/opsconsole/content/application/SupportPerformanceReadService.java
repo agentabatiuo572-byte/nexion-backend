@@ -186,12 +186,23 @@ public class SupportPerformanceReadService {
                 "groups", groups(summary.get("groups"), selected, window, snapshot, currentHistory, currentWindow,
                         currentOwners, complete, fullHistory, period, scope, groups, grants)));
         if (scope.mode() == ReadMode.ALL && query.view() == View.OVERVIEW && query.groupId() == null && query.agentId() == null) {
+            // A proven M1 queue event may still lack a group in the separate booked projection.
+            var unassigned = bucket(selected, AttributionState.UNASSIGNED);
+            var verifiedQueue = unassigned.stream()
+                    .filter(e -> e.kind() == Kind.INFLOW || e.kind() == Kind.WITHDRAWAL || e.kind() == Kind.CORRECTION)
+                    .collect(Collectors.toMap(Event::id, e -> e));
             var unknown = !period || snapshot.booked() == null ? bucket(selected, AttributionState.UNKNOWN)
                     : snapshot.booked().events().stream()
                             .filter(event -> SupportPerformance.contains(from, to, event.effectiveAt())
-                                    && event.attribution().state() == AttributionState.UNKNOWN).toList();
+                                    && event.attribution().state() == AttributionState.UNKNOWN)
+                            .filter(event -> {
+                                var known = verifiedQueue.get(event.id());
+                                return known == null || known.customerId() != event.customerId() || known.kind() != event.kind()
+                                        || !known.effectiveAt().equals(event.effectiveAt())
+                                        || known.deltaUsdt().compareTo(event.deltaUsdt()) != 0;
+                            }).toList();
             summary.put("performanceAttribution", period
-                    ? fields("unassigned", privateAmounts(bucket(selected, AttributionState.UNASSIGNED), window, complete),
+                    ? fields("unassigned", privateAmounts(unassigned, window, complete),
                             "unknown", privateAmounts(unknown, window, complete))
                     : null);
         }
@@ -1026,7 +1037,13 @@ public class SupportPerformanceReadService {
 
     private static String scopeVersion(Snapshot snapshot, ReadScope scope, Set<Long> groups, List<String> grants, Basis basis) {
         String effectiveGroups = scope.requestedGroupId() == null ? new TreeSet<>(groups).toString() : scope.requestedGroupId().toString();
-        return version("", snapshot, scope.toString(), effectiveGroups, grants.toString(), basis.name());
+        var coverage = new StringBuilder();
+        for (var month : snapshot.months()) {
+            coverage.append(month.month()).append('|').append(month.firstHistoryComplete());
+            new TreeMap<>(month.channels()).forEach((name, channel) ->
+                    coverage.append('|').append(name).append('=').append(channel.status()));
+        }
+        return version("", snapshot, scope.toString(), effectiveGroups, grants.toString(), basis.name(), coverage.toString());
     }
 
     private static Map<String, Object> withScopeVersion(Map<String, Object> source, String version) {

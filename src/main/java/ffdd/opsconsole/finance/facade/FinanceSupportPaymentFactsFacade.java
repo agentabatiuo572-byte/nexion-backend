@@ -26,7 +26,12 @@ public interface FinanceSupportPaymentFactsFacade extends DomainFacade {
     record WalletReference(long ledgerId, long customerId, String businessNo, String kind, BigDecimal amount, Instant at) { }
     record BookedDeposit(long ledgerId, long customerId, String businessNo, SupportPaymentFacts.Source source,
                          BigDecimal amount, Instant at) { }
-    record BookedPurchase(long orderId, SupportDirectPurchaseFactsFacade.Fact payment, boolean deliveredTrial) { }
+    record BookedPurchase(long orderId, SupportDirectPurchaseFactsFacade.Fact payment, boolean deliveredTrial,
+                          boolean deliveredDirect) {
+        public BookedPurchase(long orderId, SupportDirectPurchaseFactsFacade.Fact payment, boolean deliveredTrial) {
+            this(orderId, payment, deliveredTrial, false);
+        }
+    }
     record BookedPayments(List<BookedDeposit> deposits, List<BookedPurchase> purchases,
                           List<SupportFundsReadFacade.ConfirmedDepositCorrection> corrections) { }
     default BeforeSource beforeSource(long customer, SupportPaymentFacts.Source source, String stableBusinessKey) {

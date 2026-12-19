@@ -237,6 +237,7 @@ public class SupportFundReadService {
             var publicOrigins=new ArrayList<ContributionOrigin>();var publicChanges=new ArrayList<ContributionChange>();
             var confirmedWithdrawals=performance==null?null:new ArrayList<ConfirmedWithdrawal>();
             var confirmedCorrections=performance==null?null:new ArrayList<ConfirmedDepositCorrection>();
+            var unresolvedWithdrawals=new HashSet<Long>();
             // Validate peers internally. Only the caller's roots and their original contributions leave this service.
             for(var component:components) {
                 var componentRoots=roots.stream().filter(component::contains).toList();if(componentRoots.isEmpty())continue;
@@ -255,8 +256,7 @@ public class SupportFundReadService {
                     SupportFundDirectReferralEvidence.ValidatedReversals directReversals;
                     try {directReversals=directEvidence.validate(component,directInput);}
                     catch(IllegalArgumentException ex){throw bad(Gap.SOURCE);}
-                    var componentEarnings=new SupportFundEarningsEvidence.Inputs(earningsInput.entries(),earningsInput.recoveries(),earningsInput.appliedProofs(),
-                        earningsInput.audits(),earningsInput.raw(),earningsInput.precisions(),directReversals);
+                    var componentEarnings=earningsInput.withReversals(directReversals);
                     var represented=new HashSet<String>();var withdrawalPhases=new HashSet<String>();
                     var representedEarnings=new HashSet<String>();var earningsPhases=new HashSet<String>();var exchangePhases=new HashSet<String>();
                     var devicePhases=new HashSet<String>();var stakingPhases=new HashSet<String>();var linkedEarnings=new HashSet<String>();
@@ -416,6 +416,8 @@ public class SupportFundReadService {
                 if(performance!=null && replay.state()==State.READY) {
                     componentWithdrawals.stream().filter(fact->componentRoots.contains(fact.customerId())).forEach(confirmedWithdrawals::add);
                     componentCorrections.stream().filter(fact->componentRoots.contains(fact.customerId())).forEach(confirmedCorrections::add);
+                }else if(performance!=null && !replay.reasons().contains(Gap.READ_FAILED)) {
+                    unresolvedWithdrawals.addAll(componentRoots);
                 }
                 for(long root:componentRoots) {
                     var total=replay.totals().get(root);boolean ready=replay.state()==State.READY;
@@ -434,6 +436,8 @@ public class SupportFundReadService {
             result.sort(Comparator.comparingLong(NetCustomer::customerId));
             var snapshot=new NetSnapshot(result,publicOrigins,publicChanges);
             if(performance!=null) {
+                if(!unresolvedWithdrawals.isEmpty())captureSettledWithdrawals(unresolvedWithdrawals,performance,confirmedWithdrawals,
+                        withdrawalRows,ops,partyIndex,legIndex,wallets,raw,ledgers,audits,banks,attempts,withdrawalPrecision,bankEvents,roundRefunds);
                 confirmedWithdrawals.forEach(performance.withdrawals());
                 confirmedCorrections.forEach(performance.depositCorrections());
             }
@@ -842,6 +846,154 @@ public class SupportFundReadService {
             require(facts.putIfAbsent(key,fact)==null,Gap.SOURCE);
         }
         return facts;
+    }
+
+    // Net contribution needs the entire component's allocation history. Performance needs the
+    // actual wallet debit and settlement of this order. Never publish a partially checked attempt.
+    private void captureSettledWithdrawals(Set<Long> roots,PerformanceCapture performance,List<ConfirmedWithdrawal> confirmed,
+            List<Map<String,Object>> orders,List<Map<String,Object>> ops,Map<Long,List<Long>> partyIndex,
+            Map<Long,List<Map<String,Object>>> legIndex,List<Map<String,Object>> wallets,List<Map<String,Object>> raw,
+            List<Map<String,Object>> ledgers,List<Map<String,Object>> audits,List<Map<String,Object>> banks,
+            List<Map<String,Object>> attempts,Integer precision,Map<String,List<BankSettlementEvent>> bankEvents,
+            Map<String,WithdrawalRefundFact> roundRefunds) {
+        var candidates=orders.stream().filter(order->roots.contains(number(order,"userId"))
+                && "CONFIRMED".equals(order.get("status")) && "USDT".equals(order.get("asset")) && flag(order.get("isDeleted"))==0
+                && order.get("completedAt")!=null && performance.contains(time(order.get("completedAt"))
+                        .atZone(DateTimeFormatConfig.BUSINESS_ZONE).toInstant())).toList();
+        if(candidates.isEmpty())return;
+        var owners=new HashSet<Long>();
+        var byOrder=new HashMap<String,List<Map<String,Object>>>();
+        for(var order:candidates) {
+            owners.add(number(order,"userId"));
+            byOrder.put(text(order,"withdrawalNo"),new ArrayList<>());
+        }
+        for(var op:ops) {
+            var matches=byOrder.get(op.get("sourceKey"));
+            if(matches!=null && "nx_withdrawal_order".equals(op.get("sourceTable")))matches.add(op);
+        }
+        var journal=raw.stream().filter(row->owners.contains(number(row,"newUserId")))
+                .collect(java.util.stream.Collectors.groupingBy(SupportFundReadService::legKey));
+        var refundsByCustomer=new HashMap<Long,Set<String>>();
+        for(var row:ledgers)if("IN".equals(row.get("direction")) && row.get("bizNo") instanceof String biz
+                && (biz.startsWith("D2-") || biz.endsWith(":REFUND")) && owners.contains(number(row,"userId"))
+                && ("POSTED".equals(row.get("status")) || "SUCCESS".equals(row.get("status"))) && flag(row.get("isDeleted"))==0)
+            refundsByCustomer.computeIfAbsent(number(row,"userId"),id->new HashSet<>()).add(biz);
+        var missing=new EnumMap<Gap,Integer>(Gap.class);
+        for(var order:candidates) {
+            String no=text(order,"withdrawalNo");
+            long customer=number(order,"userId");
+            // Materialize the lazy JSON pages outside the per-order validation boundary. Read and
+            // lease failures must still abort the sample, not become a missing settlement.
+            var operations=byOrder.get(no).stream()
+                    .<Map<String,Object>>map(LinkedHashMap::new).toList();
+            try {
+                int current=withdrawalAttempt(order);
+                require(operations.size()==2L*current && !time(order.get("createdAt")).isAfter(time(order.get("completedAt"))),Gap.SOURCE_COVERAGE);
+                // A posted payout or review refund conflicts with success for this round only.
+                var refunds=refundsByCustomer.getOrDefault(customer,Set.of());
+                String key=SupportWithdrawalFundSourceService.roundKey(no,current);
+                String review=(current==1?"":"R"+current+"-")+no.trim().replaceAll("[^A-Za-z0-9_.-]","-");
+                require(!roundRefunds.containsKey(key) && !refunds.contains(key+":PAYOUT:USDT:REFUND")
+                        && !refunds.contains(key+":PAYOUT:NEX:REFUND") && !refunds.contains("D2-REFUND-"+(review.length()>86?sha(review):review))
+                        && !refunds.contains("D2-NEX-REFUND-"+(review.length()>82?sha(review):review)),Gap.SOURCE);
+                List<WithdrawalStep> steps;
+                try {steps=withdrawalDebits(order,operations,wallets,partyIndex,legIndex,journal);}
+                catch(IllegalStateException invalidReceipt) {
+                    missing.merge(Gap.RECEIPT,1,Integer::sum);
+                    continue;
+                }
+                var phases=new HashSet<String>();
+                var settled=new ArrayList<ConfirmedWithdrawal>(1);
+                var capture=new PerformanceCapture(performance.from(),performance.to(),settled::add,
+                        performance.depositCorrections(),performance.readFailed());
+                for(var step:steps) {
+                    if("SUPPORT_WITHDRAWAL".equals(step.operation().get("businessType")))
+                        withdrawal(step.operation(),step.source(),step.proof(),step.events(),orders,ledgers,audits,banks,attempts,
+                                phases,precision,operations,capture,bankEvents,roundRefunds);
+                    else withdrawalRound(step.operation(),step.source(),step.proof(),step.events(),orders,ledgers,phases,
+                            precision,operations,capture,roundRefunds);
+                }
+                verifyWithdrawalCoverage(order,phases);
+                require(settled.size()==1 && !Objects.toString(settled.get(0).settlementEventId(),"").isBlank(),Gap.SOURCE);
+                confirmed.add(settled.get(0));
+            }catch(EvidenceFailure ex) {
+                if(ex.gap==Gap.READ_FAILED)throw ex;
+                missing.merge(ex.gap,1,Integer::sum);
+            }catch(IllegalArgumentException malformed) {
+                missing.merge(Gap.RECEIPT,1,Integer::sum);
+            }
+        }
+        // The original withdrawal references stay unverified for every rejected order.
+        if(!missing.isEmpty())org.slf4j.LoggerFactory.getLogger(SupportFundReadService.class)
+                .debug("Support withdrawal evidence incomplete by reason: {}",missing);
+    }
+
+    private record WithdrawalStep(Map<String,Object> operation,JsonNode source,JsonNode proof,List<Event> events) { }
+
+    // Pure verification of the immutable receipts and wallet journal, before any settlement reads.
+    private List<WithdrawalStep> withdrawalDebits(Map<String,Object> order,List<Map<String,Object>> operations,
+            List<Map<String,Object>> wallets,Map<Long,List<Long>> partyIndex,Map<Long,List<Map<String,Object>>> legIndex,
+            Map<String,List<Map<String,Object>>> journal) {
+        long customer=number(order,"userId");
+        String no=text(order,"withdrawalNo");
+        int current=withdrawalAttempt(order);
+        var steps=new ArrayList<WithdrawalStep>();
+        var gross=decimal(order.get("amount"));
+        var nex=decimal(order.get("nexBurned"));
+        var accounts=wallets.stream().filter(row->number(row,"userId")==customer).toList();
+        require(accounts.size()==1,Gap.WALLET);
+        var wallet=accounts.get(0);
+        var identity=SupportFundJournalBindingService.tuple(wallet,"");
+        require(identity.sandbox()==0 && identity.isDeleted()==0,Gap.WALLET);
+        long previous=0;
+        SupportFundJournalBindingService.Tuple priorBalance=null;
+        for(int index=0;index<operations.size();index++) {
+            var op=operations.get(index);
+            long id=number(op,"id");
+            int round=index/2+1;
+            String phase=index%2==0?"RESERVE":round<current?"RETURN":"CONFIRM";
+            var participants=parties(id,partyIndex);
+            var links=legs(id,legIndex);
+            require(participants.equals(List.of(customer)) && links.size()==1 && phase.equals(op.get("phase"))
+                    && (round==1?"SUPPORT_WITHDRAWAL":"SUPPORT_WITHDRAWAL_ROUND").equals(op.get("businessType")),Gap.RECEIPT);
+            var events=codec.decodeReceipt(op,participants,links);
+            var source=codec.readCurrentProof(text(op,"sourceSnapshotJson"));
+            var proof=codec.readCurrentProof(text(op,"sourceProofJson"));
+            require(no.equals(source.path("order").path("withdrawalNo").asText()),Gap.SOURCE);
+            require(jsonFlag(source.path("order").path("userSandbox"))==0
+                    && jsonFlag(source.path("order").path("userDeleted"))==0,Gap.SOURCE);
+            require(round==1 || number(source.path("payoutAttemptNo"),Gap.SOURCE)==round,Gap.SOURCE);
+            require("VERIFIED_CASH_SOURCE".equals(proof.path("reservationSource").asText())
+                    && ("RESERVE".equals(phase) || "PRESENT".equals(proof.path("originalFundEvidence").asText())),Gap.ORIGIN);
+            var rows=journal.getOrDefault(legKey(links.get(0)),List.of());
+            require(rows.size()==1 && RAW_SHA.equals(rows.get(0).get("protocolSha256")),Gap.RAW_BINDING);
+            var point=points(links,proof,rows,events).get(0);
+            require(point.incarnation().equals(wallet.get("incarnation")) && point.revision()>previous
+                    && point.revision()<=number(wallet,"revision") && point.eventIds().equals(events.stream().map(Event::id).toList()),Gap.CASH_TRACE);
+            if(point.revision()==number(wallet,"revision"))require(walletEquals(proof.path("cashAfter"),wallet),Gap.CASH_TRACE);
+            if(priorBalance!=null && point.revision()==previous+1)
+                require(priorBalance.equals(SupportFundJournalBindingService.tuple(rows.get(0),"old")),Gap.RAW_HISTORY);
+            priorBalance=SupportFundJournalBindingService.tuple(rows.get(0),"new");
+            previous=point.revision();
+            var before=walletSnapshot(rows.get(0),"old",previous-1);
+            var after=walletSnapshot(rows.get(0),"new",previous);
+            require(number(before,"id")==identity.id() && number(after,"id")==identity.id()
+                    && flag(before.get("sandbox"))==0 && flag(before.get("isDeleted"))==0
+                    && time(before.get("createdAt")).equals(identity.createdAt()) && time(after.get("createdAt")).equals(identity.createdAt()),Gap.WALLET);
+            boolean reserve="RESERVE".equals(phase),returned="RETURN".equals(phase);
+            SupportWithdrawalFundSourceService.cashTrace(before,after,customer,
+                    reserve?gross.negate():returned?gross:BigDecimal.ZERO,reserve?nex.negate():returned?nex:BigDecimal.ZERO,
+                    reserve?gross:gross.negate(),rows);
+            if("CONFIRM".equals(phase)) {
+                var recorded=source.path("order");
+                for(String field:List.of("status","completedAt","providerCid","payoutSource"))
+                    require(order.get(field)!=null && nodeEquals(recorded.path(field),order.get(field)),Gap.SOURCE);
+                if(!"BANK-VND".equals(order.get("chain")))
+                    require(nodeEquals(recorded.path("chainTxHash"),order.get("chainTxHash")),Gap.SOURCE);
+            }
+            steps.add(new WithdrawalStep(op,source,proof,events));
+        }
+        return steps;
     }
 
     private static void verifyWithdrawalCoverage(Map<String,Object> order,Set<String> represented) {

@@ -23,7 +23,20 @@ public class SupportFundEarningsEvidence {
     public record Inputs(List<Map<String,Object>> entries,List<Map<String,Object>> recoveries,
                          List<Map<String,Object>> appliedProofs,List<Map<String,Object>> audits,
                          List<Map<String,Object>> raw,Map<String,Integer> precisions,
-                         SupportFundDirectReferralEvidence.ValidatedReversals directReversals) {
+                         SupportFundDirectReferralEvidence.ValidatedReversals directReversals,
+                         SupportFundEvidenceRows byEntry, SupportFundEvidenceRows byRevision) {
+        public Inputs(List<Map<String,Object>> entries,List<Map<String,Object>> recoveries,
+                      List<Map<String,Object>> appliedProofs,List<Map<String,Object>> audits,
+                      List<Map<String,Object>> raw,Map<String,Integer> precisions,
+                      SupportFundDirectReferralEvidence.ValidatedReversals directReversals) {
+            this(entries,recoveries,appliedProofs,audits,raw,precisions,directReversals,
+                new SupportFundEvidenceRows(entries, row -> row.get("entryNo")),
+                new SupportFundEvidenceRows(raw, row -> new SupportFundEvidenceRows.Revision(
+                    (String)row.get("incarnation"), number(row.get("revision")))));
+        }
+        Inputs withReversals(SupportFundDirectReferralEvidence.ValidatedReversals reversals) {
+            return new Inputs(entries,recoveries,appliedProofs,audits,raw,precisions,reversals,byEntry,byRevision);
+        }
         public Inputs(List<Map<String,Object>> entries,List<Map<String,Object>> recoveries,
                       List<Map<String,Object>> appliedProofs,List<Map<String,Object>> audits,
                       List<Map<String,Object>> raw,Map<String,Integer> precisions) {
@@ -46,7 +59,7 @@ public class SupportFundEarningsEvidence {
         String phase=text(operation.get("phase")),key=text(operation.get("sourceKey"));
         require(text(operation.get("operationKey")).equals("EARNINGS:"+phase+":"+key));
         JsonNode entry=source.path("entry");String no=text(entry.path("entryNo"));
-        var current=one(input.entries(),"entryNo",no);validEntry(entry,current,input);
+        var current=one(input.byEntry().matching(no),"entryNo",no);validEntry(entry,current,input);
         long customer=number(entry.path("userId"));String asset=text(entry.path("asset"));var account=new Account(customer,asset,"available");
         String eventId=SupportFundEarningsAdapter.eventId(no);List<Event> expected;
         String precisionKey;Object success;
@@ -138,7 +151,7 @@ public class SupportFundEarningsEvidence {
             var checkpoint=proof.path("checkpoint");keys(checkpoint,Set.of("wallet","previousOperationId"));
             var wallet=checkpoint.path("wallet");require(equal(wallet,proof.path("cashAfter")) &&number(wallet.path("userId"))==customer);
             long revision=number(wallet.path("revision"));String incarnation=text(wallet.path("incarnation"));
-            var rows=input.raw().stream().filter(r->incarnation.equals(r.get("incarnation")) &&number(r.get("revision"))==revision).toList();
+            var rows=input.byRevision().matching(new SupportFundEvidenceRows.Revision(incarnation,revision));
             require(rows.size()==1);var raw=rows.get(0);
             for(String field:List.of("id","userId","usdtAvailable","nexAvailable","pendingWithdraw","cregisRiskHeld","version","createdAt"))
                 require(equal(wallet.path(field),raw.get("new"+Character.toUpperCase(field.charAt(0))+field.substring(1))));

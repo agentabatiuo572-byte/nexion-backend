@@ -110,7 +110,7 @@ public final class SupportPerformanceAggregation {
             if (channel == null) continue;
             String id = withdrawalKey(withdrawal);
             Evidence evidence = unique(historical.get(id));
-            var assigned = attribution(evidence);
+            var assigned = attribution(evidence, attribution.initialQueues().get(withdrawal.customerId()), withdrawal.completedAt());
             events.putIfAbsent(id, new Event(id, withdrawal.customerId(), assigned, interval(assigned, evidence),
                     Kind.WITHDRAWAL, channel, network, false, withdrawal.withdrawalNo(), null, null,
                     withdrawal.requestedAt(), withdrawal.completedAt(), "CONFIRMED", withdrawal.walletDebitUsdt(),
@@ -124,7 +124,7 @@ public final class SupportPerformanceAggregation {
             if (channel == null) continue;
             String id = "WITHDRAWAL_REFERENCE:" + reference.withdrawalNo();
             Evidence evidence = unique(historical.get(id));
-            var assigned = attribution(evidence);
+            var assigned = attribution(evidence, attribution.initialQueues().get(reference.customerId()), reference.effectiveAt());
             if (booked && "CONFIRMED".equals(reference.state()) && reference.requestedUsdt() != null) {
                 String withdrawalId = "WITHDRAWAL:" + reference.withdrawalNo();
                 // The order gross is the reserved wallet debit, including fees.
@@ -152,7 +152,7 @@ public final class SupportPerformanceAggregation {
             if (channel == null) continue;
             String id = purchaseKey(purchase);
             Evidence evidence = unique(historical.get(id));
-            var assigned = attribution(evidence);
+            var assigned = attribution(evidence, attribution.initialQueues().get(purchase.customerId()), purchase.paidAt());
             events.putIfAbsent(id, new Event(id, purchase.customerId(), assigned, interval(assigned, evidence),
                     Kind.INFLOW, channel, network, true, purchase.orderNo(), null, null,
                     purchase.paidAt(), purchase.paidAt(), "DELIVERED", purchase.businessAmountUsdt(),
@@ -256,6 +256,12 @@ public final class SupportPerformanceAggregation {
 
     static List<FirstPayment> firstPayments(SupportPerformanceFirstPaymentService.Snapshot first,
             java.util.function.Function<List<Point>, Map<String, List<Evidence>>> reader) {
+        return firstPayments(first, reader, Map.of());
+    }
+
+    static List<FirstPayment> firstPayments(SupportPerformanceFirstPaymentService.Snapshot first,
+            java.util.function.Function<List<Point>, Map<String, List<Evidence>>> reader,
+            Map<Long, ffdd.opsconsole.content.mapper.SupportPerformanceHistoryMapper.InitialQueue> queues) {
         var payments = first.observedFirst().values().stream().sorted(Comparator
                 .comparingLong(SupportPerformanceFirstPaymentService.ObservedPayment::customerId)).toList();
         var points = payments.stream().map(payment -> new Point(payment.factId(), payment.customerId(),
@@ -272,7 +278,7 @@ public final class SupportPerformanceAggregation {
             };
             return new FirstPayment(payment.customerId(), payment.factId(), payment.orderNo(), payment.kind().name(),
                     channel, payment.currency(), payment.amount(), payment.paidAt(),
-                    attribution(unique(history.get(payment.factId()))),
+                    attribution(unique(history.get(payment.factId())), queues.get(payment.customerId()), payment.paidAt()),
                     ready.contains(payment.customerId()));
         }).toList();
     }
@@ -292,6 +298,15 @@ public final class SupportPerformanceAggregation {
             return attribution(unique(history));
         }
         return normalized(archived);
+    }
+
+    private static EventAttribution attribution(Evidence row,
+            ffdd.opsconsole.content.mapper.SupportPerformanceHistoryMapper.InitialQueue queue, Instant at) {
+        if (row != null && !row.boundaryUncertain() && row.bindingId() == null && row.routeId() == null
+                && queue != null && queue.contains(at)) {
+            return new EventAttribution(AttributionState.UNASSIGNED, null, null);
+        }
+        return attribution(row);
     }
 
     private static EventAttribution attribution(Evidence row) {

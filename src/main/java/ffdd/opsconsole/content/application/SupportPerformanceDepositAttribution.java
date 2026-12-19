@@ -6,6 +6,7 @@ import ffdd.opsconsole.content.domain.SupportPerformance.EventAttribution;
 import ffdd.opsconsole.content.domain.SupportPerformance.ObservedDeposit;
 import ffdd.opsconsole.content.mapper.SupportAnalyticsMapper.AttributionProof;
 import ffdd.opsconsole.content.mapper.SupportAnalyticsMapper.AttributionRow;
+import ffdd.opsconsole.content.mapper.SupportPerformanceHistoryMapper.InitialQueue;
 import ffdd.opsconsole.finance.facade.SupportFundsReadFacade.ConfirmedDepositCorrection;
 import ffdd.opsconsole.finance.facade.SupportPaymentFacts.Fact;
 import ffdd.opsconsole.finance.facade.SupportPaymentFacts.Kind;
@@ -21,14 +22,20 @@ final class SupportPerformanceDepositAttribution {
 
     private SupportPerformanceDepositAttribution() { }
 
-    record Result(Map<String, EventAttribution> events, Map<String, Long> verifiedOriginals) { }
+    record Result(Map<String, EventAttribution> events, Map<String, Long> verifiedOriginals,
+                  Map<Long, InitialQueue> initialQueues) { }
 
     static Result resolve(SupportAnalyticsFactSnapshot source, List<ObservedDeposit> deposits,
             List<ConfirmedDepositCorrection> corrections) {
+        return resolve(source, deposits, corrections, Map.of());
+    }
+
+    static Result resolve(SupportAnalyticsFactSnapshot source, List<ObservedDeposit> deposits,
+            List<ConfirmedDepositCorrection> corrections, Map<Long, InitialQueue> initialQueues) {
         var originalIds = new HashSet<String>();
         deposits.forEach(fact -> originalIds.add(fact.factId()));
         corrections.forEach(fact -> originalIds.add(fact.originalFactId()));
-        if (originalIds.isEmpty()) return new Result(Map.of(), Map.of());
+        if (originalIds.isEmpty()) return new Result(Map.of(), Map.of(), initialQueues);
 
         var payments = source.payments();
         var originals = payments.facts().stream()
@@ -56,7 +63,14 @@ final class SupportPerformanceDepositAttribution {
             if (!"NEW_SUCCESS".equals(row.captureMode()) || !SupportAnalyticsService.validLayers(row)
                     || !SupportAnalyticsService.aligned(row, fact, payments.businessZone())
                     || !SupportAnalyticsService.netProof(candidateProofs.get(0), row, fact)) continue;
-            verified.put(id, new OriginalAttribution(fact.customerId(), project(row)));
+            var assigned = project(row);
+            var queue = initialQueues.get(fact.customerId());
+            if (queue != null && "UNASSIGNED".equals(row.agentStatus()) && "UNKNOWN".equals(row.groupStatus())
+                    && queue.contains(fact.succeededAt().atZone(java.time.ZoneId.of(payments.businessZone())).toInstant())
+                    && SupportAnalyticsService.originalQueueProof(candidateProofs.get(0))) {
+                assigned = new EventAttribution(AttributionState.UNASSIGNED, null, null);
+            }
+            verified.put(id, new OriginalAttribution(fact.customerId(), assigned));
         }
 
         var events = new HashMap<String,EventAttribution>();
@@ -64,7 +78,7 @@ final class SupportPerformanceDepositAttribution {
                 forCustomer(verified.get(fact.factId()), fact.customerId())));
         corrections.forEach(fact -> events.put(fact.operationNo(),
                 forCustomer(verified.get(fact.originalFactId()), fact.customerId())));
-        return new Result(Map.copyOf(events), Map.copyOf(verifiedOwners));
+        return new Result(Map.copyOf(events), Map.copyOf(verifiedOwners), initialQueues);
     }
 
     private static EventAttribution forCustomer(OriginalAttribution original, long customerId) {

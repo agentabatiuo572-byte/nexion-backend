@@ -318,6 +318,17 @@ public class SupportAnalyticsService {
         return at!=null && SupportAnalyticsQueryRequest.BUSINESS_ZONE.getId().equals(zone) && digits>=0 && digits<=9
             && at.getNano()%(int)Math.pow(10,9-digits)==0 && netToken(source) && !at.atZone(ZoneId.of(zone)).toInstant().isAfter(asOf);
     }
+    static boolean originalQueueProof(AttributionProof proof) {
+        try {
+            var evidence=NET_PROOF_READER.readTree(proof.attributionEvidenceJson());
+            return netText(evidence.path("agent"),"reason","NO_CURRENT_BINDING")
+                && netText(evidence.path("group"),"reason","GROUP_HISTORY_MISSING")
+                && evidence.path("bindingHistory").isArray() && evidence.path("bindingHistory").isEmpty()
+                && evidence.path("routeHistory").isArray() && evidence.path("routeHistory").isEmpty();
+        } catch(java.io.IOException invalid) {
+            return false;
+        }
+    }
     static boolean netProof(AttributionProof proof,AttributionRow attribution,Fact fact) {
         if(proof==null || proof.captureDbUtc()==null || proof.sourceFactJson()==null || proof.attributionEvidenceJson()==null)return false;
         try {

@@ -28,6 +28,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.dao.DataAccessException;
@@ -93,7 +94,45 @@ public class SupportPerformanceCache {
                     mapper.groups(), mapper.currentBindings(), mapper.qualificationCutoverUtc());
         }
     }
-    record DaySnapshot(SupportPerformance.Snapshot snapshot, RankEvidence evidence) { }
+    // Only the publishing worker knows which gaps are solely missing finance receipts.
+    // Keep the Redis format compatible. A restored snapshot cannot authorize a new review.
+    record DaySnapshot(SupportPerformance.Snapshot snapshot, RankEvidence evidence,
+            @com.fasterxml.jackson.annotation.JsonIgnore Map<String, Set<String>> eligible) {
+        DaySnapshot {
+            eligible = eligible == null ? Map.of() : Map.copyOf(eligible);
+        }
+        DaySnapshot(SupportPerformance.Snapshot snapshot, RankEvidence evidence) {
+            this(snapshot, evidence, Map.of());
+        }
+    }
+
+    public Set<String> pendingReview(SupportPerformance.Snapshot snapshot, String month) {
+        var current = decoded.get();
+        return current != null && current.publication().snapshot() == snapshot
+                ? current.publication().eligible().getOrDefault(month, Set.of()) : Set.of();
+    }
+
+    // Only update the exact generation which supplied the evidence, after the audit and
+    // receipt have committed. The sampler reads persisted receipts for all future windows.
+    void reviewed(String version, String month, Set<String> approved) {
+        synchronized (decoded) {
+            var current = decoded.get();
+            if (current == null) return;
+            var publication = current.publication();
+            var old = publication.snapshot();
+            if (!version.equals(old.sourceVersion()) || !pendingReview(old, month).containsAll(approved)) return;
+            var months = old.months().stream().map(row -> row.month().equals(month)
+                    ? SupportPerformanceReviewService.reviewed(row, approved) : row).toList();
+            var updated = new SupportPerformance.Snapshot(old.definitionVersion(), old.sourceVersion(), old.historyStart(),
+                    old.asOf(), old.generation(), months, old.events(), old.directPurchaseIssues(), old.monthlySubtotals(),
+                    old.bindings(), old.firstPayments(), old.firstHistoryReady(), old.publishedAt(), old.booked());
+            var remaining = new HashMap<>(publication.eligible());
+            remaining.put(month, remaining.get(month).stream().filter(key -> !approved.contains(key))
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet()));
+            decoded.compareAndSet(current, new Decoded(current.key(), current.revision(), current.payload(),
+                    new DaySnapshot(updated, publication.evidence(), remaining), current.fallbackPrefix()));
+        }
+    }
 
     DaySnapshot priorDay(LocalDate day, Board board) {
         try {
@@ -265,6 +304,10 @@ public class SupportPerformanceCache {
 
     /** A v2 publication is one complete generation; its key is never shared with v1. */
     boolean publish(SupportPerformance.Snapshot snapshot, RankEvidence evidence) {
+        return publish(snapshot, evidence, Map.of());
+    }
+
+    boolean publish(SupportPerformance.Snapshot snapshot, RankEvidence evidence, Map<String, Set<String>> eligible) {
         if (snapshot == null) throw new IllegalArgumentException("SUPPORT_PERFORMANCE_GENERATION_REQUIRED");
         String token = UUID.randomUUID().toString();
         try {
@@ -272,7 +315,7 @@ public class SupportPerformanceCache {
         } catch (DataAccessException failure) { throw unavailable(); }
         try {
             snapshot = snapshot.published(Instant.now());
-            var publication = new DaySnapshot(snapshot, evidence);
+            var publication = new DaySnapshot(snapshot, evidence, eligible);
             var calendar = BusinessCalendar.legacy();
             var sampleDay = calendar.dateAt(snapshot.asOf());
             var parts = new SupportSnapshotShards.Parts(redis, SNAPSHOT_KEY, sampleDay.toString());

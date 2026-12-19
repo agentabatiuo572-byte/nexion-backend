@@ -32,7 +32,17 @@ public interface SupportPaymentSourceMapper {
 
     record BookedPurchaseRow(long orderId, String intentNo, long customerId, String orderNo, String purchaseKind,
                              String paymentMethod, String providerReference, LocalDateTime paidAt,
-                             java.math.BigDecimal amount, java.math.BigDecimal paidVnd, boolean deliveredTrial) { }
+                             java.math.BigDecimal amount, java.math.BigDecimal paidVnd, boolean deliveredTrial,
+                             boolean deliveredDirect) {
+        @org.apache.ibatis.annotations.AutomapConstructor
+        public BookedPurchaseRow { }
+        public BookedPurchaseRow(long orderId, String intentNo, long customerId, String orderNo, String purchaseKind,
+                                 String paymentMethod, String providerReference, LocalDateTime paidAt,
+                                 java.math.BigDecimal amount, java.math.BigDecimal paidVnd, boolean deliveredTrial) {
+            this(orderId, intentNo, customerId, orderNo, purchaseKind, paymentMethod, providerReference,
+                    paidAt, amount, paidVnd, deliveredTrial, false);
+        }
+    }
 
     @Select("""
         <script>
@@ -58,7 +68,34 @@ public interface SupportPaymentSourceMapper {
                                   AND ABS(TIMESTAMPDIFF(MICROSECOND,o.paid_at,c.settled_at))&lt;1000000))
                          AND NOT EXISTS (SELECT 1 FROM nx_wallet_ledger l
                                          WHERE l.biz_no=CONCAT(c.claim_no,':CHARGE') AND l.biz_type='TRIAL_CHARGE'))=1
-                 THEN 1 ELSE 0 END deliveredTrial
+                 THEN 1 ELSE 0 END deliveredTrial,
+               CASE WHEN i.kind IN ('ORDER_PAY','TRADE_IN','CAPACITY_REPLACE','CAPACITY_KEEP')
+                 AND i.status='DELIVERED' AND i.reconciliation_status='CONFIRMED'
+                 AND i.paid_at IS NOT NULL AND i.confirmed_at IS NOT NULL
+                 AND o.payment_status='PAID' AND o.order_status='COMPLETED'
+                 AND o.activation_status IN ('ACTIVATED','INVENTORY') AND o.paid_at IS NOT NULL
+                 AND o.amount_usdt=p.amount_usdt AND p.signature_status='VERIFIED'
+                 AND p.paid_at=TIMESTAMPADD(MICROSECOND,-MICROSECOND(i.paid_at),i.paid_at)
+                 AND (i.bank_provider IS NULL OR (i.payment_method='HDPAY_BANK' AND i.bank_provider='ALLPAY'))
+                 AND p.provider=COALESCE(i.bank_provider,i.payment_method)
+                 AND p.provider_payment_id=i.provider_reference AND TRIM(i.provider_reference)!=''
+                 AND JSON_UNQUOTE(JSON_EXTRACT(i.receipt_json,'$.orderNo'))=o.order_no
+                 AND JSON_UNQUOTE(JSON_EXTRACT(i.receipt_json,'$.paymentMethod'))=i.payment_method
+                 AND JSON_UNQUOTE(JSON_EXTRACT(i.receipt_json,'$.amountUsdt')) REGEXP '^[0-9]{1,12}([.][0-9]{1,6})?$'
+                 AND CAST(JSON_UNQUOTE(JSON_EXTRACT(i.receipt_json,'$.amountUsdt')) AS DECIMAL(18,6))=o.amount_usdt
+                 AND JSON_UNQUOTE(JSON_EXTRACT(i.receipt_json,'$.walletDebitUsdt')) REGEXP '^0([.]0+)?$'
+                 AND NOT EXISTS (SELECT 1 FROM nx_wallet_ledger l WHERE l.biz_no=o.order_no AND l.direction='OUT')
+                 AND ((i.kind='ORDER_PAY' AND o.order_type IN ('SINGLE','BUNDLE') AND o.paid_at=i.paid_at
+                       AND JSON_UNQUOTE(JSON_EXTRACT(i.payload_json,'$.orderNo'))=o.order_no
+                       AND JSON_UNQUOTE(JSON_EXTRACT(i.receipt_json,'$.paymentNo'))=i.intent_no
+                       AND JSON_UNQUOTE(JSON_EXTRACT(i.receipt_json,'$.paymentStatus'))='PAID'
+                       AND JSON_UNQUOTE(JSON_EXTRACT(i.receipt_json,'$.orderStatus'))='COMPLETED'
+                       AND o.quantity&gt;0 AND o.quantity=(SELECT COUNT(*) FROM nx_user_device d
+                           WHERE d.source_order_no=o.order_no AND d.source_channel='ORDER'
+                             AND d.source_environment='PRODUCTION' AND d.run_id='' AND d.activated_on_delivery IS NOT NULL))
+                   OR (i.kind IN ('TRADE_IN','CAPACITY_REPLACE') AND o.order_type='TRADE_IN')
+                   OR (i.kind='CAPACITY_KEEP' AND o.order_type='CAPACITY_KEEP'))
+                 THEN 1 ELSE 0 END deliveredDirect
           FROM nx_purchase_payment_intent i
           JOIN nx_user u ON u.id=i.user_id AND u.sandbox=0
           JOIN nx_order o ON o.payment_no=i.intent_no AND o.user_id=i.user_id AND o.is_deleted=0
